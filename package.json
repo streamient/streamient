@@ -59,7 +59,7 @@
     "@hyperdx/node-opentelemetry": "^0.11.0",
     "@iframe-resizer/child": "^5.5.9",
     "@iframe-resizer/parent": "^5.5.9",
-    "@managani/cache": "0.1.5",
+    "@managani/cache": "^0.1.5",
     "@managani/express": "^0.1.2",
     "@managani/node": "^0.1.2",
     "@opentelemetry/api": "1.9.1",

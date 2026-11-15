@@ -50,7 +50,7 @@ importers:
         specifier: ^5.5.9
         version: 5.5.9
       '@managani/cache':
-        specifier: 0.1.5
+        specifier: ^0.1.5
         version: 0.1.5
       '@managani/express':
         specifier: ^0.1.2
