@@ -1,3 +1,4 @@
+import config from '../config.js';
 import { raw, Router } from 'express';
 import { avatarStyleValues } from '../modules/avatar.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
@@ -59,7 +60,9 @@ function sendError(res, err, fallback = 'Request failed') {
 
 router.get('/bootstrap', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json(await mobileService.bootstrap(req.userId, req.host_id, { includeEmails: await emailAccess(req) }));
+		const includeEmails = await emailAccess(req);
+		const bootstrap = await mobileService.bootstrap(req.userId, req.host_id, { includeEmails });
+		res.json({ ...bootstrap, email_forward_domain: includeEmails ? String(config.emailForwardDomain || '').trim().replace(/^@+/, '') : '' });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile bootstrap error');
 		sendError(res, err, 'Bootstrap failed');
