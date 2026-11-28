@@ -4,5 +4,7 @@
     <string name="title_activity_main">Streamient</string>
     <string name="package_name">com.streamient.mobile</string>
     <string name="custom_url_scheme">com.streamient.mobile</string>
+    <string name="share_add">Add</string>
+    <string name="share_email">Email</string>
     <string name="email_forwarding">Forward email</string>
 </resources>

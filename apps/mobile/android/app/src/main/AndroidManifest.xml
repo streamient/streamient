@@ -36,7 +36,7 @@
                 <data android:scheme="com.streamient.mobile" android:host="oauth" android:pathPrefix="/callback" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:label="@string/share_add">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
@@ -56,11 +56,11 @@
 
         <activity
             android:name=".EmailForwardingActivity"
-            android:label="@string/email_forwarding"
+            android:label="@string/share_email"
             android:theme="@android:style/Theme.Material.Dialog.Alert"
             android:excludeFromRecents="true"
             android:exported="true">
-            <intent-filter android:label="@string/email_forwarding">
+            <intent-filter android:label="@string/share_email">
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
