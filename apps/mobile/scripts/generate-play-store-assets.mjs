@@ -120,7 +120,7 @@ async function writePng(name, svg, width, height, composites = []) {
 	await sharp(Buffer.from(svg)).resize(width, height).composite(composites).png().toFile(resolve(outputDir, name));
 }
 
-const appIconLogo = await sharp(mark).resize(288, 288, { fit: "contain" }).png().toBuffer();
+const appIconLogo = await sharp(resolve(root, "assets/launcher-mark.svg"), { density: 1200 }).resize(288, 288, { fit: "contain" }).png().toBuffer();
 await writePng("app-icon-512.png", `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="${colors.cream}"/></svg>`, 512, 512, [{ input: appIconLogo, left: 112, top: 112 }]);
 
 const featureLogo = await sharp(mark).resize(190, 190, { fit: "contain" }).png().toBuffer();
