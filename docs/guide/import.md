@@ -9,15 +9,6 @@ Import existing documents into Streamient by dragging and dropping files onto th
 
 You can also import emails by forwarding JSON email payloads to Streamient. This is an alternative to using the email API directly.
 
-## Share from iPhone or Android
-
-Open the page, document, message, or selected text in an app that supports sharing. Tap **Share** and choose **Streamient**. On iPhone, tap **More** if Streamient is outside the visible row of apps. Open Streamient, sign in if prompted, and choose the destination project before saving.
-
-- Share a web address to save it as a URL.
-- Share a PDF from your browser or file manager to import its text into a note.
-- Share selected text to start a note.
-- To share an email with its message headers, use your mail app’s export or share option for the original `.eml` file. If the mail app shares only text, choose **Import as email** in the note form and check the subject and body. Email import requires email access for your Streamient account.
-
 ## Supported File Types
 
 | Format | Extensions |
