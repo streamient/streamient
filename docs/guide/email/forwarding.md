@@ -19,11 +19,13 @@ Open the project settings page, copy the **Email forwarding** address, and point
 
 ## Forward shared content from a phone
 
-Open Streamient and sign in so the share sheet can offer your projects. In another app, tap **Share**. On Android, open **Streamient** and choose **Email** to compose a message or **Add** to save the item directly. On iOS, choose **Email to Streamient** in the actions list to compose a message or **Streamient** in the apps row to save the item directly.
+Open Streamient and sign in so the share sheet can offer your projects. When sharing a whole email message (such as a file identified as an email message), tap **Share**. On Android, open **Streamient** and choose **Email** to compose a message or **Add** to save the item directly. On iOS, choose **Email to Streamient** in the actions list to compose a message or **Streamient** in the apps row to save the item directly.
 
-Choose a project and review the recipient and shared content in the email draft before tapping **Send**. The iOS share action requires an account configured in Apple Mail. To forward an entire message when your mail app only shares selected text or an attachment, use the mail app’s **Forward** command with the project address.
+For URLs, selected text, notes, and PDFs, choose **Add** on Android or **Streamient** on iOS.
 
-Inside Streamient, tap **+** and choose **Forward email** to start an email to the current project.
+When sharing a whole email, choose a project and review the recipient and shared content in the email draft before tapping **Send**. The iOS share action requires an account configured in Apple Mail. To forward an entire message when your mail app only shares selected text or an attachment, use the mail app’s **Forward** command with the project address.
+
+Inside Streamient, tap **+** and choose **Forward email** to see the current project’s address. Tap **Copy address**, open the original message in your mail app, tap **Forward**, and paste the address into **To**.
 
 ## What Happens
 
