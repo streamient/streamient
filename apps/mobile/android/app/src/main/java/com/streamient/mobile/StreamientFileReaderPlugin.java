@@ -1,6 +1,7 @@
 package com.streamient.mobile;
 
 import android.content.ClipData;
+import android.content.Context;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -47,6 +48,16 @@ public class StreamientFileReaderPlugin extends Plugin {
                 notifyListeners("shareAvailable", new JSObject().put("error", "Unable to copy the shared item."), true);
             }
         });
+    }
+
+    @PluginMethod
+    public void setForwardingProjects(PluginCall call) {
+        try {
+            ForwardingProjects.save(getContext(), call.getArray("projects", new JSArray()), call.getString("activeProjectId", ""));
+            call.resolve();
+        } catch (Exception exception) {
+            call.reject("Unable to update forwarding projects", exception);
+        }
     }
 
     @PluginMethod
@@ -165,12 +176,15 @@ public class StreamientFileReaderPlugin extends Plugin {
             ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
             : intent.getParcelableExtra(Intent.EXTRA_STREAM);
         if (uri == null) uri = clipUri;
-        if (uri == null) return null;
+        return uri == null ? null : requireSharedUri(getContext(), uri);
+    }
+
+    static Uri requireSharedUri(Context context, Uri uri) throws IOException {
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null) throw new IOException("Unsupported shared URI");
-        if (getContext().getPackageName().concat(".fileprovider").equals(uri.getAuthority())) throw new IOException("App-private shared URI");
-        ProviderInfo provider = getContext().getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
-        if (provider != null && getContext().getPackageName().equals(provider.packageName)) throw new IOException("App-private shared URI");
-        if (getContext().checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) throw new IOException("Shared URI lacks read permission");
+        if (context.getPackageName().concat(".fileprovider").equals(uri.getAuthority())) throw new IOException("App-private shared URI");
+        ProviderInfo provider = context.getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
+        if (provider != null && context.getPackageName().equals(provider.packageName)) throw new IOException("App-private shared URI");
+        if (context.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) throw new IOException("Shared URI lacks read permission");
         return uri;
     }
 
