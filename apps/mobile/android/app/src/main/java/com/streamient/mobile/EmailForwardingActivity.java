@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -91,8 +92,10 @@ public class EmailForwardingActivity extends Activity {
         return "message/rfc822".equalsIgnoreCase(type) || "application/eml".equalsIgnoreCase(type) || "application/x-eml".equalsIgnoreCase(type);
     }
 
-    private boolean emailDocument(Uri uri) {
+    private boolean emailDocument(Uri uri, String envelope) {
         String type = getContentResolver().getType(uri);
+        // A wildcard is a resolver hint. Only a concrete matching provider type identifies the shared item.
+        if (!emailType(envelope)) return emailType(type) && ClipDescription.compareMimeTypes(type.toLowerCase(Locale.ROOT), envelope.toLowerCase(Locale.ROOT));
         if (emailType(type)) return true;
         if (type != null && !"application/octet-stream".equalsIgnoreCase(type)) return false;
         try (Cursor cursor = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
@@ -103,7 +106,9 @@ public class EmailForwardingActivity extends Activity {
     }
 
     private Uri emailAttachment(Intent source) throws IOException {
-        if (!emailType(source.getType())) throw new IOException("Expected email MIME type");
+        String envelope = source.getType();
+        boolean wildcard = "*/*".equals(envelope) || "message/*".equalsIgnoreCase(envelope) || "application/*".equalsIgnoreCase(envelope);
+        if (!wildcard && !emailType(envelope)) throw new IOException("Expected email MIME type");
         Uri attachment = IntentCompat.getParcelableExtra(source, Intent.EXTRA_STREAM, Uri.class);
         ClipData clip = source.getClipData();
         if (clip != null) {
@@ -114,7 +119,7 @@ public class EmailForwardingActivity extends Activity {
         }
         if (attachment == null) throw new IOException("Missing email attachment");
         StreamientFileReaderPlugin.requireSharedUri(this, attachment);
-        if (!emailDocument(attachment)) throw new IOException("Expected a whole email");
+        if (!emailDocument(attachment, envelope)) throw new IOException("Expected a whole email");
         return attachment;
     }
 
