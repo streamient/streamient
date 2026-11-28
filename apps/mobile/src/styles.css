@@ -323,5 +323,7 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 	.sheet { border-radius: 1.35rem; max-height: 88dvh; }
 }
 
-.project-email-actions { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
-.project-email-actions a { text-decoration: none; }
+.project-email-actions { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; }
+.project-email-actions a { flex: 1; min-width: 0; justify-content: flex-start; text-decoration: none; }
+.project-email-actions a span { min-width: 0; text-align: left; }
+.project-email-actions a small { display: block; color: var(--muted); overflow-wrap: anywhere; }

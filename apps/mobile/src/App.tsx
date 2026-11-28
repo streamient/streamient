@@ -13,7 +13,7 @@ import { StreamientApi } from "./lib/api";
 import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
 import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
-import { removeSharedFile } from "./lib/nativeFile";
+import { removeSharedFile, syncForwardingProjects } from "./lib/nativeFile";
 import { startRealtime } from "./lib/realtime";
 import { acknowledgeShare, listenForShares, loadPendingShares, sharedContent } from "./lib/shareTarget";
 import { forgetUpload, rememberUpload, restoreUploads, sourceSize, updateRememberedUpload, uploadNamespace, uploadWithResume, waitForProcessing, type UploadSource } from "./lib/uploads";
@@ -213,6 +213,13 @@ export function App() {
 	}, [server, tokens, handleTokens]);
 	const activeProject = bootstrap?.projects.find((project) => project.id === activeProjectId) || bootstrap?.projects[0] || null;
 	const forwardingAddress = activeProject && bootstrap?.features.emails && bootstrap.email_forward_domain ? `${activeProject.id}@${bootstrap.email_forward_domain}` : "";
+	const projects = bootstrap?.projects;
+	const forwardingDomain = bootstrap?.features.emails ? bootstrap.email_forward_domain : "";
+	useEffect(() => {
+		if (!authReady || (tokens && !projects)) return;
+		const destinations = forwardingDomain && projects ? projects.map(({ id, name }) => ({ id, name, address: `${id}@${forwardingDomain}` })) : [];
+		void syncForwardingProjects(destinations, activeProject?.id || "").catch((cause) => console.error("Could not update email forwarding destinations", cause));
+	}, [authReady, tokens, projects, forwardingDomain, activeProject?.id]);
 	const visibleFilters = FILTERS.filter((item) => item.value !== "emails" || bootstrap?.features.emails);
 
 	const applyBootstrap = useCallback((data: BootstrapResponse) => {
@@ -470,7 +477,7 @@ export function App() {
 	}
 
 	function openAdd(mode: AddMode = "chooser") {
-		if (!online) { void Swal.fire({ icon: "info", title: "Connect to add records", text: "Offline records remain available to read." }); return; }
+		if (!online && !(mode === "chooser" && forwardingAddress)) { void Swal.fire({ icon: "info", title: "Connect to add records", text: "Offline records remain available to read." }); return; }
 		setAddMode(mode);
 		setAddDrawer(true);
 		if (mode === "note") setNoteDraft(loadDraft<NoteDraft>(draftKey(server, bootstrap?.user._id || "")) || { title: "", content: "", text: "", tags: "", projectId: activeProjectId });
@@ -790,17 +797,7 @@ export function App() {
 			</header>
 			<main className="content feed-content">
 				<div className="feed-heading"><div><h1>Records</h1><p><span className="feed-project-dot" style={{ background: activeProject?.color }} />{activeProject?.name || "Project"} · {activeProject ? countTotal(activeProject) : 0} records</p></div>{uploads.length > 0 && <button className="upload-pill" onClick={() => setUploadTray(true)}><Icon name="upload" />{uploads.length}</button>}</div>
-				{forwardingAddress && <div className="project-email-actions">
-					<a className="button subtle" href={`mailto:${forwardingAddress}`}><Icon name="mail" />Email to Streamient</a>
-					<button className="icon-button" aria-label="Copy forwarding address" title="Copy forwarding address" onClick={async () => {
-						try {
-							await navigator.clipboard.writeText(forwardingAddress);
-							void Swal.fire({ toast: true, title: "Forwarding address copied", timer: 1500, showConfirmButton: false });
-						} catch {
-							void Swal.fire({ title: "Forwarding address", text: forwardingAddress });
-						}
-					}}><Icon name="content_copy" /></button>
-				</div>}
+
 				<div className="filter-row" role="tablist">{visibleFilters.map((item) => <button aria-selected={filter === item.value} key={item.value} className={filter === item.value ? "active" : ""} onClick={() => setFilter(item.value)} role="tab" type="button"><Icon name={item.icon} />{item.label}</button>)}</div>
 				{feedLoading ? <RecordSkeleton /> : records.length ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
 			</main>
@@ -838,6 +835,17 @@ export function App() {
 
 		<Sheet open={addDrawer} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : "Import document"} onClose={() => { if (!saving) void closeAdd(); }} wide={addMode === "note"}>
 			{addMode === "chooser" && <div className="add-options"><button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong><small>Write with the rich-text editor</small></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong><small>Save a web page to a project</small></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("file")}><span className="option-icon file"><Icon name="upload_file" /></span><span><strong>Import document</strong><small>PDF, Word, text, Markdown, and more</small></span><Icon name="chevron_right" /></button></div>}
+			{addMode === "chooser" && forwardingAddress && <div className="project-email-actions">
+					<a className="button subtle" href={`mailto:${forwardingAddress}`}><Icon name="mail" /><span><strong>Email to Streamient</strong><small>{activeProject?.name}</small></span></a>
+					<button className="icon-button" aria-label="Copy forwarding address" title="Copy forwarding address" onClick={async () => {
+						try {
+							await navigator.clipboard.writeText(forwardingAddress);
+							void Swal.fire({ toast: true, title: "Forwarding address copied", timer: 1500, showConfirmButton: false });
+						} catch {
+							void Swal.fire({ title: "Forwarding address", text: forwardingAddress });
+						}
+					}}><Icon name="content_copy" /></button>
+				</div>}
 			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); if (!displayedShare.current) saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveNote()} />}
 			{addMode === "note" && displayedShare.current && bootstrap.features.emails && <button className="button subtle" disabled={saving} type="button" onClick={() => { setEmailDraft({ subject: noteDraft.title, body: noteDraft.text, projectId: noteDraft.projectId }); setAddMode("email"); }}>Import as email</button>}
 			{addMode === "email" && <EmailForm draft={emailDraft} projects={bootstrap.projects} available={bootstrap.features.emails} saving={saving} onChange={setEmailDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveEmail()} onUseNote={() => { fillSharedNote(emailDraft.subject, emailDraft.body, emailDraft.projectId); setAddMode("note"); }} />}
