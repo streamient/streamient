@@ -1,12 +1,16 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import type { SharePayload } from "../types";
 
 type NativeFileReaderPlugin = {
+	getPendingShares(): Promise<{ shares: SharePayload[] }>;
+	acknowledgeShare(options: { id: string }): Promise<void>;
+	addListener(eventName: "shareAvailable", handler: (event: { error?: string }) => void): Promise<PluginListenerHandle>;
 	removeSharedFile(options: { uri: string }): Promise<void>;
 	stat(options: { uri: string }): Promise<{ size: number }>;
 	readChunk(options: { uri: string; offset: number; length: number }): Promise<{ data: string; bytesRead: number }>;
 };
 
-const NativeFileReader = registerPlugin<NativeFileReaderPlugin>("StreamientFileReader");
+export const NativeFileReader = registerPlugin<NativeFileReaderPlugin>("StreamientFileReader");
 
 function decodeBase64(value: string) {
 	const binary = atob(value);

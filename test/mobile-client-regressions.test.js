@@ -1049,7 +1049,7 @@ it('a completed import stays complete when native cleanup or count refresh fails
 });
 
 it('classifies native links, documents, email and notes with the expected content', async () => {
-	const { exports: { sharedContent } } = await compile(read('apps/mobile/src/lib/shareTarget.ts'), { registerPlugin: noop });
+	const { exports: { sharedContent } } = await compile(read('apps/mobile/src/lib/shareTarget.ts'));
 	const share = { id: 'share', title: 'Result', texts: [], files: [] };
 	const body = 'Shared text\nwith two lines';
 	assert.equal(sharedContent({ ...share, texts: [body, body] }).body, body);
@@ -1075,11 +1075,11 @@ it('reads pending shares without consuming them across foreground and a new app 
 		...store,
 		Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' },
 		NativeApp: { addListener: async (name, fn) => { assert.equal(name, 'appStateChange'); foreground = fn; return { remove: async () => { removed++; } }; } },
-		registerPlugin: () => ({
+		NativeFileReader: {
 			getPendingShares: async () => ({ shares: [...persisted.values()] }),
 			acknowledgeShare: async ({ id }) => { persisted.delete(id); },
 			addListener: async (name, fn) => { assert.equal(name, 'shareAvailable'); shareAvailable = fn; return { remove: async () => { removed++; } }; },
-		}),
+		},
 	};
 	const source = read('apps/mobile/src/lib/shareTarget.ts');
 	const { exports: first } = await compile(source, globals);

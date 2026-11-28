@@ -1,26 +1,21 @@
 import { App as NativeApp } from "@capacitor/app";
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
+import { NativeFileReader } from "./nativeFile";
 import { getStoredJson, removeStoredValue } from "./secureStorage";
 import type { SharePayload } from "../types";
 
 const PENDING_SHARE_KEY = "pending_share";
 const LEGACY_SHARE = "legacy-storage";
 
-const NativeShares = registerPlugin<{
-	getPendingShares(): Promise<{ shares: SharePayload[] }>;
-	acknowledgeShare(options: { id: string }): Promise<void>;
-	addListener(eventName: "shareAvailable", handler: (event: { error?: string }) => void): Promise<PluginListenerHandle>;
-}>("StreamientFileReader");
-
 export async function loadPendingShares() {
 	const legacy = await getStoredJson<Omit<SharePayload, "id">>(PENDING_SHARE_KEY);
-	const shares = Capacitor.isNativePlatform() ? (await NativeShares.getPendingShares()).shares : [];
+	const shares = Capacitor.isNativePlatform() ? (await NativeFileReader.getPendingShares()).shares : [];
 	return legacy ? [{ ...legacy, id: LEGACY_SHARE }, ...shares] : shares;
 }
 
 export async function acknowledgeShare(id: string) {
 	if (id === LEGACY_SHARE) await removeStoredValue(PENDING_SHARE_KEY);
-	else await NativeShares.acknowledgeShare({ id });
+	else await NativeFileReader.acknowledgeShare({ id });
 }
 
 export async function listenForShares(refresh: () => void, onError: (message: string) => void) {
@@ -29,7 +24,7 @@ export async function listenForShares(refresh: () => void, onError: (message: st
 	const remove = () => { for (const handle of handles) void handle.remove().catch(console.error); };
 	try {
 		handles.push(await NativeApp.addListener("appStateChange", ({ isActive }) => { if (isActive) refresh(); }));
-		if (Capacitor.getPlatform() === "android") handles.push(await NativeShares.addListener("shareAvailable", ({ error }) => { if (error) onError(error); else refresh(); }));
+		if (Capacitor.getPlatform() === "android") handles.push(await NativeFileReader.addListener("shareAvailable", ({ error }) => { if (error) onError(error); else refresh(); }));
 		refresh();
 		return remove;
 	} catch (error) {
