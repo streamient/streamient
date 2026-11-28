@@ -9998,7 +9998,7 @@
             "description": "Project not found"
           },
           "409": {
-            "description": "Email already exists in another project"
+            "description": "Email exists in another project or is in Trash"
           },
           "413": {
             "description": "Email file exceeds 20 MB"

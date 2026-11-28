@@ -197,6 +197,7 @@ router.post('/emails', requireOAuthScopes('knowledge:write'), raw({ type: 'messa
 			input = { parsed_email: { subject, text: body, message_id } };
 		}
 		const email = await emailIngestService.ingestEmail(req.userId, req.host_id, { ...input, project }, auditCtx(req));
+		if (email.in_trash) return res.status(409).json({ error: 'This email is in Trash. Restore it before importing it again.', code: 'email_in_trash' });
 		res.status(201).json({ record: mobileService.normalizeRecord('emails', email) });
 	} catch (err) {
 		if (err.message === 'Email content is empty after normalization') return res.status(400).json({ error: 'Email file contains no readable content' });

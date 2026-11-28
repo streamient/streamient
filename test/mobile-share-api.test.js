@@ -18,7 +18,8 @@ it('requires mobile write and email access, preserves EML bytes, and scopes emai
 	};
 	const emailAccess = async (req) => req.get('authorization') === 'Bearer email-access';
 	const ensureProject = async (req, project) => req.host_id === 'tenant' && project === projectId;
-	const emailIngestService = { ingestEmail: async (user, tenant, input, context) => { imports.push({ user, tenant, input, context }); return { id: '1' }; } };
+	let inTrash = false;
+	const emailIngestService = { ingestEmail: async (user, tenant, input, context) => { imports.push({ user, tenant, input, context }); return inTrash ? { id: '1', in_trash: true } : { id: '1' }; } };
 	const mobileService = { normalizeRecord: (type, source) => ({ type, ...source }) };
 	const auditCtx = () => ({ channel: 'mobile' });
 	const sendError = (res, error) => res.sendStatus(error.status || 500);
@@ -47,6 +48,10 @@ it('requires mobile write and email access, preserves EML bytes, and scopes emai
 		const text = { project_id: projectId, subject: 'Shared subject', body: 'Shared body', share_id: shareId };
 		assert.equal((await post('', 'application/json', JSON.stringify(text))).status, 201);
 		assert.deepEqual(imports[1].input, { project: projectId, parsed_email: { subject: 'Shared subject', text: 'Shared body', message_id: `streamient-mobile-share-${shareId}@streamient.invalid` } });
+		inTrash = true;
+		const duplicate = await post(projectId, 'message/rfc822', eml);
+		assert.equal(duplicate.status, 409);
+		assert.deepEqual(await duplicate.json(), { error: 'This email is in Trash. Restore it before importing it again.', code: 'email_in_trash' });
 	} finally {
 		await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 	}
