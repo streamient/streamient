@@ -50,9 +50,12 @@ final class ShareViewController: UIViewController {
             var texts: [String] = []
             var links: [String] = []
             var file: [String: String]?
-            for item in items {
+            attachments: for item in items {
                 for provider in item.attachments ?? [] {
-                    if file == nil { file = try await copySharedFile(provider, id: id, folder: folder) }
+                    if let copied = try await copySharedFile(provider, id: id, folder: folder) {
+                        file = copied
+                        break attachments
+                    }
                     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier), let value = await loadValue(provider, type: UTType.url.identifier) {
                         // A provider can supply a file URL as well as a public URL.
                         if let url = value as? URL, !url.isFileURL { links.append(url.absoluteString) }
