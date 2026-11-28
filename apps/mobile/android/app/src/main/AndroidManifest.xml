@@ -62,9 +62,10 @@
             android:exported="true">
             <intent-filter android:label="@string/share_email">
                 <action android:name="android.intent.action.SEND" />
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/eml" />
+                <data android:mimeType="application/x-eml" />
             </intent-filter>
         </activity>
 

@@ -9,12 +9,14 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.TextUtils;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import androidx.core.content.IntentCompat;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -23,6 +25,7 @@ import org.json.JSONObject;
 /** Android Sharesheet destination; the existing MainActivity still handles direct saves. */
 public class EmailForwardingActivity extends Activity {
     private String selectedProjectId;
+    private Uri attachment;
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
@@ -34,8 +37,14 @@ public class EmailForwardingActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         String action = getIntent().getAction();
-        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            finish();
+        if (!Intent.ACTION_SEND.equals(action)) {
+            showMessage("Share one whole email as an .eml file to forward it.");
+            return;
+        }
+        try {
+            attachment = emailAttachment(getIntent());
+        } catch (IOException | RuntimeException exception) {
+            showMessage("Share one whole email as an .eml file to forward it.");
             return;
         }
         try {
@@ -78,67 +87,57 @@ public class EmailForwardingActivity extends Activity {
             .setOnCancelListener(ignored -> finish()).show();
     }
 
+    private static boolean emailType(String type) {
+        return "message/rfc822".equalsIgnoreCase(type) || "application/eml".equalsIgnoreCase(type) || "application/x-eml".equalsIgnoreCase(type);
+    }
+
+    private boolean emailDocument(Uri uri) {
+        String type = getContentResolver().getType(uri);
+        if (emailType(type)) return true;
+        if (type != null && !"application/octet-stream".equalsIgnoreCase(type)) return false;
+        try (Cursor cursor = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            String name = cursor.getString(0);
+            return name != null && name.toLowerCase(Locale.ROOT).endsWith(".eml");
+        }
+    }
+
+    private Uri emailAttachment(Intent source) throws IOException {
+        if (!emailType(source.getType())) throw new IOException("Expected email MIME type");
+        Uri attachment = IntentCompat.getParcelableExtra(source, Intent.EXTRA_STREAM, Uri.class);
+        ClipData clip = source.getClipData();
+        if (clip != null) {
+            if (clip.getItemCount() != 1) throw new IOException("Expected one email attachment");
+            Uri clipUri = clip.getItemAt(0).getUri();
+            if (clipUri == null || (attachment != null && !attachment.equals(clipUri))) throw new IOException("Inconsistent email attachment");
+            attachment = clipUri;
+        }
+        if (attachment == null) throw new IOException("Missing email attachment");
+        StreamientFileReaderPlugin.requireSharedUri(this, attachment);
+        if (!emailDocument(attachment)) throw new IOException("Expected a whole email");
+        return attachment;
+    }
+
     private void openDraft(String address) {
         try {
             Intent source = getIntent();
-            Set<String> paragraphs = new LinkedHashSet<>();
-            Set<Uri> streams = new LinkedHashSet<>();
-            CharSequence text = source.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (text != null) paragraphs.add(text.toString());
-            if (Intent.ACTION_SEND_MULTIPLE.equals(source.getAction())) {
-                ArrayList<CharSequence> texts = source.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT);
-                if (texts != null) for (CharSequence value : texts) if (value != null) paragraphs.add(value.toString());
-                ArrayList<Uri> uris = IntentCompat.getParcelableArrayListExtra(source, Intent.EXTRA_STREAM, Uri.class);
-                if (uris != null) streams.addAll(uris);
-            } else {
-                Uri uri = IntentCompat.getParcelableExtra(source, Intent.EXTRA_STREAM, Uri.class);
-                if (uri != null) streams.add(uri);
-            }
-            ClipData clip = source.getClipData();
-            if (clip != null) {
-                for (int index = 0; index < clip.getItemCount(); index++) {
-                    ClipData.Item item = clip.getItemAt(index);
-                    if (item.getText() != null) paragraphs.add(item.getText().toString());
-                    Uri uri = item.getUri();
-                    if (uri == null) continue;
-                    if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
-                        paragraphs.add(uri.toString());
-                    } else {
-                        streams.add(uri);
-                    }
-                }
-            }
-
-            String body = TextUtils.join("\n\n", paragraphs);
+            Intent draft = new Intent(Intent.ACTION_SEND).setType("message/rfc822")
+                // Some mail apps reuse the last compose task for ACTION_SEND unless each draft is a new document.
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                .putExtra(Intent.EXTRA_STREAM, attachment);
+            draft.setClipData(ClipData.newRawUri("Email", attachment));
+            draft.putExtra(Intent.EXTRA_EMAIL, new String[] { address });
             CharSequence subject = source.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
             if (subject == null) subject = source.getCharSequenceExtra(Intent.EXTRA_TITLE);
-            Uri mailto = Uri.fromParts("mailto", address, null);
-            Intent draft;
-            if (streams.isEmpty()) {
-                String query = new Uri.Builder().appendQueryParameter("subject", subject == null ? "" : subject.toString())
-                    .appendQueryParameter("body", body).build().getEncodedQuery();
-                draft = new Intent(Intent.ACTION_SENDTO, Uri.parse(mailto + "?" + query));
-            } else {
-                ArrayList<Uri> attachments = new ArrayList<>(streams);
-                for (Uri uri : attachments) StreamientFileReaderPlugin.requireSharedUri(this, uri);
-                String type = source.getType();
-                draft = new Intent(attachments.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE)
-                    .setType(type == null ? "*/*" : type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                if (attachments.size() == 1) draft.putExtra(Intent.EXTRA_STREAM, attachments.get(0));
-                else draft.putParcelableArrayListExtra(Intent.EXTRA_STREAM, attachments);
-                ClipData grants = ClipData.newRawUri("Attachment", attachments.get(0));
-                for (int index = 1; index < attachments.size(); index++) grants.addItem(new ClipData.Item(attachments.get(index)));
-                draft.setClipData(grants);
-            }
-            draft.putExtra(Intent.EXTRA_EMAIL, new String[] { address });
             if (subject != null) draft.putExtra(Intent.EXTRA_SUBJECT, subject.toString());
-            if (!body.isEmpty()) draft.putExtra(Intent.EXTRA_TEXT, body);
-            startActivity(streams.isEmpty() ? draft : chooseMailApp(draft, mailto));
+            CharSequence body = source.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (body != null) draft.putExtra(Intent.EXTRA_TEXT, body.toString());
+            startActivity(chooseMailApp(draft, Uri.fromParts("mailto", address, null)));
             finish();
         } catch (ActivityNotFoundException exception) {
             showMessage("Install or enable an email app that can compose this message.");
-        } catch (IOException | RuntimeException exception) {
-            showMessage("Unable to open the shared content in an email draft.");
+        } catch (RuntimeException exception) {
+            showMessage("Unable to open the shared email in a draft.");
         }
     }
 
