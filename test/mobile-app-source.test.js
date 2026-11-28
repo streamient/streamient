@@ -137,9 +137,9 @@ describe('Streamient Mobile source contracts', () => {
 		assert.match(playAssets, /left: 112, top: 112/);
 		assert.match(androidBuild, /versionCode 6/);
 		assert.match(androidBuild, /versionName "1\.1"/);
-		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 8;/g) || []).length, 4);
-		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.1;/g) || []).length, 4);
-		assert.equal((iosProject.match(/CODE_SIGN_STYLE = Automatic;/g) || []).length, 4);
+		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 8;/g) || []).length, 6);
+		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.1;/g) || []).length, 6);
+		assert.equal((iosProject.match(/CODE_SIGN_STYLE = Automatic;/g) || []).length, 6);
 		assert.match(iosExport, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
 		assert.match(iosUpload, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
 		assert.match(iosRelease, /STREAMIENT_IOS_BUILD_NUMBER:-8/);
