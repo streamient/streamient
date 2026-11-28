@@ -19,7 +19,7 @@ Open the project settings page, copy the **Email forwarding** address, and point
 
 ## Forward shared content from a phone
 
-Open Streamient and sign in so the share sheet can offer your projects. In another app, tap **Share**, then **Forward email**. On Android, the share sheet may group this option under **Streamient**. On iOS, look in the share sheet’s actions list.
+Open Streamient and sign in so the share sheet can offer your projects. In another app, tap **Share**. On Android, open **Streamient** and choose **Email** to compose a message or **Add** to save the item directly. On iOS, choose **Email to Streamient** in the actions list to compose a message or **Streamient** in the apps row to save the item directly.
 
 Choose a project and review the recipient and shared content in the email draft before tapping **Send**. The iOS share action requires an account configured in Apple Mail. To forward an entire message when your mail app only shares selected text or an attachment, use the mail app’s **Forward** command with the project address.
 
