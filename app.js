@@ -116,6 +116,7 @@ const mobileOrigins = new Set([
 	'capacitor://localhost',
 	'ionic://localhost',
 	'http://localhost',
+	'https://localhost',
 	'http://localhost:5176',
 	'http://mobile.streamient.orb.local',
 	...String(process.env.STREAMIENT_MOBILE_WEB_ORIGINS || '').split(',').map((origin) => origin.trim().replace(/\/$/, '')).filter(Boolean),

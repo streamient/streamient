@@ -1161,3 +1161,32 @@ it('leaves queued shares unopened until sign-in and does not replace a manual dr
 	assert.deepEqual(acknowledged, ['already-uploading']);
 	assert.deepEqual(opened, ['next']);
 });
+
+it('bypasses Capacitor patched fetch for both binary transfers while retaining auth, offsets and aborts', async () => {
+	const sent = [];
+	const regular = [];
+	const bytes = new Blob([new Uint8Array([0x00, 0xff, 0xfe, 0x80])]);
+	const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), {
+		uriSize: async () => bytes.size,
+		uriChunk: async () => bytes,
+		fetch: async (url, init) => { regular.push({ url, ...init }); return new Response('{"record":{"type":"emails"}}', { status: 201 }); },
+		CapacitorWebFetch: async (url, init) => {
+			const sentBytes = Array.from(new Uint8Array(await init.body.arrayBuffer()));
+			sent.push({ url, sentBytes, ...init });
+			return init.method === 'PATCH'
+				? new Response(null, { status: 204, headers: { 'Upload-Offset': '4' } })
+				: new Response('{"record":{"type":"emails"}}', { status: 201 });
+		},
+	});
+	const signal = new AbortController().signal;
+	const api = new StreamientApi(serverA, { access_token: 'A' }, noop);
+	await api.importEmailText('P', 'subject', 'plain text');
+	await api.importEmailFile('P', 'file:///email');
+	assert.equal(await api.uploadChunk('ID', 0, 4, 'checksum', bytes, signal), 4);
+	assert.equal(regular.length, 1);
+	assert.deepEqual(sent.map(({ sentBytes }) => sentBytes), [[0x00, 0xff, 0xfe, 0x80], [0x00, 0xff, 0xfe, 0x80]]);
+	assert.equal(sent[0].headers.get('authorization'), 'Bearer A');
+	assert.equal(sent[1].headers.get('content-type'), 'application/offset+octet-stream');
+	assert.equal(sent[1].headers.get('upload-checksum'), 'sha256 checksum');
+	assert.strictEqual(sent[1].signal, signal);
+});

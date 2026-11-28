@@ -123,6 +123,7 @@ describe('Streamient Mobile OAuth and API contracts', () => {
 		for (const status of ['409', '413', '460', '507']) assert.ok(swagger.includes(status));
 		assert.match(api, /oauth-api[\s\S]*req\.path\.startsWith\('\/mobile'\)/);
 		assert.match(cors, /capacitor:\/\/localhost/);
+		assert.match(cors, /'https:\/\/localhost'/);
 		assert.match(cors, /Upload-Checksum/);
 	});
 });

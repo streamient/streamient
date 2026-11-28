@@ -90,7 +90,10 @@ export class StreamientApi {
 		const headers = new Headers(init.headers);
 		headers.set("Accept", "application/json");
 		if (this.tokens.access_token) headers.set("Authorization", `Bearer ${this.tokens.access_token}`);
-		const response = await fetch(`${this.server.baseUrl}${path}`, { ...init, headers });
+		// Capacitor's patched fetch does not preserve Blob bytes. The original WebView fetch also honors AbortSignal.
+		const webFetch = (globalThis as typeof globalThis & { CapacitorWebFetch?: typeof fetch }).CapacitorWebFetch;
+		const send = init.body instanceof Blob && webFetch ? webFetch.bind(globalThis) : fetch;
+		const response = await send(`${this.server.baseUrl}${path}`, { ...init, headers });
 		if (response.status === 401 && retry && this.tokens.refresh_token) {
 			try {
 				await this.replaceTokens();
