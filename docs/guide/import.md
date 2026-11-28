@@ -16,7 +16,7 @@ Open the page, document, message, or selected text in an app that supports shari
 - Share a web address to save it as a URL.
 - Share a PDF from your browser or file manager to import its text into a note.
 - Share selected text to start a note.
-- To share an email with its message headers, use your mail app’s export or share option for the original `.eml` file. The options available in the share sheet depend on what the source app sends.
+- To share an email with its message headers, use your mail app’s export or share option for the original `.eml` file. If the mail app shares only text, choose **Import as email** in the note form and check the subject and body. Email import requires email access for your Streamient account.
 
 ## Supported File Types
 
