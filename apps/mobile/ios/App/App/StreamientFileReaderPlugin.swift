@@ -6,6 +6,7 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "StreamientFileReaderPlugin"
     public let jsName = "StreamientFileReader"
     public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "setForwardingProjects", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPendingShares", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "acknowledgeShare", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeSharedFile", returnType: CAPPluginReturnPromise),
@@ -13,6 +14,16 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "readChunk", returnType: CAPPluginReturnPromise)
     ]
     private let maximumChunkBytes = 20_000_000
+
+    @objc func setForwardingProjects(_ call: CAPPluginCall) {
+        guard let projects = call.getArray("projects", [String: String].self),
+              let defaults = UserDefaults(suiteName: "group.com.streamient.mobile") else {
+            call.reject("Unable to update forwarding projects")
+            return
+        }
+        defaults.set(["projects": projects, "activeProjectId": call.getString("activeProjectId") ?? ""], forKey: "emailForwarding")
+        call.resolve()
+    }
 
     @objc func getPendingShares(_ call: CAPPluginCall) {
         do {
