@@ -203,6 +203,16 @@ describe('Streamient Mobile source contracts', () => {
 		assert.match(androidReader, /App-private shared URI/);
 	});
 
+	it('advertises the dedicated Email action only for email message types', () => {
+		const manifest = read('apps/mobile/android/app/src/main/AndroidManifest.xml');
+		const receiver = manifest.split('android:name=".EmailForwardingActivity"')[1].split('</activity>')[0];
+		const mimeTypes = [...receiver.matchAll(/android:mimeType="([^"]+)"/g)].map((match) => match[1]);
+		assert.deepEqual(mimeTypes.sort(), ['application/eml', 'application/x-eml', 'message/rfc822']);
+		const iosAction = read('apps/mobile/ios/App/EmailForwardExtension/Info.plist');
+		assert.match(iosAction, /UTI-CONFORMS-TO "public.email-message"/);
+		assert.doesNotMatch(iosAction, /NSExtensionActivationSupports(?:Text|File|WebURL)/);
+	});
+
 	it('keeps upload chunks outside normal request-count limits and documents failure branches', () => {
 		const limits = read('middleware/rate_limit.js');
 		const service = read('services/note_import_service.js');
