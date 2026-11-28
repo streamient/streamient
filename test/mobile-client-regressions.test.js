@@ -31,6 +31,19 @@ function storage() {
 }
 
 describe('Streamient Mobile client regressions', () => {
+	it('manual feed refresh rejects cached results and record errors', async () => {
+		let offline = false;
+		let result = { offline: true, value: { records: [], next_cursor: null } };
+		const { exports: f } = await compile(block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
+			api: { records: async () => { if (result instanceof Error) throw result; return result; } }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn,
+			feedSeq: { current: 0 }, setLoadingMore: noop, setFeedLoading: noop, setRecords: noop, setNextCursor: noop, setOffline: (value) => { offline = value; }, Swal: { fire: noop },
+		});
+		await assert.rejects(f.loadFeed('', true), /offline/i);
+		assert.equal(offline, true);
+		result = new Error('server error');
+		await assert.rejects(f.loadFeed('', true), /server error/);
+	});
+
 	it('finding 6: transient refresh 503 preserves live auth; definitive invalid_grant clears it', async () => {
 		const store = storage();
 		const auth503 = await compile(read('apps/mobile/src/lib/auth.ts'), { App: { addListener: async () => ({ remove() {} }) }, Browser: { open: async () => {}, close: async () => {} }, Capacitor: { isNativePlatform: () => true }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'com.streamient.mobile://oauth/callback', fetch: async () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }), ...store });

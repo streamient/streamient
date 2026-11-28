@@ -39,9 +39,9 @@ a { color: inherit; text-decoration: none; }
 .material-symbols-outlined { display: inline-block; flex: 0 0 auto; font-family: "Material Symbols Outlined Variable"; font-size: 1.35rem; font-style: normal; font-weight: 400; line-height: 1; letter-spacing: normal; text-transform: none; white-space: nowrap; word-wrap: normal; direction: ltr; font-feature-settings: "liga"; -webkit-font-feature-settings: "liga"; -webkit-font-smoothing: antialiased; font-variation-settings: "FILL" 0, "wght" 450, "GRAD" 0, "opsz" 24; }
 .sr-only { position: absolute; width: .0625rem; height: .0625rem; padding: 0; margin: -.0625rem; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
 
-.mobile-shell { width: 100%; max-width: 48rem; min-height: 100dvh; margin: 0 auto; background: var(--background); position: relative; padding-bottom: calc(5.4rem + env(safe-area-inset-bottom)); overflow-x: hidden; box-shadow: 0 0 0 .0625rem rgba(48, 43, 67, .03); }
+.mobile-shell { width: 100%; max-width: 48rem; min-height: 100dvh; margin: 0 auto; background: var(--background); position: relative; padding-bottom: calc(5.4rem + env(safe-area-inset-bottom)); overflow-x: clip; box-shadow: 0 0 0 .0625rem rgba(48, 43, 67, .03); }
 .content { padding: 1.15rem 1.15rem 2rem; }
-.top-bar { position: sticky; z-index: 20; top: 0; min-height: calc(4.5rem + env(safe-area-inset-top)); padding: calc(.75rem + env(safe-area-inset-top)) 1.1rem .75rem; display: flex; align-items: center; justify-content: space-between; gap: .8rem; background: color-mix(in srgb, var(--surface) 93%, transparent); border-bottom: .0625rem solid var(--border); backdrop-filter: blur(1rem); }
+.top-bar { position: sticky; z-index: 20; top: 0; min-height: calc(4.5rem + env(safe-area-inset-top)); padding: calc(.75rem + env(safe-area-inset-top)) 1.1rem .75rem; display: flex; align-items: center; justify-content: space-between; gap: .8rem; background: var(--surface); border-bottom: .0625rem solid var(--border); backdrop-filter: blur(1rem); }
 .top-bar h1 { margin: 0; font-size: 1.15rem; }
 .top-actions { display: flex; align-items: center; gap: .5rem; }
 .top-spacer { width: 2.6rem; }
@@ -232,10 +232,10 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 .settings-row { min-height: 3.4rem; padding: .7rem .8rem; display: flex; align-items: center; gap: .7rem; border-bottom: .0625rem solid var(--border); background: var(--surface); font-size: .82rem; }
 .settings-row:first-of-type { border-radius: .75rem .75rem 0 0; }
 .settings-row:last-child { border-bottom: 0; border-radius: 0 0 .75rem .75rem; }
-.settings-row > span { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: .15rem; }
+.settings-row > span:not(.material-symbols-outlined) { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: .15rem; }
 .settings-row small { color: var(--muted); font-size: .69rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-row > .material-symbols-outlined:first-child { color: var(--accent); }
-.settings-row .connected { color: #168266; }
+.settings-row:only-of-type { border-radius: .75rem; }
 .button-row { width: 100%; border: 0; border-bottom: .0625rem solid var(--border); text-align: left; cursor: pointer; }
 .settings-family { width: 100%; padding: 2rem .5rem 1.25rem; color: var(--muted); font-size: .625rem; line-height: 1.55; overflow-wrap: anywhere; }
 .settings-family > small { font-size: inherit; }
