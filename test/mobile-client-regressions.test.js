@@ -31,6 +31,24 @@ function storage() {
 }
 
 describe('Streamient Mobile client regressions', () => {
+	it('clears the native forwarding picker after pending project updates, including failures', async () => {
+		const writes = [];
+		let failFirst;
+		const fileReader = { setForwardingProjects: ({ activeProjectId }) => {
+			writes.push(activeProjectId);
+			if (writes.length === 1) return new Promise((resolve, reject) => { failFirst = reject; });
+		} };
+		const { exports: native } = await compile(read('apps/mobile/src/lib/nativeFile.ts'), { Capacitor: { isNativePlatform: () => true }, registerPlugin: () => fileReader });
+		const update = native.syncForwardingProjects([{ id: 'p', name: 'P', address: 'p@example.test' }], 'p');
+		const clear = native.syncForwardingProjects([], '');
+		await Promise.resolve();
+		assert.deepEqual(writes, ['p']);
+		failFirst(new Error('write failed'));
+		await assert.rejects(update, /write failed/);
+		await clear;
+		assert.deepEqual(writes, ['p', '']);
+	});
+
 	it('manual feed refresh rejects cached results and record errors', async () => {
 		let offline = false;
 		let result = { offline: true, value: { records: [], next_cursor: null } };
