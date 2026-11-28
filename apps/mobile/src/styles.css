@@ -343,4 +343,4 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 .add-popover .add-options { gap: 0; }
 .add-popover .add-options > button { padding: .4rem .55rem; border-color: transparent; }
 
-.forward-address { overflow-wrap: anywhere; user-select: all; }
+.forward-address { display: block; margin-bottom: 1rem; padding: .7rem; border: .0625rem solid var(--border); border-radius: .65rem; background: var(--surface); overflow-wrap: anywhere; user-select: all; }
