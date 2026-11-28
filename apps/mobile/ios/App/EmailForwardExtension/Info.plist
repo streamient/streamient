@@ -31,18 +31,11 @@
 		<key>NSExtensionAttributes</key>
 		<dict>
 			<key>NSExtensionActivationRule</key>
-			<dict>
-				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
-				<integer>1000</integer>
-				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
-				<integer>1000</integer>
-				<key>NSExtensionActivationSupportsFileWithMaxCount</key>
-				<integer>1000</integer>
-				<key>NSExtensionActivationSupportsText</key>
-				<true/>
-				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-				<integer>1000</integer>
-			</dict>
+			<string>extensionItems.@count == 1 AND SUBQUERY(extensionItems, $item,
+				$item.attachments.@count == 1 AND SUBQUERY($item.attachments, $attachment,
+					ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.email-message"
+				).@count == 1
+			).@count == 1</string>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.ui-services</string>

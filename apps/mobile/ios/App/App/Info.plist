@@ -79,5 +79,26 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.apple.mail.email</string>
+			<key>UTTypeDescription</key>
+			<string>Email message</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.email-message</string>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>eml</string></array>
+				<key>public.mime-type</key>
+				<string>message/rfc822</string>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
