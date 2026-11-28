@@ -327,3 +327,23 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 .project-email-actions a { flex: 1; min-width: 0; justify-content: flex-start; text-decoration: none; }
 .project-email-actions a span { min-width: 0; text-align: left; }
 .project-email-actions a small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+
+.sheet-layer.add-popover {
+	align-items: flex-end;
+	padding: 1rem 1rem calc(5.9rem + env(safe-area-inset-bottom));
+	background: rgba(24, 21, 37, .16);
+	backdrop-filter: none;
+}
+.add-popover .sheet {
+	position: relative;
+	width: min(100%, 20rem);
+	max-height: 100%;
+	border: .0625rem solid var(--border);
+	border-radius: 1rem;
+}
+.add-popover .sheet-grabber { display: none; }
+.add-popover .sheet-header { padding: .35rem .55rem .35rem .85rem; }
+.add-popover .sheet-body { padding: .4rem; }
+.add-popover .add-options { gap: 0; }
+.add-popover .add-options > button { padding: .4rem .55rem; border-color: transparent; }
+.add-popover .project-email-actions { margin: .25rem 0 0; padding: .4rem .35rem 0; border-top: .0625rem solid var(--border); }
