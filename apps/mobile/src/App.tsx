@@ -330,8 +330,8 @@ export function App() {
 		cursor ? setLoadingMore(true) : setFeedLoading(true);
 		try {
 			const result = await api.records({ projectId, type: filter, cursor: cursor || undefined });
-			if (manual && result.offline) { setOffline(true); throw new Error("You are offline. Connect to refresh data."); }
 			if (requestId !== feedSeq.current) return;
+			if (manual && result.offline) { setOffline(true); throw new Error("You are offline. Connect to refresh data."); }
 			if (!result.offline) for (const record of result.value.records) if (feedEvents.current.has(record.key) && !intervening.has(record.key)) feedEvents.current.set(record.key, record);
 			setRecords((current) => {
 				let items = cursor ? [...current, ...result.value.records.filter((record) => !current.some((item) => item.key === record.key))] : result.value.records;
