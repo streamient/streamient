@@ -1,5 +1,6 @@
 import { clearCachedJson, getCachedJson, setCachedJson } from "./cache";
 import { refreshTokens } from "./auth";
+import { uriChunk, uriSize } from "./nativeFile";
 import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
 
 type RequestOptions = { body?: unknown; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; signal?: AbortSignal };
@@ -89,7 +90,10 @@ export class StreamientApi {
 		const headers = new Headers(init.headers);
 		headers.set("Accept", "application/json");
 		if (this.tokens.access_token) headers.set("Authorization", `Bearer ${this.tokens.access_token}`);
-		const response = await fetch(`${this.server.baseUrl}${path}`, { ...init, headers });
+		// Capacitor's patched fetch does not preserve Blob bytes. The original WebView fetch also honors AbortSignal.
+		const webFetch = (globalThis as typeof globalThis & { CapacitorWebFetch?: typeof fetch }).CapacitorWebFetch;
+		const send = init.body instanceof Blob && webFetch ? webFetch.bind(globalThis) : fetch;
+		const response = await send(`${this.server.baseUrl}${path}`, { ...init, headers });
 		if (response.status === 401 && retry && this.tokens.refresh_token) {
 			try {
 				await this.replaceTokens();
@@ -176,6 +180,22 @@ export class StreamientApi {
 
 	createUrl(data: { url: string; title: string; project_id: string }) {
 		return this.request<{ record: RecordDetail; duplicate: boolean }>("/api/v1/mobile/urls", { method: "POST", body: data });
+	}
+
+	importEmailText(projectId: string, subject: string, body: string, shareId?: string) {
+		return this.request<{ record: RecordDetail }>("/api/v1/mobile/emails", { method: "POST", body: { project_id: projectId, subject, body, share_id: shareId } });
+	}
+
+	async importEmailFile(projectId: string, uri: string) {
+		const length = await uriSize(uri);
+		if (!Number.isSafeInteger(length) || length < 1) throw new Error("The email file is empty or unavailable.");
+		if (length > 20_000_000) throw new Error("Email files can be up to 20 MB.");
+		const body = await uriChunk(uri, 0, length);
+		if (body.size !== length) throw new Error("The email file ended before its expected size.");
+		const response = await this.authorizedFetch(`/api/v1/mobile/emails?project_id=${encodeURIComponent(projectId)}`, { method: "POST", headers: { "Content-Type": "message/rfc822" }, body });
+		const result = await response.json().catch(() => ({}));
+		if (!response.ok) throw new ApiError(result.error || `Email import failed (${response.status})`, response.status, result.code);
+		return result as { record: RecordDetail };
 	}
 
 	createUpload(data: { project_id: string; file_name: string; mime_type: string; upload_length: number; title?: string; tags?: string[] }) {

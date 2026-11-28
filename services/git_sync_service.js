@@ -11,7 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import config from '../config.js';
 import { publicLookup, validatePublicUrl } from '../modules/public_url.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 import matter from 'gray-matter';
 import { marked } from 'marked';
 import TurndownService from 'turndown';
@@ -106,10 +106,12 @@ export async function createGitTransport(repoUrl, signal, { lookup = publicLooku
 	signal?.addEventListener('abort', stop, { once: true });
 	if (signal?.aborted) stop();
 	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_') && key !== 'PAGER'));
-	Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'http:https', GIT_TERMINAL_PROMPT: '0', NO_PROXY: '', no_proxy: '' });
+	const gitEnv = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'http:https', GIT_TERMINAL_PROMPT: '0' };
+	Object.assign(env, gitEnv, { NO_PROXY: '', no_proxy: '' });
 	const proxy = `http://127.0.0.1:${server.address()?.port}`;
+	const gitConfig = { 'http.proxy': proxy, 'remote.origin.proxy': proxy, 'core.hooksPath': '/dev/null', 'submodule.recurse': 'false', 'fetch.recurseSubmodules': 'false', 'http.followRedirects': 'initial' };
 	return {
-		git: (baseDir) => simpleGit({ baseDir, abort: signal, unsafe: { allowUnsafeHooksPath: true, allowUnsafeConfigPaths: true }, config: [`http.proxy=${proxy}`, 'remote.origin.proxy=' + proxy, 'core.hooksPath=/dev/null', 'submodule.recurse=false', 'fetch.recurseSubmodules=false', 'http.followRedirects=initial'] }).env(env),
+		git: (baseDir) => simpleGit({ baseDir, abort: signal, allowEnvironment: Object.keys(gitEnv), allowConfig: Object.keys(gitConfig), unsafe: { allowUnsafeHooksPath: true, allowUnsafeConfigPaths: true }, config: Object.entries(gitConfig).map(([key, value]) => `${key}=${value}`) }).env(env),
 		close: async () => { signal?.removeEventListener('abort', stop); stop(); },
 	};
 }

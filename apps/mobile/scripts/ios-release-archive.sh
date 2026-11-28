@@ -6,8 +6,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 IOS_DIR="${REPO_ROOT}/apps/mobile/ios"
 PROJECT_PATH="${IOS_DIR}/App/App.xcodeproj"
 BUILD_DIR="${IOS_DIR}/App/build"
-VERSION="${STREAMIENT_IOS_VERSION:-1.0}"
-BUILD_NUMBER="${STREAMIENT_IOS_BUILD_NUMBER:-7}"
+VERSION="${STREAMIENT_IOS_VERSION:-1.1}"
+BUILD_NUMBER="${STREAMIENT_IOS_BUILD_NUMBER:-8}"
 ARCHIVE_PATH="${STREAMIENT_IOS_ARCHIVE_PATH:-${BUILD_DIR}/Streamient-${VERSION}-${BUILD_NUMBER}.xcarchive}"
 EXPORT_PATH="${STREAMIENT_IOS_EXPORT_PATH:-${BUILD_DIR}/export-${BUILD_NUMBER}}"
 UPLOAD="${STREAMIENT_IOS_UPLOAD:-false}"
@@ -65,7 +65,6 @@ xcodebuild -exportArchive \
 ditto -x -k "${BOOTSTRAP_DIR}/export/App.ipa" "${BOOTSTRAP_DIR}/unpacked"
 BOOTSTRAP_APP="${BOOTSTRAP_DIR}/unpacked/Payload/App.app"
 ARCHIVE_APP="${ARCHIVE_PATH}/Products/Applications/App.app"
-ARCHIVE_EXTENSION="${ARCHIVE_APP}/PlugIns/ShareExtension.appex"
 SIGNING_IDENTITY="$(codesign -dvv "${BOOTSTRAP_APP}" 2>&1 | sed -n 's/^Authority=\(Apple Distribution.*\)$/\1/p' | head -1)"
 
 if [ -z "${SIGNING_IDENTITY}" ]; then
@@ -74,15 +73,18 @@ if [ -z "${SIGNING_IDENTITY}" ]; then
 fi
 
 cp "${BOOTSTRAP_APP}/embedded.mobileprovision" "${ARCHIVE_APP}/embedded.mobileprovision"
-cp "${BOOTSTRAP_APP}/PlugIns/ShareExtension.appex/embedded.mobileprovision" "${ARCHIVE_EXTENSION}/embedded.mobileprovision"
 security cms -D -i "${ARCHIVE_APP}/embedded.mobileprovision" | plutil -extract Entitlements xml1 -o "${BOOTSTRAP_DIR}/App.xcent" -
-security cms -D -i "${ARCHIVE_EXTENSION}/embedded.mobileprovision" | plutil -extract Entitlements xml1 -o "${BOOTSTRAP_DIR}/ShareExtension.xcent" -
 
 while IFS= read -r code_path; do
 	codesign --force --sign "${SIGNING_IDENTITY}" --timestamp=none "${code_path}"
 done < <(find "${ARCHIVE_APP}" -depth \( -type d -name '*.framework' -o -type f -name '*.dylib' \) -print)
 
-codesign --force --sign "${SIGNING_IDENTITY}" --entitlements "${BOOTSTRAP_DIR}/ShareExtension.xcent" --generate-entitlement-der --timestamp=none "${ARCHIVE_EXTENSION}"
+for extension in "${ARCHIVE_APP}"/PlugIns/*.appex; do
+	extension_name="$(basename "${extension}")"
+	cp "${BOOTSTRAP_APP}/PlugIns/${extension_name}/embedded.mobileprovision" "${extension}/embedded.mobileprovision"
+	security cms -D -i "${extension}/embedded.mobileprovision" | plutil -extract Entitlements xml1 -o "${BOOTSTRAP_DIR}/${extension_name}.xcent" -
+	codesign --force --sign "${SIGNING_IDENTITY}" --entitlements "${BOOTSTRAP_DIR}/${extension_name}.xcent" --generate-entitlement-der --timestamp=none "${extension}"
+done
 codesign --force --sign "${SIGNING_IDENTITY}" --entitlements "${BOOTSTRAP_DIR}/App.xcent" --generate-entitlement-der --timestamp=none "${ARCHIVE_APP}"
 codesign --verify --deep --strict --verbose=2 "${ARCHIVE_APP}"
 

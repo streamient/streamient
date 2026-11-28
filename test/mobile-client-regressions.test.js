@@ -31,6 +31,37 @@ function storage() {
 }
 
 describe('Streamient Mobile client regressions', () => {
+	it('clears the native forwarding picker after pending project updates, including failures', async () => {
+		const writes = [];
+		let failFirst;
+		const fileReader = { setForwardingProjects: ({ activeProjectId }) => {
+			writes.push(activeProjectId);
+			if (writes.length === 1) return new Promise((resolve, reject) => { failFirst = reject; });
+		} };
+		const { exports: native } = await compile(read('apps/mobile/src/lib/nativeFile.ts'), { Capacitor: { isNativePlatform: () => true }, registerPlugin: () => fileReader });
+		const update = native.syncForwardingProjects([{ id: 'p', name: 'P', address: 'p@example.test' }], 'p');
+		const clear = native.syncForwardingProjects([], '');
+		await Promise.resolve();
+		assert.deepEqual(writes, ['p']);
+		failFirst(new Error('write failed'));
+		await assert.rejects(update, /write failed/);
+		await clear;
+		assert.deepEqual(writes, ['p', '']);
+	});
+
+	it('manual feed refresh rejects cached results and record errors', async () => {
+		let offline = false;
+		let result = { offline: true, value: { records: [], next_cursor: null } };
+		const { exports: f } = await compile(block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
+			api: { records: async () => { if (result instanceof Error) throw result; return result; } }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn,
+			feedSeq: { current: 0 }, setLoadingMore: noop, setFeedLoading: noop, setRecords: noop, setNextCursor: noop, setOffline: (value) => { offline = value; }, Swal: { fire: noop },
+		});
+		await assert.rejects(f.loadFeed('', true), /offline/i);
+		assert.equal(offline, true);
+		result = new Error('server error');
+		await assert.rejects(f.loadFeed('', true), /server error/);
+	});
+
 	it('finding 6: transient refresh 503 preserves live auth; definitive invalid_grant clears it', async () => {
 		const store = storage();
 		const auth503 = await compile(read('apps/mobile/src/lib/auth.ts'), { App: { addListener: async () => ({ remove() {} }) }, Browser: { open: async () => {}, close: async () => {} }, Capacitor: { isNativePlatform: () => true }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'com.streamient.mobile://oauth/callback', fetch: async () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }), ...store });
@@ -75,16 +106,16 @@ describe('Streamient Mobile client regressions', () => {
 	});
 
 	it('finding 7: resetSessionState clears credentials, identity state, and pending work', async () => {
-		const state = { tokens: 'A', bootstrap: 'A', records: ['A'], nextCursor: 'cursor', activeProjectId: 'p1', filter: 'urls', view: 'ai', error: 'x', detail: { id: 'n' }, detailLoading: true, chatting: true, chatMessages: ['A private answer'], chatQuery: 'private', conversationId: 'conv-A', conversations: ['A'], historyDrawer: true, searchQuery: 'private', searchResults: ['A private result'], searching: true, uploads: ['A private.pdf'], uploadTray: true, saving: true, feedLoading: true, loadingMore: true, noteDraft: { title: 'A' }, urlDraft: { url: 'https://a' }, fileDraft: { name: 'A.pdf' } };
+		const state = { tokens: 'A', bootstrap: 'A', records: ['A'], nextCursor: 'cursor', activeProjectId: 'p1', filter: 'urls', view: 'ai', error: 'x', detail: { id: 'n' }, detailLoading: true, chatting: true, chatMessages: ['A private answer'], chatQuery: 'private', conversationId: 'conv-A', conversations: ['A'], historyDrawer: true, searchQuery: 'private', searchResults: ['A private result'], searching: true, uploads: ['A private.pdf'], uploadTray: true, saving: true, feedLoading: true, loadingMore: true, noteDraft: { title: 'A' }, urlDraft: { url: 'https://a' }, fileDraft: { name: 'A.pdf' }, emailDraft: { subject: 'A' }, addDrawer: true, uploadsRestored: true };
 		let cleared = false;
-		const globals = { clearAuth: async () => { cleared = true; }, bootstrapRef: { current: 'A' }, uploadNamespaceRef: { current: 'ns:A' }, sessionEpoch: { current: 0 }, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map([['u', { abort() {} }]]) }, useCallback: (fn) => fn };
+		const globals = { clearAuth: async () => { cleared = true; }, displayedShare: { current: 'A' }, uploadNamespaceRef: { current: 'ns:A' }, sessionEpoch: { current: 0 }, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map([['u', { abort() {} }]]) }, useCallback: (fn) => fn };
 		for (const name of Object.keys(state)) globals['set' + name[0].toUpperCase() + name.slice(1)] = (next) => { state[name] = next; };
 		const { exports: f } = await compile(block('const resetSessionState = useCallback', 'const handleTokens = useCallback') + '\nexport { resetSessionState };', globals);
 		await f.resetSessionState();
 		assert.equal(cleared, true);
 		assert.equal(state.tokens, null);
 		assert.equal(state.bootstrap, null);
-		assert.equal(globals.bootstrapRef.current, null);
+		assert.equal(globals.displayedShare.current, null);
 		assert.equal(state.records.length, 0);
 		assert.equal(state.nextCursor, null);
 		assert.equal(state.activeProjectId, '');
@@ -304,12 +335,12 @@ describe('Streamient Mobile client regressions', () => {
 		const saved = new Map([['tokens', { access_token: 'A1' }]]);
 		const state = { tokens: 'A', bootstrap: 'A', records: ['A'] };
 		const noopSetters = {};
-		for (const name of ['nextCursor', 'activeProjectId', 'filter', 'view', 'error', 'detail', 'detailLoading', 'chatMessages', 'chatQuery', 'conversationId', 'conversations', 'historyDrawer', 'searchQuery', 'searchResults', 'searching', 'uploads', 'uploadTray', 'saving', 'feedLoading', 'loadingMore', 'noteDraft', 'urlDraft', 'fileDraft']) noopSetters['set' + name[0].toUpperCase() + name.slice(1)] = noop;
+		for (const name of ['nextCursor', 'activeProjectId', 'filter', 'view', 'error', 'detail', 'detailLoading', 'chatMessages', 'chatQuery', 'conversationId', 'conversations', 'historyDrawer', 'searchQuery', 'searchResults', 'searching', 'uploads', 'uploadTray', 'saving', 'feedLoading', 'loadingMore', 'noteDraft', 'urlDraft', 'fileDraft', 'emailDraft', 'addDrawer', 'uploadsRestored']) noopSetters['set' + name[0].toUpperCase() + name.slice(1)] = noop;
 		const globals = {
 			useCallback: (fn) => fn,
 			setTokens: (next) => { state.tokens = next; }, setBootstrap: (next) => { state.bootstrap = next; }, setRecords: (next) => { state.records = next; },
 			saveTokens: async (tokens) => { saved.set('tokens', tokens); }, clearAuth: async () => { saved.delete('tokens'); },
-			sessionEpoch: { current: 0 }, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map() }, bootstrapRef: { current: 'A' }, uploadNamespaceRef: { current: 'ns:A' },
+			sessionEpoch: { current: 0 }, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map() }, displayedShare: { current: 'A' }, uploadNamespaceRef: { current: 'ns:A' },
 			...noopSetters,
 		};
 		const src = block('const resetSessionState = useCallback', 'const handleTokens = useCallback') + '\n' + block('const handleTokens = useCallback', 'const api = useMemo') + '\nexport { handleTokens };';
@@ -416,7 +447,7 @@ describe('Streamient Mobile client regressions', () => {
 			applyBootstrap: noop, setOffline: noop, setError: noop, setFeedLoading: noop,
 			setUploads: (fn) => { state.uploads = fn(state.uploads); },
 			uploadNamespace: (s, u, t) => 'ns:' + u, uploadNamespaceRef: { current: '' },
-			loadPendingShare: async () => null, localStorage: { getItem: () => null }, activeProjectKey: () => 'k', openSharedContent: async () => {},
+			setUploadsRestored: noop, localStorage: { getItem: () => null }, activeProjectKey: () => 'k', openSharedContent: async () => {},
 			restoreUploads: () => new Promise((resolve) => { resolveRestore = () => resolve([{ saved: { local_id: 'a1', session: { project_id: 'P' }, name: 'A private.pdf', mime_type: 'application/pdf' }, source: null }]); }),
 			api: { uploadStatus: async () => ({}) },
 		});
@@ -764,15 +795,16 @@ it('live creation lands after the snapshot without replacing its other records',
 	assert.deepEqual(Array.from(records, (item) => item.id).sort(), ['live', 'snapshot']);
 });
 
-it('native cleanup is limited to app-owned iOS share copies', async () => {
+it('native cleanup dispatches on both platforms and is limited to app-owned copies', async () => {
 	const removed = [];
-	const { exports: native } = await compile(read('apps/mobile/src/lib/nativeFile.ts'), { Capacitor: { getPlatform: () => 'android' }, registerPlugin: () => ({ removeSharedFile: async (options) => removed.push(options) }) });
-	await native.removeSharedFile('content://original');
-	assert.equal(removed.length, 0);
+	const { exports: native } = await compile(read('apps/mobile/src/lib/nativeFile.ts'), { Capacitor: { isNativePlatform: () => true }, registerPlugin: () => ({ removeSharedFile: async (options) => removed.push(options.uri) }) });
+	await native.removeSharedFile('streamient-share://id/document');
+	assert.deepEqual(removed, ['streamient-share://id/document']);
 	const swift = read('apps/mobile/ios/App/App/StreamientFileReaderPlugin.swift');
 	assert.match(swift, /resolvingSymlinksInPath\(\)/);
 	assert.match(swift, /folder.deletingLastPathComponent\(\) == incoming, UUID\(uuidString: folder.lastPathComponent\) != nil/);
-	assert.match(swift, /fileExists\(atPath: url.path\)/);
+	const java = read('apps/mobile/android/app/src/main/java/com/streamient/mobile/StreamientFileReaderPlugin.java');
+	assert.match(java, /incomingFolder\(\).getCanonicalFile\(\).equals\(folder.getParentFile\(\)\)/);
 });
 
 it('cleanup preserves uploads and progress registered during native deletion', async () => {
@@ -916,7 +948,7 @@ it('reset during a pending chat clears busy state and the old stream cannot disa
 	let releaseChat, chatting = false;
 	const chatBusy = { current: false }, sessionEpoch = { current: 0 };
 	const reset = block('const resetSessionState = useCallback', 'const handleTokens = useCallback');
-	const globals = { api: { chat: () => new Promise((resolve) => { releaseChat = resolve; }) }, chatBusy, sessionEpoch, chatQuery: 'question', online: true, activeProjectId: 'P', chatAllProjects: false, conversationId: '', useCallback: (fn) => fn, clearAuth: async () => {}, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map() }, bootstrapRef: { current: null }, uploadNamespaceRef: { current: '' } };
+	const globals = { api: { chat: () => new Promise((resolve) => { releaseChat = resolve; }) }, chatBusy, sessionEpoch, chatQuery: 'question', online: true, activeProjectId: 'P', chatAllProjects: false, conversationId: '', useCallback: (fn) => fn, clearAuth: async () => {}, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map() }, displayedShare: { current: null }, uploadNamespaceRef: { current: '' } };
 	for (const [, setter] of reset.matchAll(/\b(set[A-Z]\w*)\(/g)) globals[setter] = noop;
 	globals.setChatting = (value) => { chatting = value; };
 	globals.setChatMessages = noop;
@@ -1032,4 +1064,147 @@ it('a completed import stays complete when native cleanup or count refresh fails
 	});
 	await f.runUpload(item);
 	assert.equal(item.session.state, 'complete');
+});
+
+it('classifies native links, documents, email and notes with the expected content', async () => {
+	const { exports: { sharedContent } } = await compile(read('apps/mobile/src/lib/shareTarget.ts'));
+	const share = { id: 'share', title: 'Result', texts: [], files: [] };
+	const body = 'Shared text\nwith two lines';
+	assert.equal(sharedContent({ ...share, texts: [body, body] }).body, body);
+	assert.equal(sharedContent({ ...share, texts: [body] }).kind, 'note');
+	assert.equal(sharedContent({ ...share, texts: [body], links: ['https://example.org'] }).url, 'https://example.org');
+	assert.equal(sharedContent({ ...share, subject: 'Result', texts: ['Result\nhttps://example.org'] }).kind, 'url');
+	assert.equal(sharedContent({ ...share, texts: ['javascript:alert(1)'] }).kind, 'note');
+	assert.equal(sharedContent({ ...share, texts: ['Subject: A shared email\r\n\r\n' + body] }).body, body);
+	assert.equal(sharedContent({ ...share, subject: 'A shared email', texts: [body] }).subject, 'A shared email');
+	assert.equal(sharedContent({ ...share, files: [{ name: 'message.EML', mimeType: 'application/octet-stream' }] }).kind, 'email');
+	assert.equal(sharedContent({ ...share, files: [{ name: 'Shared document', mimeType: 'message/rfc822; charset=utf-8' }] }).kind, 'email');
+	assert.equal(sharedContent({ ...share, files: [{ name: 'file.pdf', mimeType: 'application/pdf' }] }).kind, 'file');
+});
+
+it('reads pending shares without consuming them across foreground and a new app instance', async () => {
+	const persisted = new Map([['A', { id: 'A' }], ['B', { id: 'B' }]]);
+	let foreground;
+	let shareAvailable;
+	let refreshed = 0;
+	let removed = 0;
+	const store = storage();
+	const globals = {
+		...store,
+		Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' },
+		NativeApp: { addListener: async (name, fn) => { assert.equal(name, 'appStateChange'); foreground = fn; return { remove: async () => { removed++; } }; } },
+		NativeFileReader: {
+			getPendingShares: async () => ({ shares: [...persisted.values()] }),
+			acknowledgeShare: async ({ id }) => { persisted.delete(id); },
+			addListener: async (name, fn) => { assert.equal(name, 'shareAvailable'); shareAvailable = fn; return { remove: async () => { removed++; } }; },
+		},
+	};
+	const source = read('apps/mobile/src/lib/shareTarget.ts');
+	const { exports: first } = await compile(source, globals);
+	const stop = await first.listenForShares(() => { refreshed++; }, noop);
+	assert.equal(refreshed, 1);
+	foreground({ isActive: false });
+	assert.equal(refreshed, 1);
+	foreground({ isActive: true });
+	shareAvailable({});
+	assert.equal(refreshed, 3);
+	assert.equal((await first.loadPendingShares()).length, 2);
+	stop();
+	assert.equal(removed, 2);
+	const { exports: second } = await compile(source, globals);
+	assert.equal((await second.loadPendingShares())[0].id, 'A');
+	await second.acknowledgeShare('A');
+	assert.equal((await second.loadPendingShares())[0].id, 'B');
+});
+
+it('submits email bytes without re-encoding and rejects an incomplete or oversized copy', async () => {
+	const bytes = new Blob([new Uint8Array([0x00, 0x01, 0xff])]);
+	const requests = [];
+	let size = bytes.size;
+	let available = bytes;
+	const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), {
+		uriSize: async () => size,
+		uriChunk: async (uri, offset, length) => { assert.equal(offset, 0); assert.equal(length, size); return available; },
+		fetch: async (url, init) => { requests.push({ url, ...init }); return new Response('{"record":{"id":"1"}}', { status: 201 }); },
+	});
+	const api = new StreamientApi(serverA, { access_token: 'A' }, noop);
+	assert.equal((await api.importEmailFile('project & ID', 'file:///message')).record.id, '1');
+	assert.equal(requests[0].url, 'https://a.example/api/v1/mobile/emails?project_id=project%20%26%20ID');
+	assert.equal(requests[0].headers.get('content-type'), 'message/rfc822');
+	assert.strictEqual(requests[0].body, bytes);
+	available = new Blob();
+	await assert.rejects(api.importEmailFile('P', 'file:///message'), /ended before/);
+	size = 20_000_001;
+	await assert.rejects(api.importEmailFile('P', 'file:///message'), /up to 20 MB/);
+	assert.equal(requests.length, 1);
+	await api.importEmailText('P', 'subject', 'body', 'share');
+	assert.deepEqual(JSON.parse(requests[1].body), { project_id: 'P', subject: 'subject', body: 'body', share_id: 'share' });
+});
+
+it('leaves queued shares unopened until sign-in and does not replace a manual draft', async () => {
+	const opened = [];
+	const acknowledged = [];
+	const queued = [{ id: 'already-uploading', files: [{ uri: 'same-copy' }] }, { id: 'next', files: [] }, { id: 'later', files: [] }];
+	const start = app.indexOf('const shareSheetBlocked');
+	const end = app.indexOf('function openSharedContent', start);
+	const effect = `export function runShareEffect() { ${app.slice(start, end)} }`;
+	const { exports: { runShareEffect }, context } = await compile(effect, {
+		useEffect: (fn) => fn(),
+		activeProjectId: '',
+		addDrawer: false, projectDrawer: false, detail: null, detailLoading: false, uploadTray: false, historyDrawer: false,
+		uploadsRestored: false,
+		shareRevision: 0,
+		uploads: [{ source: { uri: 'same-copy' } }],
+		loadPendingShares: async () => queued,
+		acknowledgeShare: async (id) => { acknowledged.push(id); },
+		openSharedContent: (share) => { opened.push(share.id); },
+	});
+	runShareEffect();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(opened, []);
+	context.activeProjectId = 'project';
+	context.uploadsRestored = true;
+	context.addDrawer = true;
+	runShareEffect();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(opened, []);
+	context.addDrawer = false;
+	context.historyDrawer = true;
+	runShareEffect();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(opened, []);
+	context.historyDrawer = false;
+	runShareEffect();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(acknowledged, ['already-uploading']);
+	assert.deepEqual(opened, ['next']);
+});
+
+it('bypasses Capacitor patched fetch for both binary transfers while retaining auth, offsets and aborts', async () => {
+	const sent = [];
+	const regular = [];
+	const bytes = new Blob([new Uint8Array([0x00, 0xff, 0xfe, 0x80])]);
+	const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), {
+		uriSize: async () => bytes.size,
+		uriChunk: async () => bytes,
+		fetch: async (url, init) => { regular.push({ url, ...init }); return new Response('{"record":{"type":"emails"}}', { status: 201 }); },
+		CapacitorWebFetch: async (url, init) => {
+			const sentBytes = Array.from(new Uint8Array(await init.body.arrayBuffer()));
+			sent.push({ url, sentBytes, ...init });
+			return init.method === 'PATCH'
+				? new Response(null, { status: 204, headers: { 'Upload-Offset': '4' } })
+				: new Response('{"record":{"type":"emails"}}', { status: 201 });
+		},
+	});
+	const signal = new AbortController().signal;
+	const api = new StreamientApi(serverA, { access_token: 'A' }, noop);
+	await api.importEmailText('P', 'subject', 'plain text');
+	await api.importEmailFile('P', 'file:///email');
+	assert.equal(await api.uploadChunk('ID', 0, 4, 'checksum', bytes, signal), 4);
+	assert.equal(regular.length, 1);
+	assert.deepEqual(sent.map(({ sentBytes }) => sentBytes), [[0x00, 0xff, 0xfe, 0x80], [0x00, 0xff, 0xfe, 0x80]]);
+	assert.equal(sent[0].headers.get('authorization'), 'Bearer A');
+	assert.equal(sent[1].headers.get('content-type'), 'application/offset+octet-stream');
+	assert.equal(sent[1].headers.get('upload-checksum'), 'sha256 checksum');
+	assert.strictEqual(sent[1].signal, signal);
 });

@@ -9,7 +9,6 @@ const config: CapacitorConfig = {
 	zoomEnabled: true,
 	plugins: {
 		CapacitorHttp: { enabled: true },
-		CapacitorShareTarget: { appGroupId: "group.com.streamient.mobile" },
 	},
 	android: { allowMixedContent: enableLocalServer },
 	server: { androidScheme: "https", cleartext: enableLocalServer },

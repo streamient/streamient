@@ -1,12 +1,18 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import type { SharePayload } from "../types";
 
+type ForwardingProject = { id: string; name: string; address: string };
 type NativeFileReaderPlugin = {
+	setForwardingProjects(options: { projects: ForwardingProject[]; activeProjectId: string }): Promise<void>;
+	getPendingShares(): Promise<{ shares: SharePayload[] }>;
+	acknowledgeShare(options: { id: string }): Promise<void>;
+	addListener(eventName: "shareAvailable", handler: (event: { error?: string }) => void): Promise<PluginListenerHandle>;
 	removeSharedFile(options: { uri: string }): Promise<void>;
 	stat(options: { uri: string }): Promise<{ size: number }>;
 	readChunk(options: { uri: string; offset: number; length: number }): Promise<{ data: string; bytesRead: number }>;
 };
 
-const NativeFileReader = registerPlugin<NativeFileReaderPlugin>("StreamientFileReader");
+export const NativeFileReader = registerPlugin<NativeFileReaderPlugin>("StreamientFileReader");
 
 function decodeBase64(value: string) {
 	const binary = atob(value);
@@ -38,5 +44,14 @@ export async function uriChunk(uri: string, offset: number, length: number) {
 }
 
 export async function removeSharedFile(uri: string) {
-	if (Capacitor.getPlatform() === "ios") await NativeFileReader.removeSharedFile({ uri });
+	if (Capacitor.isNativePlatform()) await NativeFileReader.removeSharedFile({ uri });
+}
+
+let forwardingUpdate = Promise.resolve();
+
+export function syncForwardingProjects(projects: ForwardingProject[], activeProjectId: string) {
+	if (!Capacitor.isNativePlatform()) return Promise.resolve();
+	const next = forwardingUpdate.then(() => NativeFileReader.setForwardingProjects({ projects, activeProjectId }));
+	forwardingUpdate = next.catch(() => {});
+	return next;
 }

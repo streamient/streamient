@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -29,11 +36,15 @@
                 <data android:scheme="com.streamient.mobile" android:host="oauth" android:pathPrefix="/callback" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:label="@string/share_add">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/eml" />
+                <data android:mimeType="application/x-eml" />
+                <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/msword" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
                 <data android:mimeType="application/rtf" />
@@ -41,6 +52,21 @@
                 <data android:mimeType="application/xml" />
             </intent-filter>
 
+        </activity>
+
+        <activity
+            android:name=".EmailForwardingActivity"
+            android:label="@string/share_email"
+            android:theme="@android:style/Theme.Material.Dialog.Alert"
+            android:excludeFromRecents="true"
+            android:exported="true">
+            <intent-filter android:label="@string/share_email">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/eml" />
+                <data android:mimeType="application/x-eml" />
+            </intent-filter>
         </activity>
 
         <provider

@@ -9,7 +9,7 @@ function read(relativePath) {
 describe('Streamient Mobile source contracts', () => {
 	it('applies HTTP and socket records through one stable item updater without reloads', () => {
 		const app = read('apps/mobile/src/App.tsx');
-		const realtimeBlock = app.slice(app.indexOf('realtimeEventHandler.current ='), app.indexOf('async function openSharedContent'));
+		const realtimeBlock = app.slice(app.indexOf('realtimeEventHandler.current ='), app.indexOf('function openSharedContent'));
 
 		assert.match(app, /function upsertRecord\(/);
 		assert.match(app, /setRecords\(\(current\) => upsertRecord\(current, result\.record, activeProjectId, filter\)\)/);
@@ -35,8 +35,8 @@ describe('Streamient Mobile source contracts', () => {
 		assert.match(uploads, /api\.uploadStatus\(session\.id, true\)/);
 		assert.match(uploads, /Math\.min\(4_000_000, status\.chunk_size/);
 		assert.match(shares, /PENDING_SHARE_KEY/);
-		assert.match(app, /loadPendingShare\(\)/);
-		assert.match(app, /function closeAdd\(preserveSource = false\)[\s\S]*clearPendingShare\(\)/);
+		assert.match(app, /loadPendingShares\(\)/);
+		assert.match(app, /function closeAdd\(preserveSource = false\)[\s\S]*acknowledgeShare\(share\.id\)/);
 	});
 
 	it('configures TipTap link support once through StarterKit', () => {
@@ -135,14 +135,14 @@ describe('Streamient Mobile source contracts', () => {
 		assert.doesNotMatch(assets, /size \* 0\.(?:75|58)/);
 		assert.match(playAssets, /resize\(288, 288/);
 		assert.match(playAssets, /left: 112, top: 112/);
-		assert.match(androidBuild, /versionCode 5/);
-		assert.match(androidBuild, /versionName "1\.0"/);
-		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 7;/g) || []).length, 4);
-		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.0;/g) || []).length, 4);
-		assert.equal((iosProject.match(/CODE_SIGN_STYLE = Automatic;/g) || []).length, 4);
+		assert.match(androidBuild, /versionCode 6/);
+		assert.match(androidBuild, /versionName "1\.1"/);
+		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 8;/g) || []).length, 6);
+		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.1;/g) || []).length, 6);
+		assert.equal((iosProject.match(/CODE_SIGN_STYLE = Automatic;/g) || []).length, 6);
 		assert.match(iosExport, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
 		assert.match(iosUpload, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
-		assert.match(iosRelease, /STREAMIENT_IOS_BUILD_NUMBER:-7/);
+		assert.match(iosRelease, /STREAMIENT_IOS_BUILD_NUMBER:-8/);
 		assert.match(iosRelease, /CODE_SIGNING_ALLOWED=NO/);
 		assert.match(iosRelease, /embedded\.mobileprovision/);
 		assert.match(iosRelease, /plutil -extract Entitlements/);
@@ -187,18 +187,30 @@ describe('Streamient Mobile source contracts', () => {
 		const androidReader = read('apps/mobile/android/app/src/main/java/com/streamient/mobile/StreamientFileReaderPlugin.java');
 		const iosReader = read('apps/mobile/ios/App/App/StreamientFileReaderPlugin.swift');
 		const shareExtension = read('apps/mobile/ios/App/ShareExtension/ShareViewController.swift');
-		const packageJson = read('apps/mobile/package.json');
-
-		assert.match(packageJson, /"@capgo\/capacitor-share-target": "8\.0\.49"/);
+		const iosScene = read('apps/mobile/ios/App/App/SceneDelegate.swift');
 		assert.match(manifest, /android\.intent\.action\.SEND/);
 		assert.match(manifest, /application\/pdf/);
 		assert.match(androidReader, /20_000_000/);
 		assert.match(androidReader, /openInputStream/);
 		assert.match(iosReader, /20_000_000/);
 		assert.match(iosReader, /read\(upToCount:/);
-		assert.match(shareExtension, /share-target-data/);
-		assert.match(shareExtension, /com\.streamient\.mobile:\/\/share/);
-		assert.match(shareExtension, /provider\.suggestedName != nil \|\| !type\.conforms\(to: \.text\)/);
+		assert.match(shareExtension, /share\.json/);
+		assert.match(shareExtension, /emailMessage/);
+		assert.match(manifest, /message\/rfc822/);
+		assert.match(iosScene, /registerPluginInstance\(StreamientFileReaderPlugin\(\)\)/);
+		assert.match(androidReader, /getNoBackupFilesDir\(\)/);
+		assert.match(androidReader, /checkUriPermission/);
+		assert.match(androidReader, /App-private shared URI/);
+	});
+
+	it('advertises the dedicated Email action only for email message types', () => {
+		const manifest = read('apps/mobile/android/app/src/main/AndroidManifest.xml');
+		const receiver = manifest.split('android:name=".EmailForwardingActivity"')[1].split('</activity>')[0];
+		const mimeTypes = [...receiver.matchAll(/android:mimeType="([^"]+)"/g)].map((match) => match[1]);
+		assert.deepEqual(mimeTypes.sort(), ['application/eml', 'application/x-eml', 'message/rfc822']);
+		const iosAction = read('apps/mobile/ios/App/EmailForwardExtension/Info.plist');
+		assert.match(iosAction, /UTI-CONFORMS-TO "public.email-message"/);
+		assert.doesNotMatch(iosAction, /NSExtensionActivationSupports(?:Text|File|WebURL)/);
 	});
 
 	it('keeps upload chunks outside normal request-count limits and documents failure branches', () => {

@@ -1,11 +1,12 @@
 import { Capacitor } from "@capacitor/core";
+import { version } from "../../package.json";
 import type { ServerOption } from "../types";
 
 export const MOBILE_CLIENT_ID = "streamient-mobile";
 export const NATIVE_REDIRECT_URI = "com.streamient.mobile://oauth/callback";
 export const WEB_REDIRECT_URI = `${window.location.origin}/oauth/callback`;
 export const MOBILE_SCOPES = "knowledge:read knowledge:write ai:chat profile:write";
-export const APP_VERSION = "1.0.0";
+export const APP_VERSION = version.replace(/\.0$/, "");
 
 export function serverOption(value: string, hosted = false, name = "Custom server"): ServerOption {
 	const baseUrl = normalizeServerUrl(value);

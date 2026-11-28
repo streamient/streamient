@@ -1,6 +1,6 @@
 ---
 title: Import Documents into Streamient
-description: "Import PDF, Word, OpenDocument, text, Markdown, CSV, and email files into Streamient notes with drag-and-drop upload and automatic text extraction."
+description: "Import documents into Streamient or share links, PDFs, email, and notes from iOS and Android. Streamient extracts and indexes document text."
 ---
 
 # Import
@@ -35,13 +35,24 @@ You can import multiple files at once. Each file becomes a separate note.
 
 The extracted content is stored as both plain text (for search indexing) and HTML (for the note editor). All imported notes are indexed in Typesense for full-text and semantic search.
 
-## Mobile imports
+## Share from iOS and Android
+
+Open the system share sheet and choose **Add to Streamient** on iOS or **Streamient** on Android. On iOS, tap **Done** and open Streamient. If you are signed out, sign in to review the item. Shared items stay on your device until you save or discard them.
+
+Choose a project and review the item before saving.
+
+- **Links** save as URLs.
+- **PDFs and other supported documents** import as notes with extracted text.
+- **Email** saves in the project's Emails tab on accounts with email access. Share an `.eml` file up to 20 MB, or choose **Import as email** on shared text and enter the subject and body.
+- **Plain text** opens in the note editor.
+
+## Mobile document uploads
 
 Mobile imports send pieces of up to 4 MB to limit memory use. The server also accepts pieces of up to 20 MB from older clients. Each piece must match its SHA-256 checksum and the current upload offset. Interrupted uploads resume from the server's confirmed offset.
 
 After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. Failed jobs keep their three-attempt limit; select retry to start a new attempt.
 
-On iOS, Streamient removes its copied shared file after an import completes or you cancel it. Paused and failed imports keep their copy for retry. Your original file stays in place.
+Streamient removes its copied shared file after an import completes or you cancel it. Paused and failed imports keep their copy for retry. Your original file stays in place.
 
 Renewing your sign-in keeps the current feed, connection, pending share, and draft open. Signing out clears the session's cached records.
 

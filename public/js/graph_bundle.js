@@ -6419,9 +6419,9 @@ var require_cose_base = __commonJS({
   }
 });
 
-// node_modules/.pnpm/cytoscape-fcose@2.2.0_cytoscape@3.34.2/node_modules/cytoscape-fcose/cytoscape-fcose.js
+// node_modules/.pnpm/cytoscape-fcose@2.2.0_cytoscape@3.35.0/node_modules/cytoscape-fcose/cytoscape-fcose.js
 var require_cytoscape_fcose = __commonJS({
-  "node_modules/.pnpm/cytoscape-fcose@2.2.0_cytoscape@3.34.2/node_modules/cytoscape-fcose/cytoscape-fcose.js"(exports, module) {
+  "node_modules/.pnpm/cytoscape-fcose@2.2.0_cytoscape@3.35.0/node_modules/cytoscape-fcose/cytoscape-fcose.js"(exports, module) {
     (function webpackUniversalModuleDefinition(root, factory) {
       if (typeof exports === "object" && typeof module === "object")
         module.exports = factory(require_cose_base());
@@ -7706,7 +7706,7 @@ var require_cytoscape_fcose = __commonJS({
   }
 });
 
-// node_modules/.pnpm/cytoscape@3.34.2/node_modules/cytoscape/dist/cytoscape.esm.mjs
+// node_modules/.pnpm/cytoscape@3.35.0/node_modules/cytoscape/dist/cytoscape.esm.mjs
 function _arrayLikeToArray(r, a) {
   (null == a || a > r.length) && (a = r.length);
   for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e];
@@ -10333,6 +10333,11 @@ var gcdMultipleZeroIfNonInt = function gcdMultipleZeroIfNonInt2(arr) {
   }
   return out;
 };
+var isIntegerMultiple = function isIntegerMultiple2(a, b) {
+  var ratio = a / b;
+  var nearest = Math.round(ratio);
+  return nearest >= 1 && Math.abs(ratio - nearest) < 1e-6;
+};
 var deg2rad = function deg2rad2(deg) {
   return Math.PI * deg / 180;
 };
@@ -11258,6 +11263,39 @@ var getBarrelCurveConstants = function getBarrelCurveConstants2(width2, height2)
     ctrlPtOffsetPct: 0.05
   };
 };
+var getRotatedLabelBox$1 = function getRotatedLabelBox(bb, lx, ly, theta, ox, oy, th) {
+  var lx1 = bb.x1 - th - ox;
+  var lx2 = bb.x2 + th - ox;
+  var ly1 = bb.y1 - th - oy;
+  var ly2 = bb.y2 + th - oy;
+  if (theta) {
+    var cos2 = Math.cos(theta);
+    var sin2 = Math.sin(theta);
+    var rotate2 = function rotate3(x2, y2) {
+      x2 = x2 - lx;
+      y2 = y2 - ly;
+      return {
+        x: x2 * cos2 - y2 * sin2 + lx + ox,
+        y: x2 * sin2 + y2 * cos2 + ly + oy
+      };
+    };
+    return [rotate2(lx1, ly1), rotate2(lx2, ly1), rotate2(lx2, ly2), rotate2(lx1, ly2)];
+  } else {
+    return [{
+      x: lx1 + ox,
+      y: ly1 + oy
+    }, {
+      x: lx2 + ox,
+      y: ly1 + oy
+    }, {
+      x: lx2 + ox,
+      y: ly2 + oy
+    }, {
+      x: lx1 + ox,
+      y: ly2 + oy
+    }];
+  }
+};
 function satPolygonIntersection(poly1, poly2) {
   function getAxes(polygon2) {
     var axes2 = [];
@@ -11322,6 +11360,37 @@ function satPolygonIntersection(poly1, poly2) {
   }
   return true;
 }
+function doLinesIntersect(p1, p2, q1, q2) {
+  function ccw(a, b, c) {
+    return (c.y - a.y) * (b.x - a.x) > (b.y - a.y) * (c.x - a.x);
+  }
+  return ccw(p1, q1, q2) !== ccw(p2, q1, q2) && ccw(p1, p2, q1) !== ccw(p1, p2, q2);
+}
+function pointInPolygon(point, polygon2) {
+  var inside = false;
+  for (var i2 = 0, j = polygon2.length - 1; i2 < polygon2.length; j = i2++) {
+    var pi = polygon2[i2];
+    var pj = polygon2[j];
+    var intersects = pi.y > point.y !== pj.y > point.y && point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y) + pi.x;
+    if (intersects) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+function segmentIntersectsPolygon(p1, p2, polygon2) {
+  if (pointInPolygon(p1, polygon2)) {
+    return true;
+  }
+  for (var i2 = 0; i2 < polygon2.length; i2++) {
+    var q1 = polygon2[i2];
+    var q2 = polygon2[(i2 + 1) % polygon2.length];
+    if (doLinesIntersect(p1, p2, q1, q2)) {
+      return true;
+    }
+  }
+  return false;
+}
 var pageRankDefaults = defaults$g({
   dampingFactor: 0.8,
   precision: 1e-6,
@@ -11362,7 +11431,7 @@ var elesfn$o = {
       matrix[_n] += w;
       columnSum[s] += w;
     }
-    var p2 = 1 / numNodes + additionalProb;
+    var p2 = dampingFactor / numNodes + additionalProb;
     for (var _j = 0; _j < numNodes; _j++) {
       if (columnSum[_j] === 0) {
         for (var _i2 = 0; _i2 < numNodes; _i2++) {
@@ -11372,7 +11441,7 @@ var elesfn$o = {
       } else {
         for (var _i3 = 0; _i3 < numNodes; _i3++) {
           var _n3 = _i3 * numNodes + _j;
-          matrix[_n3] = matrix[_n3] / columnSum[_j] + additionalProb;
+          matrix[_n3] = dampingFactor * matrix[_n3] / columnSum[_j] + additionalProb;
         }
       }
     }
@@ -12146,6 +12215,9 @@ var kMedoids = function kMedoids2(options2) {
   var nodes3 = this.nodes();
   var node = null;
   var opts = setOptions$2(options2);
+  if (opts.k > nodes3.length) {
+    error("kMedoids: k (".concat(opts.k, ") cannot exceed the number of nodes (").concat(nodes3.length, ")."));
+  }
   var clusters = new Array(opts.k);
   var medoids;
   var assignment = {};
@@ -12366,12 +12438,14 @@ var mergeClosest = function mergeClosest2(clusters, index, dists, mins, opts) {
     merged = {
       left: c1,
       right: c2,
-      key: c1.key
+      key: c1.key,
+      size: c1.size + c2.size
     };
   } else {
     merged = {
       value: c1.value.concat(c2.value),
-      key: c1.key
+      key: c1.key,
+      size: c1.size + c2.size
     };
   }
   clusters[c1.index] = merged;
@@ -12484,6 +12558,9 @@ var _buildClustersFromTree = function buildClustersFromTree(root, k, cy) {
 var hierarchicalClustering = function hierarchicalClustering2(options2) {
   var cy = this.cy();
   var nodes3 = this.nodes();
+  if (nodes3.length === 0) {
+    return [];
+  }
   var opts = setOptions$1(options2);
   var attrs = opts.attributes;
   var getDist3 = function getDist4(n1, n2) {
@@ -12501,7 +12578,8 @@ var hierarchicalClustering = function hierarchicalClustering2(options2) {
     var cluster = {
       value: opts.mode === "dendrogram" ? nodes3[n] : [nodes3[n]],
       key: n,
-      index: n
+      index: n,
+      size: 1
     };
     clusters[n] = cluster;
     index[n] = cluster;
@@ -12810,12 +12888,17 @@ var elesfn$k = {
     if (root) startVertex = string(root) ? this.filter(root)[0].id() : root[0].id();
     var nodes3 = {};
     var edges3 = {};
+    var subgraphEdges = eles.edges().filter(function(e) {
+      return eles.has(e.source()) && eles.has(e.target());
+    });
     if (directed) {
       eles.forEach(function(ele) {
         var id2 = ele.id();
         if (ele.isNode()) {
-          var ind = ele.indegree(true);
-          var outd = ele.outdegree(true);
+          var incoming = ele.incomers().edges().intersection(subgraphEdges);
+          var outgoing = ele.outgoers().edges().intersection(subgraphEdges);
+          var ind = incoming.length;
+          var outd = outgoing.length;
           var d1 = ind - outd;
           var d2 = outd - ind;
           if (d1 == 1) {
@@ -12828,8 +12911,8 @@ var elesfn$k = {
             dflag = true;
           }
           nodes3[id2] = [];
-          ele.outgoers().forEach(function(e) {
-            if (e.isEdge()) nodes3[id2].push(e.id());
+          outgoing.forEach(function(e) {
+            return nodes3[id2].push(e.id());
           });
         } else {
           edges3[id2] = [void 0, ele.target().id()];
@@ -12839,14 +12922,17 @@ var elesfn$k = {
       eles.forEach(function(ele) {
         var id2 = ele.id();
         if (ele.isNode()) {
-          var d2 = ele.degree(true);
+          var connected = ele.connectedEdges().intersection(subgraphEdges);
+          var d2 = connected.length + connected.filter(function(e) {
+            return e.isLoop();
+          }).length;
           if (d2 % 2) {
             if (!oddIn) oddIn = id2;
             else if (!oddOut) oddOut = id2;
             else dflag = true;
           }
           nodes3[id2] = [];
-          ele.connectedEdges().forEach(function(e) {
+          connected.forEach(function(e) {
             return nodes3[id2].push(e.id());
           });
         } else {
@@ -15552,7 +15638,8 @@ var valCmp = function valCmp2(fieldVal, operator, value) {
     operator = operator.replace("@", "");
     caseInsensitive = true;
   }
-  if (isFieldStr || isValStr || caseInsensitive) {
+  var isSubstrCmp = operator === "*=" || operator === "^=" || operator === "$=";
+  if (isFieldStr || isValStr || caseInsensitive || isSubstrCmp) {
     fieldStr = !isFieldStr && !isFieldNum ? "" : "" + fieldVal;
     valStr = "" + value;
   }
@@ -16238,6 +16325,9 @@ var beforePositionSet = function beforePositionSet2(eles, newPos, silent) {
         ele.children().shift(delta, silent);
       }
       ele.dirtyBoundingBoxCache();
+      if (ele.isNode()) {
+        ele.connectedEdges().dirtyBoundingBoxCache();
+      }
     }
   }
 };
@@ -16508,6 +16598,29 @@ elesfn$b.renderedBoundingBox = function(options2) {
     h: y2 - y1
   };
 };
+var getLabelPolygon = function getLabelPolygon2(ele) {
+  var label = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : "main";
+  if (!ele || !ele.cy().styleEnabled()) {
+    return null;
+  }
+  var prefix = label === "main" ? void 0 : label;
+  var _p = ele._private;
+  var cache3 = _p.labelPolygonCache;
+  var posKey = getLabelPolygonPosKey(ele);
+  var isDirty = cache3 == null || cache3[label] == null || _p.styleDirty || _p.labelPolygonPosKey !== posKey;
+  if (!isDirty) {
+    return cache3[label];
+  }
+  ele.recalculateRenderedStyle();
+  posKey = getLabelPolygonPosKey(ele);
+  if (_p.labelPolygonCache == null || _p.labelPolygonPosKey !== posKey) {
+    _p.labelPolygonCache = {};
+    _p.labelPolygonPosKey = posKey;
+  }
+  var polygon2 = getRotatedLabelBox2(ele, prefix);
+  _p.labelPolygonCache[label] = polygon2;
+  return polygon2;
+};
 elesfn$b.dirtyCompoundBoundsCache = function() {
   var silent = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : false;
   var cy = this.cy();
@@ -16676,13 +16789,39 @@ var updateBoundsFromBox = function updateBoundsFromBox2(b, b2) {
 var prefixedProperty = function prefixedProperty2(obj, field, prefix) {
   return getPrefixedProperty(obj, field, prefix);
 };
+var getRotatedLabelBox2 = function getRotatedLabelBox3(ele, prefix) {
+  if (ele.cy().headless()) {
+    return;
+  }
+  var _p = ele._private;
+  var prefixDash = prefix ? prefix + "-" : "";
+  var label = ele.pstyle(prefixDash + "label").strValue;
+  if (!label) {
+    return null;
+  }
+  ele.boundingBox({
+    includeLabels: true
+  });
+  var bbPrefix = prefix || "main";
+  var bb = _p.labelBounds[bbPrefix];
+  if (!bb) {
+    return null;
+  }
+  var lx = prefixedProperty(_p.rscratch, "labelX", prefix);
+  var ly = prefixedProperty(_p.rscratch, "labelY", prefix);
+  var theta = prefixedProperty(_p.rscratch, "labelAngle", prefix);
+  var ox = ele.pstyle(prefixDash + "text-margin-x").pfValue;
+  var oy = ele.pstyle(prefixDash + "text-margin-y").pfValue;
+  return getRotatedLabelBox$1(bb, lx, ly, theta, ox, oy, 0);
+};
 var updateBoundsFromArrow = function updateBoundsFromArrow2(bounds2, ele, prefix) {
   if (ele.cy().headless()) {
     return;
   }
   var _p = ele._private;
   var rstyle = _p.rstyle;
-  var halfArW = rstyle.arrowWidth / 2;
+  var arW = rstyle.arrowWidths != null && rstyle.arrowWidths[prefix] != null ? rstyle.arrowWidths[prefix] : rstyle.arrowWidth;
+  var halfArW = arW / 2;
   var arrowType = ele.pstyle(prefix + "-arrow-shape").value;
   var x2;
   var y2;
@@ -17174,6 +17313,17 @@ var cachedBoundingBoxImpl = function cachedBoundingBoxImpl2(ele, opts) {
   }
   return bb;
 };
+var getLabelPolygonPosKey = function getLabelPolygonPosKey2(ele) {
+  var angle2 = ele.pstyle("text-rotation").pfValue || 0;
+  if (ele.isEdge()) {
+    var p1 = ele.source().position();
+    var p2 = ele.target().position();
+    return hashIntsArray([Math.round(p1.x), Math.round(p1.y), Math.round(p2.x), Math.round(p2.y), Math.round(angle2 * 1e3)]);
+  } else {
+    var pos = ele.position();
+    return hashIntsArray([Math.round(pos.x), Math.round(pos.y), Math.round(angle2 * 1e3)]);
+  }
+};
 var defBbOpts = {
   includeNodes: true,
   includeEdges: true,
@@ -17251,6 +17401,8 @@ elesfn$b.dirtyBoundingBoxCache = function() {
     _p.arrowBounds.target = null;
     _p.arrowBounds["mid-source"] = null;
     _p.arrowBounds["mid-target"] = null;
+    _p.labelPolygonCache = {};
+    _p.labelPolygonPosKey = null;
   }
   this.emitAndNotify("bounds");
   return this;
@@ -18157,6 +18309,120 @@ var elesfn$8 = {
       value: min4,
       ele: minEle
     };
+  },
+  withinBox: function withinBox(box) {
+    var cy = this.cy();
+    var r = cy.renderer();
+    if (cy.styleEnabled()) {
+      this.recalculateRenderedStyle();
+    }
+    var x2 = box.x2 != null ? box.x2 : box.x1 + box.w;
+    var y2 = box.y2 != null ? box.y2 : box.y1 + box.h;
+    var bb = makeBoundingBox({
+      x1: Math.min(box.x1, x2),
+      x2: Math.max(box.x1, x2),
+      y1: Math.min(box.y1, y2),
+      y2: Math.max(box.y1, y2)
+    });
+    var allInBox = r.getAllInBox(bb.x1, bb.y1, bb.x2, bb.y2);
+    var col = this;
+    return this.spawn(allInBox.filter(function(ele) {
+      return col.has(ele);
+    }));
+  },
+  hit: function hit(pos, options2) {
+    var cy = this.cy();
+    var r = cy.renderer();
+    if (cy.styleEnabled()) {
+      this.recalculateRenderedStyle();
+    }
+    return this.spawn(r.hitTestAt(pos.x, pos.y, this, options2));
+  },
+  polygonIntersection: function polygonIntersection(polygon2) {
+    var eles = this;
+    var cy = eles.cy();
+    if (cy.styleEnabled()) {
+      this.recalculateRenderedStyle();
+    }
+    var matches33 = [];
+    for (var i2 = 0; i2 < eles.length; i2++) {
+      var ele = eles[i2];
+      ele.boundingBox();
+      if (ele.isEdge()) {
+        var rs = ele._private.rscratch;
+        var rstyle = ele._private.rstyle;
+        var pts2 = rstyle.bezierPts || rstyle.linePts || rstyle.haystackPts;
+        if (rstyle.bezierPts && rs.allpts && rs.allpts.length >= 6) {
+          var spans = (rs.allpts.length - 2) / 4;
+          var samplesPerSpan = rstyle.bezierPts.length / spans;
+          pts2 = [{
+            x: rs.allpts[0],
+            y: rs.allpts[1]
+          }];
+          for (var k = 0; k < spans; k++) {
+            for (var j = 0; j < samplesPerSpan; j++) {
+              pts2.push(rstyle.bezierPts[k * samplesPerSpan + j]);
+            }
+            pts2.push({
+              x: rs.allpts[k * 4 + 4],
+              y: rs.allpts[k * 4 + 5]
+            });
+          }
+        }
+        if ((!pts2 || pts2.length < 2) && rs.startX != null && rs.startY != null && rs.endX != null && rs.endY != null) {
+          pts2 = [{
+            x: rs.startX,
+            y: rs.startY
+          }, {
+            x: rs.endX,
+            y: rs.endY
+          }];
+        }
+        if (pts2 && pts2.length > 1) {
+          var bodyMatched = false;
+          for (var _k = 0; _k < pts2.length - 1 && !bodyMatched; _k++) {
+            if (segmentIntersectsPolygon(pts2[_k], pts2[_k + 1], polygon2)) {
+              matches33.push(ele);
+              bodyMatched = true;
+            }
+          }
+          if (bodyMatched) {
+            continue;
+          }
+        }
+      } else {
+        var bb = ele._private.bodyBounds;
+        if (bb) {
+          var bodyPoly = [{
+            x: bb.x1,
+            y: bb.y1
+          }, {
+            x: bb.x2,
+            y: bb.y1
+          }, {
+            x: bb.x2,
+            y: bb.y2
+          }, {
+            x: bb.x1,
+            y: bb.y2
+          }];
+          if (satPolygonIntersection(bodyPoly, polygon2)) {
+            matches33.push(ele);
+            continue;
+          }
+        }
+      }
+      var labels = ele.isEdge() ? ["main", "source", "target"] : ["main"];
+      var labelMatched = false;
+      for (var _j = 0; _j < labels.length && !labelMatched; _j++) {
+        var labelPoly = getLabelPolygon(ele, labels[_j]);
+        if (labelPoly && labelPoly.length && satPolygonIntersection(labelPoly, polygon2)) {
+          matches33.push(ele);
+          labelMatched = true;
+        }
+      }
+    }
+    return this.spawn(matches33);
   }
 };
 var fn$1 = elesfn$8;
@@ -19747,7 +20013,7 @@ elesfn$1.remove = function() {
   var removeFromPool2 = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : true;
   var self2 = this;
   var elesToRemove = [];
-  var elesToRemoveIds = {};
+  var elesToRemoveIds = new Set$1();
   var cy = self2._private.cy;
   function addConnectedEdges(node) {
     var edges3 = node._private.edges;
@@ -19762,11 +20028,11 @@ elesfn$1.remove = function() {
     }
   }
   function add3(ele2) {
-    var alreadyAdded = elesToRemoveIds[ele2.id()];
+    var alreadyAdded = elesToRemoveIds.has(ele2.id());
     if (removeFromPool2 && ele2.removed() || alreadyAdded) {
       return;
     } else {
-      elesToRemoveIds[ele2.id()] = true;
+      elesToRemoveIds.add(ele2.id());
     }
     if (ele2.isNode()) {
       elesToRemove.push(ele2);
@@ -19789,7 +20055,7 @@ elesfn$1.remove = function() {
     pllEdge2.clearTraversalCache();
   }
   var alteredParents = [];
-  alteredParents.ids = {};
+  alteredParents.ids = new Set$1();
   function removeChildRef(parent5, ele2) {
     ele2 = ele2[0];
     parent5 = parent5[0];
@@ -19797,8 +20063,8 @@ elesfn$1.remove = function() {
     var pid = parent5.id();
     removeFromArray(children, ele2);
     ele2._private.parent = null;
-    if (!alteredParents.ids[pid]) {
-      alteredParents.ids[pid] = true;
+    if (!alteredParents.ids.has(pid)) {
+      alteredParents.ids.add(pid);
       alteredParents.push(parent5);
     }
   }
@@ -19965,8 +20231,21 @@ var corefn$9 = {
     return collection4.remove();
   }
 };
+var cbrt = Math.cbrt || function(x2) {
+  return x2 < 0 ? -Math.pow(-x2, 1 / 3) : Math.pow(x2, 1 / 3);
+};
+function solveTForX(x2, a, b, c) {
+  var j = 1 / Math.max(c, Math.sqrt(x2)), k = x2 * j, l = k * j, s = c * j, q = b * l, m = s * s + q, h = -s * (s * s + 1.5 * q) - a * k * l, D = h * h - m * m * m, v;
+  if (m === 0 || D > 1e-12 * h * h) {
+    var U = -cbrt(h < 0 ? h - Math.sqrt(D) : h + Math.sqrt(D));
+    v = U + m / U || 0;
+  } else {
+    var r = Math.sqrt(m);
+    v = 2 * r * Math.cos(Math.acos(Math.max(-1, Math.min(1, -h / (m * r)))) / 3);
+  }
+  return Math.min(1, k / (v + s));
+}
 function generateCubicBezier(mX1, mY1, mX2, mY2) {
-  var NEWTON_ITERATIONS = 4, NEWTON_MIN_SLOPE = 1e-3, SUBDIVISION_PRECISION = 1e-7, SUBDIVISION_MAX_ITERATIONS = 10, kSplineTableSize = 11, kSampleStepSize = 1 / (kSplineTableSize - 1), float32ArraySupported = typeof Float32Array !== "undefined";
   if (arguments.length !== 4) {
     return false;
   }
@@ -19979,87 +20258,19 @@ function generateCubicBezier(mX1, mY1, mX2, mY2) {
   mX2 = Math.min(mX2, 1);
   mX1 = Math.max(mX1, 0);
   mX2 = Math.max(mX2, 0);
-  var mSampleValues = float32ArraySupported ? new Float32Array(kSplineTableSize) : new Array(kSplineTableSize);
-  function A(aA1, aA2) {
-    return 1 - 3 * aA2 + 3 * aA1;
-  }
-  function B(aA1, aA2) {
-    return 3 * aA2 - 6 * aA1;
-  }
-  function C(aA1) {
-    return 3 * aA1;
-  }
-  function calcBezier(aT, aA1, aA2) {
-    return ((A(aA1, aA2) * aT + B(aA1, aA2)) * aT + C(aA1)) * aT;
-  }
-  function getSlope(aT, aA1, aA2) {
-    return 3 * A(aA1, aA2) * aT * aT + 2 * B(aA1, aA2) * aT + C(aA1);
-  }
-  function newtonRaphsonIterate(aX, aGuessT) {
-    for (var _i = 0; _i < NEWTON_ITERATIONS; ++_i) {
-      var currentSlope = getSlope(aGuessT, mX1, mX2);
-      if (currentSlope === 0) {
-        return aGuessT;
-      }
-      var currentX = calcBezier(aGuessT, mX1, mX2) - aX;
-      aGuessT -= currentX / currentSlope;
-    }
-    return aGuessT;
-  }
-  function calcSampleValues() {
-    for (var _i2 = 0; _i2 < kSplineTableSize; ++_i2) {
-      mSampleValues[_i2] = calcBezier(_i2 * kSampleStepSize, mX1, mX2);
-    }
-  }
-  function binarySubdivide(aX, aA, aB) {
-    var currentX, currentT, i3 = 0;
-    do {
-      currentT = aA + (aB - aA) / 2;
-      currentX = calcBezier(currentT, mX1, mX2) - aX;
-      if (currentX > 0) {
-        aB = currentT;
-      } else {
-        aA = currentT;
-      }
-    } while (Math.abs(currentX) > SUBDIVISION_PRECISION && ++i3 < SUBDIVISION_MAX_ITERATIONS);
-    return currentT;
-  }
-  function getTForX(aX) {
-    var intervalStart = 0, currentSample = 1, lastSample = kSplineTableSize - 1;
-    for (; currentSample !== lastSample && mSampleValues[currentSample] <= aX; ++currentSample) {
-      intervalStart += kSampleStepSize;
-    }
-    --currentSample;
-    var dist3 = (aX - mSampleValues[currentSample]) / (mSampleValues[currentSample + 1] - mSampleValues[currentSample]), guessForT = intervalStart + dist3 * kSampleStepSize, initialSlope = getSlope(guessForT, mX1, mX2);
-    if (initialSlope >= NEWTON_MIN_SLOPE) {
-      return newtonRaphsonIterate(aX, guessForT);
-    } else if (initialSlope === 0) {
-      return guessForT;
-    } else {
-      return binarySubdivide(aX, intervalStart, intervalStart + kSampleStepSize);
-    }
-  }
-  var _precomputed = false;
-  function precompute() {
-    _precomputed = true;
-    if (mX1 !== mY1 || mX2 !== mY2) {
-      calcSampleValues();
-    }
-  }
+  var isLinear = mX1 === mY1 && mX2 === mY2, a = (3 * mX1 - 3 * mX2 + 1) / 2, b = mX2 - 2 * mX1, c = mX1, ay = 3 * mY1 - 3 * mY2 + 1, by = 3 * (mY2 - 2 * mY1), cy = 3 * mY1;
   var f = function f2(aX) {
-    if (!_precomputed) {
-      precompute();
-    }
-    if (mX1 === mY1 && mX2 === mY2) {
+    if (isLinear) {
       return aX;
     }
-    if (aX === 0) {
+    if (aX <= 0) {
       return 0;
     }
-    if (aX === 1) {
+    if (aX >= 1) {
       return 1;
     }
-    return calcBezier(getTForX(aX), mY1, mY2);
+    var t = solveTForX(aX, a, b, c);
+    return ((ay * t + by) * t + cy) * t;
   };
   f.getControlPoints = function() {
     return [{
@@ -21228,14 +21439,14 @@ styfn$8.applyParsedProperty = function(ele, parsedProp) {
         var b2 = prop.valueMax[2];
         var a1 = prop.valueMin[3] == null ? 1 : prop.valueMin[3];
         var a2 = prop.valueMax[3] == null ? 1 : prop.valueMax[3];
-        var clr = [Math.round(r1 + (r2 - r1) * percent), Math.round(g1 + (g2 - g1) * percent), Math.round(b1 + (b2 - b1) * percent), Math.round(a1 + (a2 - a1) * percent)];
+        var clr = [Math.round(r1 + (r2 - r1) * percent), Math.round(g1 + (g2 - g1) * percent), Math.round(b1 + (b2 - b1) * percent), a1 + (a2 - a1) * percent];
         flatProp = {
           // colours are simple, so just create the flat property instead of expensive string parsing
           bypass: prop.bypass,
           // we're a bypass if the mapping property is a bypass
           name: prop.name,
           value: clr,
-          strValue: "rgb(" + clr[0] + ", " + clr[1] + ", " + clr[2] + ")"
+          strValue: "rgba(" + clr[0] + ", " + clr[1] + ", " + clr[2] + ", " + clr[3] + ")"
         };
       } else if (type.number) {
         var calcValue = prop.valueMin + (prop.valueMax - prop.valueMin) * percent;
@@ -21548,7 +21759,7 @@ styfn$7.overrideBypass = function(eles, name, value) {
         prop.pfValue = value;
       }
       if (isColor) {
-        prop.strValue = "rgb(" + value.join(",") + ")";
+        prop.strValue = value[3] == null ? "rgb(" + value[0] + "," + value[1] + "," + value[2] + ")" : "rgba(" + value[0] + "," + value[1] + "," + value[2] + "," + value[3] + ")";
       } else if (isMulti) {
         prop.strValue = value.join(" ");
       } else {
@@ -21882,6 +22093,16 @@ styfn$3.fromString = function(string3) {
   style3.appendFromString(string3);
   return style3;
 };
+var arrowPrefixes = ["source", "mid-source", "target", "mid-target"];
+var getArrowScale = function getArrowScale2(edge, prefix) {
+  if (prefix != null) {
+    var prefixed = edge.pstyle(prefix + "-arrow-scale");
+    if (prefixed != null && prefixed.value !== "inherit") {
+      return prefixed.value;
+    }
+  }
+  return edge.pstyle("arrow-scale").value;
+};
 var styfn$2 = {};
 (function() {
   var number$12 = number2;
@@ -21971,6 +22192,13 @@ var styfn$2 = {};
       unitless: true,
       min: 0,
       strictMin: true
+    },
+    arrowScale: {
+      number: true,
+      unitless: true,
+      min: 0,
+      strictMin: true,
+      enums: ["inherit"]
     },
     size: {
       number: true,
@@ -22515,6 +22743,18 @@ var styfn$2 = {};
     name: "overlay-color",
     type: t.color
   }, {
+    name: "overlay-fill",
+    type: t.fill
+  }, {
+    name: "overlay-gradient-stop-colors",
+    type: t.colors
+  }, {
+    name: "overlay-gradient-stop-positions",
+    type: t.percentages
+  }, {
+    name: "overlay-gradient-direction",
+    type: t.gradientDirection
+  }, {
     name: "overlay-opacity",
     type: t.zeroOneNumber,
     triggersBounds: diff2.zeroNonZero
@@ -22533,6 +22773,18 @@ var styfn$2 = {};
   }, {
     name: "underlay-color",
     type: t.color
+  }, {
+    name: "underlay-fill",
+    type: t.fill
+  }, {
+    name: "underlay-gradient-stop-colors",
+    type: t.colors
+  }, {
+    name: "underlay-gradient-stop-positions",
+    type: t.percentages
+  }, {
+    name: "underlay-gradient-direction",
+    type: t.gradientDirection
   }, {
     name: "underlay-opacity",
     type: t.zeroOneNumber,
@@ -22971,7 +23223,7 @@ var styfn$2 = {};
     });
   }
   var edgeArrow = [];
-  var arrowPrefixes = styfn$2.arrowPrefixes = ["source", "mid-source", "target", "mid-target"];
+  styfn$2.arrowPrefixes = arrowPrefixes;
   [{
     name: "arrow-shape",
     type: t.arrowShape,
@@ -22985,6 +23237,10 @@ var styfn$2 = {};
   }, {
     name: "arrow-width",
     type: t.arrowWidth
+  }, {
+    name: "arrow-scale",
+    type: t.arrowScale,
+    triggersBounds: diff2.any
   }].forEach(function(prop2) {
     arrowPrefixes.forEach(function(prefix) {
       var name = prefix + "-" + prop2.name;
@@ -23159,11 +23415,19 @@ styfn$2.getDefaultProperties = function() {
     "target-text-margin-y": 0,
     "overlay-opacity": 0,
     "overlay-color": "#000",
+    "overlay-fill": "solid",
+    "overlay-gradient-stop-colors": "#999",
+    "overlay-gradient-stop-positions": "0%",
+    "overlay-gradient-direction": "to-bottom",
     "overlay-padding": 10,
     "overlay-shape": "round-rectangle",
     "overlay-corner-radius": "auto",
     "underlay-opacity": 0,
     "underlay-color": "#000",
+    "underlay-fill": "solid",
+    "underlay-gradient-stop-colors": "#999",
+    "underlay-gradient-stop-positions": "0%",
+    "underlay-gradient-direction": "to-bottom",
     "underlay-padding": 10,
     "underlay-shape": "round-rectangle",
     "underlay-corner-radius": "auto",
@@ -23320,6 +23584,9 @@ styfn$2.getDefaultProperties = function() {
   }, {
     name: "arrow-width",
     value: 1
+  }, {
+    name: "arrow-scale",
+    value: "inherit"
   }].reduce(function(css, prop2) {
     styfn$2.arrowPrefixes.forEach(function(prefix) {
       var name2 = prefix + "-" + prop2.name;
@@ -23664,8 +23931,7 @@ styfn$1.parseImpl = function(name, value, propIsBypass, propIsFlat) {
       name,
       value: tuple,
       pfValue: tuple,
-      strValue: "rgb(" + tuple[0] + "," + tuple[1] + "," + tuple[2] + ")",
-      // n.b. no spaces b/c of multiple support
+      strValue: tuple[3] == null ? "rgb(" + tuple[0] + "," + tuple[1] + "," + tuple[2] + ")" : "rgba(" + tuple[0] + "," + tuple[1] + "," + tuple[2] + "," + tuple[3] + ")",
       bypass: propIsBypass
     };
   } else if (type.regex || type.regexes) {
@@ -25470,12 +25736,8 @@ function CoseLayout(options2) {
   var notEdges = edges3.filter(function(e) {
     var sourceId = e.source().data("id");
     var targetId = e.target().data("id");
-    var hasSource = nodes3.some(function(n) {
-      return n.data("id") === sourceId;
-    });
-    var hasTarget = nodes3.some(function(n) {
-      return n.data("id") === targetId;
-    });
+    var hasSource = nodes3.hasElementWithId(sourceId);
+    var hasTarget = nodes3.hasElementWithId(targetId);
     return !hasSource || !hasTarget;
   });
   this.options.eles = this.options.eles.not(notEdges);
@@ -26569,6 +26831,12 @@ NullRenderer.prototype = {
   isHeadless: function isHeadless() {
     return true;
   },
+  getAllInBox: function getAllInBox() {
+    return [];
+  },
+  hitTestAt: function hitTestAt() {
+    return [];
+  },
   png: throwImgErr,
   jpg: throwImgErr
 };
@@ -26614,8 +26882,8 @@ BRp$f.registerArrowShapes = function() {
     }
     return ret;
   };
-  var standardGap = function standardGap2(edge) {
-    return edge.pstyle("width").pfValue * edge.pstyle("arrow-scale").pfValue * 2;
+  var standardGap = function standardGap2(edge, prefix) {
+    return edge.pstyle("width").pfValue * getArrowScale(edge, prefix) * 2;
   };
   var defineArrowShape = function defineArrowShape2(name, defn) {
     if (string(defn)) {
@@ -26634,7 +26902,7 @@ BRp$f.registerArrowShapes = function() {
         var points = transformPoints3(this.points, size3, angle2, translation);
         renderer3.arrowShapeImpl("polygon")(context, points);
       },
-      spacing: function spacing(edge) {
+      spacing: function spacing(edge, prefix) {
         return 0;
       },
       gap: standardGap
@@ -26661,8 +26929,8 @@ BRp$f.registerArrowShapes = function() {
       var ctrlPtTrans = transform7(ctrlPt[0], ctrlPt[1], size3, angle2, translation);
       renderer3.arrowShapeImpl(this.name)(context, ptsTrans, ctrlPtTrans);
     },
-    gap: function gap(edge) {
-      return standardGap(edge) * 0.8;
+    gap: function gap(edge, prefix) {
+      return standardGap(edge, prefix) * 0.8;
     }
   });
   defineArrowShape("triangle-tee", {
@@ -26693,8 +26961,8 @@ BRp$f.registerArrowShapes = function() {
       var triPts = transformPoints3(this.pointsTr, size3, angle2, translation);
       renderer3.arrowShapeImpl(this.name)(context, triPts, translation.x, translation.y, this.radius * size3);
     },
-    spacing: function spacing(edge) {
-      return renderer3.getArrowWidth(edge.pstyle("width").pfValue, edge.pstyle("arrow-scale").value) * this.radius;
+    spacing: function spacing(edge, prefix) {
+      return renderer3.getArrowWidth(edge.pstyle("width").pfValue, getArrowScale(edge, prefix)) * this.radius;
     }
   });
   defineArrowShape("triangle-cross", {
@@ -26734,8 +27002,8 @@ BRp$f.registerArrowShapes = function() {
   });
   defineArrowShape("vee", {
     points: [-0.15, -0.3, 0, 0, 0.15, -0.3, 0, -0.15],
-    gap: function gap(edge) {
-      return standardGap(edge) * 0.525;
+    gap: function gap(edge, prefix) {
+      return standardGap(edge, prefix) * 0.525;
     }
   });
   defineArrowShape("circle", {
@@ -26748,16 +27016,16 @@ BRp$f.registerArrowShapes = function() {
     draw: function draw(context, size3, angle2, translation, edgeWidth) {
       renderer3.arrowShapeImpl(this.name)(context, translation.x, translation.y, this.radius * size3);
     },
-    spacing: function spacing(edge) {
-      return renderer3.getArrowWidth(edge.pstyle("width").pfValue, edge.pstyle("arrow-scale").value) * this.radius;
+    spacing: function spacing(edge, prefix) {
+      return renderer3.getArrowWidth(edge.pstyle("width").pfValue, getArrowScale(edge, prefix)) * this.radius;
     }
   });
   defineArrowShape("tee", {
     points: [-0.15, 0, -0.15, -0.1, 0.15, -0.1, 0.15, 0],
-    spacing: function spacing(edge) {
+    spacing: function spacing(edge, prefix) {
       return 1;
     },
-    gap: function gap(edge) {
+    gap: function gap(edge, prefix) {
       return 1;
     }
   });
@@ -26766,14 +27034,14 @@ BRp$f.registerArrowShapes = function() {
   });
   defineArrowShape("diamond", {
     points: [-0.15, -0.15, 0, -0.3, 0.15, -0.15, 0, 0],
-    gap: function gap(edge) {
-      return edge.pstyle("width").pfValue * edge.pstyle("arrow-scale").value;
+    gap: function gap(edge, prefix) {
+      return edge.pstyle("width").pfValue * getArrowScale(edge, prefix);
     }
   });
   defineArrowShape("chevron", {
     points: [0, 0, -0.15, -0.15, -0.1, -0.2, 0, -0.1, 0.1, -0.2, 0.15, -0.15],
-    gap: function gap(edge) {
-      return 0.95 * edge.pstyle("width").pfValue * edge.pstyle("arrow-scale").value;
+    gap: function gap(edge, prefix) {
+      return 0.95 * edge.pstyle("width").pfValue * getArrowScale(edge, prefix);
     }
   });
 };
@@ -26827,6 +27095,169 @@ BRp$e.findContainerClientCoords = function() {
 BRp$e.invalidateContainerClientCoordsCache = function() {
   this.containerBB = null;
 };
+BRp$e.getLabelHitPolygon = function(ele, prefix, th) {
+  var _p = ele._private;
+  var prefixDash = prefix ? prefix + "-" : "";
+  ele.boundingBox();
+  var bb = _p.labelBounds[prefix || "main"];
+  if (!bb) {
+    return null;
+  }
+  var lx = getPrefixedProperty(_p.rscratch, "labelX", prefix);
+  var ly = getPrefixedProperty(_p.rscratch, "labelY", prefix);
+  var theta = getPrefixedProperty(_p.rscratch, "labelAngle", prefix);
+  var ox = ele.pstyle(prefixDash + "text-margin-x").pfValue;
+  var oy = ele.pstyle(prefixDash + "text-margin-y").pfValue;
+  return getRotatedLabelBox$1(bb, lx, ly, theta, ox, oy, th);
+};
+BRp$e.checkLabelHitAt = function(ele, x2, y2, prefix, th) {
+  var prefixDash = prefix ? prefix + "-" : "";
+  var text = ele.pstyle(prefixDash + "label").value;
+  var eventsEnabled = ele.pstyle("text-events").strValue === "yes";
+  if (!eventsEnabled || !text) {
+    return false;
+  }
+  var polygon2 = this.getLabelHitPolygon(ele, prefix, th);
+  if (!polygon2) {
+    return false;
+  }
+  var points = [];
+  for (var i2 = 0; i2 < polygon2.length; i2++) {
+    points.push(polygon2[i2].x, polygon2[i2].y);
+  }
+  return pointInsidePolygonPoints(x2, y2, points);
+};
+BRp$e.checkNodeHitAt = function(node, x2, y2, threshold) {
+  var r = this;
+  var width2 = node.outerWidth() + 2 * threshold;
+  var height2 = node.outerHeight() + 2 * threshold;
+  var pos = node.position();
+  if (pos.x - width2 / 2 <= x2 && x2 <= pos.x + width2 / 2 && pos.y - height2 / 2 <= y2 && y2 <= pos.y + height2 / 2) {
+    var cornerRadius = node.pstyle("corner-radius").value === "auto" ? "auto" : node.pstyle("corner-radius").pfValue;
+    var shape = r.nodeShapes[r.getNodeShape(node)];
+    return shape.checkPoint(x2, y2, 0, width2, height2, pos.x, pos.y, cornerRadius, node._private.rscratch);
+  }
+  return false;
+};
+BRp$e.checkEdgeHitAt = function(edge, x2, y2, threshold) {
+  var r = this;
+  var _p = edge._private;
+  var rs = _p.rscratch;
+  var styleWidth = edge.pstyle("width").pfValue;
+  var width2 = styleWidth / 2 + threshold;
+  var widthSq = width2 * width2;
+  var width22 = width2 * 2;
+  var sqDist;
+  if (rs.edgeType === "segments" || rs.edgeType === "straight" || rs.edgeType === "haystack") {
+    var linePts = rs.allpts;
+    for (var i2 = 0; i2 + 3 < linePts.length; i2 += 2) {
+      if (inLineVicinity(x2, y2, linePts[i2], linePts[i2 + 1], linePts[i2 + 2], linePts[i2 + 3], width22) && widthSq > (sqDist = sqdistToFiniteLine(x2, y2, linePts[i2], linePts[i2 + 1], linePts[i2 + 2], linePts[i2 + 3]))) {
+        return {
+          sqDist
+        };
+      }
+    }
+  } else if (rs.edgeType === "bezier" || rs.edgeType === "multibezier" || rs.edgeType === "self" || rs.edgeType === "compound") {
+    var bezierPts = rs.allpts;
+    for (var k = 0; k + 5 < bezierPts.length; k += 4) {
+      if (inBezierVicinity(x2, y2, bezierPts[k], bezierPts[k + 1], bezierPts[k + 2], bezierPts[k + 3], bezierPts[k + 4], bezierPts[k + 5], width22) && widthSq > (sqDist = sqdistToQuadraticBezier(x2, y2, bezierPts[k], bezierPts[k + 1], bezierPts[k + 2], bezierPts[k + 3], bezierPts[k + 4], bezierPts[k + 5]))) {
+        return {
+          sqDist
+        };
+      }
+    }
+  }
+  var arrows = [{
+    name: "source",
+    x: rs.arrowStartX,
+    y: rs.arrowStartY,
+    angle: rs.srcArrowAngle
+  }, {
+    name: "target",
+    x: rs.arrowEndX,
+    y: rs.arrowEndY,
+    angle: rs.tgtArrowAngle
+  }, {
+    name: "mid-source",
+    x: rs.midX,
+    y: rs.midY,
+    angle: rs.midsrcArrowAngle
+  }, {
+    name: "mid-target",
+    x: rs.midX,
+    y: rs.midY,
+    angle: rs.midtgtArrowAngle
+  }];
+  for (var j = 0; j < arrows.length; j++) {
+    var ar = arrows[j];
+    var shape = r.arrowShapes[edge.pstyle(ar.name + "-arrow-shape").value];
+    var edgeWidth = styleWidth;
+    var arSize = r.getArrowWidth(styleWidth, getArrowScale(edge, ar.name));
+    if (shape.roughCollide(x2, y2, arSize, ar.angle, {
+      x: ar.x,
+      y: ar.y
+    }, edgeWidth, threshold) && shape.collide(x2, y2, arSize, ar.angle, {
+      x: ar.x,
+      y: ar.y
+    }, edgeWidth, threshold)) {
+      return {
+        sqDist: null
+      };
+    }
+  }
+  return null;
+};
+BRp$e.hitTestAt = function(x2, y2, eles, options2) {
+  var r = this;
+  var zoom2 = r.cy.zoom();
+  var opts = options2 || {};
+  var isTouch = opts.isTouch;
+  var includeBody = opts.includeBody !== false;
+  var includeMainLabels = opts.includeMainLabels !== false;
+  var includeSourceLabels = opts.includeSourceLabels !== false;
+  var includeTargetLabels = opts.includeTargetLabels !== false;
+  var nodeThreshold = (isTouch ? 8 : 2) / zoom2;
+  var labelThreshold = (isTouch ? 8 : 2) / zoom2;
+  var edgeThreshold = (isTouch ? 24 : 8) / zoom2;
+  var eleIds = /* @__PURE__ */ new Set();
+  for (var i2 = 0; i2 < eles.length; i2++) {
+    eleIds.add(eles[i2]._private.data.id);
+  }
+  var zSorted = r.getCachedZSortedEles().interactive;
+  var matches33 = [];
+  for (var j = zSorted.length - 1; j >= 0; j--) {
+    var ele = zSorted[j];
+    if (!eleIds.has(ele._private.data.id)) {
+      continue;
+    }
+    var hit2 = false;
+    if (ele.isNode()) {
+      if (includeBody) {
+        hit2 = r.checkNodeHitAt(ele, x2, y2, nodeThreshold);
+      }
+      if (!hit2 && includeMainLabels) {
+        hit2 = r.checkLabelHitAt(ele, x2, y2, null, labelThreshold);
+      }
+    } else {
+      if (includeBody) {
+        hit2 = r.checkEdgeHitAt(ele, x2, y2, edgeThreshold) != null;
+      }
+      if (!hit2 && includeMainLabels) {
+        hit2 = r.checkLabelHitAt(ele, x2, y2, null, labelThreshold);
+      }
+      if (!hit2 && includeSourceLabels) {
+        hit2 = r.checkLabelHitAt(ele, x2, y2, "source", labelThreshold);
+      }
+      if (!hit2 && includeTargetLabels) {
+        hit2 = r.checkLabelHitAt(ele, x2, y2, "target", labelThreshold);
+      }
+    }
+    if (hit2) {
+      matches33.push(ele);
+    }
+  }
+  return matches33;
+};
 BRp$e.findNearestElement = function(x2, y2, interactiveElementsOnly, isTouch) {
   return this.findNearestElements(x2, y2, interactiveElementsOnly, isTouch)[0];
 };
@@ -26875,26 +27306,15 @@ BRp$e.findNearestElements = function(x2, y2, interactiveElementsOnly, isTouch) {
     }
   }
   function checkNode(node) {
-    var width2 = node.outerWidth() + 2 * nodeThreshold;
-    var height2 = node.outerHeight() + 2 * nodeThreshold;
-    var hw = width2 / 2;
-    var hh = height2 / 2;
-    var pos = node.position();
-    var cornerRadius = node.pstyle("corner-radius").value === "auto" ? "auto" : node.pstyle("corner-radius").pfValue;
-    var rs = node._private.rscratch;
-    if (pos.x - hw <= x2 && x2 <= pos.x + hw && pos.y - hh <= y2 && y2 <= pos.y + hh) {
-      var shape = r.nodeShapes[self2.getNodeShape(node)];
-      if (shape.checkPoint(x2, y2, 0, width2, height2, pos.x, pos.y, cornerRadius, rs)) {
-        addEle(node, 0);
-        return true;
-      }
+    if (r.checkNodeHitAt(node, x2, y2, nodeThreshold)) {
+      addEle(node, 0);
+      return true;
     }
   }
   function checkEdge(edge) {
     var _p = edge._private;
     var rs = _p.rscratch;
     var styleWidth = edge.pstyle("width").pfValue;
-    var scale2 = edge.pstyle("arrow-scale").value;
     var width2 = styleWidth / 2 + edgeThreshold;
     var widthSq = width2 * width2;
     var width22 = width2 * 2;
@@ -26920,7 +27340,6 @@ BRp$e.findNearestElements = function(x2, y2, interactiveElementsOnly, isTouch) {
     }
     var src = src || _p.source;
     var tgt = tgt || _p.target;
-    var arSize = self2.getArrowWidth(styleWidth, scale2);
     var arrows = [{
       name: "source",
       x: rs.arrowStartX,
@@ -26946,6 +27365,7 @@ BRp$e.findNearestElements = function(x2, y2, interactiveElementsOnly, isTouch) {
       var ar = arrows[i3];
       var shape = r.arrowShapes[edge.pstyle(ar.name + "-arrow-shape").value];
       var edgeWidth = edge.pstyle("width").pfValue;
+      var arSize = self2.getArrowWidth(styleWidth, getArrowScale(edge, ar.name));
       if (shape.roughCollide(x2, y2, arSize, ar.angle, {
         x: ar.x,
         y: ar.y
@@ -26962,69 +27382,10 @@ BRp$e.findNearestElements = function(x2, y2, interactiveElementsOnly, isTouch) {
       checkNode(tgt);
     }
   }
-  function preprop(obj, name, pre) {
-    return getPrefixedProperty(obj, name, pre);
-  }
   function checkLabel(ele2, prefix) {
-    var _p = ele2._private;
-    var th = labelThreshold;
-    var prefixDash;
-    if (prefix) {
-      prefixDash = prefix + "-";
-    } else {
-      prefixDash = "";
-    }
-    ele2.boundingBox();
-    var bb = _p.labelBounds[prefix || "main"];
-    var text = ele2.pstyle(prefixDash + "label").value;
-    var eventsEnabled = ele2.pstyle("text-events").strValue === "yes";
-    if (!eventsEnabled || !text) {
-      return;
-    }
-    var lx = preprop(_p.rscratch, "labelX", prefix);
-    var ly = preprop(_p.rscratch, "labelY", prefix);
-    var theta = preprop(_p.rscratch, "labelAngle", prefix);
-    var ox = ele2.pstyle(prefixDash + "text-margin-x").pfValue;
-    var oy = ele2.pstyle(prefixDash + "text-margin-y").pfValue;
-    var lx1 = bb.x1 - th - ox;
-    var lx2 = bb.x2 + th - ox;
-    var ly1 = bb.y1 - th - oy;
-    var ly2 = bb.y2 + th - oy;
-    if (theta) {
-      var cos2 = Math.cos(theta);
-      var sin2 = Math.sin(theta);
-      var rotate2 = function rotate3(x3, y3) {
-        x3 = x3 - lx;
-        y3 = y3 - ly;
-        return {
-          x: x3 * cos2 - y3 * sin2 + lx,
-          y: x3 * sin2 + y3 * cos2 + ly
-        };
-      };
-      var px1y1 = rotate2(lx1, ly1);
-      var px1y2 = rotate2(lx1, ly2);
-      var px2y1 = rotate2(lx2, ly1);
-      var px2y2 = rotate2(lx2, ly2);
-      var points = [
-        // with the margin added after the rotation is applied
-        px1y1.x + ox,
-        px1y1.y + oy,
-        px2y1.x + ox,
-        px2y1.y + oy,
-        px2y2.x + ox,
-        px2y2.y + oy,
-        px1y2.x + ox,
-        px1y2.y + oy
-      ];
-      if (pointInsidePolygonPoints(x2, y2, points)) {
-        addEle(ele2);
-        return true;
-      }
-    } else {
-      if (inBoundingBox(bb, x2, y2)) {
-        addEle(ele2);
-        return true;
-      }
+    if (self2.checkLabelHitAt(ele2, x2, y2, prefix, labelThreshold)) {
+      addEle(ele2);
+      return true;
     }
   }
   for (var i2 = eles.length - 1; i2 >= 0; i2--) {
@@ -27038,6 +27399,7 @@ BRp$e.findNearestElements = function(x2, y2, interactiveElementsOnly, isTouch) {
   return near;
 };
 BRp$e.getAllInBox = function(x1, y1, x2, y2) {
+  var r = this;
   var eles = this.getCachedZSortedEles().interactive;
   var zoom2 = this.cy.zoom();
   var labelThreshold = 2 / zoom2;
@@ -27070,56 +27432,10 @@ BRp$e.getAllInBox = function(x1, y1, x2, y2) {
     y: boxBb.y2
   }];
   var boxEdges = [[selectionBox[0], selectionBox[1]], [selectionBox[1], selectionBox[2]], [selectionBox[2], selectionBox[3]], [selectionBox[3], selectionBox[0]]];
-  function preprop(obj, name, pre) {
-    return getPrefixedProperty(obj, name, pre);
+  function getRotatedLabelBox4(ele2, prefix) {
+    return r.getLabelHitPolygon(ele2, prefix, labelThreshold);
   }
-  function getRotatedLabelBox(ele2, prefix) {
-    var _p2 = ele2._private;
-    var th = labelThreshold;
-    var prefixDash = "";
-    ele2.boundingBox();
-    var bb = _p2.labelBounds["main"];
-    if (!bb) {
-      return null;
-    }
-    var lx = preprop(_p2.rscratch, "labelX", prefix);
-    var ly = preprop(_p2.rscratch, "labelY", prefix);
-    var theta = preprop(_p2.rscratch, "labelAngle", prefix);
-    var ox = ele2.pstyle(prefixDash + "text-margin-x").pfValue;
-    var oy = ele2.pstyle(prefixDash + "text-margin-y").pfValue;
-    var lx1 = bb.x1 - th - ox;
-    var lx2 = bb.x2 + th - ox;
-    var ly1 = bb.y1 - th - oy;
-    var ly2 = bb.y2 + th - oy;
-    if (theta) {
-      var cos2 = Math.cos(theta);
-      var sin2 = Math.sin(theta);
-      var rotate2 = function rotate3(x3, y3) {
-        x3 = x3 - lx;
-        y3 = y3 - ly;
-        return {
-          x: x3 * cos2 - y3 * sin2 + lx,
-          y: x3 * sin2 + y3 * cos2 + ly
-        };
-      };
-      return [rotate2(lx1, ly1), rotate2(lx2, ly1), rotate2(lx2, ly2), rotate2(lx1, ly2)];
-    } else {
-      return [{
-        x: lx1,
-        y: ly1
-      }, {
-        x: lx2,
-        y: ly1
-      }, {
-        x: lx2,
-        y: ly2
-      }, {
-        x: lx1,
-        y: ly2
-      }];
-    }
-  }
-  function doLinesIntersect(p1, p2, q1, q2) {
+  function doLinesIntersect2(p1, p2, q1, q2) {
     function ccw(a, b2, c) {
       return (c.y - a.y) * (b2.x - a.x) > (b2.y - a.y) * (c.x - a.x);
     }
@@ -27144,7 +27460,7 @@ BRp$e.getAllInBox = function(x1, y1, x2, y2) {
       if (nodeBoxSelectMode === "contain") {
         var selected = false;
         if (labelBoxSelectEnabled && textEvents) {
-          var rotatedLabelBox = getRotatedLabelBox(node);
+          var rotatedLabelBox = getRotatedLabelBox4(node);
           if (rotatedLabelBox && satPolygonIntersection(rotatedLabelBox, selectionBox)) {
             box.push(node);
             selected = true;
@@ -27179,7 +27495,7 @@ BRp$e.getAllInBox = function(x1, y1, x2, y2) {
           if (satPolygonIntersection(nodeBodyCorners, selectionBox)) {
             box.push(node);
           } else {
-            var _rotatedLabelBox = getRotatedLabelBox(node);
+            var _rotatedLabelBox = getRotatedLabelBox4(node);
             if (_rotatedLabelBox && satPolygonIntersection(_rotatedLabelBox, selectionBox)) {
               box.push(node);
             }
@@ -27250,7 +27566,7 @@ BRp$e.getAllInBox = function(x1, y1, x2, y2) {
             var segEnd = _pts[_i2 + 1];
             for (var b = 0; b < boxEdges.length; b++) {
               var _boxEdges$b = _slicedToArray(boxEdges[b], 2), boxStart = _boxEdges$b[0], boxEnd = _boxEdges$b[1];
-              if (doLinesIntersect(segStart, segEnd, boxStart, boxEnd)) {
+              if (doLinesIntersect2(segStart, segEnd, boxStart, boxEnd)) {
                 box.push(edge);
                 _selected = true;
                 break;
@@ -27754,6 +28070,15 @@ BRp$c.findTaxiPoints = function(edge, pairInfo) {
   };
   var dx = subDWH(pdx, dw);
   var dy = subDWH(pdy, dh);
+  var midBetween = function midBetween2(c1, c2, size1, size22) {
+    if (!dIncludesNodeBody) {
+      return (c1 + c2) / 2;
+    }
+    var sgn = signum(c2 - c1);
+    var side1 = c1 + sgn * size1 / 2;
+    var side2 = c2 - sgn * size22 / 2;
+    return sgn * (side2 - side1) >= 0 ? (side1 + side2) / 2 : (c1 + c2) / 2;
+  };
   var isExplicitDir = false;
   if (rawTaxiDir === AUTO) {
     taxiDir = Math.abs(dx) > Math.abs(dy) ? HORIZONTAL : VERTICAL;
@@ -27793,11 +28118,11 @@ BRp$c.findTaxiPoints = function(edge, pairInfo) {
       var lShapeInsideSrc = Math.abs(pl) <= srcH / 2;
       var lShapeInsideTgt = Math.abs(pdx) <= tgtW / 2;
       if (lShapeInsideSrc) {
-        var x2 = (posPts.x1 + posPts.x2) / 2;
+        var x2 = midBetween(posPts.x1, posPts.x2, srcW, tgtW);
         var y1 = posPts.y1, y2 = posPts.y2;
         rs.segpts = [x2, y1, x2, y2];
       } else if (lShapeInsideTgt) {
-        var y3 = (posPts.y1 + posPts.y2) / 2;
+        var y3 = midBetween(posPts.y1, posPts.y2, srcH, tgtH);
         var x1 = posPts.x1, x22 = posPts.x2;
         rs.segpts = [x1, y3, x22, y3];
       } else {
@@ -27807,11 +28132,11 @@ BRp$c.findTaxiPoints = function(edge, pairInfo) {
       var _lShapeInsideSrc = Math.abs(pl) <= srcW / 2;
       var _lShapeInsideTgt = Math.abs(pdy) <= tgtH / 2;
       if (_lShapeInsideSrc) {
-        var _y = (posPts.y1 + posPts.y2) / 2;
+        var _y = midBetween(posPts.y1, posPts.y2, srcH, tgtH);
         var _x = posPts.x1, _x2 = posPts.x2;
         rs.segpts = [_x, _y, _x2, _y];
       } else if (_lShapeInsideTgt) {
-        var _x3 = (posPts.x1 + posPts.x2) / 2;
+        var _x3 = midBetween(posPts.x1, posPts.x2, srcW, tgtW);
         var _y2 = posPts.y1, _y3 = posPts.y2;
         rs.segpts = [_x3, _y2, _x3, _y3];
       } else {
@@ -27845,8 +28170,9 @@ BRp$c.tryToCorrectInvalidPoints = function(edge, pairInfo) {
     var badEnd = !number$1(rs.endX) || !number$1(rs.endY);
     var badAEnd = !number$1(rs.arrowEndX) || !number$1(rs.arrowEndY);
     var minCpADistFactor = 3;
-    var arrowW = this.getArrowWidth(edge.pstyle("width").pfValue, edge.pstyle("arrow-scale").value) * this.arrowShapeWidth;
-    var minCpADist = minCpADistFactor * arrowW;
+    var edgeWidth = edge.pstyle("width").pfValue;
+    var minCpASrcDist = minCpADistFactor * this.getArrowWidth(edgeWidth, getArrowScale(edge, "source")) * this.arrowShapeWidth;
+    var minCpATgtDist = minCpADistFactor * this.getArrowWidth(edgeWidth, getArrowScale(edge, "target")) * this.arrowShapeWidth;
     var startACpDist = dist({
       x: rs.ctrlpts[0],
       y: rs.ctrlpts[1]
@@ -27854,15 +28180,7 @@ BRp$c.tryToCorrectInvalidPoints = function(edge, pairInfo) {
       x: rs.startX,
       y: rs.startY
     });
-    var closeStartACp = startACpDist < minCpADist;
-    var endACpDist = dist({
-      x: rs.ctrlpts[0],
-      y: rs.ctrlpts[1]
-    }, {
-      x: rs.endX,
-      y: rs.endY
-    });
-    var closeEndACp = endACpDist < minCpADist;
+    var closeStartACp = startACpDist < minCpASrcDist;
     var overlapping = false;
     if (badStart || badAStart || closeStartACp) {
       overlapping = true;
@@ -27885,13 +28203,21 @@ BRp$c.tryToCorrectInvalidPoints = function(edge, pairInfo) {
       };
       var srcCtrlPtIntn = srcShape.intersectLine(srcPos.x, srcPos.y, srcW, srcH, cpProj.x, cpProj.y, 0, srcCornerRadius, srcRs);
       if (closeStartACp) {
-        rs.ctrlpts[0] = rs.ctrlpts[0] + cpM.x * (minCpADist - startACpDist);
-        rs.ctrlpts[1] = rs.ctrlpts[1] + cpM.y * (minCpADist - startACpDist);
+        rs.ctrlpts[0] = rs.ctrlpts[0] + cpM.x * (minCpASrcDist - startACpDist);
+        rs.ctrlpts[1] = rs.ctrlpts[1] + cpM.y * (minCpASrcDist - startACpDist);
       } else {
-        rs.ctrlpts[0] = srcCtrlPtIntn[0] + cpM.x * minCpADist;
-        rs.ctrlpts[1] = srcCtrlPtIntn[1] + cpM.y * minCpADist;
+        rs.ctrlpts[0] = srcCtrlPtIntn[0] + cpM.x * minCpASrcDist;
+        rs.ctrlpts[1] = srcCtrlPtIntn[1] + cpM.y * minCpASrcDist;
       }
     }
+    var endACpDist = dist({
+      x: rs.ctrlpts[0],
+      y: rs.ctrlpts[1]
+    }, {
+      x: rs.endX,
+      y: rs.endY
+    });
+    var closeEndACp = endACpDist < minCpATgtDist;
     if (badEnd || badAEnd || closeEndACp) {
       overlapping = true;
       var _cpD = {
@@ -27913,11 +28239,11 @@ BRp$c.tryToCorrectInvalidPoints = function(edge, pairInfo) {
       };
       var tgtCtrlPtIntn = tgtShape.intersectLine(tgtPos.x, tgtPos.y, tgtW, tgtH, _cpProj.x, _cpProj.y, 0, tgtCornerRadius, tgtRs);
       if (closeEndACp) {
-        rs.ctrlpts[0] = rs.ctrlpts[0] + _cpM.x * (minCpADist - endACpDist);
-        rs.ctrlpts[1] = rs.ctrlpts[1] + _cpM.y * (minCpADist - endACpDist);
+        rs.ctrlpts[0] = rs.ctrlpts[0] + _cpM.x * (minCpATgtDist - endACpDist);
+        rs.ctrlpts[1] = rs.ctrlpts[1] + _cpM.y * (minCpATgtDist - endACpDist);
       } else {
-        rs.ctrlpts[0] = tgtCtrlPtIntn[0] + _cpM.x * minCpADist;
-        rs.ctrlpts[1] = tgtCtrlPtIntn[1] + _cpM.y * minCpADist;
+        rs.ctrlpts[0] = tgtCtrlPtIntn[0] + _cpM.x * minCpATgtDist;
+        rs.ctrlpts[1] = tgtCtrlPtIntn[1] + _cpM.y * minCpATgtDist;
       }
     }
     if (overlapping) {
@@ -28418,8 +28744,8 @@ BRp$b.findEndpoints = function(edge) {
       }
     }
   }
-  var arrowEnd = shortenIntersection(intersect2, p1, r.arrowShapes[tgtArShape].spacing(edge) + tgtDist);
-  var edgeEnd = shortenIntersection(intersect2, p1, r.arrowShapes[tgtArShape].gap(edge) + tgtDist);
+  var arrowEnd = shortenIntersection(intersect2, p1, r.arrowShapes[tgtArShape].spacing(edge, "target") + tgtDist);
+  var edgeEnd = shortenIntersection(intersect2, p1, r.arrowShapes[tgtArShape].gap(edge, "target") + tgtDist);
   rs.endX = edgeEnd[0];
   rs.endY = edgeEnd[1];
   rs.arrowEndX = arrowEnd[0];
@@ -28481,8 +28807,8 @@ BRp$b.findEndpoints = function(edge) {
       }
     }
   }
-  var arrowStart = shortenIntersection(intersect2, p2, r.arrowShapes[srcArShape].spacing(edge) + srcDist);
-  var edgeStart = shortenIntersection(intersect2, p2, r.arrowShapes[srcArShape].gap(edge) + srcDist);
+  var arrowStart = shortenIntersection(intersect2, p2, r.arrowShapes[srcArShape].spacing(edge, "source") + srcDist);
+  var edgeStart = shortenIntersection(intersect2, p2, r.arrowShapes[srcArShape].gap(edge, "source") + srcDist);
   rs.startX = edgeStart[0];
   rs.startY = edgeStart[1];
   rs.arrowStartX = arrowStart[0];
@@ -28572,7 +28898,18 @@ BRp$a.storeEdgeProjections = function(edge) {
       y: hpts[3]
     }];
   }
-  _p.rstyle.arrowWidth = this.getArrowWidth(edge.pstyle("width").pfValue, edge.pstyle("arrow-scale").value) * this.arrowShapeWidth;
+  var edgeWidth = edge.pstyle("width").pfValue;
+  var arrowWidths = _p.rstyle.arrowWidths = _p.rstyle.arrowWidths || {};
+  var maxScale = 0;
+  for (var _i = 0; _i < arrowPrefixes.length; _i++) {
+    var prefix = arrowPrefixes[_i];
+    var scale2 = getArrowScale(edge, prefix);
+    arrowWidths[prefix] = this.getArrowWidth(edgeWidth, scale2) * this.arrowShapeWidth;
+    if (scale2 > maxScale) {
+      maxScale = scale2;
+    }
+  }
+  _p.rstyle.arrowWidth = this.getArrowWidth(edgeWidth, maxScale) * this.arrowShapeWidth;
 };
 BRp$a.recalculateEdgeProjections = function(edges3) {
   this.findEdgeControlPoints(edges3);
@@ -30099,6 +30436,11 @@ BRp$3.load = function() {
   var wheelDeltaN = 4;
   var inaccurateScrollDevice;
   var inaccurateScrollFactor = 1e5;
+  var sampledScrollFactor;
+  var wheelFactorMaxReduction = 4;
+  var wheelNotchMaxReduction = 8;
+  var wheelSmallDeltaMax = 15;
+  var unconfirmedMagnitude = null;
   var allAreSameMagnitude = function allAreSameMagnitude2(list) {
     var firstMag = Math.abs(list[0]);
     for (var i2 = 1; i2 < list.length; i2++) {
@@ -30135,14 +30477,34 @@ BRp$3.load = function() {
           if (factor > 1) {
             inaccurateScrollDevice = true;
             inaccurateScrollFactor = factor;
+            sampledScrollFactor = factor;
           }
         }
       } else {
         wheelDeltas.push(Math.abs(delta));
         clamp = true;
       }
-    } else if (inaccurateScrollDevice) {
-      inaccurateScrollFactor = Math.min(Math.abs(delta), inaccurateScrollFactor);
+    }
+    var isWheelNotch = false;
+    if (inaccurateScrollDevice) {
+      var magnitude = Math.abs(delta);
+      isWheelNotch = isIntegerMultiple(magnitude, inaccurateScrollFactor);
+      if (isWheelNotch) ;
+      else if (magnitude < Math.min(sampledScrollFactor / wheelNotchMaxReduction, wheelSmallDeltaMax)) {
+        unconfirmedMagnitude = null;
+      } else if (!integer(magnitude) && isIntegerMultiple(inaccurateScrollFactor, magnitude)) {
+        inaccurateScrollFactor = magnitude;
+        unconfirmedMagnitude = null;
+        isWheelNotch = true;
+      } else if (magnitude === unconfirmedMagnitude) {
+        var commonFactor = gcdMultipleZeroIfNonInt([inaccurateScrollFactor, magnitude]);
+        inaccurateScrollFactor = commonFactor * wheelFactorMaxReduction >= sampledScrollFactor ? commonFactor : magnitude;
+        unconfirmedMagnitude = null;
+        isWheelNotch = true;
+      } else {
+        unconfirmedMagnitude = magnitude;
+        clamp = integer(magnitude) || magnitude > inaccurateScrollFactor;
+      }
     }
     if (r.scrollingPage) {
       return;
@@ -30170,7 +30532,7 @@ BRp$3.load = function() {
         delta = signum(delta) * 5;
       }
       diff2 = delta / -250;
-      if (inaccurateScrollDevice) {
+      if (isWheelNotch) {
         diff2 /= inaccurateScrollFactor;
         diff2 *= 3;
       }
@@ -31462,6 +31824,7 @@ BRp$1.startRenderLoop = function() {
     }
     if (cy.batching()) ;
     else if (r.requestedFrame && !r.skipFrame) {
+      r.requestedFrame = false;
       beforeRenderCallbacks(r, true, requestTime);
       var startTime = performanceNow();
       r.render(r.renderOptions);
@@ -31480,7 +31843,6 @@ BRp$1.startRenderLoop = function() {
       r.redrawTotalTime += duration;
       r.lastRedrawTime = duration;
       r.averageRedrawTime = r.averageRedrawTime / 2 + duration / 2;
-      r.requestedFrame = false;
     } else {
       beforeRenderCallbacks(r, false, requestTime);
     }
@@ -33002,7 +33364,7 @@ CRp$9.drawEdge = function(context, edge, shiftToOriginWithBb) {
     context.lineWidth = edgeWidth + lineOutlineWidth;
     context.lineCap = lineCap;
     if (lineOutlineWidth > 0) {
-      r.colorStrokeStyle(context, lineOutlineColor[0], lineOutlineColor[1], lineOutlineColor[2], strokeOpacity);
+      r.colorStrokeStyle(context, lineOutlineColor, strokeOpacity);
     } else {
       context.lineCap = "butt";
       return;
@@ -33061,6 +33423,7 @@ var drawEdgeOverlayUnderlay = function drawEdgeOverlayUnderlay2(overlayOrUnderla
     throw new Error("Invalid state");
   }
   return function(context, edge) {
+    var _edge$pstyle;
     if (!edge.visible()) {
       return;
     }
@@ -33073,14 +33436,25 @@ var drawEdgeOverlayUnderlay = function drawEdgeOverlayUnderlay2(overlayOrUnderla
     var rs = edge._private.rscratch;
     var padding = edge.pstyle("".concat(overlayOrUnderlay, "-padding")).pfValue;
     var width2 = 2 * padding;
-    var color = edge.pstyle("".concat(overlayOrUnderlay, "-color")).value;
     context.lineWidth = width2;
     if (rs.edgeType === "self" && !usePaths) {
       context.lineCap = "butt";
     } else {
       context.lineCap = "round";
     }
-    r.colorStrokeStyle(context, color[0], color[1], color[2], opacity);
+    var fillStyle = (_edge$pstyle = edge.pstyle("".concat(overlayOrUnderlay, "-fill"))) === null || _edge$pstyle === void 0 ? void 0 : _edge$pstyle.value;
+    if (fillStyle === "linear-gradient" || fillStyle === "radial-gradient") {
+      var gradient = r.createGradientStyleFor(context, overlayOrUnderlay, edge, fillStyle, opacity);
+      if (gradient) {
+        context.strokeStyle = gradient;
+      } else {
+        var color = edge.pstyle("".concat(overlayOrUnderlay, "-color")).value;
+        r.colorStrokeStyle(context, color, opacity);
+      }
+    } else {
+      var _color = edge.pstyle("".concat(overlayOrUnderlay, "-color")).value;
+      r.colorStrokeStyle(context, _color, opacity);
+    }
     r.drawEdgePath(edge, context, rs.allpts, "solid");
   };
 };
@@ -33222,17 +33596,17 @@ CRp$9.drawArrowhead = function(context, edge, prefix, x2, y2, angle2, opacity) {
   var gco = context.globalCompositeOperation;
   if (opacity !== 1 || arrowFill === "hollow") {
     context.globalCompositeOperation = "destination-out";
-    self2.colorFillStyle(context, 255, 255, 255, 1);
-    self2.colorStrokeStyle(context, 255, 255, 255, 1);
-    self2.drawArrowShape(edge, context, arrowClearFill, edgeWidth, arrowShape, arrowWidth, x2, y2, angle2);
+    self2.colorFillStyle(context, [255, 255, 255], 1);
+    self2.colorStrokeStyle(context, [255, 255, 255], 1);
+    self2.drawArrowShape(edge, context, arrowClearFill, edgeWidth, arrowShape, arrowWidth, x2, y2, angle2, prefix);
     context.globalCompositeOperation = gco;
   }
   var color = edge.pstyle(prefix + "-arrow-color").value;
-  self2.colorFillStyle(context, color[0], color[1], color[2], opacity);
-  self2.colorStrokeStyle(context, color[0], color[1], color[2], opacity);
-  self2.drawArrowShape(edge, context, arrowFill, edgeWidth, arrowShape, arrowWidth, x2, y2, angle2);
+  self2.colorFillStyle(context, color, opacity);
+  self2.colorStrokeStyle(context, color, opacity);
+  self2.drawArrowShape(edge, context, arrowFill, edgeWidth, arrowShape, arrowWidth, x2, y2, angle2, prefix);
 };
-CRp$9.drawArrowShape = function(edge, context, fill, edgeWidth, shape, shapeWidth, x2, y2, angle2) {
+CRp$9.drawArrowShape = function(edge, context, fill, edgeWidth, shape, shapeWidth, x2, y2, angle2, prefix) {
   var r = this;
   var usePaths = this.usePaths() && shape !== "triangle-cross";
   var pathCacheHit = false;
@@ -33242,9 +33616,9 @@ CRp$9.drawArrowShape = function(edge, context, fill, edgeWidth, shape, shapeWidt
     x: x2,
     y: y2
   };
-  var scale2 = edge.pstyle("arrow-scale").value;
-  var size3 = this.getArrowWidth(edgeWidth, scale2);
   var shapeImpl = r.arrowShapes[shape];
+  var scale2 = getArrowScale(edge, prefix);
+  var size3 = this.getArrowWidth(edgeWidth, scale2);
   if (usePaths) {
     var cache3 = r.arrowPathCache = r.arrowPathCache || [];
     var key = hashString(shape);
@@ -33534,8 +33908,8 @@ CRp$7.setupTextStyle = function(context, ele) {
   var outlineColor = ele.pstyle("text-outline-color").value;
   context.font = labelStyle + " " + labelWeight + " " + labelSize + " " + labelFamily;
   context.lineJoin = "round";
-  this.colorFillStyle(context, color[0], color[1], color[2], opacity);
-  this.colorStrokeStyle(context, outlineColor[0], outlineColor[1], outlineColor[2], outlineOpacity);
+  this.colorFillStyle(context, color, opacity);
+  this.colorStrokeStyle(context, outlineColor, outlineOpacity);
 };
 function circle(ctx, x2, y2, width2, height2) {
   var diameter = Math.min(width2, height2);
@@ -33666,10 +34040,10 @@ CRp$7.drawText = function(context, ele, prefix) {
       var bgW = textW + 2 * backgroundPadding;
       var bgH = textH + 2 * backgroundPadding;
       if (doFill) {
-        context.fillStyle = "rgba(".concat(textBackgroundColor[0], ",").concat(textBackgroundColor[1], ",").concat(textBackgroundColor[2], ",").concat(backgroundOpacity * parentOpacity, ")");
+        this.colorFillStyle(context, textBackgroundColor, backgroundOpacity * parentOpacity);
       }
       if (doStroke) {
-        context.strokeStyle = "rgba(".concat(textBorderColor[0], ",").concat(textBorderColor[1], ",").concat(textBorderColor[2], ",").concat(borderOpacity * parentOpacity, ")");
+        this.colorStrokeStyle(context, textBorderColor, borderOpacity * parentOpacity);
         context.lineWidth = textBorderWidth;
         if (context.setLineDash) {
           switch (textBorderStyle) {
@@ -33844,11 +34218,11 @@ CRp$6.drawNode = function(context, node, shiftToOriginWithBb) {
   };
   var setupBorderColor = function setupBorderColor2() {
     var bdrOpy = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : borderOpacity;
-    r.colorStrokeStyle(context, borderColor[0], borderColor[1], borderColor[2], bdrOpy);
+    r.colorStrokeStyle(context, borderColor, bdrOpy);
   };
   var setupOutlineColor = function setupOutlineColor2() {
     var otlnOpy = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : outlineOpacity;
-    r.colorStrokeStyle(context, outlineColor[0], outlineColor[1], outlineColor[2], otlnOpy);
+    r.colorStrokeStyle(context, outlineColor, otlnOpy);
   };
   var getPath = function getPath2(width2, height2, shape, points) {
     var pathCache = r.nodePathCache = r.nodePathCache || [];
@@ -33900,6 +34274,9 @@ CRp$6.drawNode = function(context, node, shiftToOriginWithBb) {
     var prevBging = _p.backgrounding;
     var totalCompleted = 0;
     for (var _i = 0; _i < image.length; _i++) {
+      if (!urlDefined[_i]) {
+        continue;
+      }
       var bgContainment = node.cy().style().getIndexedStyle(node, "background-image-containment", "value", _i);
       if (inside && bgContainment === "over" || !inside && bgContainment === "inside") {
         totalCompleted++;
@@ -33952,7 +34329,7 @@ CRp$6.drawNode = function(context, node, shiftToOriginWithBb) {
     var opacity = (darkness > 0 ? darkness : -darkness) * darkenOpacity;
     var c = darkness > 0 ? 0 : 255;
     if (darkness !== 0) {
-      r.colorFillStyle(context, c, c, c, opacity);
+      r.colorFillStyle(context, [c, c, c], opacity);
       if (usePaths) {
         context.fill(path);
       } else {
@@ -34216,17 +34593,29 @@ var drawNodeOverlayUnderlay = function drawNodeOverlayUnderlay2(overlayOrUnderla
     }
     var padding = node.pstyle("".concat(overlayOrUnderlay, "-padding")).pfValue;
     var opacity = node.pstyle("".concat(overlayOrUnderlay, "-opacity")).value;
-    var color = node.pstyle("".concat(overlayOrUnderlay, "-color")).value;
     var shape = node.pstyle("".concat(overlayOrUnderlay, "-shape")).value;
     var radius2 = node.pstyle("".concat(overlayOrUnderlay, "-corner-radius")).value;
     if (opacity > 0) {
+      var _node$pstyle;
       pos = pos || node.position();
       if (nodeWidth == null || nodeHeight == null) {
         var _padding = node.padding();
         nodeWidth = node.width() + 2 * _padding;
         nodeHeight = node.height() + 2 * _padding;
       }
-      r.colorFillStyle(context, color[0], color[1], color[2], opacity);
+      var fillStyle = (_node$pstyle = node.pstyle("".concat(overlayOrUnderlay, "-fill"))) === null || _node$pstyle === void 0 ? void 0 : _node$pstyle.value;
+      if (fillStyle === "linear-gradient" || fillStyle === "radial-gradient") {
+        var gradient = r.createGradientStyleFor(context, overlayOrUnderlay, node, fillStyle, opacity);
+        if (gradient) {
+          context.fillStyle = gradient;
+        } else {
+          var color = node.pstyle("".concat(overlayOrUnderlay, "-color")).value;
+          r.colorFillStyle(context, color, opacity);
+        }
+      } else {
+        var _color = node.pstyle("".concat(overlayOrUnderlay, "-color")).value;
+        r.colorFillStyle(context, _color, opacity);
+      }
       r.nodeShapes[shape].draw(context, pos.x, pos.y, nodeWidth + padding * 2, nodeHeight + padding * 2, radius2);
       context.fill();
     }
@@ -34300,7 +34689,7 @@ CRp$6.drawPie = function(context, node, nodeOpacity, pos) {
       context.arc(x2, y2, holeRadius, angleEnd, angleStart, true);
       context.closePath();
     }
-    this.colorFillStyle(context, color[0], color[1], color[2], opacity);
+    this.colorFillStyle(context, color, opacity);
     context.fill();
     lastPercent += percent;
   }
@@ -34355,7 +34744,7 @@ CRp$6.drawStripe = function(context, node, nodeOpacity, pos) {
     context.beginPath();
     context.rect(x2, y2 + stripeH * lastPercent, stripeW, stripeH * percent);
     context.closePath();
-    this.colorFillStyle(context, color[0], color[1], color[2], opacity);
+    this.colorFillStyle(context, color, opacity);
     context.fill();
     lastPercent += percent;
   }
@@ -34363,6 +34752,12 @@ CRp$6.drawStripe = function(context, node, nodeOpacity, pos) {
 };
 var CRp$5 = {};
 var motionBlurDelay = 100;
+var colorAlpha = function colorAlpha2(color) {
+  return color[3] == null ? 1 : color[3];
+};
+var effectiveAlpha = function effectiveAlpha2(color, opacity) {
+  return colorAlpha(color) * opacity;
+};
 CRp$5.getPixelRatio = function() {
   var context = this.data.contexts[0];
   if (this.forcedPixelRatio != null) {
@@ -34402,7 +34797,7 @@ CRp$5.createGradientStyleFor = function(context, shapeStyleName, ele, fill, opac
       var d2 = dist(end, mid);
       gradientStyle = context.createRadialGradient(mid.x, mid.y, 0, mid.x, mid.y, Math.max(d1, d2));
     } else {
-      var pos = usePaths ? {
+      var pos = usePaths && shapeStyleName === "background" ? {
         x: 0,
         y: 0
       } : ele.position(), width2 = ele.paddedWidth(), height2 = ele.paddedHeight();
@@ -34413,11 +34808,11 @@ CRp$5.createGradientStyleFor = function(context, shapeStyleName, ele, fill, opac
       var _start = ele.sourceEndpoint(), _end = ele.targetEndpoint();
       gradientStyle = context.createLinearGradient(_start.x, _start.y, _end.x, _end.y);
     } else {
-      var _pos = usePaths ? {
+      var _pos = usePaths && shapeStyleName === "background" ? {
         x: 0,
         y: 0
       } : ele.position(), _width = ele.paddedWidth(), _height = ele.paddedHeight(), halfWidth = _width / 2, halfHeight = _height / 2;
-      var direction = ele.pstyle("background-gradient-direction").value;
+      var direction = ele.pstyle(shapeStyleName + "-gradient-direction").value;
       switch (direction) {
         case "to-bottom":
           gradientStyle = context.createLinearGradient(_pos.x, _pos.y - halfHeight, _pos.x, _pos.y + halfHeight);
@@ -34454,7 +34849,8 @@ CRp$5.createGradientStyleFor = function(context, shapeStyleName, ele, fill, opac
   var hasPositions = positions2.length === colors2.length;
   var length = colors2.length;
   for (var i2 = 0; i2 < length; i2++) {
-    gradientStyle.addColorStop(hasPositions ? positions2[i2] : i2 / (length - 1), "rgba(" + colors2[i2][0] + "," + colors2[i2][1] + "," + colors2[i2][2] + "," + opacity + ")");
+    var stopAlpha = effectiveAlpha(colors2[i2], opacity);
+    gradientStyle.addColorStop(hasPositions ? positions2[i2] : i2 / (length - 1), "rgba(" + colors2[i2][0] + "," + colors2[i2][1] + "," + colors2[i2][2] + "," + stopAlpha + ")");
   }
   return gradientStyle;
 };
@@ -34463,8 +34859,8 @@ CRp$5.gradientFillStyle = function(context, ele, fill, opacity) {
   if (!gradientStyle) return null;
   context.fillStyle = gradientStyle;
 };
-CRp$5.colorFillStyle = function(context, r, g, b, a) {
-  context.fillStyle = "rgba(" + r + "," + g + "," + b + "," + a + ")";
+CRp$5.colorFillStyle = function(context, color, opacity) {
+  context.fillStyle = "rgba(" + color[0] + "," + color[1] + "," + color[2] + "," + effectiveAlpha(color, opacity) + ")";
 };
 CRp$5.eleFillStyle = function(context, ele, opacity) {
   var backgroundFill = ele.pstyle("background-fill").value;
@@ -34472,7 +34868,7 @@ CRp$5.eleFillStyle = function(context, ele, opacity) {
     this.gradientFillStyle(context, ele, backgroundFill, opacity);
   } else {
     var backgroundColor = ele.pstyle("background-color").value;
-    this.colorFillStyle(context, backgroundColor[0], backgroundColor[1], backgroundColor[2], opacity);
+    this.colorFillStyle(context, backgroundColor, opacity);
   }
 };
 CRp$5.gradientStrokeStyle = function(context, ele, fill, opacity) {
@@ -34480,8 +34876,8 @@ CRp$5.gradientStrokeStyle = function(context, ele, fill, opacity) {
   if (!gradientStyle) return null;
   context.strokeStyle = gradientStyle;
 };
-CRp$5.colorStrokeStyle = function(context, r, g, b, a) {
-  context.strokeStyle = "rgba(" + r + "," + g + "," + b + "," + a + ")";
+CRp$5.colorStrokeStyle = function(context, color, opacity) {
+  context.strokeStyle = "rgba(" + color[0] + "," + color[1] + "," + color[2] + "," + effectiveAlpha(color, opacity) + ")";
 };
 CRp$5.eleStrokeStyle = function(context, ele, opacity) {
   var lineFill = ele.pstyle("line-fill").value;
@@ -34489,7 +34885,7 @@ CRp$5.eleStrokeStyle = function(context, ele, opacity) {
     this.gradientStrokeStyle(context, ele, lineFill, opacity);
   } else {
     var lineColor = ele.pstyle("line-color").value;
-    this.colorStrokeStyle(context, lineColor[0], lineColor[1], lineColor[2], opacity);
+    this.colorStrokeStyle(context, lineColor, opacity);
   }
 };
 CRp$5.matchCanvasSize = function(container2) {
@@ -34637,7 +35033,7 @@ CRp$5.render = function(options2) {
   function mbclear(context2, x2, y2, w, h) {
     var gco = context2.globalCompositeOperation;
     context2.globalCompositeOperation = "destination-out";
-    r.colorFillStyle(context2, 255, 255, 255, r.motionBlurTransparency);
+    r.colorFillStyle(context2, [255, 255, 255], r.motionBlurTransparency);
     context2.fillRect(x2, y2, w, h);
     context2.globalCompositeOperation = gco;
   }
@@ -34715,7 +35111,7 @@ CRp$5.render = function(options2) {
     }
     var outsideBgColor = style3.core("outside-texture-bg-color").value;
     var outsideBgOpacity = style3.core("outside-texture-bg-opacity").value;
-    r.colorFillStyle(context, outsideBgColor[0], outsideBgColor[1], outsideBgColor[2], outsideBgOpacity);
+    r.colorFillStyle(context, outsideBgColor, outsideBgOpacity);
     context.fillRect(0, 0, vp.width, vp.height);
     var zoom2 = cy.zoom();
     setContextTransform2(context, false);
@@ -34970,7 +35366,7 @@ function toWebGLColor(color, opacity, outArray) {
   var r = color[0] / 255;
   var g = color[1] / 255;
   var b = color[2] / 255;
-  var a = opacity;
+  var a = (color[3] == null ? 1 : color[3]) * opacity;
   var arr = outArray || new Array(4);
   arr[0] = r * a;
   arr[1] = g * a;
@@ -36449,7 +36845,7 @@ var ElementDrawingWebGL = /* @__PURE__ */ (function() {
       var lineOpacity = edge.pstyle("line-opacity").value;
       var opacity = baseOpacity * lineOpacity;
       var lineWidth = edge.pstyle("width").pfValue;
-      var scale$1 = edge.pstyle("arrow-scale").value;
+      var scale$1 = getArrowScale(edge, prefix);
       var size3 = this.r.getArrowWidth(lineWidth, scale$1);
       var instance2 = this.instanceCount;
       var transform7 = this.transformBuffer.getMatrixView(instance2);
@@ -37124,8 +37520,10 @@ function renderWebgl(r, options2, renderTarget) {
       drawAxes(r);
       drawAtlases(r);
     }
-    r.data.canvasNeedsRedraw[r.NODE] = false;
-    r.data.canvasNeedsRedraw[r.DRAG] = false;
+    if (renderTarget.screen) {
+      r.data.canvasNeedsRedraw[r.NODE] = false;
+      r.data.canvasNeedsRedraw[r.DRAG] = false;
+    }
   }
   if (r.webglDebug) {
     var end = performance.now();
@@ -37338,8 +37736,6 @@ CRp$2.bufferCanvasImage = function(options2) {
       buffCxt.translate(-bb.x1 * scale2, -bb.y1 * scale2);
       buffCxt.scale(scale2, scale2);
       this.drawElements(buffCxt, zsortedEles);
-      buffCxt.scale(1 / scale2, 1 / scale2);
-      buffCxt.translate(bb.x1 * scale2, bb.y1 * scale2);
     } else {
       var pan2 = cy.pan();
       var translation = {
@@ -37350,14 +37746,12 @@ CRp$2.bufferCanvasImage = function(options2) {
       buffCxt.translate(translation.x, translation.y);
       buffCxt.scale(scale2, scale2);
       this.drawElements(buffCxt, zsortedEles);
-      buffCxt.scale(1 / scale2, 1 / scale2);
-      buffCxt.translate(-translation.x, -translation.y);
     }
+    buffCxt.setTransform(1, 0, 0, 1, 0, 0);
     if (options2.bg) {
       buffCxt.globalCompositeOperation = "destination-over";
       buffCxt.fillStyle = options2.bg;
-      buffCxt.rect(0, 0, width2, height2);
-      buffCxt.fill();
+      buffCxt.fillRect(0, 0, width2, height2);
     }
   }
   return buffCanvas;
@@ -38055,7 +38449,7 @@ sheetfn.appendToStyle = function(style3) {
   }
   return style3;
 };
-var version = "3.34.2";
+var version = "3.35.0";
 var cytoscape2 = function cytoscape3(options2) {
   if (options2 === void 0) {
     options2 = {};
@@ -38097,7 +38491,8 @@ cytoscape/dist/cytoscape.esm.mjs:
   https://tldrlegal.com/license/mit-license
   https://github.com/jquery/jquery/blob/master/src/event.js
   *)
-  (*! Bezier curve function generator. Copyright Gaetan Renaudeau. MIT License: http://en.wikipedia.org/wiki/MIT_License *)
+  (*! Bezier curve function generator. Copyright 2014-2026 Gaetan Renaudeau. MIT License: http://en.wikipedia.org/wiki/MIT_License
+   * https://github.com/gre/bezier-easing *)
   (*! Runge-Kutta spring physics function generator. Adapted from Framer.js, copyright Koen Bok. MIT License: http://en.wikipedia.org/wiki/MIT_License *)
 */
 //# sourceMappingURL=graph_bundle.js.map

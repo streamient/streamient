@@ -5,8 +5,63 @@ import Foundation
 public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "StreamientFileReaderPlugin"
     public let jsName = "StreamientFileReader"
-    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "removeSharedFile", returnType: CAPPluginReturnPromise), CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise), CAPPluginMethod(name: "readChunk", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "setForwardingProjects", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getPendingShares", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "acknowledgeShare", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeSharedFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readChunk", returnType: CAPPluginReturnPromise)
+    ]
     private let maximumChunkBytes = 20_000_000
+
+    @objc func setForwardingProjects(_ call: CAPPluginCall) {
+        guard let projects = call.getArray("projects", [String: String].self),
+              let defaults = UserDefaults(suiteName: "group.com.streamient.mobile") else {
+            call.reject("Unable to update forwarding projects")
+            return
+        }
+        defaults.set(["projects": projects, "activeProjectId": call.getString("activeProjectId") ?? ""], forKey: "emailForwarding")
+        call.resolve()
+    }
+
+    @objc func getPendingShares(_ call: CAPPluginCall) {
+        do {
+            let incoming = try incomingFolder()
+            let manager = FileManager.default
+            var shares: [[String: Any]] = []
+            if manager.fileExists(atPath: incoming.path) {
+                for folder in try manager.contentsOfDirectory(at: incoming, includingPropertiesForKeys: nil) {
+                    guard UUID(uuidString: folder.lastPathComponent) != nil else { continue }
+                    let metadata = folder.appendingPathComponent("share.json")
+                    guard manager.fileExists(atPath: metadata.path) else { continue }
+                    if let share = try JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as? [String: Any] { shares.append(share) }
+                }
+            }
+            // Shares received by the previous extension version were stored in app-group preferences.
+            if let legacy = UserDefaults(suiteName: "group.com.streamient.mobile")?.dictionary(forKey: "share-target-data") {
+                shares.append(legacy.merging(["id": "legacy-ios", "createdAt": 0]) { _, new in new })
+            }
+            shares.sort { ($0["createdAt"] as? Double ?? 0) < ($1["createdAt"] as? Double ?? 0) }
+            call.resolve(["shares": shares])
+        } catch { call.reject("Unable to load pending shares", nil, error) }
+    }
+
+    @objc func acknowledgeShare(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        if id == "legacy-ios" {
+            UserDefaults(suiteName: "group.com.streamient.mobile")?.removeObject(forKey: "share-target-data")
+            call.resolve()
+            return
+        }
+        guard UUID(uuidString: id) != nil else { call.reject("Invalid share ID"); return }
+        do {
+            let folder = try incomingFolder().appendingPathComponent(id, isDirectory: true)
+            try removeIfPresent(folder.appendingPathComponent("share.json"))
+            try removeEmptyFolder(folder)
+            call.resolve()
+        } catch { call.reject("Unable to acknowledge the shared item", nil, error) }
+    }
 
     @objc func stat(_ call: CAPPluginCall) {
         do {
@@ -46,18 +101,35 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func removeSharedFile(_ call: CAPPluginCall) {
         do {
             let url = try fileURL(call.getString("uri") ?? "").resolvingSymlinksInPath().standardizedFileURL
-            guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.streamient.mobile") else { call.reject("Shared container unavailable"); return }
-            let incoming = group.appendingPathComponent("Incoming", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            let incoming = try incomingFolder().resolvingSymlinksInPath().standardizedFileURL
             let folder = url.deletingLastPathComponent()
             guard folder.deletingLastPathComponent() == incoming, UUID(uuidString: folder.lastPathComponent) != nil else { call.resolve(); return }
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            if FileManager.default.fileExists(atPath: folder.path), try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty { try FileManager.default.removeItem(at: folder) }
+            try removeIfPresent(url)
+            try removeEmptyFolder(folder)
             call.resolve()
         } catch { call.reject("Unable to remove shared copy", nil, error) }
     }
 
+    private func incomingFolder() throws -> URL {
+        guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.streamient.mobile") else { throw CocoaError(.fileNoSuchFile) }
+        return group.appendingPathComponent("Incoming", isDirectory: true)
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+
+    private func removeEmptyFolder(_ folder: URL) throws {
+        if FileManager.default.fileExists(atPath: folder.path), try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty { try FileManager.default.removeItem(at: folder) }
+    }
+
     private func fileURL(_ value: String) throws -> URL {
-        if let url = URL(string: value), url.isFileURL { return url }
+        if let url = URL(string: value) {
+            if url.isFileURL { return url }
+            if url.scheme == "streamient-share", let id = url.host, UUID(uuidString: id) != nil, url.path == "/document" {
+                return try incomingFolder().appendingPathComponent(id, isDirectory: true).appendingPathComponent("document")
+            }
+        }
         guard value.hasPrefix("/") else { throw NSError(domain: "StreamientFileReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported shared URI"]) }
         return URL(fileURLWithPath: value)
     }
