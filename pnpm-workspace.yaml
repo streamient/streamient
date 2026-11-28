@@ -11,15 +11,17 @@ packageExtensions:
     dependencies:
       "@opentelemetry/sdk-trace-base": 2.7.1
 overrides:
+  # The ClickStack OpenTelemetry SDKs require API <1.10.
+  "@opentelemetry/api": 1.9.1
   # The package ships prebuilt webfonts; its generator is not used by Streamient.
   "@tabler/icons-webfont>svgtofont": "-"
   bufferutil: ^4.1.0
   utf-8-validate: ^5.0.10
-  "@tiptap/core": ^3.31.3
-  "@tiptap/pm": ^3.31.3
-  "@tiptap/extension-code-block": ^3.31.3
-  react: 19.2.8
-  react-dom: 19.2.8
+  "@tiptap/core": ^3.35.1
+  "@tiptap/pm": ^3.35.1
+  "@tiptap/extension-code-block": ^3.35.1
+  react: 19.3.1
+  react-dom: 19.3.1
   # vue@3.5.36 was published with workspace:* internal refs
   "vue@3.5.36>@vue/shared": 3.5.36
   "vue@3.5.36>@vue/compiler-dom": 3.5.36

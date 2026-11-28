@@ -4,6 +4,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -33,6 +36,11 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateAdd = (obj, member, value) => member.has(obj) ? __typeError("Cannot add the same private member more than once") : member instanceof WeakSet ? member.add(obj) : member.set(obj, value);
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
 
 // node_modules/.pnpm/ev-emitter@1.1.1/node_modules/ev-emitter/ev-emitter.js
 var require_ev_emitter = __commonJS({
@@ -452,11 +460,11 @@ var require_huebee = __commonJS({
         if (this.getCustomLength()) {
           var customI = 0;
           this.options.customColors.forEach(function(color2) {
-            var x3 = customI % hues;
+            var x2 = customI % hues;
             var y4 = Math.floor(customI / hues);
             var swatch2 = getSwatch(color2);
             if (swatch2) {
-              this.addSwatch(swatch2, x3, y4);
+              this.addSwatch(swatch2, x2, y4);
               customI++;
             }
           }.bind(this));
@@ -501,14 +509,14 @@ var require_huebee = __commonJS({
         };
       };
       var colorModers = {
-        hsl: function(h3, s2, l4) {
+        hsl: function(h3, s2, l3) {
           s2 = Math.round(s2 * 100);
-          l4 = Math.round(l4 * 100);
-          return "hsl(" + h3 + ", " + s2 + "%, " + l4 + "%)";
+          l3 = Math.round(l3 * 100);
+          return "hsl(" + h3 + ", " + s2 + "%, " + l3 + "%)";
         },
         hex: hsl2hex,
-        shortHex: function(h3, s2, l4) {
-          var hex = hsl2hex(h3, s2, l4);
+        shortHex: function(h3, s2, l3) {
+          var hex = hsl2hex(h3, s2, l3);
           return roundHex(hex);
         }
       };
@@ -653,10 +661,10 @@ var require_huebee = __commonJS({
         this.canvasPointerChange(pointer);
       };
       proto.canvasPointerChange = function(pointer) {
-        var x3 = Math.round(pointer.pageX - this.offset.x);
+        var x2 = Math.round(pointer.pageX - this.offset.x);
         var y4 = Math.round(pointer.pageY - this.offset.y);
         var gridSize = this.gridSize;
-        var sx = Math.floor(x3 / gridSize);
+        var sx = Math.floor(x2 / gridSize);
         var sy = Math.floor(y4 / gridSize);
         var swatch = this.swatches[sx + "," + sy];
         this.setSwatch(swatch);
@@ -786,40 +794,40 @@ var require_huebee = __commonJS({
         }
         return elem;
       }
-      function hsl2hex(h3, s2, l4) {
-        var rgb = hsl2rgb(h3, s2, l4);
+      function hsl2hex(h3, s2, l3) {
+        var rgb = hsl2rgb(h3, s2, l3);
         return rgb2hex(rgb);
       }
-      function hsl2rgb(h3, s2, l4) {
-        var C3 = (1 - Math.abs(2 * l4 - 1)) * s2;
+      function hsl2rgb(h3, s2, l3) {
+        var C2 = (1 - Math.abs(2 * l3 - 1)) * s2;
         var hp = h3 / 60;
-        var X2 = C3 * (1 - Math.abs(hp % 2 - 1));
-        var rgb, m4;
+        var X = C2 * (1 - Math.abs(hp % 2 - 1));
+        var rgb, m3;
         switch (Math.floor(hp)) {
           case 0:
-            rgb = [C3, X2, 0];
+            rgb = [C2, X, 0];
             break;
           case 1:
-            rgb = [X2, C3, 0];
+            rgb = [X, C2, 0];
             break;
           case 2:
-            rgb = [0, C3, X2];
+            rgb = [0, C2, X];
             break;
           case 3:
-            rgb = [0, X2, C3];
+            rgb = [0, X, C2];
             break;
           case 4:
-            rgb = [X2, 0, C3];
+            rgb = [X, 0, C2];
             break;
           case 5:
-            rgb = [C3, 0, X2];
+            rgb = [C2, 0, X];
             break;
           default:
             rgb = [0, 0, 0];
         }
-        m4 = l4 - C3 / 2;
+        m3 = l3 - C2 / 2;
         rgb = rgb.map(function(v3) {
-          return v3 + m4;
+          return v3 + m3;
         });
         return rgb;
       }
@@ -828,22 +836,22 @@ var require_huebee = __commonJS({
         g3 /= 255;
         b4 /= 255;
         var M3 = Math.max(r2, g3, b4);
-        var m4 = Math.min(r2, g3, b4);
-        var C3 = M3 - m4;
-        var L2 = 0.5 * (M3 + m4);
-        var S3 = C3 === 0 ? 0 : C3 / (1 - Math.abs(2 * L2 - 1));
+        var m3 = Math.min(r2, g3, b4);
+        var C2 = M3 - m3;
+        var L = 0.5 * (M3 + m3);
+        var S2 = C2 === 0 ? 0 : C2 / (1 - Math.abs(2 * L - 1));
         var h3;
-        if (C3 === 0) {
+        if (C2 === 0) {
           h3 = 0;
         } else if (M3 === r2) {
-          h3 = (g3 - b4) / C3 % 6;
+          h3 = (g3 - b4) / C2 % 6;
         } else if (M3 === g3) {
-          h3 = (b4 - r2) / C3 + 2;
+          h3 = (b4 - r2) / C2 + 2;
         } else if (M3 === b4) {
-          h3 = (r2 - g3) / C3 + 4;
+          h3 = (r2 - g3) / C2 + 4;
         }
         var H2 = 60 * h3;
-        return [H2, parseFloat(S3), parseFloat(L2)];
+        return [H2, parseFloat(S2), parseFloat(L)];
       }
       function rgb2hex(rgb) {
         var hex = rgb.map(function(value) {
@@ -862,9 +870,9 @@ var require_huebee = __commonJS({
   }
 });
 
-// node_modules/.pnpm/filepond@4.32.12/node_modules/filepond/dist/filepond.js
+// node_modules/.pnpm/filepond@4.32.15/node_modules/filepond/dist/filepond.js
 var require_filepond = __commonJS({
-  "node_modules/.pnpm/filepond@4.32.12/node_modules/filepond/dist/filepond.js"(exports, module) {
+  "node_modules/.pnpm/filepond@4.32.15/node_modules/filepond/dist/filepond.js"(exports, module) {
     (function(global, factory) {
       typeof exports === "object" && typeof module !== "undefined" ? factory(exports) : typeof define === "function" && define.amd ? define(["exports"], factory) : (global = global || self, factory(global.FilePond = {}));
     })(exports, function(exports2) {
@@ -1100,8 +1108,8 @@ var require_filepond = __commonJS({
               velocity = 0;
               return;
             }
-            var f4 = -(position - target) * stiffness;
-            velocity += f4 / mass;
+            var f3 = -(position - target) * stiffness;
+            velocity += f3 / mass;
             position += velocity;
             velocity *= damping;
             if (thereYet(position, target, velocity) || skipToEndState) {
@@ -2131,17 +2139,17 @@ var require_filepond = __commonJS({
       var getUniqueId = function getUniqueId2() {
         return Math.random().toString(36).substring(2, 11);
       };
-      function _typeof2(obj) {
+      function _typeof(obj) {
         if (typeof Symbol === "function" && typeof Symbol.iterator === "symbol") {
-          _typeof2 = function(obj2) {
+          _typeof = function(obj2) {
             return typeof obj2;
           };
         } else {
-          _typeof2 = function(obj2) {
+          _typeof = function(obj2) {
             return obj2 && typeof Symbol === "function" && obj2.constructor === Symbol && obj2 !== Symbol.prototype ? "symbol" : typeof obj2;
           };
         }
-        return _typeof2(obj);
+        return _typeof(obj);
       }
       var REACT_ELEMENT_TYPE;
       function _jsx(type, props, key, children) {
@@ -2409,7 +2417,7 @@ var require_filepond = __commonJS({
         }
         return obj;
       }
-      function _defineProperty2(obj, key, value) {
+      function _defineProperty(obj, key, value) {
         if (key in obj) {
           Object.defineProperty(obj, key, {
             value,
@@ -2439,21 +2447,21 @@ var require_filepond = __commonJS({
       function _objectSpread(target) {
         for (var i2 = 1; i2 < arguments.length; i2++) {
           var source = arguments[i2] != null ? arguments[i2] : {};
-          var ownKeys3 = Object.keys(source);
+          var ownKeys2 = Object.keys(source);
           if (typeof Object.getOwnPropertySymbols === "function") {
-            ownKeys3 = ownKeys3.concat(
+            ownKeys2 = ownKeys2.concat(
               Object.getOwnPropertySymbols(source).filter(function(sym) {
                 return Object.getOwnPropertyDescriptor(source, sym).enumerable;
               })
             );
           }
-          ownKeys3.forEach(function(key) {
-            _defineProperty2(target, key, source[key]);
+          ownKeys2.forEach(function(key) {
+            _defineProperty(target, key, source[key]);
           });
         }
         return target;
       }
-      function ownKeys2(object, enumerableOnly) {
+      function ownKeys(object, enumerableOnly) {
         var keys = Object.keys(object);
         if (Object.getOwnPropertySymbols) {
           var symbols = Object.getOwnPropertySymbols(object);
@@ -2465,17 +2473,17 @@ var require_filepond = __commonJS({
         }
         return keys;
       }
-      function _objectSpread22(target) {
+      function _objectSpread2(target) {
         for (var i2 = 1; i2 < arguments.length; i2++) {
           var source = arguments[i2] != null ? arguments[i2] : {};
           if (i2 % 2) {
-            ownKeys2(source, true).forEach(function(key) {
-              _defineProperty2(target, key, source[key]);
+            ownKeys(source, true).forEach(function(key) {
+              _defineProperty(target, key, source[key]);
             });
           } else if (Object.getOwnPropertyDescriptors) {
             Object.defineProperties(target, Object.getOwnPropertyDescriptors(source));
           } else {
-            ownKeys2(source).forEach(function(key) {
+            ownKeys(source).forEach(function(key) {
               Object.defineProperty(
                 target,
                 key,
@@ -2700,7 +2708,7 @@ var require_filepond = __commonJS({
               desc.value = value2;
               Object.defineProperty(receiver2, property2, desc);
             } else {
-              _defineProperty2(receiver2, property2, value2);
+              _defineProperty(receiver2, property2, value2);
             }
             return true;
           };
@@ -2979,13 +2987,13 @@ var require_filepond = __commonJS({
               }, this);
             }, this);
           },
-          initializeClassElements: function(F2, elements) {
-            var proto = F2.prototype;
+          initializeClassElements: function(F, elements) {
+            var proto = F.prototype;
             ["method", "field"].forEach(function(kind) {
               elements.forEach(function(element) {
                 var placement = element.placement;
                 if (element.kind === kind && (placement === "static" || placement === "prototype")) {
-                  var receiver = placement === "static" ? F2 : proto;
+                  var receiver = placement === "static" ? F : proto;
                   this.defineClassElement(receiver, element);
                 }
               }, this);
@@ -3057,8 +3065,8 @@ var require_filepond = __commonJS({
               }
               var newExtras = elementFinisherExtras.extras;
               if (newExtras) {
-                for (var j2 = 0; j2 < newExtras.length; j2++) {
-                  this.addElementPlacement(newExtras[j2], placements2);
+                for (var j = 0; j < newExtras.length; j++) {
+                  this.addElementPlacement(newExtras[j], placements2);
                 }
                 extras.push.apply(extras, newExtras);
               }
@@ -3081,11 +3089,11 @@ var require_filepond = __commonJS({
               }
               if (elementsAndFinisher.elements !== void 0) {
                 elements = elementsAndFinisher.elements;
-                for (var j2 = 0; j2 < elements.length - 1; j2++) {
-                  for (var k2 = j2 + 1; k2 < elements.length; k2++) {
-                    if (elements[j2].key === elements[k2].key && elements[j2].placement === elements[k2].placement) {
+                for (var j = 0; j < elements.length - 1; j++) {
+                  for (var k = j + 1; k < elements.length; k++) {
+                    if (elements[j].key === elements[k].key && elements[j].placement === elements[k].placement) {
                       throw new TypeError(
-                        "Duplicated element (" + elements[j2].key + ")"
+                        "Duplicated element (" + elements[j].key + ")"
                       );
                     }
                   }
@@ -3390,7 +3398,7 @@ var require_filepond = __commonJS({
           setTimeout(cb, 0);
         }
       };
-      var on2 = function on3() {
+      var on = function on2() {
         var listeners2 = [];
         var off = function off2(event, cb) {
           arrayRemove(
@@ -3424,7 +3432,7 @@ var require_filepond = __commonJS({
             }
             _fire(event, args, false);
           },
-          on: function on4(event, cb) {
+          on: function on3(event, cb) {
             listeners2.push({ event, cb });
           },
           onOnce: function onOnce(event, _cb) {
@@ -3525,10 +3533,10 @@ var require_filepond = __commonJS({
       var filters = [];
       var applyFilterChain = function applyFilterChain2(key, value, utils) {
         return new Promise(function(resolve, reject) {
-          var matchingFilters = filters.filter(function(f4) {
-            return f4.key === key;
-          }).map(function(f4) {
-            return f4.cb;
+          var matchingFilters = filters.filter(function(f3) {
+            return f3.key === key;
+          }).map(function(f3) {
+            return f3.cb;
           });
           if (matchingFilters.length === 0) {
             resolve(value);
@@ -3553,10 +3561,10 @@ var require_filepond = __commonJS({
         });
       };
       var applyFilters = function applyFilters2(key, value, utils) {
-        return filters.filter(function(f4) {
-          return f4.key === key;
-        }).map(function(f4) {
-          return f4.cb(value, utils);
+        return filters.filter(function(f3) {
+          return f3.key === key;
+        }).map(function(f3) {
+          return f3.cb(value, utils);
         });
       };
       var addFilter = function addFilter2(key, cb) {
@@ -4213,7 +4221,7 @@ var require_filepond = __commonJS({
             }
           );
         };
-        var api = Object.assign({}, on2(), {
+        var api = Object.assign({}, on(), {
           setSource: function setSource(source) {
             return state2.source = source;
           },
@@ -4930,7 +4938,7 @@ var require_filepond = __commonJS({
         } : function() {
           return state2.duration;
         };
-        var api = Object.assign({}, on2(), {
+        var api = Object.assign({}, on(), {
           process,
           // start processing file
           abort,
@@ -5299,7 +5307,7 @@ var require_filepond = __commonJS({
             process,
             revert
           },
-          on2(),
+          on(),
           {
             freeze: function freeze() {
               return state2.frozen = true;
@@ -6200,12 +6208,12 @@ var require_filepond = __commonJS({
           y: centerY + radius * Math.sin(angleInRadians)
         };
       };
-      var describeArc = function describeArc2(x3, y4, radius, startAngle, endAngle, arcSweep) {
-        var start2 = polarToCartesian(x3, y4, radius, endAngle);
-        var end = polarToCartesian(x3, y4, radius, startAngle);
+      var describeArc = function describeArc2(x2, y4, radius, startAngle, endAngle, arcSweep) {
+        var start2 = polarToCartesian(x2, y4, radius, endAngle);
+        var end = polarToCartesian(x2, y4, radius, startAngle);
         return ["M", start2.x, start2.y, "A", radius, radius, 0, arcSweep, 0, end.x, end.y].join(" ");
       };
-      var percentageArc = function percentageArc2(x3, y4, radius, from, to) {
+      var percentageArc = function percentageArc2(x2, y4, radius, from, to) {
         var arcSweep = 1;
         if (to > from && to - from <= 0.5) {
           arcSweep = 0;
@@ -6214,7 +6222,7 @@ var require_filepond = __commonJS({
           arcSweep = 0;
         }
         return describeArc(
-          x3,
+          x2,
           y4,
           radius,
           Math.min(0.9999, from) * 360,
@@ -7162,27 +7170,27 @@ var require_filepond = __commonJS({
       var getItemIndexByPosition = function getItemIndexByPosition2(view, children, positionInView) {
         if (!positionInView) return;
         var horizontalSpace = view.rect.element.width;
-        var l4 = children.length;
+        var l3 = children.length;
         var last = null;
-        if (l4 === 0 || positionInView.top < children[0].rect.element.top) return -1;
+        if (l3 === 0 || positionInView.top < children[0].rect.element.top) return -1;
         var item2 = children[0];
         var itemRect = item2.rect.element;
         var itemHorizontalMargin = itemRect.marginLeft + itemRect.marginRight;
         var itemWidth = itemRect.width + itemHorizontalMargin;
         var itemsPerRow = getItemsPerRow(horizontalSpace, itemWidth);
         if (itemsPerRow === 1) {
-          for (var index = 0; index < l4; index++) {
+          for (var index = 0; index < l3; index++) {
             var child = children[index];
             var childMid = child.rect.outer.top + child.rect.element.height * 0.5;
             if (positionInView.top < childMid) {
               return index;
             }
           }
-          return l4;
+          return l3;
         }
         var itemVerticalMargin = itemRect.marginTop + itemRect.marginBottom;
         var itemHeight = itemRect.height + itemVerticalMargin;
-        for (var _index = 0; _index < l4; _index++) {
+        for (var _index = 0; _index < l3; _index++) {
           var indexX = _index % itemsPerRow;
           var indexY = Math.floor(_index / itemsPerRow);
           var offsetX = indexX * itemWidth;
@@ -7193,7 +7201,7 @@ var require_filepond = __commonJS({
           if (positionInView.top < itemBottom && positionInView.top > itemTop) {
             if (positionInView.left < itemRight) {
               return _index;
-            } else if (_index !== l4 - 1) {
+            } else if (_index !== l3 - 1) {
               last = _index;
             } else {
               last = null;
@@ -7203,7 +7211,7 @@ var require_filepond = __commonJS({
         if (last !== null) {
           return last;
         }
-        return l4;
+        return l3;
       };
       var dropAreaDimensions = {
         height: 0,
@@ -7259,7 +7267,7 @@ var require_filepond = __commonJS({
           index
         );
       };
-      var moveItem = function moveItem2(item2, x3, y4) {
+      var moveItem = function moveItem2(item2, x2, y4) {
         var vx = arguments.length > 3 && arguments[3] !== void 0 ? arguments[3] : 0;
         var vy = arguments.length > 4 && arguments[4] !== void 0 ? arguments[4] : 1;
         if (item2.dragOffset) {
@@ -7270,11 +7278,11 @@ var require_filepond = __commonJS({
           item2.scaleX = 1.025;
           item2.scaleY = 1.025;
         } else {
-          item2.translateX = x3;
+          item2.translateX = x2;
           item2.translateY = y4;
           if (Date.now() > item2.spawnDate) {
             if (item2.opacity === 0) {
-              introItemView(item2, x3, y4, vx, vy);
+              introItemView(item2, x2, y4, vx, vy);
             }
             item2.scaleX = 1;
             item2.scaleY = 1;
@@ -7282,15 +7290,15 @@ var require_filepond = __commonJS({
           }
         }
       };
-      var introItemView = function introItemView2(item2, x3, y4, vx, vy) {
+      var introItemView = function introItemView2(item2, x2, y4, vx, vy) {
         if (item2.interactionMethod === InteractionMethod.NONE) {
           item2.translateX = null;
-          item2.translateX = x3;
+          item2.translateX = x2;
           item2.translateY = null;
           item2.translateY = y4;
         } else if (item2.interactionMethod === InteractionMethod.DROP) {
           item2.translateX = null;
-          item2.translateX = x3 - vx * 20;
+          item2.translateX = x2 - vx * 20;
           item2.translateY = null;
           item2.translateY = y4 - vy * 10;
           item2.scaleX = 0.8;
@@ -7300,7 +7308,7 @@ var require_filepond = __commonJS({
           item2.translateY = y4 - 30;
         } else if (item2.interactionMethod === InteractionMethod.API) {
           item2.translateX = null;
-          item2.translateX = x3 - 30;
+          item2.translateX = x2 - 30;
           item2.translateY = null;
         }
       };
@@ -7367,12 +7375,12 @@ var require_filepond = __commonJS({
               return child === view;
             });
             var dragHeight2 = getItemHeight(view);
-            var l4 = children.length;
-            var idx = l4;
+            var l3 = children.length;
+            var idx = l3;
             var childHeight = 0;
             var childBottom = 0;
             var childTop = 0;
-            for (var i2 = 0; i2 < l4; i2++) {
+            for (var i2 = 0; i2 < l3; i2++) {
               childHeight = getItemHeight(children[i2]);
               childTop = childBottom;
               childBottom = childTop + childHeight;
@@ -8496,6 +8504,7 @@ var require_filepond = __commonJS({
       var itemProcessed = function itemProcessed2(_ref4) {
         var root2 = _ref4.root, action = _ref4.action;
         var item2 = root2.query("GET_ITEM", action.id);
+        if (!item2) return;
         var filename = item2.filename;
         var label = root2.query("GET_LABEL_FILE_PROCESSING_COMPLETE");
         assist(root2, filename + " " + label);
@@ -8503,6 +8512,7 @@ var require_filepond = __commonJS({
       var itemProcessedUndo = function itemProcessedUndo2(_ref5) {
         var root2 = _ref5.root, action = _ref5.action;
         var item2 = root2.query("GET_ITEM", action.id);
+        if (!item2) return;
         var filename = item2.filename;
         var label = root2.query("GET_LABEL_FILE_PROCESSING_ABORTED");
         assist(root2, filename + " " + label);
@@ -8510,6 +8520,7 @@ var require_filepond = __commonJS({
       var itemError = function itemError2(_ref6) {
         var root2 = _ref6.root, action = _ref6.action;
         var item2 = root2.query("GET_ITEM", action.id);
+        if (!item2) return;
         var filename = item2.filename;
         assist(root2, action.status.main + " " + filename + " " + action.status.sub);
       };
@@ -8708,10 +8719,10 @@ var require_filepond = __commonJS({
           history.push(width);
           var MAX_BOUNCES = 2;
           if (history.length > MAX_BOUNCES * 2) {
-            var l4 = history.length;
-            var bottom2 = l4 - 10;
+            var l3 = history.length;
+            var bottom2 = l3 - 10;
             var bounces = 0;
-            for (var i2 = l4; i2 >= bottom2; i2--) {
+            for (var i2 = l3; i2 >= bottom2; i2--) {
               if (history[i2] === history[i2 - 2]) {
                 bounces++;
               }
@@ -9363,13 +9374,13 @@ var require_filepond = __commonJS({
           }).filter(function(query) {
             return query;
           });
-          return mappedQueries.map(function(q2) {
-            return removeFile(q2, options);
+          return mappedQueries.map(function(q) {
+            return removeFile(q, options);
           });
         };
         var exports3 = Object.assign(
           {},
-          on2(),
+          on(),
           {},
           readWriteApi,
           {},
@@ -9928,9 +9939,9 @@ var require_filepond = __commonJS({
   }
 });
 
-// node_modules/.pnpm/sweetalert2@11.26.25/node_modules/sweetalert2/dist/sweetalert2.all.js
+// node_modules/.pnpm/sweetalert2@11.26.26/node_modules/sweetalert2/dist/sweetalert2.all.js
 var require_sweetalert2_all = __commonJS({
-  "node_modules/.pnpm/sweetalert2@11.26.25/node_modules/sweetalert2/dist/sweetalert2.all.js"(exports, module) {
+  "node_modules/.pnpm/sweetalert2@11.26.26/node_modules/sweetalert2/dist/sweetalert2.all.js"(exports, module) {
     (function(global, factory) {
       typeof exports === "object" && typeof module !== "undefined" ? module.exports = factory() : typeof define === "function" && define.amd ? define(factory) : (global = typeof globalThis !== "undefined" ? globalThis : global || self, global.Sweetalert2 = factory());
     })(exports, (function() {
@@ -9966,13 +9977,13 @@ var require_sweetalert2_all = __commonJS({
           if (!returnFocus) {
             return resolve();
           }
-          const x3 = window.scrollX;
+          const x2 = window.scrollX;
           const y4 = window.scrollY;
           globalState.restoreFocusTimeout = setTimeout(() => {
             focusPreviousActiveElement();
             resolve();
           }, RESTORE_FOCUS_TIMEOUT);
-          window.scrollTo(x3, y4);
+          window.scrollTo(x2, y4);
         });
       };
       const swalPrefix = "swal2-";
@@ -10714,7 +10725,10 @@ var require_sweetalert2_all = __commonJS({
           warn(`Unexpected type of inputValue! Expected "string", "number" or "Promise", got "${typeof inputValue}"`);
         }
       };
-      const renderInputType = {};
+      const renderInputType = (
+        /** @type {Record<SweetAlertInput, (input: Input | HTMLElement, params: SweetAlertOptions) => Input>} */
+        {}
+      );
       renderInputType.text = renderInputType.email = renderInputType.password = renderInputType.number = renderInputType.tel = renderInputType.url = renderInputType.search = renderInputType.date = renderInputType["datetime-local"] = renderInputType.time = renderInputType.week = renderInputType.month = /** @type {(input: Input | HTMLElement, params: SweetAlertOptions) => Input} */
       (input, params) => {
         const inputElement = (
@@ -12371,7 +12385,9 @@ var require_sweetalert2_all = __commonJS({
       const increaseTimer = (ms) => {
         if (globalState.timeout) {
           const remaining = globalState.timeout.increase(ms);
-          animateTimerProgressBar(remaining, true);
+          if (globalState.timeout.isRunning()) {
+            animateTimerProgressBar(remaining, true);
+          }
           return remaining;
         }
       };
@@ -12480,7 +12496,7 @@ var require_sweetalert2_all = __commonJS({
         }
       }
       globalState.eventEmitter = new EventEmitter();
-      const on2 = (eventName, eventHandler) => {
+      const on = (eventName, eventHandler) => {
         if (globalState.eventEmitter) {
           globalState.eventEmitter.on(eventName, eventHandler);
         }
@@ -12542,7 +12558,7 @@ var require_sweetalert2_all = __commonJS({
         isVisible: isVisible2,
         mixin,
         off,
-        on: on2,
+        on,
         once,
         resumeTimer,
         showLoading,
@@ -12925,7 +12941,6 @@ var require_sweetalert2_all = __commonJS({
       class SweetAlert {
         /**
          * @param {...(SweetAlertOptions | string)} args
-         * @this {SweetAlert}
          */
         constructor(...args) {
           _classPrivateFieldInitSpec(
@@ -12941,7 +12956,9 @@ var require_sweetalert2_all = __commonJS({
           if (typeof window === "undefined") {
             return;
           }
-          currentInstance = this;
+          currentInstance = /** @type {SweetAlertInstance} */
+          /** @type {unknown} */
+          this;
           const outerParams = Object.freeze(this.constructor.argsToParams(args));
           this.params = outerParams;
           this.isAwaitingPromise = false;
@@ -13158,22 +13175,24 @@ var require_sweetalert2_all = __commonJS({
         }
         return false;
       };
-      SweetAlert.prototype.disableButtons = disableButtons;
-      SweetAlert.prototype.enableButtons = enableButtons;
-      SweetAlert.prototype.getInput = getInput;
-      SweetAlert.prototype.disableInput = disableInput;
-      SweetAlert.prototype.enableInput = enableInput;
-      SweetAlert.prototype.hideLoading = hideLoading;
-      SweetAlert.prototype.disableLoading = hideLoading;
-      SweetAlert.prototype.showValidationMessage = showValidationMessage;
-      SweetAlert.prototype.resetValidationMessage = resetValidationMessage;
-      SweetAlert.prototype.close = close;
-      SweetAlert.prototype.closePopup = close;
-      SweetAlert.prototype.closeModal = close;
-      SweetAlert.prototype.closeToast = close;
-      SweetAlert.prototype.rejectPromise = rejectPromise;
-      SweetAlert.prototype.update = update;
-      SweetAlert.prototype._destroy = _destroy;
+      Object.assign(SweetAlert.prototype, {
+        disableButtons,
+        enableButtons,
+        getInput,
+        disableInput,
+        enableInput,
+        hideLoading,
+        disableLoading: hideLoading,
+        showValidationMessage,
+        resetValidationMessage,
+        close,
+        closePopup: close,
+        closeModal: close,
+        closeToast: close,
+        rejectPromise,
+        update,
+        _destroy
+      });
       Object.assign(SweetAlert, staticMethods);
       Object.keys(instanceMethods).forEach((key) => {
         SweetAlert[key] = function(...args) {
@@ -13184,7 +13203,7 @@ var require_sweetalert2_all = __commonJS({
         };
       });
       SweetAlert.DismissReason = DismissReason;
-      SweetAlert.version = "11.26.25";
+      SweetAlert.version = "11.26.26";
       const Swal2 = SweetAlert;
       Swal2.default = Swal2;
       return Swal2;
@@ -13204,7 +13223,7 @@ var require_sweetalert2_all = __commonJS({
   }
 });
 
-// node_modules/.pnpm/@tabler+core@1.5.0/node_modules/@tabler/core/dist/js/tabler.esm.js
+// node_modules/.pnpm/@tabler+core@1.7.5/node_modules/@tabler/core/dist/js/tabler.esm.js
 var __defProp2 = Object.defineProperty;
 var __exportAll = (all, no_symbols) => {
   let target = {};
@@ -13215,31 +13234,1801 @@ var __exportAll = (all, no_symbols) => {
   if (!no_symbols) __defProp2(target, Symbol.toStringTag, { value: "Module" });
   return target;
 };
-var autosizeElements = document.querySelectorAll('[data-bs-toggle="autosize"]');
-if (autosizeElements.length) autosizeElements.forEach(function(element) {
-  if (window.autosize) window.autosize(element);
-});
-var countupElements = document.querySelectorAll("[data-countup]");
-if (countupElements.length) countupElements.forEach(function(element) {
-  var _element$textContent;
-  let options = {};
+var elementMap = /* @__PURE__ */ new Map();
+var Data = {
+  set(element, key, instance) {
+    if (!elementMap.has(element)) elementMap.set(element, /* @__PURE__ */ new Map());
+    const instanceMap = elementMap.get(element);
+    if (!instanceMap.has(key) && instanceMap.size !== 0) {
+      console.error(`Bootstrap doesn't allow more than one instance per element. Bound instance: ${Array.from(instanceMap.keys())[0]}.`);
+      return;
+    }
+    instanceMap.set(key, instance);
+  },
+  get(element, key) {
+    if (elementMap.has(element)) return elementMap.get(element).get(key) || null;
+    return null;
+  },
+  remove(element, key) {
+    if (!elementMap.has(element)) return;
+    const instanceMap = elementMap.get(element);
+    instanceMap.delete(key);
+    if (instanceMap.size === 0) elementMap.delete(element);
+  }
+};
+var MAX_UID = 1e6;
+var MILLISECONDS_MULTIPLIER = 1e3;
+var TRANSITION_END = "transitionend";
+var parseSelector = (selector) => {
+  if (selector && typeof CSS !== "undefined" && typeof CSS.escape === "function") selector = selector.replace(/#([^\s"#']+)/g, (_match, id) => `#${CSS.escape(id)}`);
+  return selector;
+};
+var toType = (object) => {
+  if (object === null || object === void 0) return `${object}`;
+  return Object.prototype.toString.call(object).match(/\s([a-z]+)/i)[1].toLowerCase();
+};
+var getUID = (prefix) => {
+  do
+    prefix += Math.floor(Math.random() * MAX_UID);
+  while (document.getElementById(prefix));
+  return prefix;
+};
+var getTransitionDurationFromElement = (element) => {
+  if (!element) return 0;
+  let { transitionDuration, transitionDelay } = window.getComputedStyle(element);
+  if (!Number.parseFloat(transitionDuration) && !Number.parseFloat(transitionDelay)) return 0;
+  transitionDuration = transitionDuration.split(",")[0];
+  transitionDelay = transitionDelay.split(",")[0];
+  return (Number.parseFloat(transitionDuration) + Number.parseFloat(transitionDelay)) * MILLISECONDS_MULTIPLIER;
+};
+var triggerTransitionEnd = (element) => {
+  element.dispatchEvent(new Event(TRANSITION_END));
+};
+var unwrapJQuery = (object) => {
+  if (object && typeof object === "object" && typeof object.jquery !== "undefined") return object[0];
+  return object;
+};
+var isElement$1 = (object) => {
+  object = unwrapJQuery(object);
+  if (!object || typeof object !== "object") return false;
+  return typeof object.nodeType !== "undefined";
+};
+var getElement = (object) => {
+  object = unwrapJQuery(object);
+  if (isElement$1(object)) return object;
+  if (typeof object === "string" && object.length > 0) return document.querySelector(parseSelector(object));
+  return null;
+};
+var getFocusReturnTarget = (relatedTarget, container) => {
+  const target = unwrapJQuery(relatedTarget);
+  if (isElement$1(target) && !container.contains(target)) return target;
+  let activeElement = document.activeElement;
+  while (activeElement?.shadowRoot?.activeElement) activeElement = activeElement.shadowRoot.activeElement;
+  return (activeElement instanceof HTMLElement || activeElement instanceof SVGElement) && activeElement !== document.body && !container.contains(activeElement) ? activeElement : null;
+};
+var restoreFocus = (target, container) => {
+  if (!target || !isVisible(target)) return;
+  const { activeElement } = document;
+  if (!activeElement || activeElement === document.body || container.contains(activeElement)) target.focus();
+};
+var isVisible = (element) => {
+  if (!isElement$1(element) || element.getClientRects().length === 0) return false;
+  const elementIsVisible = getComputedStyle(element).getPropertyValue("visibility") === "visible";
+  const closedDetails = element.closest("details:not([open])");
+  if (!closedDetails) return elementIsVisible;
+  if (closedDetails !== element) {
+    const summary = element.closest("summary");
+    if (summary && summary.parentNode !== closedDetails) return false;
+    if (summary === null) return false;
+  }
+  return elementIsVisible;
+};
+var isDisabled = (element) => {
+  if (!element || element.nodeType !== Node.ELEMENT_NODE) return true;
+  if (element.classList.contains("disabled")) return true;
+  if ("disabled" in element && typeof element.disabled !== "undefined") return Boolean(element.disabled);
+  return element.hasAttribute("disabled") && element.getAttribute("disabled") !== "false";
+};
+var findShadowRoot = (element) => {
+  if (!document.documentElement.attachShadow) return null;
+  if (typeof element.getRootNode === "function") {
+    const root = element.getRootNode();
+    return root instanceof ShadowRoot ? root : null;
+  }
+  if (element instanceof ShadowRoot) return element;
+  if (!element.parentNode) return null;
+  return findShadowRoot(element.parentNode);
+};
+var noop = () => {
+};
+var reflow = (element) => {
+  element.offsetHeight;
+};
+var isRTL = () => document.documentElement.dir === "rtl";
+var getjQuery = () => {
+  if (window.jQuery && !document.body.hasAttribute("data-bs-no-jquery") && !document.body.hasAttribute("data-tblr-no-jquery")) return window.jQuery;
+  return null;
+};
+var DOMContentLoadedCallbacks = [];
+var runDOMContentLoadedCallback = (callback) => {
   try {
-    const dataOptions = element.getAttribute("data-countup") ? JSON.parse(element.getAttribute("data-countup")) : {};
-    options = Object.assign({ enableScrollSpy: true }, dataOptions);
+    callback();
   } catch (error) {
+    console.error(error);
   }
-  const value = parseFloat(((_element$textContent = element.textContent) !== null && _element$textContent !== void 0 ? _element$textContent : "").replace(/[^0-9.-]/g, ""));
-  if (!Number.isNaN(value) && window.countUp && window.countUp.CountUp) {
-    const countUp = new window.countUp.CountUp(element, value, options);
-    if (!countUp.error && !options.enableScrollSpy) countUp.start();
-  }
-});
-[].slice.call(document.querySelectorAll("[data-mask]")).map(function(maskEl) {
-  window.IMask && new window.IMask(maskEl, {
-    mask: maskEl.dataset.mask,
-    lazy: maskEl.dataset.maskVisible !== "true"
+};
+var onDOMContentLoaded = (callback) => {
+  if (document.readyState === "loading") {
+    if (!DOMContentLoadedCallbacks.length) document.addEventListener("DOMContentLoaded", () => {
+      for (const domCallback of DOMContentLoadedCallbacks) runDOMContentLoadedCallback(domCallback);
+    });
+    DOMContentLoadedCallbacks.push(callback);
+  } else runDOMContentLoadedCallback(callback);
+};
+var defineJQueryPlugin = (plugin15) => {
+  onDOMContentLoaded(() => {
+    const $3 = getjQuery();
+    if ($3) {
+      const name = plugin15.NAME;
+      const JQUERY_NO_CONFLICT = $3.fn[name];
+      $3.fn[name] = plugin15.jQueryInterface;
+      $3.fn[name].Constructor = plugin15;
+      $3.fn[name].noConflict = () => {
+        $3.fn[name] = JQUERY_NO_CONFLICT;
+        return plugin15.jQueryInterface;
+      };
+    }
   });
+};
+var execute = (possibleCallback, args = [], defaultValue = possibleCallback) => {
+  return typeof possibleCallback === "function" ? possibleCallback.call(args[0], ...args.slice(1)) : defaultValue;
+};
+var executeAfterTransition = (callback, transitionElement, waitForTransition = true) => {
+  if (!waitForTransition) {
+    execute(callback);
+    return;
+  }
+  const emulatedDuration = getTransitionDurationFromElement(transitionElement) + 5;
+  let called = false;
+  const handler = ({ target }) => {
+    if (target !== transitionElement) return;
+    called = true;
+    transitionElement.removeEventListener(TRANSITION_END, handler);
+    execute(callback);
+  };
+  transitionElement.addEventListener(TRANSITION_END, handler);
+  setTimeout(() => {
+    if (!called) triggerTransitionEnd(transitionElement);
+  }, emulatedDuration);
+};
+var getNextActiveElement = (list, activeElement, shouldGetNext, isCycleAllowed) => {
+  const listLength = list.length;
+  let index = list.indexOf(activeElement);
+  if (index === -1) return !shouldGetNext && isCycleAllowed ? list[listLength - 1] : list[0];
+  index += shouldGetNext ? 1 : -1;
+  if (isCycleAllowed) index = (index + listLength) % listLength;
+  return list[Math.max(0, Math.min(index, listLength - 1))];
+};
+var namespaceRegex = /[^.]*(?=\..*)\.|.*/;
+var stripNameRegex = /\..*/;
+var stripUidRegex = /::\d+$/;
+var eventRegistry = {};
+var uidEvent = 1;
+var customEvents = {
+  mouseenter: "mouseover",
+  mouseleave: "mouseout"
+};
+var nativeEvents = /* @__PURE__ */ new Set([
+  "click",
+  "dblclick",
+  "mouseup",
+  "mousedown",
+  "contextmenu",
+  "mousewheel",
+  "DOMMouseScroll",
+  "mouseover",
+  "mouseout",
+  "mousemove",
+  "selectstart",
+  "selectend",
+  "keydown",
+  "keypress",
+  "keyup",
+  "orientationchange",
+  "touchstart",
+  "touchmove",
+  "touchend",
+  "touchcancel",
+  "pointerdown",
+  "pointermove",
+  "pointerup",
+  "pointerleave",
+  "pointercancel",
+  "gesturestart",
+  "gesturechange",
+  "gestureend",
+  "focus",
+  "blur",
+  "change",
+  "reset",
+  "select",
+  "submit",
+  "focusin",
+  "focusout",
+  "load",
+  "unload",
+  "beforeunload",
+  "resize",
+  "move",
+  "DOMContentLoaded",
+  "readystatechange",
+  "error",
+  "abort",
+  "scroll"
+]);
+function makeEventUid(element, uid) {
+  return uid && `${uid}::${uidEvent++}` || element.uidEvent || uidEvent++;
+}
+function getElementEvents(element) {
+  const uid = makeEventUid(element);
+  element.uidEvent = uid;
+  eventRegistry[uid] = eventRegistry[uid] || {};
+  return eventRegistry[uid];
+}
+function bootstrapHandler(element, fn2) {
+  return function handler(event) {
+    hydrateObj(event, { delegateTarget: element });
+    if (handler.oneOff) EventHandler.off(element, event.type, fn2);
+    return fn2.apply(element, [event]);
+  };
+}
+function bootstrapDelegationHandler(element, selector, fn2) {
+  return function handler(event) {
+    const domElements = element.querySelectorAll(selector);
+    for (let { target } = event; target && target !== this; target = target.parentNode) for (const domElement of domElements) {
+      if (domElement !== target) continue;
+      hydrateObj(event, { delegateTarget: target });
+      if (handler.oneOff) EventHandler.off(element, event.type, selector, fn2);
+      return fn2.apply(target, [event]);
+    }
+  };
+}
+function findHandler(events, callable, delegationSelector = null) {
+  return Object.values(events).find((event) => event.callable === callable && event.delegationSelector === delegationSelector);
+}
+function normalizeParameters(originalTypeEvent, handler, delegationFunction) {
+  const isDelegated = typeof handler === "string";
+  const callable = isDelegated ? delegationFunction : handler || delegationFunction;
+  let typeEvent = getTypeEvent(originalTypeEvent);
+  if (!nativeEvents.has(typeEvent)) typeEvent = originalTypeEvent;
+  return [
+    isDelegated,
+    callable,
+    typeEvent
+  ];
+}
+function addHandler(element, originalTypeEvent, handler, delegationFunction, oneOff) {
+  if (typeof originalTypeEvent !== "string" || !element) return;
+  let [isDelegated, callable, typeEvent] = normalizeParameters(originalTypeEvent, handler, delegationFunction);
+  if (originalTypeEvent in customEvents) {
+    const wrapFunction = (fn3) => {
+      return function(event) {
+        const evt = event;
+        if (!evt.relatedTarget || evt.relatedTarget !== evt.delegateTarget && !evt.delegateTarget.contains(evt.relatedTarget)) return fn3.call(this, event);
+      };
+    };
+    callable = wrapFunction(callable);
+  }
+  const events = getElementEvents(element);
+  const handlers = events[typeEvent] || (events[typeEvent] = {});
+  const previousFunction = findHandler(handlers, callable, isDelegated ? handler : null);
+  if (previousFunction) {
+    previousFunction.oneOff = previousFunction.oneOff && oneOff;
+    return;
+  }
+  const uid = makeEventUid(callable, originalTypeEvent.replace(namespaceRegex, ""));
+  const fn2 = isDelegated ? bootstrapDelegationHandler(element, handler, callable) : bootstrapHandler(element, callable);
+  fn2.delegationSelector = isDelegated ? handler : null;
+  fn2.callable = callable;
+  fn2.oneOff = oneOff;
+  fn2.uidEvent = uid;
+  handlers[uid] = fn2;
+  element.addEventListener(typeEvent, fn2, isDelegated);
+}
+function removeHandler(element, events, typeEvent, handler, delegationSelector) {
+  const fn2 = findHandler(events[typeEvent], handler, delegationSelector ?? null);
+  if (!fn2) return;
+  element.removeEventListener(typeEvent, fn2, Boolean(delegationSelector));
+  delete events[typeEvent][fn2.uidEvent];
+}
+function removeNamespacedHandlers(element, events, typeEvent, namespace) {
+  const storeElementEvent = events[typeEvent] || {};
+  for (const [handlerKey, event] of Object.entries(storeElementEvent)) if (handlerKey.includes(namespace)) removeHandler(element, events, typeEvent, event.callable, event.delegationSelector);
+}
+function getTypeEvent(event) {
+  event = event.replace(stripNameRegex, "");
+  return customEvents[event] || event;
+}
+var EventHandler = {
+  on(element, event, handler, delegationFunction) {
+    addHandler(element, event, handler, delegationFunction, false);
+  },
+  one(element, event, handler, delegationFunction) {
+    addHandler(element, event, handler, delegationFunction, true);
+  },
+  off(element, originalTypeEvent, handler, delegationFunction) {
+    if (typeof originalTypeEvent !== "string" || !element) return;
+    const [isDelegated, callable, typeEvent] = normalizeParameters(originalTypeEvent, handler, delegationFunction);
+    const inNamespace = typeEvent !== originalTypeEvent;
+    const events = getElementEvents(element);
+    const storeElementEvent = events[typeEvent] || {};
+    const isNamespace = originalTypeEvent.startsWith(".");
+    if (typeof callable !== "undefined") {
+      if (!Object.keys(storeElementEvent).length) return;
+      removeHandler(element, events, typeEvent, callable, isDelegated ? handler : null);
+      return;
+    }
+    if (isNamespace) for (const elementEvent of Object.keys(events)) removeNamespacedHandlers(element, events, elementEvent, originalTypeEvent.slice(1));
+    for (const [keyHandlers, event] of Object.entries(storeElementEvent)) {
+      const handlerKey = keyHandlers.replace(stripUidRegex, "");
+      if (!inNamespace || originalTypeEvent.includes(handlerKey)) removeHandler(element, events, typeEvent, event.callable, event.delegationSelector);
+    }
+  },
+  trigger(element, event, args) {
+    if (typeof event !== "string" || !element) return null;
+    const $3 = getjQuery();
+    const inNamespace = event !== getTypeEvent(event);
+    let jQueryEvent = null;
+    let bubbles = true;
+    let nativeDispatch = true;
+    let defaultPrevented = false;
+    if (inNamespace && $3) {
+      jQueryEvent = $3.Event(event, args);
+      $3(element).trigger(jQueryEvent);
+      bubbles = !jQueryEvent.isPropagationStopped();
+      nativeDispatch = !jQueryEvent.isImmediatePropagationStopped();
+      defaultPrevented = jQueryEvent.isDefaultPrevented();
+    }
+    const evt = hydrateObj(new Event(event, {
+      bubbles,
+      cancelable: true
+    }), args);
+    if (defaultPrevented) evt.preventDefault();
+    if (nativeDispatch) element.dispatchEvent(evt);
+    if (evt.defaultPrevented && jQueryEvent) jQueryEvent.preventDefault();
+    return evt;
+  }
+};
+function hydrateObj(obj, meta = {}) {
+  for (const [key, value] of Object.entries(meta)) try {
+    obj[key] = value;
+  } catch {
+    Object.defineProperty(obj, key, {
+      configurable: true,
+      get() {
+        return value;
+      }
+    });
+  }
+  return obj;
+}
+function normalizeData(value) {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  if (value === Number(value).toString()) return Number(value);
+  if (value === "" || value === "null") return null;
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(decodeURIComponent(value));
+  } catch {
+    return value;
+  }
+}
+function normalizeDataKey(key) {
+  return key.replace(/[A-Z]/g, (chr) => `-${chr.toLowerCase()}`);
+}
+var PREFIXES = ["tblr", "bs"];
+var Manipulator = {
+  setDataAttribute(element, key, value) {
+    element.setAttribute(`data-bs-${normalizeDataKey(key)}`, value);
+  },
+  removeDataAttribute(element, key) {
+    for (const prefix of PREFIXES) element.removeAttribute(`data-${prefix}-${normalizeDataKey(key)}`);
+  },
+  getDataAttributes(element) {
+    if (!element) return {};
+    const attributes = {};
+    for (const prefix of PREFIXES) {
+      const keys = Object.keys(element.dataset).filter((key) => key.startsWith(prefix) && !key.startsWith(`${prefix}Config`));
+      for (const key of keys) {
+        let pureKey = key.replace(new RegExp(`^${prefix}`), "");
+        pureKey = pureKey.charAt(0).toLowerCase() + pureKey.slice(1);
+        if (!(pureKey in attributes)) attributes[pureKey] = normalizeData(element.dataset[key]);
+      }
+    }
+    return attributes;
+  },
+  getDataAttribute(element, key) {
+    for (const prefix of PREFIXES) {
+      const value = element.getAttribute(`data-${prefix}-${normalizeDataKey(key)}`);
+      if (value !== null) return normalizeData(value);
+    }
+    return null;
+  }
+};
+var Config = class {
+  static get Default() {
+    return {};
+  }
+  static get DefaultType() {
+    return {};
+  }
+  static get NAME() {
+    throw new Error('You have to implement the static method "NAME", for each component!');
+  }
+  _getConfig(config) {
+    config = this._mergeConfigObj(config);
+    config = this._configAfterMerge(config);
+    this._typeCheckConfig(config);
+    return config;
+  }
+  _configAfterMerge(config) {
+    return config;
+  }
+  _mergeConfigObj(config, element) {
+    const jsonConfig = isElement$1(element) ? Manipulator.getDataAttribute(element, "config") : {};
+    return {
+      ...this.constructor.Default,
+      ...typeof jsonConfig === "object" ? jsonConfig : {},
+      ...isElement$1(element) ? Manipulator.getDataAttributes(element) : {},
+      ...typeof config === "object" ? config : {}
+    };
+  }
+  _typeCheckConfig(config, configTypes) {
+    const ctor = this.constructor;
+    const types = configTypes || ctor.DefaultType;
+    for (const [property, expectedTypes] of Object.entries(types)) {
+      const value = config[property];
+      const valueType = isElement$1(value) ? "element" : toType(value);
+      if (!new RegExp(expectedTypes).test(valueType)) throw new TypeError(`${ctor.NAME.toUpperCase()}: Option "${property}" provided type "${valueType}" but expected type "${expectedTypes}".`);
+    }
+  }
+};
+var VERSION = "5.3.8";
+var BaseComponent = class extends Config {
+  constructor(element, config) {
+    super();
+    const resolved = getElement(element);
+    if (!resolved) return;
+    const ctor = this.constructor;
+    Data.get(resolved, ctor.DATA_KEY)?.dispose();
+    this._element = resolved;
+    this._config = this._getConfig(config);
+    Data.set(this._element, ctor.DATA_KEY, this);
+  }
+  dispose() {
+    const ctor = this.constructor;
+    Data.remove(this._element, ctor.DATA_KEY);
+    EventHandler.off(this._element, ctor.EVENT_KEY);
+    for (const propertyName of Object.getOwnPropertyNames(this)) this[propertyName] = null;
+  }
+  _queueCallback(callback, element, isAnimated = true) {
+    executeAfterTransition(() => {
+      if (this._element) callback();
+    }, element, isAnimated);
+  }
+  _getConfig(config) {
+    config = this._mergeConfigObj(config, this._element);
+    config = this._configAfterMerge(config);
+    this._typeCheckConfig(config);
+    return config;
+  }
+  static getInstance(element) {
+    return Data.get(getElement(element), this.DATA_KEY);
+  }
+  static getOrCreateInstance(element, config = {}) {
+    return this.getInstance(element) || new this(element, typeof config === "object" ? config : void 0);
+  }
+  static get VERSION() {
+    return VERSION;
+  }
+  static get DATA_KEY() {
+    return `bs.${this.NAME}`;
+  }
+  static get EVENT_KEY() {
+    return `.${this.DATA_KEY}`;
+  }
+  static eventName(name) {
+    return `${name}${this.EVENT_KEY}`;
+  }
+};
+var getSelector = (element) => {
+  let selector = element.getAttribute("data-tblr-target") || element.getAttribute("data-bs-target");
+  if (!selector || selector === "#") {
+    let hrefAttribute = element.getAttribute("href");
+    if (!hrefAttribute || !hrefAttribute.includes("#") && !hrefAttribute.startsWith(".")) return null;
+    if (hrefAttribute.includes("#") && !hrefAttribute.startsWith("#")) hrefAttribute = `#${hrefAttribute.split("#")[1]}`;
+    selector = hrefAttribute && hrefAttribute !== "#" ? hrefAttribute.trim() : null;
+  }
+  return selector ? selector.split(",").map((sel) => parseSelector(sel)).join(",") : null;
+};
+var SelectorEngine = {
+  find(selector, element = document.documentElement) {
+    return Array.from(element.querySelectorAll(selector));
+  },
+  findOne(selector, element = document.documentElement) {
+    return element.querySelector(selector);
+  },
+  children(element, selector) {
+    return Array.from(element.children).filter((child) => child.matches(selector));
+  },
+  parents(element, selector) {
+    const parents = [];
+    let ancestor = element.parentNode && element.parentNode.closest(selector);
+    while (ancestor) {
+      parents.push(ancestor);
+      ancestor = ancestor.parentNode && ancestor.parentNode.closest(selector);
+    }
+    return parents;
+  },
+  prev(element, selector) {
+    let previous = element.previousElementSibling;
+    while (previous) {
+      if (previous.matches(selector)) return [previous];
+      previous = previous.previousElementSibling;
+    }
+    return [];
+  },
+  next(element, selector) {
+    let next = element.nextElementSibling;
+    while (next) {
+      if (next.matches(selector)) return [next];
+      next = next.nextElementSibling;
+    }
+    return [];
+  },
+  focusableChildren(element) {
+    const focusables = [
+      "a",
+      "button",
+      "input",
+      "textarea",
+      "select",
+      "details",
+      "[tabindex]",
+      '[contenteditable="true"]'
+    ].map((selector) => `${selector}:not([tabindex^="-"])`).join(",");
+    return this.find(focusables, element).filter((el) => !isDisabled(el) && isVisible(el));
+  },
+  getSelectorFromElement(element) {
+    const selector = getSelector(element);
+    if (selector) return SelectorEngine.findOne(selector) ? selector : null;
+    return null;
+  },
+  getElementFromSelector(element) {
+    const selector = getSelector(element);
+    return selector ? SelectorEngine.findOne(selector) : null;
+  },
+  getMultipleElementsFromSelector(element) {
+    const selector = getSelector(element);
+    return selector ? SelectorEngine.find(selector) : [];
+  }
+};
+var callMethod = (instance, method) => {
+  const callable = instance[method];
+  if (typeof callable === "function") callable.call(instance);
+};
+var enableDismissTrigger = (component, method = "hide", closestSelector = `.${component.NAME}`) => {
+  const clickEvent = `click.dismiss${component.EVENT_KEY}`;
+  const name = component.NAME;
+  EventHandler.on(document, clickEvent, `[data-bs-dismiss="${name}"], [data-tblr-dismiss="${name}"]`, function(event) {
+    if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
+    if (isDisabled(this)) return;
+    const target = SelectorEngine.getElementFromSelector(this) || this.closest(closestSelector);
+    callMethod(component.getOrCreateInstance(target), method);
+  });
+};
+var initAll = (selector, Plugin, filter = null) => {
+  for (const element of SelectorEngine.find(selector)) {
+    if (filter && !filter(element)) continue;
+    try {
+      Plugin.getOrCreateInstance(element);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+};
+var NAME$28 = "autosize";
+var EVENT_RESIZED = `resized${`.${`bs.${NAME$28}`}`}`;
+var SELECTOR_DATA_TOGGLE$15 = `[data-bs-toggle="${NAME$28}"], [data-tblr-toggle="${NAME$28}"]`;
+var Default$25 = {};
+var DefaultType$25 = {};
+var Autosize = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._observer = null;
+    this._inlineStyle = "";
+    this._width = 0;
+    this._onInput = () => this.update();
+    if (!this._element) return;
+    this._inlineStyle = this._element.getAttribute("style") ?? "";
+    this._element.style.resize = "none";
+    this._element.style.overflowY = "hidden";
+    this._element.addEventListener("input", this._onInput);
+    if (typeof ResizeObserver !== "undefined") {
+      this._observer = new ResizeObserver(() => {
+        if (this._element.offsetWidth !== this._width) {
+          this._width = this._element.offsetWidth;
+          this.update();
+        }
+      });
+      this._observer.observe(this._element);
+    }
+    this.update();
+  }
+  static get Default() {
+    return Default$25;
+  }
+  static get DefaultType() {
+    return DefaultType$25;
+  }
+  static get NAME() {
+    return NAME$28;
+  }
+  update() {
+    const element = this._element;
+    if (!element.isConnected || element.getClientRects().length === 0) return;
+    const scrolled = this._scrolledAncestors();
+    const style = getComputedStyle(element);
+    const extra = style.boxSizing === "border-box" ? Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth) : -(Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom));
+    const before = element.style.height;
+    element.style.overflowY = "hidden";
+    element.style.height = "auto";
+    const height = `${element.scrollHeight + extra}px`;
+    element.style.height = height;
+    element.style.overflowY = element.scrollHeight > element.clientHeight ? "auto" : "hidden";
+    for (const [ancestor, scrollTop] of scrolled) ancestor.scrollTop = scrollTop;
+    if (height !== before) EventHandler.trigger(element, EVENT_RESIZED);
+  }
+  _scrolledAncestors() {
+    const scrolled = [];
+    let node = this._element.parentElement;
+    while (node) {
+      if (node.scrollTop > 0) scrolled.push([node, node.scrollTop]);
+      node = node.parentElement;
+    }
+    scrolled.push([document.documentElement, document.documentElement.scrollTop]);
+    return scrolled;
+  }
+  dispose() {
+    this._element.removeEventListener("input", this._onInput);
+    this._observer?.disconnect();
+    if (this._inlineStyle) this._element.setAttribute("style", this._inlineStyle);
+    else this._element.removeAttribute("style");
+    super.dispose();
+  }
+};
+initAll(SELECTOR_DATA_TOGGLE$15, Autosize);
+var NAME$27 = "clipboard";
+var EVENT_KEY$19 = `.${`bs.${NAME$27}`}`;
+var EVENT_COPIED = `copied${EVENT_KEY$19}`;
+var EVENT_ERROR = `error${EVENT_KEY$19}`;
+var CLASS_NAME_COPIED = "copied";
+var SELECTOR_DATA_TOGGLE$14 = `[data-bs-toggle="${NAME$27}"], [data-tblr-toggle="${NAME$27}"]`;
+var SELECTOR_LABEL = `.${NAME$27}-label`;
+var SELECTOR_FEEDBACK = `.${NAME$27}-feedback`;
+var ATTRIBUTE_TEXT = "data-bs-text";
+var ATTRIBUTE_TEXT_ALIAS = "data-tblr-text";
+var Default$24 = {
+  target: null,
+  text: null,
+  delay: 2e3
+};
+var DefaultType$24 = {
+  target: "(string|null)",
+  text: "(string|number|null)",
+  delay: "number"
+};
+var toggleHidden = (element, hidden) => {
+  if (hidden) element.setAttribute("hidden", "");
+  else element.removeAttribute("hidden");
+};
+var Clipboard = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._labels = [];
+    this._feedbacks = [];
+    this._timeout = 0;
+    if (!this._element) return;
+    this._labels = SelectorEngine.find(SELECTOR_LABEL, this._element);
+    this._feedbacks = SelectorEngine.find(SELECTOR_FEEDBACK, this._element);
+    for (const feedback of this._feedbacks) {
+      toggleHidden(feedback, true);
+      if (!feedback.hasAttribute("role")) feedback.setAttribute("role", "status");
+    }
+    EventHandler.on(this._element, `click${EVENT_KEY$19}`, (event) => {
+      event.preventDefault();
+      this.copy();
+    });
+  }
+  static get Default() {
+    return Default$24;
+  }
+  static get DefaultType() {
+    return DefaultType$24;
+  }
+  static get NAME() {
+    return NAME$27;
+  }
+  get text() {
+    const { text, target } = this._config;
+    if (text !== null && text !== "") return String(text);
+    const source = target ? getElement(target) : null;
+    if (!source) return "";
+    if (source instanceof HTMLInputElement || source instanceof HTMLTextAreaElement) return source.value;
+    return (source instanceof HTMLElement ? source.innerText : source.textContent ?? "").trim();
+  }
+  async copy() {
+    const { text } = this;
+    if (!text || !navigator.clipboard) {
+      EventHandler.trigger(this._element, EVENT_ERROR);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      EventHandler.trigger(this._element, EVENT_ERROR);
+      return;
+    }
+    this._showCopied();
+    EventHandler.trigger(this._element, EVENT_COPIED);
+  }
+  /** Ends the copied state, for a `delay` of 0 or an early reset. */
+  reset() {
+    window.clearTimeout(this._timeout);
+    this._toggleCopied(false);
+  }
+  dispose() {
+    window.clearTimeout(this._timeout);
+    super.dispose();
+  }
+  _mergeConfigObj(config, element) {
+    const raw = element?.getAttribute(ATTRIBUTE_TEXT) ?? element?.getAttribute(ATTRIBUTE_TEXT_ALIAS);
+    const dataOptions = raw === null || raw === void 0 ? {} : { text: raw };
+    return super._mergeConfigObj({
+      ...dataOptions,
+      ...config
+    }, element);
+  }
+  _showCopied() {
+    window.clearTimeout(this._timeout);
+    this._toggleCopied(true);
+    if (this._config.delay > 0) this._timeout = window.setTimeout(() => this._toggleCopied(false), this._config.delay);
+  }
+  _toggleCopied(copied) {
+    this._element.classList.toggle(CLASS_NAME_COPIED, copied);
+    for (const label of this._labels) toggleHidden(label, copied);
+    for (const feedback of this._feedbacks) toggleHidden(feedback, !copied);
+  }
+};
+initAll(SELECTOR_DATA_TOGGLE$14, Clipboard);
+var prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+var NAME$26 = "confetti";
+var EVENT_KEY$18 = `.${`bs.${NAME$26}`}`;
+var EVENT_START$1 = `start${EVENT_KEY$18}`;
+var EVENT_END = `end${EVENT_KEY$18}`;
+var EVENT_CLICK_DATA_API$8 = `click${EVENT_KEY$18}.data-api`;
+var CLASS_NAME_CANVAS = `${NAME$26}-canvas`;
+var SELECTOR_DATA_TOGGLE$13 = `[data-bs-toggle="${NAME$26}"], [data-tblr-toggle="${NAME$26}"]`;
+var PALETTE = [
+  ["blue", "#066fd1"],
+  ["azure", "#4299e1"],
+  ["indigo", "#4263eb"],
+  ["purple", "#ae3ec9"],
+  ["pink", "#d6336c"],
+  ["red", "#d63939"],
+  ["orange", "#f76707"],
+  ["yellow", "#f59f00"],
+  ["lime", "#74b816"],
+  ["green", "#2fb344"],
+  ["teal", "#0ca678"],
+  ["cyan", "#17a2b8"]
+];
+var REFERENCE_HEIGHT = 800;
+var FRAME_MS = 1e3 / 60;
+var MAX_DPR = 2;
+var Default$23 = {
+  count: 220,
+  duration: 3500,
+  decay: 3.5,
+  fade: 0.15,
+  speed: 1,
+  colors: null
+};
+var DefaultType$23 = {
+  count: "number",
+  duration: "number",
+  decay: "number",
+  fade: "number",
+  speed: "number",
+  colors: "(array|string|null)"
+};
+var stage = {
+  canvas: null,
+  context: null,
+  particles: [],
+  emitters: [],
+  frame: 0,
+  lastTick: 0,
+  add(emitter) {
+    this._mount();
+    if (!this.context) return false;
+    this.emitters.push(emitter);
+    if (!this.frame) {
+      this.lastTick = performance.now();
+      this.frame = requestAnimationFrame((now) => this._tick(now));
+    }
+    return true;
+  },
+  _mount() {
+    if (this.canvas) return;
+    const canvas = document.createElement("canvas");
+    canvas.className = CLASS_NAME_CANVAS;
+    canvas.setAttribute("aria-hidden", "true");
+    Object.assign(canvas.style, {
+      position: "fixed",
+      inset: "0",
+      width: "100%",
+      height: "100%",
+      zIndex: "9999",
+      pointerEvents: "none",
+      display: "block"
+    });
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    document.body.append(canvas);
+    this.canvas = canvas;
+    this.context = context;
+    this._resize();
+    window.addEventListener("resize", this._onResize);
+  },
+  _unmount() {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    window.removeEventListener("resize", this._onResize);
+    this.canvas?.remove();
+    this.canvas = null;
+    this.context = null;
+    this.particles = [];
+    this.emitters = [];
+  },
+  _onResize: () => {
+    stage._resize();
+  },
+  _resize() {
+    if (!this.canvas || !this.context) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    this.canvas.width = document.documentElement.clientWidth * dpr;
+    this.canvas.height = window.innerHeight * dpr;
+    this.context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  },
+  _spawn(emitter) {
+    const { colors, config } = emitter;
+    const speed = window.innerHeight / REFERENCE_HEIGHT * config.speed;
+    return {
+      emitter,
+      x: Math.random() * window.innerWidth,
+      y: -20 - Math.random() * 30,
+      w: 6 + Math.random() * 3.6,
+      h: 10 + Math.random() * 4.4,
+      color: colors[Math.floor(Math.random() * colors.length)] ?? "#000",
+      vx: (Math.random() - 0.5) * 1.2,
+      vy: (1.5 + Math.random() * 2.1) * speed,
+      speed,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.25,
+      flip: Math.random() * Math.PI * 2,
+      flipSpeed: 0.12 + Math.random() * 0.15,
+      sway: Math.random() * Math.PI * 2,
+      alpha: 1
+    };
+  },
+  _pour(emitter, now) {
+    const { count, duration, decay } = emitter.config;
+    const elapsed = now - emitter.startedAt;
+    if (emitter.stopped || elapsed >= duration) return;
+    const t2 = elapsed / duration;
+    const target = Math.round(count * (1 - Math.exp(-decay * t2)) / (1 - Math.exp(-decay)));
+    while (emitter.emitted < target) {
+      this.particles.push(this._spawn(emitter));
+      emitter.emitted++;
+    }
+  },
+  _tick(now) {
+    const context = this.context;
+    if (!context) return;
+    const step = Math.min((now - this.lastTick) / FRAME_MS, 3);
+    this.lastTick = now;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    context.clearRect(0, 0, width, height);
+    for (const emitter of this.emitters) this._pour(emitter, now);
+    for (let i2 = this.particles.length - 1; i2 >= 0; i2--) {
+      const p3 = this.particles[i2];
+      const fadeFrom = height * (1 - p3.emitter.config.fade);
+      p3.sway += 0.05 * step;
+      p3.vy = Math.min(p3.vy + 0.025 * p3.speed * step, 4.2 * p3.speed);
+      p3.x += (p3.vx + Math.sin(p3.sway) * 0.7) * step;
+      p3.y += p3.vy * step;
+      p3.angle += p3.spin * step;
+      p3.flip += p3.flipSpeed * step;
+      if (p3.y > fadeFrom) p3.alpha = Math.max(0, 1 - (p3.y - fadeFrom) / (height - fadeFrom));
+      if (p3.alpha === 0) {
+        this.particles.splice(i2, 1);
+        continue;
+      }
+      context.save();
+      context.globalAlpha = p3.alpha;
+      context.translate(p3.x, p3.y);
+      context.rotate(p3.angle);
+      context.scale(1, Math.cos(p3.flip));
+      context.fillStyle = p3.color;
+      context.fillRect(-p3.w / 2, -p3.h / 2, p3.w, p3.h);
+      context.restore();
+    }
+    this._settle(now);
+    if (this.emitters.length === 0) {
+      this._unmount();
+      return;
+    }
+    this.frame = requestAnimationFrame((next) => this._tick(next));
+  },
+  _settle(now) {
+    for (let i2 = this.emitters.length - 1; i2 >= 0; i2--) {
+      const emitter = this.emitters[i2];
+      const pouring = !emitter.stopped && now - emitter.startedAt < emitter.config.duration;
+      const airborne = this.particles.some((p3) => p3.emitter === emitter);
+      if (pouring || airborne) continue;
+      this.emitters.splice(i2, 1);
+      emitter.done = true;
+      if (!emitter.detached) EventHandler.trigger(emitter.element, EVENT_END);
+    }
+  }
+};
+var Confetti = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._emitter = null;
+  }
+  static get Default() {
+    return Default$23;
+  }
+  static get DefaultType() {
+    return DefaultType$23;
+  }
+  static get NAME() {
+    return NAME$26;
+  }
+  burst() {
+    if (EventHandler.trigger(this._element, EVENT_START$1)?.defaultPrevented) return;
+    this.stop();
+    if (prefersReducedMotion()) {
+      EventHandler.trigger(this._element, EVENT_END);
+      return;
+    }
+    this._emitter = {
+      element: this._element,
+      config: this._config,
+      colors: this._colors(),
+      startedAt: performance.now(),
+      emitted: 0,
+      stopped: false,
+      done: false,
+      detached: false
+    };
+    if (!stage.add(this._emitter)) {
+      this._emitter = null;
+      EventHandler.trigger(this._element, EVENT_END);
+    }
+  }
+  stop() {
+    if (this._emitter && !this._emitter.done) this._emitter.stopped = true;
+    this._emitter = null;
+  }
+  dispose() {
+    if (this._emitter) this._emitter.detached = true;
+    this.stop();
+    super.dispose();
+  }
+  _configAfterMerge(config) {
+    if (typeof config.colors === "string") config.colors = config.colors.split(",").map((color) => color.trim()).filter(Boolean);
+    return config;
+  }
+  _colors() {
+    const { colors } = this._config;
+    if (colors && colors.length > 0) return colors;
+    const style = getComputedStyle(document.documentElement);
+    return PALETTE.map(([name, fallback]) => style.getPropertyValue(`--tblr-${name}`).trim() || fallback);
+  }
+};
+EventHandler.on(document, EVENT_CLICK_DATA_API$8, SELECTOR_DATA_TOGGLE$13, function(event) {
+  if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
+  if (isDisabled(this)) return;
+  const target = SelectorEngine.getElementFromSelector(this) || this;
+  const config = Manipulator.getDataAttributes(this);
+  const instance = Confetti.getOrCreateInstance(target, config);
+  if (target !== this) instance._config = instance._getConfig(config);
+  instance.burst();
 });
+var NAME$25 = "countup";
+var EVENT_KEY$17 = `.${`bs.${NAME$25}`}`;
+var DATA_ATTRIBUTE$1 = `data-${NAME$25}`;
+var EVENT_START = `start${EVENT_KEY$17}`;
+var EVENT_COMPLETE$1 = `complete${EVENT_KEY$17}`;
+var DATA_ATTRIBUTE_ALIAS = `data-tblr-${NAME$25}`;
+var SELECTOR_DATA_COUNTUP = `[${DATA_ATTRIBUTE$1}], [${DATA_ATTRIBUTE_ALIAS}]`;
+var Default$22 = {
+  autoAnimate: true,
+  startVal: 0,
+  duration: 2,
+  decimalPlaces: 0,
+  useEasing: true,
+  useGrouping: true,
+  separator: ",",
+  decimal: ".",
+  prefix: "",
+  suffix: "",
+  format: "number",
+  formatter: null
+};
+var DefaultType$22 = {
+  autoAnimate: "boolean",
+  startVal: "number",
+  duration: "number",
+  decimalPlaces: "number",
+  useEasing: "boolean",
+  useGrouping: "boolean",
+  separator: "string",
+  decimal: "string",
+  prefix: "string",
+  suffix: "string",
+  format: "string",
+  formatter: "(function|null)"
+};
+var coerceOptions = (options) => {
+  const result = { ...options };
+  for (const [key, value] of Object.entries(options)) {
+    const expected = DefaultType$22[key];
+    if (typeof value === "string" && expected === "number" && value.trim() !== "" && !Number.isNaN(Number(value))) result[key] = Number(value);
+    else if (typeof value === "string" && expected === "boolean" && (value === "true" || value === "false")) result[key] = value === "true";
+    else if (typeof value === "number" && expected === "string") result[key] = String(value);
+  }
+  return result;
+};
+var parseValue = (input, { format, separator, decimal }) => {
+  if (typeof input === "number") return input;
+  if (format === "time") {
+    const match = /^\D{0,32}(\d{1,4}):(\d{1,2})/.exec(input);
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+  }
+  let text = separator ? input.split(separator).join("") : input;
+  if (decimal && decimal !== ".") text = text.split(decimal).join(".");
+  return Number.parseFloat(text.replace(/[^0-9.-]/g, ""));
+};
+var easeOut$1 = (t2) => t2 >= 1 ? 1 : (1 - 2 ** (-10 * t2)) * 1024 / 1023;
+var CountUp = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._endVal = 0;
+    this._value = 0;
+    this._frame = 0;
+    this._observer = null;
+    this._from = 0;
+    this._elapsed = 0;
+    this._running = false;
+    this._paused = false;
+    this._started = false;
+    this._parsed = false;
+    if (!this._element) return;
+    const value = parseValue(this._element.textContent ?? "", this._config);
+    if (Number.isNaN(value)) return;
+    this._parsed = true;
+    this._endVal = value;
+    this._value = this._config.startVal;
+    this._print(this._value);
+    if (!this._config.autoAnimate) {
+      this.start();
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      this.start();
+      return;
+    }
+    this._observer = new IntersectionObserver((entries) => this._observerCallback(entries));
+    this._observer.observe(this._element);
+  }
+  static get Default() {
+    return Default$22;
+  }
+  static get DefaultType() {
+    return DefaultType$22;
+  }
+  static get NAME() {
+    return NAME$25;
+  }
+  start() {
+    this._animate(this._value, this._endVal);
+  }
+  reset() {
+    this._stop();
+    this._started = false;
+    this._value = this._config.startVal;
+    this._print(this._value);
+  }
+  update(value) {
+    const parsed = parseValue(value, this._config);
+    if (Number.isNaN(parsed)) return;
+    this._endVal = parsed;
+    this._animate(this._value, this._endVal);
+  }
+  pauseResume() {
+    if (this._paused) {
+      this._paused = false;
+      this._run();
+    } else if (this._running) {
+      this._paused = true;
+      cancelAnimationFrame(this._frame);
+    }
+  }
+  dispose() {
+    this._stop();
+    this._observer?.disconnect();
+    if (this._parsed) this._print(this._endVal);
+    super.dispose();
+  }
+  _mergeConfigObj(config, element) {
+    let dataOptions = {};
+    const raw = element?.getAttribute(DATA_ATTRIBUTE$1) ?? element?.getAttribute(DATA_ATTRIBUTE_ALIAS);
+    if (raw) try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) dataOptions = parsed;
+    } catch {
+    }
+    return super._mergeConfigObj({
+      ...coerceOptions(dataOptions),
+      ...config
+    }, element);
+  }
+  _observerCallback(entries) {
+    if (entries.some((entry) => entry.isIntersecting)) {
+      this._observer?.disconnect();
+      this._observer = null;
+      if (!this._started) this.start();
+    }
+  }
+  _animate(from, to) {
+    this._stop();
+    this._started = true;
+    if (from === to || this._config.duration <= 0 || prefersReducedMotion()) {
+      this._finish(to);
+      return;
+    }
+    this._from = from;
+    this._elapsed = 0;
+    this._running = true;
+    EventHandler.trigger(this._element, EVENT_START);
+    this._run();
+  }
+  _run() {
+    const duration = this._config.duration * 1e3;
+    let last = performance.now();
+    const step = (now) => {
+      this._elapsed += now - last;
+      last = now;
+      const t2 = Math.min(1, this._elapsed / duration);
+      const progress = this._config.useEasing ? easeOut$1(t2) : t2;
+      this._value = this._from + (this._endVal - this._from) * progress;
+      this._print(this._value);
+      if (t2 < 1) this._frame = requestAnimationFrame(step);
+      else this._finish(this._endVal);
+    };
+    this._frame = requestAnimationFrame(step);
+  }
+  _finish(value) {
+    this._running = false;
+    this._paused = false;
+    this._value = value;
+    this._print(value);
+    EventHandler.trigger(this._element, EVENT_COMPLETE$1);
+  }
+  _stop() {
+    cancelAnimationFrame(this._frame);
+    this._running = false;
+    this._paused = false;
+  }
+  _print(value) {
+    this._element.textContent = this._format(value);
+  }
+  _format(value) {
+    const { decimalPlaces, useGrouping, separator, decimal, prefix, suffix, format, formatter } = this._config;
+    if (formatter) return formatter(value);
+    if (format === "time") {
+      const rounded = Math.sign(value) * Math.round(Math.abs(value));
+      const minutes = Math.abs(rounded);
+      return `${rounded < 0 ? "-" : ""}${prefix}${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}${suffix}`;
+    }
+    const fixed = value.toFixed(decimalPlaces);
+    const [integer, fraction] = fixed.replace("-", "").split(".");
+    const grouped = useGrouping ? integer.replace(/\B(?=(\d{3})+(?!\d))/g, separator) : integer;
+    return `${Number(fixed) < 0 ? "-" : ""}${prefix}${grouped}${fraction ? decimal + fraction : ""}${suffix}`;
+  }
+};
+initAll(SELECTOR_DATA_COUNTUP, CountUp);
+var NAME$24 = "datepicker";
+var EVENT_KEY$16 = `.${`bs.${NAME$24}`}`;
+var DATA_API_KEY$7 = ".data-api";
+var EVENT_CHANGE$3 = `change${EVENT_KEY$16}`;
+var EVENT_SHOW$7 = `show${EVENT_KEY$16}`;
+var EVENT_SHOWN$7 = `shown${EVENT_KEY$16}`;
+var EVENT_HIDE$7 = `hide${EVENT_KEY$16}`;
+var EVENT_HIDDEN$7 = `hidden${EVENT_KEY$16}`;
+var EVENT_FOCUSIN$3 = `focusin${EVENT_KEY$16}`;
+var EVENT_CLICK_DATA_API$7 = `click${EVENT_KEY$16}${DATA_API_KEY$7}`;
+var EVENT_FOCUSIN_DATA_API = `focusin${EVENT_KEY$16}${DATA_API_KEY$7}`;
+var SELECTOR_DATA_TOGGLE$12 = '[data-bs-toggle="datepicker"], [data-tblr-toggle="datepicker"]';
+var SELECTOR_FOCUS_TRAP = ".modal, .offcanvas";
+var SELECTOR_DISPLAY = "[data-bs-datepicker-display], [data-tblr-datepicker-display]";
+var SELECTOR_INPUT_WRAPPER = ".input-icon, .input-group";
+var SELECTOR_BOUND_INPUT = 'input[type="hidden"], input[name]';
+var HIDE_DELAY = 100;
+var DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+var FORMAT_TOKENS = /YYYY|MM|M|DD|D/g;
+var ISO_FORMAT = "YYYY-MM-DD";
+var EXTENSION_NAMES = [
+  "annotations",
+  "months",
+  "motion",
+  "time",
+  "weeks"
+];
+var writtenSelections = /* @__PURE__ */ new WeakMap();
+var Default$21 = {
+  boundInput: null,
+  datepickerTheme: null,
+  dateMin: null,
+  dateMax: null,
+  dateFormat: null,
+  displayElement: null,
+  displayMonthsCount: 1,
+  firstWeekday: 1,
+  inline: false,
+  locale: "default",
+  positionElement: null,
+  selectedDates: [],
+  selectionMode: "single",
+  placement: "left",
+  weekNumbers: false,
+  vcpOptions: {}
+};
+var DefaultType$21 = {
+  boundInput: "(null|string|element)",
+  datepickerTheme: "(null|string)",
+  dateMin: "(null|string|number|object|date)",
+  dateMax: "(null|string|number|object|date)",
+  dateFormat: "(null|string|object|function)",
+  displayElement: "(null|string|element|boolean)",
+  displayMonthsCount: "number",
+  firstWeekday: "number",
+  inline: "boolean",
+  locale: "string",
+  positionElement: "(null|string|element)",
+  selectedDates: "array",
+  selectionMode: "string",
+  placement: "string",
+  weekNumbers: "boolean",
+  vcpOptions: "object"
+};
+var validDates = (dates) => dates.filter((date) => typeof date === "string" && DATE_PATTERN.test(date));
+var pad = (value, length = 2) => String(value).padStart(length, "0");
+var formatPattern = (date, pattern) => {
+  const parts = {
+    YYYY: pad(date.getFullYear(), 4),
+    MM: pad(date.getMonth() + 1),
+    M: String(date.getMonth() + 1),
+    DD: pad(date.getDate()),
+    D: String(date.getDate())
+  };
+  return pattern.replace(FORMAT_TOKENS, (token) => parts[token]);
+};
+var parsePattern = (value, pattern) => {
+  const order2 = [];
+  const source = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(FORMAT_TOKENS, (token) => {
+    order2.push(token[0]);
+    return token === "YYYY" ? "(\\d{4})" : token.length === 2 ? "(\\d{2})" : "(\\d{1,2})";
+  });
+  const match = new RegExp(`^${source}$`).exec(value);
+  if (!match) return null;
+  const parts = {
+    Y: 0,
+    M: 1,
+    D: 1
+  };
+  order2.forEach((key, index) => {
+    parts[key] = Number(match[index + 1]);
+  });
+  const { Y: year = 0, M: month = 1, D: day = 1 } = parts;
+  const date = new Date(year, month - 1, day);
+  return date.getMonth() === month - 1 && date.getDate() === day ? `${pad(year, 4)}-${pad(month)}-${pad(day)}` : null;
+};
+var afterPluginTimers = (callback) => {
+  setTimeout(() => setTimeout(callback));
+};
+var Datepicker = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._calendar = null;
+    this._isShown = false;
+    this._isShowing = false;
+    this._isHiding = false;
+    this._isSilent = false;
+    this._skipPluginShow = false;
+    this._resolveShown = null;
+    this._hideTimeout = 0;
+    this._isInput = false;
+    this._isInline = false;
+    this._boundInput = null;
+    this._boundInputInside = false;
+    this._positionElement = null;
+    this._displayElement = null;
+    this._themeObserver = null;
+    this._onFocusIn = null;
+    this._onResize = () => this._alignToPositionElement();
+    this._onPopupFocusIn = (event) => event.stopPropagation();
+    this._onInputChange = (event) => this._handleInputChange(event);
+    this._selectedDates = [];
+    if (!this._element || !window.VanillaCalendarPro) return;
+    this._initCalendar();
+  }
+  static get Default() {
+    return Default$21;
+  }
+  static get DefaultType() {
+    return DefaultType$21;
+  }
+  static get NAME() {
+    return NAME$24;
+  }
+  /** The Vanilla Calendar Pro instance, for options the component does not expose. */
+  get calendar() {
+    return this._calendar;
+  }
+  toggle() {
+    if (this._config.inline) return Promise.resolve();
+    return this._isShown ? this.hide() : this.show();
+  }
+  async show() {
+    if (this._config.inline) return;
+    if (!this._calendar || isDisabled(this._element) || this._isShown || this._isShowing) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW$7)?.defaultPrevented) return;
+    this._isShowing = true;
+    this._skipPluginShow = false;
+    try {
+      this._calendar.show();
+      if (!this._isShown) await new Promise((resolve) => {
+        this._resolveShown = resolve;
+        afterPluginTimers(resolve);
+      });
+    } finally {
+      this._resolveShown = null;
+      this._isShowing = false;
+    }
+  }
+  async hide() {
+    if (this._config.inline) return;
+    if (!this._calendar || !this._isShown) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE$7)?.defaultPrevented) return;
+    this._skipPluginShow = true;
+    afterPluginTimers(() => {
+      this._skipPluginShow = false;
+    });
+    this._isHiding = true;
+    try {
+      this._calendar.hide();
+    } finally {
+      this._isHiding = false;
+    }
+  }
+  dispose() {
+    window.clearTimeout(this._hideTimeout);
+    this._themeObserver?.disconnect();
+    window.removeEventListener("resize", this._onResize);
+    this._element.removeEventListener("change", this._onInputChange);
+    if (this._onFocusIn) EventHandler.off(document, EVENT_FOCUSIN$3, this._onFocusIn);
+    if (this._calendar) {
+      this._calendar.destroy();
+      const clone = this._calendar.context.mainElement;
+      if (clone && clone !== this._element && clone.isConnected) {
+        if (this._isInput) clone.replaceWith(this._element);
+        else if (this._boundInput && this._boundInputInside) {
+          const copy = SelectorEngine.findOne(SELECTOR_BOUND_INPUT, clone);
+          if (copy) copy.replaceWith(this._boundInput);
+          else clone.append(this._boundInput);
+        }
+      }
+    }
+    super.dispose();
+  }
+  getSelectedDates() {
+    const dates = this._calendar?.context?.selectedDates;
+    return dates && dates.length > 0 ? validDates(dates) : [...this._selectedDates];
+  }
+  setSelectedDates(dates) {
+    this._select(dates.map((date) => this._toIsoDate(date)));
+    this._writeSelection(this._selectedDates);
+  }
+  _initCalendar() {
+    this._isInput = this._element.tagName === "INPUT";
+    this._isInline = this._config.inline;
+    this._boundInput = this._resolveBoundInput();
+    this._boundInputInside = Boolean(this._boundInput && this._element.contains(this._boundInput));
+    this._positionElement = this._resolvePositionElement();
+    this._displayElement = this._resolveDisplayElement();
+    this._selectedDates = [...this._config.selectedDates];
+    this._calendar = new window.VanillaCalendarPro.Calendar(this._element, this._buildCalendarOptions());
+    this._calendar.init();
+    if (this._boundInput && !this._boundInput.isConnected) this._element.after(this._boundInput);
+    this._setupThemeObserver();
+    this._setupDismissOnFocus();
+    if (this._isInput) this._element.addEventListener("change", this._onInputChange);
+    if (this._isInput && this._element.value) this._parseInputValue();
+    const boundDates = this._boundInput?.value.split(",").filter((date) => DATE_PATTERN.test(date));
+    if (this._selectedDates.length === 0 && boundDates?.length) this._select(boundDates);
+    this._updateDisplayWithSelectedDates();
+  }
+  _updateDisplayWithSelectedDates() {
+    if (this._selectedDates.length === 0) return;
+    this._writeSelection(this._selectedDates);
+  }
+  _writeSelection(selectedDates) {
+    const formattedDate = this._formatDateForInput(selectedDates);
+    if (this._isInput) {
+      this._element.value = formattedDate;
+      writtenSelections.set(this._element, {
+        text: formattedDate,
+        dates: [...selectedDates]
+      });
+    }
+    if (this._boundInput) this._boundInput.value = selectedDates.join(",");
+    if (this._displayElement) this._displayElement.textContent = formattedDate;
+  }
+  _resolveBoundInput() {
+    const { boundInput } = this._config;
+    if (boundInput) return getElement(boundInput);
+    return this._isInline && !this._isInput ? SelectorEngine.findOne(SELECTOR_BOUND_INPUT, this._element) : null;
+  }
+  _resolvePositionElement() {
+    let { positionElement } = this._config;
+    if (typeof positionElement === "string") positionElement = getElement(positionElement);
+    if (!positionElement && this._isInput && !this._isInline) positionElement = this._element.closest(SELECTOR_INPUT_WRAPPER);
+    return positionElement || this._element;
+  }
+  _resolveDisplayElement() {
+    const { displayElement } = this._config;
+    if (typeof displayElement === "string") return getElement(displayElement);
+    if (displayElement === true || displayElement === null && !this._isInput && !this._isInline) return SelectorEngine.findOne(SELECTOR_DISPLAY, this._element) || this._element;
+    return displayElement;
+  }
+  _alignToPositionElement() {
+    const mainElement = this._calendar?.context?.mainElement;
+    if (!mainElement || this._isInline || !this._positionElement || this._positionElement === this._element) return;
+    const anchor = this._positionElement.getBoundingClientRect();
+    const popup = mainElement.getBoundingClientRect();
+    let { placement } = this._config;
+    if (placement === "auto") placement = anchor.left + popup.width > document.documentElement.clientWidth ? "right" : "left";
+    const left2 = placement === "right" ? anchor.right - popup.width : placement === "center" ? anchor.left + (anchor.width - popup.width) / 2 : anchor.left;
+    mainElement.style.left = `${left2 + window.scrollX}px`;
+  }
+  _getThemeAncestor() {
+    return this._element.closest("[data-bs-theme]");
+  }
+  _getEffectiveTheme() {
+    const { datepickerTheme } = this._config;
+    if (datepickerTheme) return datepickerTheme;
+    return this._getThemeAncestor()?.getAttribute("data-bs-theme") || null;
+  }
+  _syncThemeAttribute(element) {
+    if (!element || this._isInline && !this._config.datepickerTheme) return;
+    const theme = this._getEffectiveTheme();
+    if (theme) element.setAttribute("data-bs-theme", theme);
+    else element.removeAttribute("data-bs-theme");
+  }
+  _setupThemeObserver() {
+    if (this._isInline || this._config.datepickerTheme) return;
+    const ancestor = this._getThemeAncestor() ?? document.documentElement;
+    this._themeObserver = new MutationObserver(() => {
+      this._syncThemeAttribute(this._calendar?.context?.mainElement);
+    });
+    this._themeObserver.observe(ancestor, {
+      attributes: true,
+      attributeFilter: ["data-bs-theme"]
+    });
+  }
+  _setupDismissOnFocus() {
+    if (this._isInline) return;
+    this._onFocusIn = (event) => {
+      if (!this._isShown) return;
+      const { target } = event;
+      const mainElement = this._calendar?.context?.mainElement;
+      if (target instanceof Node && (this._element.contains(target) || mainElement?.contains(target))) return;
+      this.hide();
+    };
+    EventHandler.on(document, EVENT_FOCUSIN$3, this._onFocusIn);
+  }
+  _silently(callback) {
+    this._isSilent = true;
+    callback();
+    this._isSilent = false;
+  }
+  _handlePluginShow() {
+    const calendar = this._calendar;
+    if (!calendar) return;
+    if (!this._isSilent && !this._isShown) {
+      if (this._skipPluginShow || !this._isShowing && EventHandler.trigger(this._element, EVENT_SHOW$7)?.defaultPrevented) {
+        this._silently(() => calendar.hide());
+        return;
+      }
+    }
+    const wasShown = this._isShown;
+    this._isShown = true;
+    if (this._element.closest(SELECTOR_FOCUS_TRAP)) calendar.context.mainElement.addEventListener("focusin", this._onPopupFocusIn);
+    this._syncThemeAttribute(calendar.context.mainElement);
+    this._alignToPositionElement();
+    window.removeEventListener("resize", this._onResize);
+    window.addEventListener("resize", this._onResize);
+    if (!wasShown) EventHandler.trigger(this._element, EVENT_SHOWN$7);
+    this._resolveShown?.();
+  }
+  _handlePluginHide() {
+    const calendar = this._calendar;
+    if (!calendar || this._isSilent || !this._isShown) return;
+    if (!this._isHiding && EventHandler.trigger(this._element, EVENT_HIDE$7)?.defaultPrevented) {
+      this._silently(() => calendar.show());
+      return;
+    }
+    this._isShown = false;
+    window.removeEventListener("resize", this._onResize);
+    EventHandler.trigger(this._element, EVENT_HIDDEN$7);
+  }
+  /** @internal */
+  _calendarExtensions(own = []) {
+    const library = window.VanillaCalendarPro;
+    const extensions = [...own];
+    for (const name of EXTENSION_NAMES) {
+      const extension = library?.[name];
+      if (extension && typeof extension === "object" && !extensions.includes(extension)) extensions.push(extension);
+    }
+    return extensions;
+  }
+  /** @internal */
+  _buildCalendarOptions() {
+    const theme = this._getEffectiveTheme();
+    const vcpTheme = !theme || theme === "auto" ? "system" : theme;
+    const vcpOptions = this._config.vcpOptions;
+    const extensions = this._calendarExtensions(vcpOptions.extensions);
+    const calendarOptions = {
+      ...vcpOptions,
+      ...extensions.length > 0 ? { extensions } : {},
+      ...this._isInput || vcpOptions.openOnFocus !== void 0 ? {} : { openOnFocus: false },
+      inputMode: !this._isInline,
+      positionToInput: this._config.placement,
+      firstWeekday: this._config.firstWeekday,
+      locale: this._config.locale,
+      selectionDatesMode: this._config.selectionMode,
+      selectedDates: this._config.selectedDates,
+      displayMonthsCount: this._config.displayMonthsCount,
+      enableWeekNumbers: this._config.weekNumbers || Boolean(vcpOptions.enableWeekNumbers),
+      type: this._config.displayMonthsCount > 1 ? "multiple" : "default",
+      selectedTheme: vcpTheme,
+      themeAttrDetect: "[data-bs-theme]",
+      onClickDate: (self2, event) => this._handleDateClick(self2, event),
+      onInit: (self2) => {
+        this._syncThemeAttribute(self2.context.mainElement);
+      },
+      onShow: () => this._handlePluginShow(),
+      onHide: () => this._handlePluginHide()
+    };
+    const [firstSelected] = this._config.selectedDates;
+    if (firstSelected) {
+      const firstDate = this._parseDate(firstSelected);
+      calendarOptions.selectedMonth = firstDate.getMonth();
+      calendarOptions.selectedYear = firstDate.getFullYear();
+    }
+    if (this._config.dateMin) calendarOptions.dateMin = this._config.dateMin;
+    if (this._config.dateMax) calendarOptions.dateMax = this._config.dateMax;
+    return calendarOptions;
+  }
+  /** @internal */
+  _handleDateClick(self2, event) {
+    const selectedDates = validDates(self2.context.selectedDates);
+    this._selectedDates = selectedDates;
+    this._writeSelection(selectedDates);
+    const args = {
+      dates: selectedDates,
+      event
+    };
+    EventHandler.trigger(this._element, EVENT_CHANGE$3, args);
+    this._maybeHideAfterSelection(selectedDates);
+  }
+  _maybeHideAfterSelection(selectedDates) {
+    if (this._isInline) return;
+    if (this._config.selectionMode === "single" && selectedDates.length > 0 || this._config.selectionMode === "multiple-ranged" && selectedDates.length >= 2) {
+      window.clearTimeout(this._hideTimeout);
+      this._hideTimeout = window.setTimeout(() => void this.hide(), HIDE_DELAY);
+    }
+  }
+  _parseDate(dateStr) {
+    const [year = 0, month = 1, day = 1] = dateStr.split("-").map(Number);
+    return new Date(year, month - 1, day);
+  }
+  _formatDate(dateStr) {
+    const date = this._parseDate(dateStr);
+    const locale = this._config.locale === "default" ? void 0 : this._config.locale;
+    const { dateFormat } = this._config;
+    if (typeof dateFormat === "string") return formatPattern(date, this._formatPattern());
+    if (typeof dateFormat === "function") return dateFormat(date, locale);
+    if (dateFormat && typeof dateFormat === "object") return new Intl.DateTimeFormat(locale, dateFormat).format(date);
+    return date.toLocaleDateString(locale);
+  }
+  _formatPattern() {
+    const { dateFormat } = this._config;
+    if (typeof dateFormat !== "string") return null;
+    return dateFormat.toLowerCase() === "iso" ? ISO_FORMAT : dateFormat;
+  }
+  _dateSeparator() {
+    return this._config.selectionMode === "multiple-ranged" ? " \u2013 " : ", ";
+  }
+  _formatDateForInput(selectedDates) {
+    const dates = validDates(selectedDates);
+    if (dates.length === 0) return "";
+    if (dates.length === 1) return this._formatDate(dates[0]);
+    return dates.map((date) => this._formatDate(date)).join(this._dateSeparator());
+  }
+  _parseInputValue() {
+    const value = this._element.value.trim();
+    if (!value) return;
+    const written = writtenSelections.get(this._element);
+    if (written && written.text.trim() === value) {
+      this._select(written.dates);
+      return;
+    }
+    const dates = this._readDates(value, this._formatPattern());
+    if (dates) {
+      this._select(dates);
+      return;
+    }
+    if (!DATE_PATTERN.test(value)) return;
+    const date = this._parseDate(value);
+    if (Number.isNaN(date.getTime())) return;
+    this._select([this._toIsoDate(date)]);
+  }
+  _readDates(value, pattern) {
+    if (!pattern) return null;
+    const dates = (this._config.selectionMode === "single" ? [value] : value.split(this._dateSeparator().trim())).map((part) => parsePattern(part.trim(), pattern));
+    return dates.every(Boolean) ? dates : null;
+  }
+  _localePattern() {
+    if (this._config.dateFormat !== null) return null;
+    const locale = this._config.locale === "default" ? void 0 : this._config.locale;
+    const tokens = {
+      day: "D",
+      month: "M",
+      year: "YYYY"
+    };
+    const pattern = new Intl.DateTimeFormat(locale).formatToParts(new Date(2e3, 10, 22)).map(({ type, value }) => tokens[type] ?? value).join("");
+    return parsePattern(this._formatDate("2000-11-22"), pattern) === "2000-11-22" ? pattern : null;
+  }
+  _handleInputChange(event) {
+    const value = this._element.value.trim();
+    const dates = value ? this._readDates(value, this._formatPattern() ?? this._localePattern()) ?? this._readDates(value, ISO_FORMAT) : [];
+    if (!dates) {
+      if (this._boundInput) this._writeSelection(this._selectedDates);
+      return;
+    }
+    this._select(dates);
+    this._writeSelection(dates);
+    const args = {
+      dates,
+      event
+    };
+    EventHandler.trigger(this._element, EVENT_CHANGE$3, args);
+  }
+  _select(dates) {
+    this._selectedDates = [...dates];
+    this._calendar?.set({
+      selectedDates: this._selectedDates,
+      ...this._monthOf(this._selectedDates[0])
+    });
+  }
+  _toIsoDate(value) {
+    if (typeof value === "string" && DATE_PATTERN.test(value)) return value;
+    const date = value instanceof Date ? value : typeof value === "string" && DATE_PATTERN.test(value) ? this._parseDate(value) : new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+  /** @internal */
+  _monthOf(value) {
+    if (!value || !DATE_PATTERN.test(value)) return {};
+    const date = this._parseDate(value);
+    return {
+      selectedMonth: date.getMonth(),
+      selectedYear: date.getFullYear()
+    };
+  }
+};
+EventHandler.on(document, EVENT_CLICK_DATA_API$7, SELECTOR_DATA_TOGGLE$12, function(event) {
+  if (this.tagName === "INPUT" || this.dataset.bsInline === "true" || this.dataset.tblrInline === "true") return;
+  event.preventDefault();
+  Datepicker.getOrCreateInstance(this).toggle();
+});
+EventHandler.on(document, EVENT_FOCUSIN_DATA_API, SELECTOR_DATA_TOGGLE$12, function() {
+  if (this.tagName !== "INPUT") return;
+  Datepicker.getOrCreateInstance(this).show();
+});
+initAll(SELECTOR_DATA_TOGGLE$12, Datepicker, (element) => {
+  const { dataset } = element;
+  return dataset.bsInline === "true" || dataset.tblrInline === "true" || "bsSelectedDates" in dataset || "tblrSelectedDates" in dataset || "bsBoundInput" in dataset || "tblrBoundInput" in dataset || Boolean(element.value);
+});
+var NAME$23 = "input-mask";
+var ATTRIBUTE_MASK = "data-mask";
+var ATTRIBUTE_VISIBLE = "data-mask-visible";
+var SELECTOR_DATA_MASK = `[${ATTRIBUTE_MASK}]`;
+var Default$20 = {
+  mask: "",
+  lazy: true
+};
+var DefaultType$20 = {
+  mask: "(string|function|regexp|object|array)",
+  lazy: "boolean"
+};
+var InputMask = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._mask = null;
+    if (!this._element || !this._config.mask || !window.IMask) return;
+    this._mask = new window.IMask(this._element, { ...this._config });
+  }
+  static get Default() {
+    return Default$20;
+  }
+  static get DefaultType() {
+    return DefaultType$20;
+  }
+  static get NAME() {
+    return NAME$23;
+  }
+  /** The IMask instance, for options the component does not expose. */
+  get mask() {
+    return this._mask;
+  }
+  update() {
+    this._mask?.updateValue();
+  }
+  dispose() {
+    this._mask?.destroy();
+    super.dispose();
+  }
+  _mergeConfigObj(config, element) {
+    const dataOptions = {};
+    const mask = element?.getAttribute(ATTRIBUTE_MASK);
+    if (mask) dataOptions.mask = mask;
+    if (element?.hasAttribute(ATTRIBUTE_VISIBLE)) dataOptions.lazy = element.getAttribute(ATTRIBUTE_VISIBLE) === "false";
+    return super._mergeConfigObj({
+      ...dataOptions,
+      ...config
+    }, element);
+  }
+};
+initAll(SELECTOR_DATA_MASK, InputMask);
 var bottom = "bottom";
 var right = "right";
 var left = "left";
@@ -13296,7 +15085,7 @@ function getWindow(node) {
   }
   return node;
 }
-function isElement$1(node) {
+function isElement(node) {
   return node instanceof getWindow(node).Element || node instanceof Element;
 }
 function isHTMLElement(node) {
@@ -13386,9 +15175,9 @@ function getBoundingClientRect(element, includeScale, isFixedStrategy) {
     scaleX = element.offsetWidth > 0 ? round(clientRect.width) / element.offsetWidth || 1 : 1;
     scaleY = element.offsetHeight > 0 ? round(clientRect.height) / element.offsetHeight || 1 : 1;
   }
-  var visualViewport = (isElement$1(element) ? getWindow(element) : window).visualViewport;
+  var visualViewport = (isElement(element) ? getWindow(element) : window).visualViewport;
   var addVisualOffsets = !isLayoutViewport() && isFixedStrategy;
-  var x3 = (clientRect.left + (addVisualOffsets && visualViewport ? visualViewport.offsetLeft : 0)) / scaleX;
+  var x2 = (clientRect.left + (addVisualOffsets && visualViewport ? visualViewport.offsetLeft : 0)) / scaleX;
   var y4 = (clientRect.top + (addVisualOffsets && visualViewport ? visualViewport.offsetTop : 0)) / scaleY;
   var width = clientRect.width / scaleX;
   var height = clientRect.height / scaleY;
@@ -13396,10 +15185,10 @@ function getBoundingClientRect(element, includeScale, isFixedStrategy) {
     width,
     height,
     top: y4,
-    right: x3 + width,
+    right: x2 + width,
     bottom: y4 + height,
-    left: x3,
-    x: x3,
+    left: x2,
+    x: x2,
     y: y4
   };
 }
@@ -13439,7 +15228,7 @@ function isTableElement(element) {
   ].indexOf(getNodeName(element)) >= 0;
 }
 function getDocumentElement(element) {
-  return ((isElement$1(element) ? element.ownerDocument : element.document) || window.document).documentElement;
+  return ((isElement(element) ? element.ownerDocument : element.document) || window.document).documentElement;
 }
 function getParentNode(element) {
   if (getNodeName(element) === "html") return element;
@@ -13556,25 +15345,25 @@ var unsetSides = {
   left: "auto"
 };
 function roundOffsetsByDPR(_ref, win) {
-  var x3 = _ref.x, y4 = _ref.y;
+  var x2 = _ref.x, y4 = _ref.y;
   var dpr = win.devicePixelRatio || 1;
   return {
-    x: round(x3 * dpr) / dpr || 0,
+    x: round(x2 * dpr) / dpr || 0,
     y: round(y4 * dpr) / dpr || 0
   };
 }
 function mapToStyles(_ref2) {
   var _Object$assign2;
   var popper2 = _ref2.popper, popperRect = _ref2.popperRect, placement = _ref2.placement, variation = _ref2.variation, offsets = _ref2.offsets, position = _ref2.position, gpuAcceleration = _ref2.gpuAcceleration, adaptive = _ref2.adaptive, roundOffsets = _ref2.roundOffsets, isFixed = _ref2.isFixed;
-  var _offsets$x = offsets.x, x3 = _offsets$x === void 0 ? 0 : _offsets$x, _offsets$y = offsets.y, y4 = _offsets$y === void 0 ? 0 : _offsets$y;
+  var _offsets$x = offsets.x, x2 = _offsets$x === void 0 ? 0 : _offsets$x, _offsets$y = offsets.y, y4 = _offsets$y === void 0 ? 0 : _offsets$y;
   var _ref3 = typeof roundOffsets === "function" ? roundOffsets({
-    x: x3,
+    x: x2,
     y: y4
   }) : {
-    x: x3,
+    x: x2,
     y: y4
   };
-  x3 = _ref3.x;
+  x2 = _ref3.x;
   y4 = _ref3.y;
   var hasX = offsets.hasOwnProperty("x");
   var hasY = offsets.hasOwnProperty("y");
@@ -13602,25 +15391,25 @@ function mapToStyles(_ref2) {
     if (placement === "left" || (placement === "top" || placement === "bottom") && variation === "end") {
       sideX = right;
       var offsetX = isFixed && offsetParent === win && win.visualViewport ? win.visualViewport.width : offsetParent[widthProp];
-      x3 -= offsetX - popperRect.width;
-      x3 *= gpuAcceleration ? 1 : -1;
+      x2 -= offsetX - popperRect.width;
+      x2 *= gpuAcceleration ? 1 : -1;
     }
   }
   var commonStyles = Object.assign({ position }, adaptive && unsetSides);
   var _ref4 = roundOffsets === true ? roundOffsetsByDPR({
-    x: x3,
+    x: x2,
     y: y4
   }, getWindow(popper2)) : {
-    x: x3,
+    x: x2,
     y: y4
   };
-  x3 = _ref4.x;
+  x2 = _ref4.x;
   y4 = _ref4.y;
   if (gpuAcceleration) {
     var _Object$assign;
-    return Object.assign({}, commonStyles, (_Object$assign = {}, _Object$assign[sideY] = hasY ? "0" : "", _Object$assign[sideX] = hasX ? "0" : "", _Object$assign.transform = (win.devicePixelRatio || 1) <= 1 ? "translate(" + x3 + "px, " + y4 + "px)" : "translate3d(" + x3 + "px, " + y4 + "px, 0)", _Object$assign));
+    return Object.assign({}, commonStyles, (_Object$assign = {}, _Object$assign[sideY] = hasY ? "0" : "", _Object$assign[sideX] = hasX ? "0" : "", _Object$assign.transform = (win.devicePixelRatio || 1) <= 1 ? "translate(" + x2 + "px, " + y4 + "px)" : "translate3d(" + x2 + "px, " + y4 + "px, 0)", _Object$assign));
   }
-  return Object.assign({}, commonStyles, (_Object$assign2 = {}, _Object$assign2[sideY] = hasY ? y4 + "px" : "", _Object$assign2[sideX] = hasX ? x3 + "px" : "", _Object$assign2.transform = "", _Object$assign2));
+  return Object.assign({}, commonStyles, (_Object$assign2 = {}, _Object$assign2[sideY] = hasY ? y4 + "px" : "", _Object$assign2[sideX] = hasX ? x2 + "px" : "", _Object$assign2.transform = "", _Object$assign2));
 }
 function computeStyles(_ref5) {
   var state = _ref5.state, options = _ref5.options;
@@ -13716,21 +15505,21 @@ function getViewportRect(element, strategy) {
   var visualViewport = win.visualViewport;
   var width = html.clientWidth;
   var height = html.clientHeight;
-  var x3 = 0;
+  var x2 = 0;
   var y4 = 0;
   if (visualViewport) {
     width = visualViewport.width;
     height = visualViewport.height;
     var layoutViewport = isLayoutViewport();
     if (layoutViewport || !layoutViewport && strategy === "fixed") {
-      x3 = visualViewport.offsetLeft;
+      x2 = visualViewport.offsetLeft;
       y4 = visualViewport.offsetTop;
     }
   }
   return {
     width,
     height,
-    x: x3 + getWindowScrollBarX(element),
+    x: x2 + getWindowScrollBarX(element),
     y: y4
   };
 }
@@ -13741,13 +15530,13 @@ function getDocumentRect(element) {
   var body = (_element$ownerDocumen = element.ownerDocument) == null ? void 0 : _element$ownerDocumen.body;
   var width = max(html.scrollWidth, html.clientWidth, body ? body.scrollWidth : 0, body ? body.clientWidth : 0);
   var height = max(html.scrollHeight, html.clientHeight, body ? body.scrollHeight : 0, body ? body.clientHeight : 0);
-  var x3 = -winScroll.scrollLeft + getWindowScrollBarX(element);
+  var x2 = -winScroll.scrollLeft + getWindowScrollBarX(element);
   var y4 = -winScroll.scrollTop;
-  if (getComputedStyle$1(body || html).direction === "rtl") x3 += max(html.clientWidth, body ? body.clientWidth : 0) - width;
+  if (getComputedStyle$1(body || html).direction === "rtl") x2 += max(html.clientWidth, body ? body.clientWidth : 0) - width;
   return {
     width,
     height,
-    x: x3,
+    x: x2,
     y: y4
   };
 }
@@ -13795,14 +15584,14 @@ function getInnerBoundingClientRect(element, strategy) {
   return rect;
 }
 function getClientRectFromMixedType(element, clippingParent, strategy) {
-  return clippingParent === "viewport" ? rectToClientRect(getViewportRect(element, strategy)) : isElement$1(clippingParent) ? getInnerBoundingClientRect(clippingParent, strategy) : rectToClientRect(getDocumentRect(getDocumentElement(element)));
+  return clippingParent === "viewport" ? rectToClientRect(getViewportRect(element, strategy)) : isElement(clippingParent) ? getInnerBoundingClientRect(clippingParent, strategy) : rectToClientRect(getDocumentRect(getDocumentElement(element)));
 }
 function getClippingParents(element) {
   var clippingParents2 = listScrollParents(getParentNode(element));
   var clipperElement = ["absolute", "fixed"].indexOf(getComputedStyle$1(element).position) >= 0 && isHTMLElement(element) ? getOffsetParent(element) : element;
-  if (!isElement$1(clipperElement)) return [];
+  if (!isElement(clipperElement)) return [];
   return clippingParents2.filter(function(clippingParent) {
-    return isElement$1(clippingParent) && contains(clippingParent, clipperElement) && getNodeName(clippingParent) !== "body";
+    return isElement(clippingParent) && contains(clippingParent, clipperElement) && getNodeName(clippingParent) !== "body";
   });
 }
 function getClippingRect(element, boundary, rootBoundary, strategy) {
@@ -13881,7 +15670,7 @@ function detectOverflow(state, options) {
   var altContext = elementContext === "popper" ? reference : popper;
   var popperRect = state.rects.popper;
   var element = state.elements[altBoundary ? altContext : elementContext];
-  var clippingClientRect = getClippingRect(isElement$1(element) ? element : element.contextElement || getDocumentElement(state.elements.popper), boundary, rootBoundary, strategy);
+  var clippingClientRect = getClippingRect(isElement(element) ? element : element.contextElement || getDocumentElement(state.elements.popper), boundary, rootBoundary, strategy);
   var referenceClientRect = getBoundingClientRect(state.elements.reference);
   var popperOffsets2 = computeOffsets({
     reference: referenceClientRect,
@@ -14093,9 +15882,9 @@ function offset(_ref2) {
     acc[placement] = distanceAndSkiddingToXY(placement, state.rects, offset2);
     return acc;
   }, {});
-  var _data$state$placement = data[state.placement], x3 = _data$state$placement.x, y4 = _data$state$placement.y;
+  var _data$state$placement = data[state.placement], x2 = _data$state$placement.x, y4 = _data$state$placement.y;
   if (state.modifiersData.popperOffsets != null) {
-    state.modifiersData.popperOffsets.x += x3;
+    state.modifiersData.popperOffsets.x += x2;
     state.modifiersData.popperOffsets.y += y4;
   }
   state.modifiersData[name] = data;
@@ -14350,12 +16139,12 @@ function popperGenerator(generatorOptions) {
         cleanupModifierEffects();
         state.options = Object.assign({}, defaultOptions, state.options, options2);
         state.scrollParents = {
-          reference: isElement$1(reference2) ? listScrollParents(reference2) : reference2.contextElement ? listScrollParents(reference2.contextElement) : [],
+          reference: isElement(reference2) ? listScrollParents(reference2) : reference2.contextElement ? listScrollParents(reference2.contextElement) : [],
           popper: listScrollParents(popper2)
         };
         var orderedModifiers = orderModifiers(mergeByName([].concat(defaultModifiers, state.options.modifiers)));
-        state.orderedModifiers = orderedModifiers.filter(function(m4) {
-          return m4.enabled;
+        state.orderedModifiers = orderedModifiers.filter(function(m3) {
+          return m3.enabled;
         });
         runModifierEffects();
         return instance.update();
@@ -14485,586 +16274,19 @@ var lib_exports = /* @__PURE__ */ __exportAll({
   viewport: () => viewport,
   write: () => write
 });
-var elementMap = /* @__PURE__ */ new Map();
-var Data = {
-  set(element, key, instance) {
-    if (!elementMap.has(element)) elementMap.set(element, /* @__PURE__ */ new Map());
-    const instanceMap = elementMap.get(element);
-    if (!instanceMap.has(key) && instanceMap.size !== 0) {
-      console.error(`Bootstrap doesn't allow more than one instance per element. Bound instance: ${Array.from(instanceMap.keys())[0]}.`);
-      return;
-    }
-    instanceMap.set(key, instance);
-  },
-  get(element, key) {
-    if (elementMap.has(element)) return elementMap.get(element).get(key) || null;
-    return null;
-  },
-  remove(element, key) {
-    if (!elementMap.has(element)) return;
-    const instanceMap = elementMap.get(element);
-    instanceMap.delete(key);
-    if (instanceMap.size === 0) elementMap.delete(element);
-  }
-};
-var namespaceRegex = /[^.]*(?=\..*)\.|.*/;
-var stripNameRegex = /\..*/;
-var stripUidRegex = /::\d+$/;
-var eventRegistry = {};
-var uidEvent = 1;
-var customEvents = {
-  mouseenter: "mouseover",
-  mouseleave: "mouseout"
-};
-var nativeEvents = /* @__PURE__ */ new Set([
-  "click",
-  "dblclick",
-  "mouseup",
-  "mousedown",
-  "contextmenu",
-  "mousewheel",
-  "DOMMouseScroll",
-  "mouseover",
-  "mouseout",
-  "mousemove",
-  "selectstart",
-  "selectend",
-  "keydown",
-  "keypress",
-  "keyup",
-  "orientationchange",
-  "touchstart",
-  "touchmove",
-  "touchend",
-  "touchcancel",
-  "pointerdown",
-  "pointermove",
-  "pointerup",
-  "pointerleave",
-  "pointercancel",
-  "gesturestart",
-  "gesturechange",
-  "gestureend",
-  "focus",
-  "blur",
-  "change",
-  "reset",
-  "select",
-  "submit",
-  "focusin",
-  "focusout",
-  "load",
-  "unload",
-  "beforeunload",
-  "resize",
-  "move",
-  "DOMContentLoaded",
-  "readystatechange",
-  "error",
-  "abort",
-  "scroll"
-]);
-function makeEventUid(element, uid) {
-  return uid && `${uid}::${uidEvent++}` || element.uidEvent || uidEvent++;
-}
-function getElementEvents(element) {
-  const uid = makeEventUid(element);
-  element.uidEvent = uid;
-  eventRegistry[uid] = eventRegistry[uid] || {};
-  return eventRegistry[uid];
-}
-function bootstrapHandler(element, fn2) {
-  return function handler(event) {
-    hydrateObj(event, { delegateTarget: element });
-    if (handler.oneOff) EventHandler.off(element, event.type, fn2);
-    return fn2.apply(element, [event]);
-  };
-}
-function bootstrapDelegationHandler(element, selector, fn2) {
-  return function handler(event) {
-    const domElements = element.querySelectorAll(selector);
-    for (let { target } = event; target && target !== this; target = target.parentNode) for (const domElement of domElements) {
-      if (domElement !== target) continue;
-      hydrateObj(event, { delegateTarget: target });
-      if (handler.oneOff) EventHandler.off(element, event.type, selector, fn2);
-      return fn2.apply(target, [event]);
-    }
-  };
-}
-function findHandler(events, callable, delegationSelector = null) {
-  return Object.values(events).find((event) => event.callable === callable && event.delegationSelector === delegationSelector);
-}
-function normalizeParameters(originalTypeEvent, handler, delegationFunction) {
-  const isDelegated = typeof handler === "string";
-  const callable = isDelegated ? delegationFunction : handler || delegationFunction;
-  let typeEvent = getTypeEvent(originalTypeEvent);
-  if (!nativeEvents.has(typeEvent)) typeEvent = originalTypeEvent;
-  return [
-    isDelegated,
-    callable,
-    typeEvent
-  ];
-}
-function addHandler(element, originalTypeEvent, handler, delegationFunction, oneOff) {
-  if (typeof originalTypeEvent !== "string" || !element) return;
-  let [isDelegated, callable, typeEvent] = normalizeParameters(originalTypeEvent, handler, delegationFunction);
-  if (originalTypeEvent in customEvents) {
-    const wrapFunction = (fn3) => {
-      return function(event) {
-        const evt = event;
-        if (!evt.relatedTarget || evt.relatedTarget !== evt.delegateTarget && !evt.delegateTarget.contains(evt.relatedTarget)) return fn3.call(this, event);
-      };
-    };
-    callable = wrapFunction(callable);
-  }
-  const events = getElementEvents(element);
-  const handlers = events[typeEvent] || (events[typeEvent] = {});
-  const previousFunction = findHandler(handlers, callable, isDelegated ? handler : null);
-  if (previousFunction) {
-    previousFunction.oneOff = previousFunction.oneOff && oneOff;
-    return;
-  }
-  const uid = makeEventUid(callable, originalTypeEvent.replace(namespaceRegex, ""));
-  const fn2 = isDelegated ? bootstrapDelegationHandler(element, handler, callable) : bootstrapHandler(element, callable);
-  fn2.delegationSelector = isDelegated ? handler : null;
-  fn2.callable = callable;
-  fn2.oneOff = oneOff;
-  fn2.uidEvent = uid;
-  handlers[uid] = fn2;
-  element.addEventListener(typeEvent, fn2, isDelegated);
-}
-function removeHandler(element, events, typeEvent, handler, delegationSelector) {
-  const fn2 = findHandler(events[typeEvent], handler, delegationSelector !== null && delegationSelector !== void 0 ? delegationSelector : null);
-  if (!fn2) return;
-  element.removeEventListener(typeEvent, fn2, Boolean(delegationSelector));
-  delete events[typeEvent][fn2.uidEvent];
-}
-function removeNamespacedHandlers(element, events, typeEvent, namespace) {
-  const storeElementEvent = events[typeEvent] || {};
-  for (const [handlerKey, event] of Object.entries(storeElementEvent)) if (handlerKey.includes(namespace)) removeHandler(element, events, typeEvent, event.callable, event.delegationSelector);
-}
-function getTypeEvent(event) {
-  event = event.replace(stripNameRegex, "");
-  return customEvents[event] || event;
-}
-var EventHandler = {
-  on(element, event, handler, delegationFunction) {
-    addHandler(element, event, handler, delegationFunction, false);
-  },
-  one(element, event, handler, delegationFunction) {
-    addHandler(element, event, handler, delegationFunction, true);
-  },
-  off(element, originalTypeEvent, handler, delegationFunction) {
-    if (typeof originalTypeEvent !== "string" || !element) return;
-    const [isDelegated, callable, typeEvent] = normalizeParameters(originalTypeEvent, handler, delegationFunction);
-    const inNamespace = typeEvent !== originalTypeEvent;
-    const events = getElementEvents(element);
-    const storeElementEvent = events[typeEvent] || {};
-    const isNamespace = originalTypeEvent.startsWith(".");
-    if (typeof callable !== "undefined") {
-      if (!Object.keys(storeElementEvent).length) return;
-      removeHandler(element, events, typeEvent, callable, isDelegated ? handler : null);
-      return;
-    }
-    if (isNamespace) for (const elementEvent of Object.keys(events)) removeNamespacedHandlers(element, events, elementEvent, originalTypeEvent.slice(1));
-    for (const [keyHandlers, event] of Object.entries(storeElementEvent)) {
-      const handlerKey = keyHandlers.replace(stripUidRegex, "");
-      if (!inNamespace || originalTypeEvent.includes(handlerKey)) removeHandler(element, events, typeEvent, event.callable, event.delegationSelector);
-    }
-  },
-  trigger(element, event, args) {
-    if (typeof event !== "string" || !element) return null;
-    const evt = hydrateObj(new Event(event, {
-      bubbles: true,
-      cancelable: true
-    }), args);
-    element.dispatchEvent(evt);
-    return evt;
-  }
-};
-function hydrateObj(obj, meta = {}) {
-  for (const [key, value] of Object.entries(meta)) try {
-    obj[key] = value;
-  } catch (_unused) {
-    Object.defineProperty(obj, key, {
-      configurable: true,
-      get() {
-        return value;
-      }
-    });
-  }
-  return obj;
-}
-function normalizeData(value) {
-  if (value === "true") return true;
-  if (value === "false") return false;
-  if (value === Number(value).toString()) return Number(value);
-  if (value === "" || value === "null") return null;
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(decodeURIComponent(value));
-  } catch (_unused) {
-    return value;
-  }
-}
-function normalizeDataKey(key) {
-  return key.replace(/[A-Z]/g, (chr) => `-${chr.toLowerCase()}`);
-}
-var PREFIXES = ["tblr", "bs"];
-var Manipulator = {
-  setDataAttribute(element, key, value) {
-    element.setAttribute(`data-tblr-${normalizeDataKey(key)}`, value);
-  },
-  removeDataAttribute(element, key) {
-    for (const prefix of PREFIXES) element.removeAttribute(`data-${prefix}-${normalizeDataKey(key)}`);
-  },
-  getDataAttributes(element) {
-    if (!element) return {};
-    const attributes = {};
-    for (const prefix of PREFIXES) {
-      const keys = Object.keys(element.dataset).filter((key) => key.startsWith(prefix) && !key.startsWith(`${prefix}Config`));
-      for (const key of keys) {
-        let pureKey = key.replace(new RegExp(`^${prefix}`), "");
-        pureKey = pureKey.charAt(0).toLowerCase() + pureKey.slice(1);
-        if (!(pureKey in attributes)) attributes[pureKey] = normalizeData(element.dataset[key]);
-      }
-    }
-    return attributes;
-  },
-  getDataAttribute(element, key) {
-    for (const prefix of PREFIXES) {
-      const value = element.getAttribute(`data-${prefix}-${normalizeDataKey(key)}`);
-      if (value !== null) return normalizeData(value);
-    }
-    return null;
-  }
-};
-var MAX_UID = 1e6;
-var MILLISECONDS_MULTIPLIER = 1e3;
-var TRANSITION_END = "transitionend";
-var parseSelector = (selector) => {
-  if (selector && window.CSS && window.CSS.escape) selector = selector.replace(/#([^\s"#']+)/g, (match, id) => `#${CSS.escape(id)}`);
-  return selector;
-};
-var toType = (object) => {
-  if (object === null || object === void 0) return `${object}`;
-  return Object.prototype.toString.call(object).match(/\s([a-z]+)/i)[1].toLowerCase();
-};
-var getUID = (prefix) => {
-  do
-    prefix += Math.floor(Math.random() * MAX_UID);
-  while (document.getElementById(prefix));
-  return prefix;
-};
-var getTransitionDurationFromElement = (element) => {
-  if (!element) return 0;
-  let { transitionDuration, transitionDelay } = window.getComputedStyle(element);
-  if (!Number.parseFloat(transitionDuration) && !Number.parseFloat(transitionDelay)) return 0;
-  transitionDuration = transitionDuration.split(",")[0];
-  transitionDelay = transitionDelay.split(",")[0];
-  return (Number.parseFloat(transitionDuration) + Number.parseFloat(transitionDelay)) * MILLISECONDS_MULTIPLIER;
-};
-var triggerTransitionEnd = (element) => {
-  element.dispatchEvent(new Event(TRANSITION_END));
-};
-var isElement = (object) => {
-  if (!object || typeof object !== "object") return false;
-  return typeof object.nodeType !== "undefined";
-};
-var getElement = (object) => {
-  if (isElement(object)) return object;
-  if (typeof object === "string" && object.length > 0) return document.querySelector(parseSelector(object));
-  return null;
-};
-var isVisible = (element) => {
-  if (!isElement(element) || element.getClientRects().length === 0) return false;
-  const elementIsVisible = getComputedStyle(element).getPropertyValue("visibility") === "visible";
-  const closedDetails = element.closest("details:not([open])");
-  if (!closedDetails) return elementIsVisible;
-  if (closedDetails !== element) {
-    const summary = element.closest("summary");
-    if (summary && summary.parentNode !== closedDetails) return false;
-    if (summary === null) return false;
-  }
-  return elementIsVisible;
-};
-var isDisabled = (element) => {
-  if (!element || element.nodeType !== Node.ELEMENT_NODE) return true;
-  if (element.classList.contains("disabled")) return true;
-  if ("disabled" in element && typeof element.disabled !== "undefined") return Boolean(element.disabled);
-  return element.hasAttribute("disabled") && element.getAttribute("disabled") !== "false";
-};
-var findShadowRoot = (element) => {
-  if (!document.documentElement.attachShadow) return null;
-  if (typeof element.getRootNode === "function") {
-    const root = element.getRootNode();
-    return root instanceof ShadowRoot ? root : null;
-  }
-  if (element instanceof ShadowRoot) return element;
-  if (!element.parentNode) return null;
-  return findShadowRoot(element.parentNode);
-};
-var noop = () => {
-};
-var reflow = (element) => {
-  element.offsetHeight;
-};
-var isRTL = () => document.documentElement.dir === "rtl";
-var execute = (possibleCallback, args = [], defaultValue = possibleCallback) => {
-  return typeof possibleCallback === "function" ? possibleCallback.call(args[0], ...args.slice(1)) : defaultValue;
-};
-var executeAfterTransition = (callback, transitionElement, waitForTransition = true) => {
-  if (!waitForTransition) {
-    execute(callback);
-    return;
-  }
-  const emulatedDuration = getTransitionDurationFromElement(transitionElement) + 5;
-  let called = false;
-  const handler = ({ target }) => {
-    if (target !== transitionElement) return;
-    called = true;
-    transitionElement.removeEventListener(TRANSITION_END, handler);
-    execute(callback);
-  };
-  transitionElement.addEventListener(TRANSITION_END, handler);
-  setTimeout(() => {
-    if (!called) triggerTransitionEnd(transitionElement);
-  }, emulatedDuration);
-};
-var getNextActiveElement = (list, activeElement, shouldGetNext, isCycleAllowed) => {
-  const listLength = list.length;
-  let index = list.indexOf(activeElement);
-  if (index === -1) return !shouldGetNext && isCycleAllowed ? list[listLength - 1] : list[0];
-  index += shouldGetNext ? 1 : -1;
-  if (isCycleAllowed) index = (index + listLength) % listLength;
-  return list[Math.max(0, Math.min(index, listLength - 1))];
-};
-function _typeof(o2) {
-  "@babel/helpers - typeof";
-  return _typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function(o3) {
-    return typeof o3;
-  } : function(o3) {
-    return o3 && "function" == typeof Symbol && o3.constructor === Symbol && o3 !== Symbol.prototype ? "symbol" : typeof o3;
-  }, _typeof(o2);
-}
-function toPrimitive(t2, r2) {
-  if ("object" != _typeof(t2) || !t2) return t2;
-  var e2 = t2[Symbol.toPrimitive];
-  if (void 0 !== e2) {
-    var i2 = e2.call(t2, r2 || "default");
-    if ("object" != _typeof(i2)) return i2;
-    throw new TypeError("@@toPrimitive must return a primitive value.");
-  }
-  return ("string" === r2 ? String : Number)(t2);
-}
-function toPropertyKey(t2) {
-  var i2 = toPrimitive(t2, "string");
-  return "symbol" == _typeof(i2) ? i2 : i2 + "";
-}
-function _defineProperty(e2, r2, t2) {
-  return (r2 = toPropertyKey(r2)) in e2 ? Object.defineProperty(e2, r2, {
-    value: t2,
-    enumerable: true,
-    configurable: true,
-    writable: true
-  }) : e2[r2] = t2, e2;
-}
-function ownKeys(e2, r2) {
-  var t2 = Object.keys(e2);
-  if (Object.getOwnPropertySymbols) {
-    var o2 = Object.getOwnPropertySymbols(e2);
-    r2 && (o2 = o2.filter(function(r3) {
-      return Object.getOwnPropertyDescriptor(e2, r3).enumerable;
-    })), t2.push.apply(t2, o2);
-  }
-  return t2;
-}
-function _objectSpread2(e2) {
-  for (var r2 = 1; r2 < arguments.length; r2++) {
-    var t2 = null != arguments[r2] ? arguments[r2] : {};
-    r2 % 2 ? ownKeys(Object(t2), true).forEach(function(r3) {
-      _defineProperty(e2, r3, t2[r3]);
-    }) : Object.getOwnPropertyDescriptors ? Object.defineProperties(e2, Object.getOwnPropertyDescriptors(t2)) : ownKeys(Object(t2)).forEach(function(r3) {
-      Object.defineProperty(e2, r3, Object.getOwnPropertyDescriptor(t2, r3));
-    });
-  }
-  return e2;
-}
-var Config = class {
-  static get Default() {
-    return {};
-  }
-  static get DefaultType() {
-    return {};
-  }
-  static get NAME() {
-    throw new Error('You have to implement the static method "NAME", for each component!');
-  }
-  _getConfig(config) {
-    config = this._mergeConfigObj(config);
-    config = this._configAfterMerge(config);
-    this._typeCheckConfig(config);
-    return config;
-  }
-  _configAfterMerge(config) {
-    return config;
-  }
-  _mergeConfigObj(config, element) {
-    const jsonConfig = isElement(element) ? Manipulator.getDataAttribute(element, "config") : {};
-    const ctor = this.constructor;
-    return _objectSpread2(_objectSpread2(_objectSpread2(_objectSpread2({}, ctor.Default), typeof jsonConfig === "object" ? jsonConfig : {}), isElement(element) ? Manipulator.getDataAttributes(element) : {}), typeof config === "object" ? config : {});
-  }
-  _typeCheckConfig(config, configTypes) {
-    const ctor = this.constructor;
-    const types = configTypes || ctor.DefaultType;
-    for (const [property, expectedTypes] of Object.entries(types)) {
-      const value = config[property];
-      const valueType = isElement(value) ? "element" : toType(value);
-      if (!new RegExp(expectedTypes).test(valueType)) throw new TypeError(`${ctor.NAME.toUpperCase()}: Option "${property}" provided type "${valueType}" but expected type "${expectedTypes}".`);
-    }
-  }
-};
-var VERSION = "5.3.8";
-var BaseComponent = class extends Config {
-  constructor(element, config) {
-    super();
-    const resolved = getElement(element);
-    if (!resolved) return;
-    this._element = resolved;
-    this._config = this._getConfig(config);
-    const ctor = this.constructor;
-    Data.set(this._element, ctor.DATA_KEY, this);
-  }
-  dispose() {
-    const ctor = this.constructor;
-    Data.remove(this._element, ctor.DATA_KEY);
-    EventHandler.off(this._element, ctor.EVENT_KEY);
-    for (const propertyName of Object.getOwnPropertyNames(this)) this[propertyName] = null;
-  }
-  _queueCallback(callback, element, isAnimated = true) {
-    executeAfterTransition(callback, element, isAnimated);
-  }
-  _getConfig(config) {
-    config = this._mergeConfigObj(config, this._element);
-    config = this._configAfterMerge(config);
-    this._typeCheckConfig(config);
-    return config;
-  }
-  static getInstance(element) {
-    return Data.get(getElement(element), this.DATA_KEY);
-  }
-  static getOrCreateInstance(element, config = {}) {
-    return this.getInstance(element) || new this(element, typeof config === "object" ? config : null);
-  }
-  static get VERSION() {
-    return VERSION;
-  }
-  static get DATA_KEY() {
-    return `bs.${this.NAME}`;
-  }
-  static get EVENT_KEY() {
-    return `.${this.DATA_KEY}`;
-  }
-  static eventName(name) {
-    return `${name}${this.EVENT_KEY}`;
-  }
-};
-var getSelector = (element) => {
-  let selector = element.getAttribute("data-tblr-target") || element.getAttribute("data-bs-target");
-  if (!selector || selector === "#") {
-    let hrefAttribute = element.getAttribute("href");
-    if (!hrefAttribute || !hrefAttribute.includes("#") && !hrefAttribute.startsWith(".")) return null;
-    if (hrefAttribute.includes("#") && !hrefAttribute.startsWith("#")) hrefAttribute = `#${hrefAttribute.split("#")[1]}`;
-    selector = hrefAttribute && hrefAttribute !== "#" ? hrefAttribute.trim() : null;
-  }
-  return selector ? selector.split(",").map((sel) => parseSelector(sel)).join(",") : null;
-};
-var SelectorEngine = {
-  find(selector, element = document.documentElement) {
-    return Array.from(element.querySelectorAll(selector));
-  },
-  findOne(selector, element = document.documentElement) {
-    return element.querySelector(selector);
-  },
-  children(element, selector) {
-    return Array.from(element.children).filter((child) => child.matches(selector));
-  },
-  parents(element, selector) {
-    const parents = [];
-    let ancestor = element.parentNode && element.parentNode.closest(selector);
-    while (ancestor) {
-      parents.push(ancestor);
-      ancestor = ancestor.parentNode && ancestor.parentNode.closest(selector);
-    }
-    return parents;
-  },
-  prev(element, selector) {
-    let previous = element.previousElementSibling;
-    while (previous) {
-      if (previous.matches(selector)) return [previous];
-      previous = previous.previousElementSibling;
-    }
-    return [];
-  },
-  next(element, selector) {
-    let next = element.nextElementSibling;
-    while (next) {
-      if (next.matches(selector)) return [next];
-      next = next.nextElementSibling;
-    }
-    return [];
-  },
-  focusableChildren(element) {
-    const focusables = [
-      "a",
-      "button",
-      "input",
-      "textarea",
-      "select",
-      "details",
-      "[tabindex]",
-      '[contenteditable="true"]'
-    ].map((selector) => `${selector}:not([tabindex^="-"])`).join(",");
-    return this.find(focusables, element).filter((el) => !isDisabled(el) && isVisible(el));
-  },
-  getSelectorFromElement(element) {
-    const selector = getSelector(element);
-    if (selector) return SelectorEngine.findOne(selector) ? selector : null;
-    return null;
-  },
-  getElementFromSelector(element) {
-    const selector = getSelector(element);
-    return selector ? SelectorEngine.findOne(selector) : null;
-  },
-  getMultipleElementsFromSelector(element) {
-    const selector = getSelector(element);
-    return selector ? SelectorEngine.find(selector) : [];
-  }
-};
-var enableDismissTrigger = (component, method = "hide") => {
-  const clickEvent = `click.dismiss${component.EVENT_KEY}`;
-  const name = component.NAME;
-  EventHandler.on(document, clickEvent, `[data-bs-dismiss="${name}"], [data-tblr-dismiss="${name}"]`, function(event) {
-    if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
-    if (isDisabled(this)) return;
-    const target = SelectorEngine.getElementFromSelector(this) || this.closest(`.${name}`);
-    component.getOrCreateInstance(target)[method]();
-  });
-};
-var NAME$15 = "alert";
-var EVENT_KEY$11 = `.bs.alert`;
-var EVENT_CLOSE = `close${EVENT_KEY$11}`;
-var EVENT_CLOSED = `closed${EVENT_KEY$11}`;
+var NAME$22 = "alert";
+var EVENT_KEY$15 = `.bs.alert`;
+var EVENT_CLOSE = `close${EVENT_KEY$15}`;
+var EVENT_CLOSED = `closed${EVENT_KEY$15}`;
 var CLASS_NAME_FADE$5 = "fade";
-var CLASS_NAME_SHOW$8 = "show";
-var Alert = class extends BaseComponent {
+var CLASS_NAME_SHOW$9 = "show";
+var Alert = class Alert2 extends BaseComponent {
   static get NAME() {
-    return NAME$15;
+    return NAME$22;
   }
   close() {
-    const closeEvent = EventHandler.trigger(this._element, EVENT_CLOSE);
-    if (closeEvent === null || closeEvent === void 0 ? void 0 : closeEvent.defaultPrevented) return;
-    this._element.classList.remove(CLASS_NAME_SHOW$8);
+    if (EventHandler.trigger(this._element, EVENT_CLOSE)?.defaultPrevented) return;
+    this._element.classList.remove(CLASS_NAME_SHOW$9);
     const isAnimated = this._element.classList.contains(CLASS_NAME_FADE$5);
     this._queueCallback(() => this._destroyElement(), this._element, isAnimated);
   }
@@ -15073,46 +16295,61 @@ var Alert = class extends BaseComponent {
     EventHandler.trigger(this._element, EVENT_CLOSED);
     this.dispose();
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Alert2.getOrCreateInstance(this);
+      if (typeof config !== "string") return;
+      if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+      data[config](this);
+    });
+  }
 };
 enableDismissTrigger(Alert, "close");
-var NAME$14 = "button";
-var EVENT_KEY$10 = `.bs.button`;
+defineJQueryPlugin(Alert);
+var NAME$21 = "button";
+var EVENT_KEY$14 = `.bs.button`;
 var DATA_API_KEY$6 = ".data-api";
-var CLASS_NAME_ACTIVE$3 = "active";
-var SELECTOR_DATA_TOGGLE$5 = '[data-bs-toggle="button"], [data-tblr-toggle="button"]';
-var EVENT_CLICK_DATA_API$6 = `click${EVENT_KEY$10}${DATA_API_KEY$6}`;
-var Button = class extends BaseComponent {
+var CLASS_NAME_ACTIVE$6 = "active";
+var SELECTOR_DATA_TOGGLE$11 = '[data-bs-toggle="button"], [data-tblr-toggle="button"]';
+var EVENT_CLICK_DATA_API$6 = `click${EVENT_KEY$14}${DATA_API_KEY$6}`;
+var Button = class Button2 extends BaseComponent {
   static get NAME() {
-    return NAME$14;
+    return NAME$21;
   }
   toggle() {
-    this._element.setAttribute("aria-pressed", String(this._element.classList.toggle(CLASS_NAME_ACTIVE$3)));
+    this._element.setAttribute("aria-pressed", String(this._element.classList.toggle(CLASS_NAME_ACTIVE$6)));
+  }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Button2.getOrCreateInstance(this);
+      if (config === "toggle") data.toggle();
+    });
   }
 };
-EventHandler.on(document, EVENT_CLICK_DATA_API$6, SELECTOR_DATA_TOGGLE$5, (event) => {
-  var _event$target;
+EventHandler.on(document, EVENT_CLICK_DATA_API$6, SELECTOR_DATA_TOGGLE$11, (event) => {
   event.preventDefault();
-  const target = (_event$target = event.target) === null || _event$target === void 0 ? void 0 : _event$target.closest(SELECTOR_DATA_TOGGLE$5);
+  const target = event.target?.closest(SELECTOR_DATA_TOGGLE$11);
   if (!target) return;
   Button.getOrCreateInstance(target).toggle();
 });
-var NAME$13 = "swipe";
-var EVENT_KEY$9 = ".bs.swipe";
-var EVENT_TOUCHSTART = `touchstart${EVENT_KEY$9}`;
-var EVENT_TOUCHMOVE = `touchmove${EVENT_KEY$9}`;
-var EVENT_TOUCHEND = `touchend${EVENT_KEY$9}`;
-var EVENT_POINTERDOWN = `pointerdown${EVENT_KEY$9}`;
-var EVENT_POINTERUP = `pointerup${EVENT_KEY$9}`;
+defineJQueryPlugin(Button);
+var NAME$20 = "swipe";
+var EVENT_KEY$13 = ".bs.swipe";
+var EVENT_TOUCHSTART = `touchstart${EVENT_KEY$13}`;
+var EVENT_TOUCHMOVE = `touchmove${EVENT_KEY$13}`;
+var EVENT_TOUCHEND = `touchend${EVENT_KEY$13}`;
+var EVENT_POINTERDOWN = `pointerdown${EVENT_KEY$13}`;
+var EVENT_POINTERUP = `pointerup${EVENT_KEY$13}`;
 var POINTER_TYPE_TOUCH = "touch";
 var POINTER_TYPE_PEN = "pen";
 var CLASS_NAME_POINTER_EVENT = "pointer-event";
 var SWIPE_THRESHOLD = 40;
-var Default$12 = {
+var Default$19 = {
   endCallback: null,
   leftCallback: null,
   rightCallback: null
 };
-var DefaultType$12 = {
+var DefaultType$19 = {
   endCallback: "(function|null)",
   leftCallback: "(function|null)",
   rightCallback: "(function|null)"
@@ -15128,16 +16365,16 @@ var Swipe = class Swipe2 extends Config {
     this._initEvents();
   }
   static get Default() {
-    return Default$12;
+    return Default$19;
   }
   static get DefaultType() {
-    return DefaultType$12;
+    return DefaultType$19;
   }
   static get NAME() {
-    return NAME$13;
+    return NAME$20;
   }
   dispose() {
-    EventHandler.off(this._element, EVENT_KEY$9);
+    EventHandler.off(this._element, EVENT_KEY$13);
   }
   _start(event) {
     if (!this._supportPointerEvents) {
@@ -15180,8 +16417,8 @@ var Swipe = class Swipe2 extends Config {
     return "ontouchstart" in document.documentElement || navigator.maxTouchPoints > 0;
   }
 };
-var NAME$12 = "carousel";
-var EVENT_KEY$8 = `.bs.carousel`;
+var NAME$19 = "carousel";
+var EVENT_KEY$12 = `.bs.carousel`;
 var DATA_API_KEY$5 = ".data-api";
 var ARROW_LEFT_KEY$1 = "ArrowLeft";
 var ARROW_RIGHT_KEY$1 = "ArrowRight";
@@ -15190,16 +16427,16 @@ var ORDER_NEXT = "next";
 var ORDER_PREV = "prev";
 var DIRECTION_LEFT = "left";
 var DIRECTION_RIGHT = "right";
-var EVENT_SLIDE = `slide${EVENT_KEY$8}`;
-var EVENT_SLID = `slid${EVENT_KEY$8}`;
-var EVENT_KEYDOWN$1 = `keydown${EVENT_KEY$8}`;
-var EVENT_MOUSEENTER$1 = `mouseenter${EVENT_KEY$8}`;
-var EVENT_MOUSELEAVE$1 = `mouseleave${EVENT_KEY$8}`;
-var EVENT_DRAG_START = `dragstart${EVENT_KEY$8}`;
-var EVENT_LOAD_DATA_API$3 = `load${EVENT_KEY$8}${DATA_API_KEY$5}`;
-var EVENT_CLICK_DATA_API$5 = `click${EVENT_KEY$8}${DATA_API_KEY$5}`;
+var EVENT_SLIDE = `slide${EVENT_KEY$12}`;
+var EVENT_SLID = `slid${EVENT_KEY$12}`;
+var EVENT_KEYDOWN$1 = `keydown${EVENT_KEY$12}`;
+var EVENT_MOUSEENTER$1 = `mouseenter${EVENT_KEY$12}`;
+var EVENT_MOUSELEAVE$1 = `mouseleave${EVENT_KEY$12}`;
+var EVENT_DRAG_START = `dragstart${EVENT_KEY$12}`;
+var EVENT_LOAD_DATA_API$3 = `load${EVENT_KEY$12}${DATA_API_KEY$5}`;
+var EVENT_CLICK_DATA_API$5 = `click${EVENT_KEY$12}${DATA_API_KEY$5}`;
 var CLASS_NAME_CAROUSEL = "carousel";
-var CLASS_NAME_ACTIVE$2 = "active";
+var CLASS_NAME_ACTIVE$5 = "active";
 var CLASS_NAME_SLIDE = "slide";
 var CLASS_NAME_END = "carousel-item-end";
 var CLASS_NAME_START = "carousel-item-start";
@@ -15216,7 +16453,7 @@ var KEY_TO_DIRECTION = {
   [ARROW_LEFT_KEY$1]: DIRECTION_RIGHT,
   [ARROW_RIGHT_KEY$1]: DIRECTION_LEFT
 };
-var Default$11 = {
+var Default$18 = {
   interval: 5e3,
   keyboard: true,
   pause: "hover",
@@ -15224,7 +16461,7 @@ var Default$11 = {
   touch: true,
   wrap: true
 };
-var DefaultType$11 = {
+var DefaultType$18 = {
   interval: "(number|boolean)",
   keyboard: "boolean",
   pause: "(string|boolean)",
@@ -15232,7 +16469,7 @@ var DefaultType$11 = {
   touch: "boolean",
   wrap: "boolean"
 };
-var Carousel = class extends BaseComponent {
+var Carousel = class Carousel2 extends BaseComponent {
   constructor(element, config) {
     super(element, config);
     this._interval = null;
@@ -15245,13 +16482,13 @@ var Carousel = class extends BaseComponent {
     if (this._config.ride === CLASS_NAME_CAROUSEL) this.cycle();
   }
   static get Default() {
-    return Default$11;
+    return Default$18;
   }
   static get DefaultType() {
-    return DefaultType$11;
+    return DefaultType$18;
   }
   static get NAME() {
-    return NAME$12;
+    return NAME$19;
   }
   next() {
     this._slide(ORDER_NEXT);
@@ -15336,11 +16573,11 @@ var Carousel = class extends BaseComponent {
   _setActiveIndicatorElement(index) {
     if (!this._indicatorsElement) return;
     const activeIndicator = SelectorEngine.findOne(SELECTOR_ACTIVE, this._indicatorsElement);
-    activeIndicator.classList.remove(CLASS_NAME_ACTIVE$2);
+    activeIndicator.classList.remove(CLASS_NAME_ACTIVE$5);
     activeIndicator.removeAttribute("aria-current");
     const newActiveIndicator = SelectorEngine.findOne(`[data-bs-slide-to="${index}"], [data-tblr-slide-to="${index}"]`, this._indicatorsElement);
     if (newActiveIndicator) {
-      newActiveIndicator.classList.add(CLASS_NAME_ACTIVE$2);
+      newActiveIndicator.classList.add(CLASS_NAME_ACTIVE$5);
       newActiveIndicator.setAttribute("aria-current", "true");
     }
   }
@@ -15348,7 +16585,7 @@ var Carousel = class extends BaseComponent {
     const element = this._activeElement || this._getActive();
     if (!element) return;
     const elementInterval = Number.parseInt(element.getAttribute("data-bs-interval") || element.getAttribute("data-tblr-interval") || "", 10);
-    this._config.interval = elementInterval || this._config.defaultInterval;
+    this._config.interval = elementInterval || (this._config.defaultInterval ?? this._config.interval);
   }
   _slide(order2, element = null) {
     if (this._isSliding) return;
@@ -15365,7 +16602,7 @@ var Carousel = class extends BaseComponent {
         to: nextElementIndex
       });
     };
-    if (triggerEvent2(EVENT_SLIDE).defaultPrevented) return;
+    if (triggerEvent2(EVENT_SLIDE)?.defaultPrevented) return;
     if (!activeElement || !nextElement) return;
     const isCycling = Boolean(this._interval);
     this.pause();
@@ -15380,8 +16617,8 @@ var Carousel = class extends BaseComponent {
     nextElement.classList.add(directionalClassName);
     const completeCallBack = () => {
       nextElement.classList.remove(directionalClassName, orderClassName);
-      nextElement.classList.add(CLASS_NAME_ACTIVE$2);
-      activeElement.classList.remove(CLASS_NAME_ACTIVE$2, orderClassName, directionalClassName);
+      nextElement.classList.add(CLASS_NAME_ACTIVE$5);
+      activeElement.classList.remove(CLASS_NAME_ACTIVE$5, orderClassName, directionalClassName);
       this._isSliding = false;
       triggerEvent2(EVENT_SLID);
     };
@@ -15411,6 +16648,19 @@ var Carousel = class extends BaseComponent {
     if (isRTL()) return order2 === ORDER_PREV ? DIRECTION_LEFT : DIRECTION_RIGHT;
     return order2 === ORDER_PREV ? DIRECTION_RIGHT : DIRECTION_LEFT;
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Carousel2.getOrCreateInstance(this, config);
+      if (typeof config === "number") {
+        data.to(config);
+        return;
+      }
+      if (typeof config === "string") {
+        if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+        data[config]();
+      }
+    });
+  }
 };
 EventHandler.on(document, EVENT_CLICK_DATA_API$5, SELECTOR_DATA_SLIDE, function(event) {
   const target = SelectorEngine.getElementFromSelector(this);
@@ -15435,15 +16685,16 @@ EventHandler.on(window, EVENT_LOAD_DATA_API$3, () => {
   const carousels = SelectorEngine.find(SELECTOR_DATA_RIDE);
   for (const carousel of carousels) Carousel.getOrCreateInstance(carousel);
 });
-var NAME$11 = "collapse";
-var EVENT_KEY$7 = `.bs.collapse`;
+defineJQueryPlugin(Carousel);
+var NAME$18 = "collapse";
+var EVENT_KEY$11 = `.bs.collapse`;
 var DATA_API_KEY$4 = ".data-api";
-var EVENT_SHOW$6 = `show${EVENT_KEY$7}`;
-var EVENT_SHOWN$6 = `shown${EVENT_KEY$7}`;
-var EVENT_HIDE$6 = `hide${EVENT_KEY$7}`;
-var EVENT_HIDDEN$6 = `hidden${EVENT_KEY$7}`;
-var EVENT_CLICK_DATA_API$4 = `click${EVENT_KEY$7}${DATA_API_KEY$4}`;
-var CLASS_NAME_SHOW$7 = "show";
+var EVENT_SHOW$6 = `show${EVENT_KEY$11}`;
+var EVENT_SHOWN$6 = `shown${EVENT_KEY$11}`;
+var EVENT_HIDE$6 = `hide${EVENT_KEY$11}`;
+var EVENT_HIDDEN$6 = `hidden${EVENT_KEY$11}`;
+var EVENT_CLICK_DATA_API$4 = `click${EVENT_KEY$11}${DATA_API_KEY$4}`;
+var CLASS_NAME_SHOW$8 = "show";
 var CLASS_NAME_COLLAPSE = "collapse";
 var CLASS_NAME_COLLAPSING = "collapsing";
 var CLASS_NAME_COLLAPSED = "collapsed";
@@ -15452,12 +16703,12 @@ var CLASS_NAME_HORIZONTAL = "collapse-horizontal";
 var WIDTH = "width";
 var HEIGHT = "height";
 var SELECTOR_ACTIVES = ".collapse.show, .collapse.collapsing";
-var SELECTOR_DATA_TOGGLE$4 = '[data-bs-toggle="collapse"], [data-tblr-toggle="collapse"]';
-var Default$10 = {
+var SELECTOR_DATA_TOGGLE$10 = '[data-bs-toggle="collapse"], [data-tblr-toggle="collapse"]';
+var Default$17 = {
   parent: null,
   toggle: true
 };
-var DefaultType$10 = {
+var DefaultType$17 = {
   parent: "(null|element)",
   toggle: "boolean"
 };
@@ -15466,7 +16717,7 @@ var Collapse = class Collapse2 extends BaseComponent {
     super(element, config);
     this._isTransitioning = false;
     this._triggerArray = [];
-    const toggleList = SelectorEngine.find(SELECTOR_DATA_TOGGLE$4);
+    const toggleList = SelectorEngine.find(SELECTOR_DATA_TOGGLE$10);
     for (const elem of toggleList) {
       const selector = SelectorEngine.getSelectorFromElement(elem);
       const filterElement = SelectorEngine.find(selector).filter((foundElement) => foundElement === this._element);
@@ -15477,13 +16728,13 @@ var Collapse = class Collapse2 extends BaseComponent {
     if (this._config.toggle) this.toggle();
   }
   static get Default() {
-    return Default$10;
+    return Default$17;
   }
   static get DefaultType() {
-    return DefaultType$10;
+    return DefaultType$17;
   }
   static get NAME() {
-    return NAME$11;
+    return NAME$18;
   }
   toggle() {
     if (this._isShown()) this.hide();
@@ -15494,8 +16745,7 @@ var Collapse = class Collapse2 extends BaseComponent {
     let activeChildren = [];
     if (this._config.parent) activeChildren = this._getFirstLevelChildren(SELECTOR_ACTIVES).filter((element) => element !== this._element).map((element) => Collapse2.getOrCreateInstance(element, { toggle: false }));
     if (activeChildren.length && activeChildren[0]._isTransitioning) return;
-    const startEvent = EventHandler.trigger(this._element, EVENT_SHOW$6);
-    if (startEvent === null || startEvent === void 0 ? void 0 : startEvent.defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW$6)?.defaultPrevented) return;
     for (const activeInstance of activeChildren) activeInstance.hide();
     const dimension = this._getDimension();
     this._element.classList.remove(CLASS_NAME_COLLAPSE);
@@ -15506,7 +16756,7 @@ var Collapse = class Collapse2 extends BaseComponent {
     const complete = () => {
       this._isTransitioning = false;
       this._element.classList.remove(CLASS_NAME_COLLAPSING);
-      this._element.classList.add(CLASS_NAME_COLLAPSE, CLASS_NAME_SHOW$7);
+      this._element.classList.add(CLASS_NAME_COLLAPSE, CLASS_NAME_SHOW$8);
       this._element.style[dimension] = "";
       EventHandler.trigger(this._element, EVENT_SHOWN$6);
     };
@@ -15516,13 +16766,12 @@ var Collapse = class Collapse2 extends BaseComponent {
   }
   hide() {
     if (this._isTransitioning || !this._isShown()) return;
-    const startEvent = EventHandler.trigger(this._element, EVENT_HIDE$6);
-    if (startEvent === null || startEvent === void 0 ? void 0 : startEvent.defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE$6)?.defaultPrevented) return;
     const dimension = this._getDimension();
     this._element.style[dimension] = `${this._element.getBoundingClientRect()[dimension]}px`;
     reflow(this._element);
     this._element.classList.add(CLASS_NAME_COLLAPSING);
-    this._element.classList.remove(CLASS_NAME_COLLAPSE, CLASS_NAME_SHOW$7);
+    this._element.classList.remove(CLASS_NAME_COLLAPSE, CLASS_NAME_SHOW$8);
     for (const trigger of this._triggerArray) {
       const element = SelectorEngine.getElementFromSelector(trigger);
       if (element && !this._isShown(element)) this._addAriaAndCollapsedClass([trigger], false);
@@ -15538,7 +16787,7 @@ var Collapse = class Collapse2 extends BaseComponent {
     this._queueCallback(complete, this._element, true);
   }
   _isShown(element = this._element) {
-    return element.classList.contains(CLASS_NAME_SHOW$7);
+    return element.classList.contains(CLASS_NAME_SHOW$8);
   }
   _configAfterMerge(config) {
     config.toggle = Boolean(config.toggle);
@@ -15550,7 +16799,7 @@ var Collapse = class Collapse2 extends BaseComponent {
   }
   _initializeChildren() {
     if (!this._config.parent) return;
-    const children = this._getFirstLevelChildren(SELECTOR_DATA_TOGGLE$4);
+    const children = this._getFirstLevelChildren(SELECTOR_DATA_TOGGLE$10);
     for (const element of children) {
       const selected = SelectorEngine.getElementFromSelector(element);
       if (selected) this._addAriaAndCollapsedClass([element], this._isShown(selected));
@@ -15567,36 +16816,50 @@ var Collapse = class Collapse2 extends BaseComponent {
       element.setAttribute("aria-expanded", String(isOpen));
     }
   }
+  static jQueryInterface(config) {
+    const _config = {};
+    if (typeof config === "string" && /show|hide/.test(config)) _config.toggle = false;
+    return this.each(function() {
+      const data = Collapse2.getOrCreateInstance(this, _config);
+      if (typeof config === "string") {
+        if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+        data[config]();
+      }
+    });
+  }
 };
-EventHandler.on(document, EVENT_CLICK_DATA_API$4, SELECTOR_DATA_TOGGLE$4, function(event) {
-  if (event.target.tagName === "A" || event.delegateTarget && event.delegateTarget.tagName === "A") event.preventDefault();
+EventHandler.on(document, EVENT_CLICK_DATA_API$4, SELECTOR_DATA_TOGGLE$10, function(event) {
+  const { delegateTarget } = event;
+  if (event.target.tagName === "A" || delegateTarget && delegateTarget.tagName === "A") event.preventDefault();
   for (const element of SelectorEngine.getMultipleElementsFromSelector(this)) Collapse.getOrCreateInstance(element, { toggle: false }).toggle();
 });
-var NAME$10 = "dropdown";
-var EVENT_KEY$6 = `.bs.dropdown`;
+defineJQueryPlugin(Collapse);
+var NAME$17 = "dropdown";
+var EVENT_KEY$10 = `.bs.dropdown`;
 var DATA_API_KEY$3 = ".data-api";
 var ESCAPE_KEY$2 = "Escape";
 var TAB_KEY$1 = "Tab";
 var ARROW_UP_KEY$1 = "ArrowUp";
 var ARROW_DOWN_KEY$1 = "ArrowDown";
 var RIGHT_MOUSE_BUTTON = 2;
-var EVENT_HIDE$5 = `hide${EVENT_KEY$6}`;
-var EVENT_HIDDEN$5 = `hidden${EVENT_KEY$6}`;
-var EVENT_SHOW$5 = `show${EVENT_KEY$6}`;
-var EVENT_SHOWN$5 = `shown${EVENT_KEY$6}`;
-var EVENT_CLICK_DATA_API$3 = `click${EVENT_KEY$6}${DATA_API_KEY$3}`;
-var EVENT_KEYDOWN_DATA_API = `keydown${EVENT_KEY$6}${DATA_API_KEY$3}`;
-var EVENT_KEYUP_DATA_API = `keyup${EVENT_KEY$6}${DATA_API_KEY$3}`;
-var CLASS_NAME_SHOW$6 = "show";
-var CLASS_NAME_DROPUP = "dropup";
+var EVENT_HIDE$5 = `hide${EVENT_KEY$10}`;
+var EVENT_HIDDEN$5 = `hidden${EVENT_KEY$10}`;
+var EVENT_SHOW$5 = `show${EVENT_KEY$10}`;
+var EVENT_SHOWN$5 = `shown${EVENT_KEY$10}`;
+var EVENT_CLICK_DATA_API$3 = `click${EVENT_KEY$10}${DATA_API_KEY$3}`;
+var EVENT_KEYDOWN_DATA_API = `keydown${EVENT_KEY$10}${DATA_API_KEY$3}`;
+var EVENT_KEYUP_DATA_API = `keyup${EVENT_KEY$10}${DATA_API_KEY$3}`;
+var CLASS_NAME_SHOW$7 = "show";
+var CLASS_NAME_DROPUP$1 = "dropup";
 var CLASS_NAME_DROPEND = "dropend";
 var CLASS_NAME_DROPSTART = "dropstart";
 var CLASS_NAME_DROPUP_CENTER = "dropup-center";
 var CLASS_NAME_DROPDOWN_CENTER = "dropdown-center";
-var SELECTOR_DATA_TOGGLE$3 = '[data-bs-toggle="dropdown"]:not(.disabled):not(:disabled), [data-tblr-toggle="dropdown"]:not(.disabled):not(:disabled)';
-var SELECTOR_DATA_TOGGLE_SHOWN = `.${CLASS_NAME_SHOW$6}[data-bs-toggle="dropdown"], .${CLASS_NAME_SHOW$6}[data-tblr-toggle="dropdown"]`;
-var SELECTOR_MENU = ".dropdown-menu";
+var SELECTOR_DATA_TOGGLE$9 = '[data-bs-toggle="dropdown"]:not(.disabled):not(:disabled), [data-tblr-toggle="dropdown"]:not(.disabled):not(:disabled)';
+var SELECTOR_DATA_TOGGLE_SHOWN = SELECTOR_DATA_TOGGLE$9.split(", ").map((selector) => `${selector}.${CLASS_NAME_SHOW$7}`).join(", ");
+var SELECTOR_MENU$1 = ".dropdown-menu";
 var SELECTOR_NAVBAR = ".navbar";
+var SELECTOR_NAVBAR_VERTICAL = ".navbar-vertical";
 var SELECTOR_NAVBAR_NAV = ".navbar-nav";
 var SELECTOR_VISIBLE_ITEMS = ".dropdown-menu .dropdown-item:not(.disabled):not(:disabled)";
 var PLACEMENT_TOP = isRTL() ? "top-end" : "top-start";
@@ -15607,7 +16870,7 @@ var PLACEMENT_RIGHT = isRTL() ? "left-start" : "right-start";
 var PLACEMENT_LEFT = isRTL() ? "right-start" : "left-start";
 var PLACEMENT_TOPCENTER = "top";
 var PLACEMENT_BOTTOMCENTER = "bottom";
-var Default$9 = {
+var Default$16 = {
   autoClose: true,
   boundary: "clippingParents",
   display: "dynamic",
@@ -15615,7 +16878,7 @@ var Default$9 = {
   popperConfig: null,
   reference: "toggle"
 };
-var DefaultType$9 = {
+var DefaultType$16 = {
   autoClose: "(boolean|string)",
   boundary: "(string|element)",
   display: "string",
@@ -15628,31 +16891,32 @@ var Dropdown = class Dropdown2 extends BaseComponent {
     super(element, config);
     this._popper = null;
     this._parent = this._element.parentNode;
-    this._menu = SelectorEngine.next(this._element, SELECTOR_MENU)[0] || SelectorEngine.prev(this._element, SELECTOR_MENU)[0] || SelectorEngine.findOne(SELECTOR_MENU, this._parent);
+    this._menu = SelectorEngine.next(this._element, SELECTOR_MENU$1)[0] || SelectorEngine.prev(this._element, SELECTOR_MENU$1)[0] || SelectorEngine.findOne(SELECTOR_MENU$1, this._parent);
     this._inNavbar = this._detectNavbar();
   }
   static get Default() {
-    return Default$9;
+    return Default$16;
   }
   static get DefaultType() {
-    return DefaultType$9;
+    return DefaultType$16;
   }
   static get NAME() {
-    return NAME$10;
+    return NAME$17;
   }
   toggle() {
-    this._isShown() ? this.hide() : this.show();
+    if (this._isShown()) this.hide();
+    else this.show();
   }
   show() {
     if (isDisabled(this._element) || this._isShown()) return;
     const relatedTarget = { relatedTarget: this._element };
-    if (EventHandler.trigger(this._element, EVENT_SHOW$5, relatedTarget).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW$5, relatedTarget)?.defaultPrevented) return;
     this._createPopper();
-    if ("ontouchstart" in document.documentElement && !this._parent.closest(SELECTOR_NAVBAR_NAV)) for (const element of [].concat(...document.body.children)) EventHandler.on(element, "mouseover", noop);
+    if ("ontouchstart" in document.documentElement && !this._parent.closest(SELECTOR_NAVBAR_NAV)) for (const element of Array.from(document.body.children)) EventHandler.on(element, "mouseover", noop);
     this._element.focus();
     this._element.setAttribute("aria-expanded", "true");
-    this._menu.classList.add(CLASS_NAME_SHOW$6);
-    this._element.classList.add(CLASS_NAME_SHOW$6);
+    this._menu.classList.add(CLASS_NAME_SHOW$7);
+    this._element.classList.add(CLASS_NAME_SHOW$7);
     EventHandler.trigger(this._element, EVENT_SHOWN$5, relatedTarget);
   }
   hide() {
@@ -15668,32 +16932,37 @@ var Dropdown = class Dropdown2 extends BaseComponent {
     this._inNavbar = this._detectNavbar();
     if (this._popper) this._popper.update();
   }
+  _isStatic() {
+    if (this._config.display === "static") return true;
+    if (!this._inNavbar) return false;
+    return this._element.closest(SELECTOR_NAVBAR_VERTICAL) !== null || getComputedStyle(this._menu).position === "static";
+  }
   _completeHide(relatedTarget) {
-    if (EventHandler.trigger(this._element, EVENT_HIDE$5, relatedTarget).defaultPrevented) return;
-    if ("ontouchstart" in document.documentElement) for (const element of [].concat(...document.body.children)) EventHandler.off(element, "mouseover", noop);
+    if (EventHandler.trigger(this._element, EVENT_HIDE$5, relatedTarget)?.defaultPrevented) return;
+    if ("ontouchstart" in document.documentElement) for (const element of Array.from(document.body.children)) EventHandler.off(element, "mouseover", noop);
     if (this._popper) this._popper.destroy();
-    this._menu.classList.remove(CLASS_NAME_SHOW$6);
-    this._element.classList.remove(CLASS_NAME_SHOW$6);
+    this._menu.classList.remove(CLASS_NAME_SHOW$7);
+    this._element.classList.remove(CLASS_NAME_SHOW$7);
     this._element.setAttribute("aria-expanded", "false");
     Manipulator.removeDataAttribute(this._menu, "popper");
     EventHandler.trigger(this._element, EVENT_HIDDEN$5, relatedTarget);
   }
   _getConfig(config) {
-    config = super._getConfig(config);
-    if (typeof config.reference === "object" && !isElement(config.reference) && typeof config.reference.getBoundingClientRect !== "function") throw new TypeError(`${NAME$10.toUpperCase()}: Option "reference" provided type "object" without a required "getBoundingClientRect" method.`);
-    return config;
+    const merged = super._getConfig(config);
+    if (typeof merged.reference === "object" && !isElement$1(merged.reference) && typeof merged.reference.getBoundingClientRect !== "function") throw new TypeError(`${NAME$17.toUpperCase()}: Option "reference" provided type "object" without a required "getBoundingClientRect" method.`);
+    return merged;
   }
   _createPopper() {
     if (typeof lib_exports === "undefined") throw new TypeError("Bootstrap's dropdowns require Popper (https://popper.js.org/docs/v2/)");
     let referenceElement = this._element;
     if (this._config.reference === "parent") referenceElement = this._parent;
-    else if (isElement(this._config.reference)) referenceElement = getElement(this._config.reference);
+    else if (isElement$1(this._config.reference)) referenceElement = getElement(this._config.reference);
     else if (typeof this._config.reference === "object") referenceElement = this._config.reference;
     const popperConfig = this._getPopperConfig();
     this._popper = createPopper(referenceElement, this._menu, popperConfig);
   }
   _isShown() {
-    return this._menu.classList.contains(CLASS_NAME_SHOW$6);
+    return this._menu.classList.contains(CLASS_NAME_SHOW$7);
   }
   _getPlacement() {
     const parentDropdown = this._parent;
@@ -15702,7 +16971,7 @@ var Dropdown = class Dropdown2 extends BaseComponent {
     if (parentDropdown.classList.contains(CLASS_NAME_DROPUP_CENTER)) return PLACEMENT_TOPCENTER;
     if (parentDropdown.classList.contains(CLASS_NAME_DROPDOWN_CENTER)) return PLACEMENT_BOTTOMCENTER;
     const isEnd = getComputedStyle(this._menu).getPropertyValue("--bs-position").trim() === "end";
-    if (parentDropdown.classList.contains(CLASS_NAME_DROPUP)) return isEnd ? PLACEMENT_TOPEND : PLACEMENT_TOP;
+    if (parentDropdown.classList.contains(CLASS_NAME_DROPUP$1)) return isEnd ? PLACEMENT_TOPEND : PLACEMENT_TOP;
     return isEnd ? PLACEMENT_BOTTOMEND : PLACEMENT_BOTTOM;
   }
   _detectNavbar() {
@@ -15725,7 +16994,7 @@ var Dropdown = class Dropdown2 extends BaseComponent {
         options: { offset: this._getOffset() }
       }]
     };
-    if (this._inNavbar || this._config.display === "static") {
+    if (this._isStatic()) {
       Manipulator.setDataAttribute(this._menu, "popper", "static");
       defaultBsPopperConfig.modifiers = [{
         name: "applyStyles",
@@ -15733,12 +17002,16 @@ var Dropdown = class Dropdown2 extends BaseComponent {
       }];
     }
     const popperConfig = execute(this._config.popperConfig, [void 0, defaultBsPopperConfig]);
-    return _objectSpread2(_objectSpread2({}, defaultBsPopperConfig), typeof popperConfig === "object" && popperConfig !== null ? popperConfig : {});
+    return {
+      ...defaultBsPopperConfig,
+      ...typeof popperConfig === "object" && popperConfig !== null ? popperConfig : {}
+    };
   }
   _selectMenuItem({ key, target }) {
     const items = SelectorEngine.find(SELECTOR_VISIBLE_ITEMS, this._menu).filter((element) => isVisible(element));
     if (!items.length) return;
-    getNextActiveElement(items, target, key === ARROW_DOWN_KEY$1, !items.includes(target)).focus();
+    const activeElement = target;
+    getNextActiveElement(items, activeElement, key === ARROW_DOWN_KEY$1, !items.includes(activeElement)).focus();
   }
   static clearMenus(event) {
     if (event.button === RIGHT_MOUSE_BUTTON || event.type === "keyup" && event.key !== TAB_KEY$1) return;
@@ -15762,7 +17035,7 @@ var Dropdown = class Dropdown2 extends BaseComponent {
     if (!isUpOrDownEvent && !isEscapeEvent) return;
     if (isInput && !isEscapeEvent) return;
     event.preventDefault();
-    const getToggleButton = this.matches(SELECTOR_DATA_TOGGLE$3) ? this : SelectorEngine.prev(this, SELECTOR_DATA_TOGGLE$3)[0] || SelectorEngine.next(this, SELECTOR_DATA_TOGGLE$3)[0] || SelectorEngine.findOne(SELECTOR_DATA_TOGGLE$3, event.delegateTarget.parentNode);
+    const getToggleButton = this.matches(SELECTOR_DATA_TOGGLE$9) ? this : SelectorEngine.prev(this, SELECTOR_DATA_TOGGLE$9)[0] || SelectorEngine.next(this, SELECTOR_DATA_TOGGLE$9)[0] || SelectorEngine.findOne(SELECTOR_DATA_TOGGLE$9, event.delegateTarget.parentNode);
     const instance = Dropdown2.getOrCreateInstance(getToggleButton);
     if (isUpOrDownEvent) {
       event.stopPropagation();
@@ -15776,27 +17049,36 @@ var Dropdown = class Dropdown2 extends BaseComponent {
       getToggleButton.focus();
     }
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Dropdown2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
+  }
 };
-EventHandler.on(document, EVENT_KEYDOWN_DATA_API, SELECTOR_DATA_TOGGLE$3, Dropdown.dataApiKeydownHandler);
-EventHandler.on(document, EVENT_KEYDOWN_DATA_API, SELECTOR_MENU, Dropdown.dataApiKeydownHandler);
+EventHandler.on(document, EVENT_KEYDOWN_DATA_API, SELECTOR_DATA_TOGGLE$9, Dropdown.dataApiKeydownHandler);
+EventHandler.on(document, EVENT_KEYDOWN_DATA_API, SELECTOR_MENU$1, Dropdown.dataApiKeydownHandler);
 EventHandler.on(document, EVENT_CLICK_DATA_API$3, Dropdown.clearMenus);
 EventHandler.on(document, EVENT_KEYUP_DATA_API, Dropdown.clearMenus);
-EventHandler.on(document, EVENT_CLICK_DATA_API$3, SELECTOR_DATA_TOGGLE$3, function(event) {
+EventHandler.on(document, EVENT_CLICK_DATA_API$3, SELECTOR_DATA_TOGGLE$9, function(event) {
   event.preventDefault();
   Dropdown.getOrCreateInstance(this).toggle();
 });
-var NAME$9 = "backdrop";
+defineJQueryPlugin(Dropdown);
+var NAME$16 = "backdrop";
 var CLASS_NAME_FADE$4 = "fade";
-var CLASS_NAME_SHOW$5 = "show";
-var EVENT_MOUSEDOWN = `mousedown.bs.${NAME$9}`;
-var Default$8 = {
+var CLASS_NAME_SHOW$6 = "show";
+var EVENT_MOUSEDOWN = `mousedown.bs.${NAME$16}`;
+var Default$15 = {
   className: "modal-backdrop",
   clickCallback: null,
   isAnimated: false,
   isVisible: true,
   rootElement: "body"
 };
-var DefaultType$8 = {
+var DefaultType$15 = {
   className: "string",
   clickCallback: "(function|null)",
   isAnimated: "boolean",
@@ -15811,13 +17093,13 @@ var Backdrop = class extends Config {
     this._element = null;
   }
   static get Default() {
-    return Default$8;
+    return Default$15;
   }
   static get DefaultType() {
-    return DefaultType$8;
+    return DefaultType$15;
   }
   static get NAME() {
-    return NAME$9;
+    return NAME$16;
   }
   show(callback) {
     if (!this._config.isVisible) {
@@ -15827,7 +17109,7 @@ var Backdrop = class extends Config {
     this._append();
     const element = this._getElement();
     if (this._config.isAnimated) reflow(element);
-    element.classList.add(CLASS_NAME_SHOW$5);
+    element.classList.add(CLASS_NAME_SHOW$6);
     this._emulateAnimation(() => {
       execute(callback);
     });
@@ -15837,7 +17119,7 @@ var Backdrop = class extends Config {
       execute(callback);
       return;
     }
-    this._getElement().classList.remove(CLASS_NAME_SHOW$5);
+    this._getElement().classList.remove(CLASS_NAME_SHOW$6);
     this._emulateAnimation(() => {
       this.dispose();
       execute(callback);
@@ -15875,18 +17157,18 @@ var Backdrop = class extends Config {
     executeAfterTransition(callback, this._getElement(), this._config.isAnimated);
   }
 };
-var NAME$8 = "focustrap";
-var EVENT_KEY$5 = `.bs.focustrap`;
-var EVENT_FOCUSIN$2 = `focusin${EVENT_KEY$5}`;
-var EVENT_KEYDOWN_TAB = `keydown.tab${EVENT_KEY$5}`;
+var NAME$15 = "focustrap";
+var EVENT_KEY$9 = `.bs.focustrap`;
+var EVENT_FOCUSIN$2 = `focusin${EVENT_KEY$9}`;
+var EVENT_KEYDOWN_TAB = `keydown.tab${EVENT_KEY$9}`;
 var TAB_KEY = "Tab";
 var TAB_NAV_FORWARD = "forward";
 var TAB_NAV_BACKWARD = "backward";
-var Default$7 = {
+var Default$14 = {
   autofocus: true,
   trapElement: null
 };
-var DefaultType$7 = {
+var DefaultType$14 = {
   autofocus: "boolean",
   trapElement: "element"
 };
@@ -15898,18 +17180,18 @@ var FocusTrap = class extends Config {
     this._lastTabNavDirection = null;
   }
   static get Default() {
-    return Default$7;
+    return Default$14;
   }
   static get DefaultType() {
-    return DefaultType$7;
+    return DefaultType$14;
   }
   static get NAME() {
-    return NAME$8;
+    return NAME$15;
   }
   activate() {
     if (this._isActive) return;
     if (this._config.autofocus) this._config.trapElement.focus();
-    EventHandler.off(document, EVENT_KEY$5);
+    EventHandler.off(document, EVENT_KEY$9);
     EventHandler.on(document, EVENT_FOCUSIN$2, (event) => this._handleFocusin(event));
     EventHandler.on(document, EVENT_KEYDOWN_TAB, (event) => this._handleKeydown(event));
     this._isActive = true;
@@ -15917,11 +17199,11 @@ var FocusTrap = class extends Config {
   deactivate() {
     if (!this._isActive) return;
     this._isActive = false;
-    EventHandler.off(document, EVENT_KEY$5);
+    EventHandler.off(document, EVENT_KEY$9);
   }
   _handleFocusin(event) {
     const { trapElement } = this._config;
-    if (event.target === document || event.target === trapElement || trapElement.contains(event.target)) return;
+    if (!trapElement || event.target === document || event.target === trapElement || trapElement.contains(event.target)) return;
     const elements = SelectorEngine.focusableChildren(trapElement);
     if (elements.length === 0) trapElement.focus();
     else if (this._lastTabNavDirection === TAB_NAV_BACKWARD) elements[elements.length - 1].focus();
@@ -15991,46 +17273,46 @@ var ScrollBarHelper = class {
     this._applyManipulationCallback(selector, manipulationCallBack);
   }
   _applyManipulationCallback(selector, callBack) {
-    if (isElement(selector)) {
+    if (isElement$1(selector)) {
       callBack(selector);
       return;
     }
     for (const sel of SelectorEngine.find(selector, this._element)) callBack(sel);
   }
 };
-var NAME$7 = "modal";
-var EVENT_KEY$4 = `.bs.modal`;
+var NAME$14 = "modal";
+var EVENT_KEY$8 = `.bs.modal`;
 var DATA_API_KEY$2 = ".data-api";
 var ESCAPE_KEY$1 = "Escape";
-var EVENT_HIDE$4 = `hide${EVENT_KEY$4}`;
-var EVENT_HIDE_PREVENTED$1 = `hidePrevented${EVENT_KEY$4}`;
-var EVENT_HIDDEN$4 = `hidden${EVENT_KEY$4}`;
-var EVENT_SHOW$4 = `show${EVENT_KEY$4}`;
-var EVENT_SHOWN$4 = `shown${EVENT_KEY$4}`;
-var EVENT_RESIZE$1 = `resize${EVENT_KEY$4}`;
-var EVENT_CLICK_DISMISS = `click.dismiss${EVENT_KEY$4}`;
-var EVENT_MOUSEDOWN_DISMISS = `mousedown.dismiss${EVENT_KEY$4}`;
-var EVENT_KEYDOWN_DISMISS$1 = `keydown.dismiss${EVENT_KEY$4}`;
-var EVENT_CLICK_DATA_API$2 = `click${EVENT_KEY$4}${DATA_API_KEY$2}`;
+var EVENT_HIDE$4 = `hide${EVENT_KEY$8}`;
+var EVENT_HIDE_PREVENTED$1 = `hidePrevented${EVENT_KEY$8}`;
+var EVENT_HIDDEN$4 = `hidden${EVENT_KEY$8}`;
+var EVENT_SHOW$4 = `show${EVENT_KEY$8}`;
+var EVENT_SHOWN$4 = `shown${EVENT_KEY$8}`;
+var EVENT_RESIZE$2 = `resize${EVENT_KEY$8}`;
+var EVENT_CLICK_DISMISS = `click.dismiss${EVENT_KEY$8}`;
+var EVENT_MOUSEDOWN_DISMISS = `mousedown.dismiss${EVENT_KEY$8}`;
+var EVENT_KEYDOWN_DISMISS$1 = `keydown.dismiss${EVENT_KEY$8}`;
+var EVENT_CLICK_DATA_API$2 = `click${EVENT_KEY$8}${DATA_API_KEY$2}`;
 var CLASS_NAME_OPEN = "modal-open";
 var CLASS_NAME_FADE$3 = "fade";
-var CLASS_NAME_SHOW$4 = "show";
+var CLASS_NAME_SHOW$5 = "show";
 var CLASS_NAME_STATIC = "modal-static";
 var OPEN_SELECTOR$1 = ".modal.show";
 var SELECTOR_DIALOG = ".modal-dialog";
 var SELECTOR_MODAL_BODY = ".modal-body";
-var SELECTOR_DATA_TOGGLE$2 = '[data-bs-toggle="modal"], [data-tblr-toggle="modal"]';
-var Default$6 = {
+var SELECTOR_DATA_TOGGLE$8 = '[data-bs-toggle="modal"], [data-tblr-toggle="modal"]';
+var Default$13 = {
   backdrop: true,
   focus: true,
   keyboard: true
 };
-var DefaultType$6 = {
+var DefaultType$13 = {
   backdrop: "(boolean|string)",
   focus: "boolean",
   keyboard: "boolean"
 };
-var Modal = class extends BaseComponent {
+var Modal = class Modal2 extends BaseComponent {
   constructor(element, config) {
     super(element, config);
     this._dialog = SelectorEngine.findOne(SELECTOR_DIALOG, this._element);
@@ -16038,24 +17320,26 @@ var Modal = class extends BaseComponent {
     this._focustrap = this._initializeFocusTrap();
     this._isShown = false;
     this._isTransitioning = false;
+    this._returnFocusTarget = null;
     this._scrollBar = new ScrollBarHelper();
     this._addEventListeners();
   }
   static get Default() {
-    return Default$6;
+    return Default$13;
   }
   static get DefaultType() {
-    return DefaultType$6;
+    return DefaultType$13;
   }
   static get NAME() {
-    return NAME$7;
+    return NAME$14;
   }
   toggle(relatedTarget) {
     return this._isShown ? this.hide() : this.show(relatedTarget);
   }
   show(relatedTarget) {
     if (this._isShown || this._isTransitioning) return;
-    if (EventHandler.trigger(this._element, EVENT_SHOW$4, { relatedTarget }).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW$4, { relatedTarget })?.defaultPrevented) return;
+    this._returnFocusTarget = getFocusReturnTarget(relatedTarget, this._element);
     this._isShown = true;
     this._isTransitioning = true;
     this._scrollBar.hide();
@@ -16065,16 +17349,18 @@ var Modal = class extends BaseComponent {
   }
   hide() {
     if (!this._isShown || this._isTransitioning) return;
-    if (EventHandler.trigger(this._element, EVENT_HIDE$4).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE$4)?.defaultPrevented) return;
     this._isShown = false;
     this._isTransitioning = true;
     this._focustrap.deactivate();
-    this._element.classList.remove(CLASS_NAME_SHOW$4);
-    this._queueCallback(() => this._hideModal(), this._element, this._isAnimated());
+    this._element.classList.remove(CLASS_NAME_SHOW$5);
+    const returnFocusTarget = this._returnFocusTarget;
+    this._returnFocusTarget = null;
+    this._queueCallback(() => this._hideModal(returnFocusTarget), this._element, this._isAnimated());
   }
   dispose() {
-    EventHandler.off(window, EVENT_KEY$4);
-    EventHandler.off(this._dialog, EVENT_KEY$4);
+    EventHandler.off(window, EVENT_KEY$8);
+    EventHandler.off(this._dialog, EVENT_KEY$8);
     this._backdrop.dispose();
     this._focustrap.deactivate();
     super.dispose();
@@ -16098,10 +17384,10 @@ var Modal = class extends BaseComponent {
     this._element.setAttribute("aria-modal", "true");
     this._element.setAttribute("role", "dialog");
     this._element.scrollTop = 0;
-    const modalBody = SelectorEngine.findOne(SELECTOR_MODAL_BODY, this._dialog);
+    const modalBody = this._dialog ? SelectorEngine.findOne(SELECTOR_MODAL_BODY, this._dialog) : null;
     if (modalBody) modalBody.scrollTop = 0;
     reflow(this._element);
-    this._element.classList.add(CLASS_NAME_SHOW$4);
+    this._element.classList.add(CLASS_NAME_SHOW$5);
     const transitionComplete = () => {
       if (this._config.focus) this._focustrap.activate();
       this._isTransitioning = false;
@@ -16118,7 +17404,7 @@ var Modal = class extends BaseComponent {
       }
       this._triggerBackdropTransition();
     });
-    EventHandler.on(window, EVENT_RESIZE$1, () => {
+    EventHandler.on(window, EVENT_RESIZE$2, () => {
       if (this._isShown && !this._isTransitioning) this._adjustDialog();
     });
     EventHandler.on(this._element, EVENT_MOUSEDOWN_DISMISS, (event) => {
@@ -16132,7 +17418,7 @@ var Modal = class extends BaseComponent {
       });
     });
   }
-  _hideModal() {
+  _hideModal(returnFocusTarget) {
     this._element.style.display = "none";
     this._element.setAttribute("aria-hidden", "true");
     this._element.removeAttribute("aria-modal");
@@ -16142,14 +17428,16 @@ var Modal = class extends BaseComponent {
       document.body.classList.remove(CLASS_NAME_OPEN);
       this._resetAdjustments();
       this._scrollBar.reset();
-      EventHandler.trigger(this._element, EVENT_HIDDEN$4);
+      const element = this._element;
+      EventHandler.trigger(element, EVENT_HIDDEN$4);
+      if (!Modal2.getInstance(element)?._isShown) restoreFocus(returnFocusTarget, element);
     });
   }
   _isAnimated() {
     return this._element.classList.contains(CLASS_NAME_FADE$3);
   }
   _triggerBackdropTransition() {
-    if (EventHandler.trigger(this._element, EVENT_HIDE_PREVENTED$1).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE_PREVENTED$1)?.defaultPrevented) return;
     const isModalOverflowing = this._element.scrollHeight > document.documentElement.clientHeight;
     const initialOverflowY = this._element.style.overflowY;
     if (initialOverflowY === "hidden" || this._element.classList.contains(CLASS_NAME_STATIC)) return;
@@ -16180,73 +17468,617 @@ var Modal = class extends BaseComponent {
     this._element.style.paddingLeft = "";
     this._element.style.paddingRight = "";
   }
+  static jQueryInterface(config, relatedTarget) {
+    return this.each(function() {
+      const data = Modal2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+      data[config](relatedTarget);
+    });
+  }
 };
-EventHandler.on(document, EVENT_CLICK_DATA_API$2, SELECTOR_DATA_TOGGLE$2, function(event) {
+EventHandler.on(document, EVENT_CLICK_DATA_API$2, SELECTOR_DATA_TOGGLE$8, function(event) {
   const target = SelectorEngine.getElementFromSelector(this);
   if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
-  EventHandler.one(target, EVENT_SHOW$4, (showEvent) => {
-    if (showEvent.defaultPrevented) return;
-    EventHandler.one(target, EVENT_HIDDEN$4, () => {
-      if (isVisible(this)) this.focus();
-    });
-  });
+  if (!target) return;
   const alreadyOpen = SelectorEngine.findOne(OPEN_SELECTOR$1);
   if (alreadyOpen) Modal.getInstance(alreadyOpen).hide();
   Modal.getOrCreateInstance(target).toggle(this);
 });
 enableDismissTrigger(Modal);
-var NAME$6 = "offcanvas";
-var EVENT_KEY$3 = `.bs.offcanvas`;
+defineJQueryPlugin(Modal);
+var ARIA_ATTRIBUTE_PATTERN = /^aria-[\w-]*$/i;
+var DefaultAllowlist = {
+  "*": [
+    "class",
+    "dir",
+    "id",
+    "lang",
+    "role",
+    ARIA_ATTRIBUTE_PATTERN
+  ],
+  "a": [
+    "target",
+    "href",
+    "title",
+    "rel"
+  ],
+  "area": [],
+  "b": [],
+  "br": [],
+  "col": [],
+  "code": [],
+  "dd": [],
+  "div": [],
+  "dl": [],
+  "dt": [],
+  "em": [],
+  "hr": [],
+  "h1": [],
+  "h2": [],
+  "h3": [],
+  "h4": [],
+  "h5": [],
+  "h6": [],
+  "i": [],
+  "img": [
+    "src",
+    "srcset",
+    "alt",
+    "title",
+    "width",
+    "height"
+  ],
+  "kbd": [],
+  "li": [],
+  "ol": [],
+  "p": [],
+  "pre": [],
+  "s": [],
+  "small": [],
+  "span": [],
+  "sub": [],
+  "sup": [],
+  "strong": [],
+  "u": [],
+  "ul": []
+};
+var DefaultIconAllowlist = {
+  "*": [
+    "class",
+    "role",
+    ARIA_ATTRIBUTE_PATTERN
+  ],
+  "svg": [
+    "xmlns",
+    "width",
+    "height",
+    "viewbox",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "focusable"
+  ],
+  "path": [
+    "d",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "fill-rule",
+    "clip-rule"
+  ],
+  "line": [
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap"
+  ],
+  "circle": [
+    "cx",
+    "cy",
+    "r",
+    "fill",
+    "stroke",
+    "stroke-width"
+  ],
+  "rect": [
+    "x",
+    "y",
+    "width",
+    "height",
+    "rx",
+    "ry",
+    "fill",
+    "stroke",
+    "stroke-width"
+  ],
+  "polyline": [
+    "points",
+    "fill",
+    "stroke",
+    "stroke-width"
+  ],
+  "polygon": [
+    "points",
+    "fill",
+    "stroke",
+    "stroke-width"
+  ],
+  "g": [
+    "fill",
+    "stroke",
+    "stroke-width",
+    "transform"
+  ],
+  "span": [],
+  "i": []
+};
+var uriAttributes = /* @__PURE__ */ new Set([
+  "background",
+  "cite",
+  "href",
+  "itemtype",
+  "longdesc",
+  "poster",
+  "src",
+  "xlink:href"
+]);
+var SAFE_URL_PATTERN = /^(?!javascript:)(?:[a-z0-9+.-]+:|[^&:/?#]*(?:[/?#]|$))/i;
+var allowedAttribute = (attribute, allowedAttributeList) => {
+  const attributeName = attribute.nodeName.toLowerCase();
+  if (allowedAttributeList.includes(attributeName)) {
+    if (uriAttributes.has(attributeName)) return Boolean(SAFE_URL_PATTERN.test(attribute.nodeValue));
+    return true;
+  }
+  return allowedAttributeList.filter((attributeRegex) => attributeRegex instanceof RegExp).some((regex) => regex.test(attributeName));
+};
+function sanitizeHtml(unsafeHtml, allowList, sanitizeFunction) {
+  if (!unsafeHtml.length) return unsafeHtml;
+  if (sanitizeFunction && typeof sanitizeFunction === "function") return sanitizeFunction(unsafeHtml);
+  const createdDocument = new window.DOMParser().parseFromString(unsafeHtml, "text/html");
+  const elements = Array.from(createdDocument.body.querySelectorAll("*"));
+  for (const element of elements) {
+    const elementName = element.nodeName.toLowerCase();
+    if (!Object.keys(allowList).includes(elementName)) {
+      element.remove();
+      continue;
+    }
+    const attributeList = Array.from(element.attributes);
+    const allowedAttributes = [...allowList["*"] || [], ...allowList[elementName] || []];
+    for (const attribute of attributeList) if (!allowedAttribute(attribute, allowedAttributes)) element.removeAttribute(attribute.nodeName);
+  }
+  return createdDocument.body.innerHTML;
+}
+var NAME$13 = "navoverflow";
+var EVENT_KEY$7 = `.bs.navoverflow`;
+var EVENT_UPDATE = `update${EVENT_KEY$7}`;
+var EVENT_OVERFLOW = `overflow${EVENT_KEY$7}`;
+var EVENT_RESIZE$1 = `resize${EVENT_KEY$7}`;
+var EVENT_CLICK$3 = `click${EVENT_KEY$7}`;
+var EVENT_TAB_SHOWN = "shown.bs.tab";
+var CLASS_NAME_OVERFLOW = "nav-overflow";
+var CLASS_NAME_OVERFLOW_MENU = "nav-overflow-menu";
+var CLASS_NAME_HIDDEN = "d-none";
+var CLASS_NAME_KEEP = "nav-overflow-keep";
+var CLASS_NAME_INITIALIZED = "nav-overflow-initialized";
+var CLASS_NAME_SUBMENU = "dropend";
+var CLASS_NAME_SUBMENU_START = "dropstart";
+var CLASS_NAME_DROPUP = "dropup";
+var CLASS_NAME_MENU_END = "dropdown-menu-end";
+var CLASS_NAME_SHOW$4 = "show";
+var CLASS_NAME_ACTIVE$4 = "active";
+var SELECTOR_NAV = ".nav, .navbar-nav";
+var SELECTOR_NAV_ITEM = ".nav-item";
+var SELECTOR_NAV_LINK = ".nav-link";
+var SELECTOR_OVERFLOW_TOGGLE = ".nav-overflow-toggle";
+var SELECTOR_OVERFLOW_MENU = ".nav-overflow-menu";
+var SELECTOR_CUSTOM_ICON = "[data-bs-overflow-icon], [data-tblr-overflow-icon]";
+var SELECTOR_MENU = ".dropdown-menu";
+var SELECTOR_MENU_TOGGLE = '[data-bs-toggle="dropdown"], [data-tblr-toggle="dropdown"]';
+var SELECTOR_ANY_TOGGLE = "[data-bs-toggle], [data-tblr-toggle]";
+var SELECTOR_DATA_TOGGLE$7 = '[data-bs-toggle="nav-overflow"], [data-tblr-toggle="nav-overflow"]';
+var ATTRIBUTES_TAB = [
+  "role",
+  "aria-selected",
+  "aria-controls",
+  "tabindex"
+];
+var DEFAULT_TEXT = "More";
+var Default$12 = {
+  collapseBelow: 0,
+  iconPlacement: "start",
+  menuPlacement: "bottom-end",
+  menuStrategy: "absolute",
+  moreText: DEFAULT_TEXT,
+  moreIcon: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon"><path d="M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /></svg>',
+  threshold: 0
+};
+var DefaultType$12 = {
+  collapseBelow: "(number|string)",
+  iconPlacement: "string",
+  menuPlacement: "string",
+  menuStrategy: "string",
+  moreText: "(string|boolean)",
+  moreIcon: "string",
+  threshold: "number"
+};
+var NavOverflow = class NavOverflow2 extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._onTabShown = () => this._syncStates();
+    const nav = SelectorEngine.findOne(SELECTOR_NAV, this._element);
+    if (!nav) throw new TypeError(`${this._element.outerHTML} has no child ${SELECTOR_NAV} to collapse`);
+    this._nav = nav;
+    this._items = [];
+    this._overflowItems = [];
+    this._lastOverflow = [];
+    this._overflowMenu = null;
+    this._overflowToggle = null;
+    this._ownsToggle = false;
+    this._ownsClass = false;
+    this._clones = /* @__PURE__ */ new Map();
+    this._resizeObserver = null;
+    this._resizeHandler = null;
+    this._collapseBelow = 0;
+    this._itemMenus = /* @__PURE__ */ new Map();
+    this._relocatedMenus = /* @__PURE__ */ new Map();
+    this._init();
+  }
+  static get Default() {
+    return Default$12;
+  }
+  static get DefaultType() {
+    return DefaultType$12;
+  }
+  static get NAME() {
+    return NAME$13;
+  }
+  update() {
+    this._calculateOverflow();
+    EventHandler.trigger(this._element, EVENT_UPDATE);
+  }
+  dispose() {
+    this._resizeObserver?.disconnect();
+    if (this._resizeHandler) EventHandler.off(window, EVENT_RESIZE$1, this._resizeHandler);
+    EventHandler.off(this._element, EVENT_KEY$7);
+    EventHandler.off(this._element, EVENT_TAB_SHOWN, this._onTabShown);
+    this._restoreItems();
+    if (this._ownsToggle) this._overflowToggle?.closest(SELECTOR_NAV_ITEM)?.remove();
+    this._element.classList.remove(CLASS_NAME_INITIALIZED);
+    if (this._ownsClass) this._element.classList.remove(CLASS_NAME_OVERFLOW);
+    super.dispose();
+  }
+  _init() {
+    this._ownsClass = !this._element.classList.contains(CLASS_NAME_OVERFLOW);
+    this._element.classList.add(CLASS_NAME_OVERFLOW);
+    this._items = SelectorEngine.find(SELECTOR_NAV_ITEM, this._nav).filter((item) => item.parentElement === this._nav && !item.querySelector(SELECTOR_OVERFLOW_TOGGLE));
+    for (const item of this._items) {
+      const link = SelectorEngine.findOne(SELECTOR_NAV_LINK, item);
+      if (link?.matches(SELECTOR_MENU_TOGGLE)) this._findItemMenu(item, link);
+    }
+    EventHandler.on(this._element, EVENT_TAB_SHOWN, this._onTabShown);
+    this._collapseBelow = this._resolveCollapseBelow();
+    this._createOverflowMenu();
+    this._setupResizeObserver();
+    this._calculateOverflow();
+    this._element.classList.add(CLASS_NAME_INITIALIZED);
+  }
+  _createOverflowMenu() {
+    this._overflowToggle = SelectorEngine.findOne(SELECTOR_OVERFLOW_TOGGLE, this._element);
+    if (this._overflowToggle) {
+      this._overflowMenu = SelectorEngine.findOne(SELECTOR_OVERFLOW_MENU, this._element);
+      return;
+    }
+    const { moreText, menuPlacement, iconPlacement } = this._config;
+    const label = typeof moreText === "string" ? moreText : "";
+    const overflowItem = document.createElement("li");
+    overflowItem.className = "nav-item dropdown nav-overflow-item";
+    if (menuPlacement.startsWith("top")) overflowItem.classList.add(CLASS_NAME_DROPUP);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "nav-link nav-overflow-toggle";
+    button.setAttribute("data-bs-toggle", "dropdown");
+    button.setAttribute("aria-expanded", "false");
+    if (label === "") button.setAttribute("aria-label", DEFAULT_TEXT);
+    const iconSpan = document.createElement("span");
+    iconSpan.className = "nav-overflow-icon";
+    iconSpan.innerHTML = sanitizeHtml(this._resolveIcon(), DefaultIconAllowlist);
+    if (label === "") button.append(iconSpan);
+    else {
+      const textSpan = document.createElement("span");
+      textSpan.className = "nav-overflow-text";
+      textSpan.textContent = label;
+      if (iconPlacement === "end") button.append(textSpan, iconSpan);
+      else button.append(iconSpan, textSpan);
+    }
+    const menu = document.createElement("div");
+    menu.className = `dropdown-menu ${CLASS_NAME_OVERFLOW_MENU}`;
+    if (menuPlacement.endsWith("end")) menu.classList.add(CLASS_NAME_MENU_END);
+    overflowItem.append(button, menu);
+    this._nav.append(overflowItem);
+    this._overflowToggle = button;
+    this._overflowMenu = menu;
+    this._ownsToggle = true;
+  }
+  _resolveIcon() {
+    const customIconElement = SelectorEngine.findOne(SELECTOR_CUSTOM_ICON, this._element);
+    if (!customIconElement) return this._config.moreIcon;
+    const iconClone = customIconElement.cloneNode(true);
+    iconClone.removeAttribute("data-bs-overflow-icon");
+    iconClone.removeAttribute("data-tblr-overflow-icon");
+    customIconElement.remove();
+    return iconClone.outerHTML;
+  }
+  _resolveCollapseBelow() {
+    const value = this._config.collapseBelow;
+    if (typeof value === "number") return value;
+    if (value === "") return 0;
+    const numeric = Number(value);
+    if (!Number.isNaN(numeric)) return numeric;
+    const cssValue = getComputedStyle(document.documentElement).getPropertyValue(`--tblr-breakpoint-${value}`);
+    return Number.parseFloat(cssValue) || 0;
+  }
+  _setupResizeObserver() {
+    if (typeof ResizeObserver === "undefined") {
+      this._resizeHandler = () => this._calculateOverflow();
+      EventHandler.on(window, EVENT_RESIZE$1, this._resizeHandler);
+      return;
+    }
+    this._resizeObserver = new ResizeObserver(() => {
+      this._calculateOverflow();
+    });
+    this._resizeObserver.observe(this._element);
+  }
+  _availableWidth() {
+    const { paddingInlineStart, paddingInlineEnd } = getComputedStyle(this._element);
+    const padding = (Number.parseFloat(paddingInlineStart) || 0) + (Number.parseFloat(paddingInlineEnd) || 0);
+    return this._element.clientWidth - padding;
+  }
+  _navGap() {
+    return Number.parseFloat(getComputedStyle(this._nav).columnGap) || 0;
+  }
+  _calculateOverflow() {
+    const overflowItem = this._overflowToggle?.closest(SELECTOR_NAV_ITEM) ?? null;
+    this._setHidden([], overflowItem, false);
+    const itemsToOverflow = this._getItemsToOverflow(overflowItem);
+    if (itemsToOverflow.length === this._lastOverflow.length && itemsToOverflow.every((item, index) => item === this._lastOverflow[index])) {
+      this._setHidden(this._overflowItems, overflowItem);
+      return;
+    }
+    this._restoreItems();
+    this._lastOverflow = itemsToOverflow;
+    this._applyOverflow(itemsToOverflow, overflowItem);
+  }
+  _getItemsToOverflow(overflowItem) {
+    if (getComputedStyle(this._nav).flexDirection.startsWith("column")) return [];
+    const availableWidth = this._availableWidth();
+    const candidates = this._items.filter((item) => !item.classList.contains(CLASS_NAME_KEEP));
+    if (this._collapseBelow > 0 && availableWidth < this._collapseBelow) return candidates;
+    const gap = this._navGap();
+    const keepWidth = this._items.filter((item) => item.classList.contains(CLASS_NAME_KEEP)).reduce((sum, item) => sum + item.offsetWidth + gap, 0);
+    const overflowWidth = overflowItem ? overflowItem.offsetWidth + gap : 0;
+    const limit = availableWidth - keepWidth - overflowWidth;
+    let usedWidth = 0;
+    let itemsToOverflow = [];
+    for (const item of candidates) {
+      usedWidth += item.offsetWidth + gap;
+      if (usedWidth > limit + 1) itemsToOverflow.push(item);
+    }
+    if (itemsToOverflow.length > 0 && usedWidth <= availableWidth - keepWidth + 1) itemsToOverflow = [];
+    const { threshold } = this._config;
+    if (this._items.length - itemsToOverflow.length < threshold && this._items.length > threshold) itemsToOverflow = this._items.slice(threshold).filter((item) => !item.classList.contains(CLASS_NAME_KEEP));
+    return itemsToOverflow;
+  }
+  _setHidden(items, overflowItem, hideToggle = items.length === 0) {
+    for (const item of this._items) {
+      const hide2 = items.includes(item);
+      item.classList.toggle(CLASS_NAME_HIDDEN, hide2);
+      if (hide2) item.dataset.bsNavOverflow = "true";
+      else delete item.dataset.bsNavOverflow;
+    }
+    overflowItem?.classList.toggle(CLASS_NAME_HIDDEN, hideToggle);
+  }
+  _applyOverflow(items, overflowItem) {
+    const hasSubmenu = this._moveToOverflow(items);
+    this._setHidden(this._overflowItems, overflowItem);
+    if (this._overflowToggle && this._ownsToggle) Dropdown.getOrCreateInstance(this._overflowToggle, {
+      autoClose: hasSubmenu ? "outside" : true,
+      popperConfig: { strategy: this._config.menuStrategy }
+    });
+    if (items.length > 0) EventHandler.trigger(this._element, EVENT_OVERFLOW, {
+      overflowCount: items.length,
+      visibleCount: this._items.length - items.length
+    });
+  }
+  _moveToOverflow(items) {
+    let hasSubmenu = false;
+    if (!this._overflowMenu) return hasSubmenu;
+    this._clearMenu();
+    for (const item of items) {
+      const link = SelectorEngine.findOne(SELECTOR_NAV_LINK, item);
+      if (!link) continue;
+      const menu = this._findItemMenu(item, link);
+      if (menu && link.matches(SELECTOR_MENU_TOGGLE)) {
+        this._overflowMenu.append(this._relocateAsSubmenu(item, link, menu));
+        hasSubmenu = true;
+      } else this._overflowMenu.append(this._cloneAsProxy(link));
+      this._overflowItems.push(item);
+    }
+    return hasSubmenu;
+  }
+  _relocateAsSubmenu(item, link, menu) {
+    this._resetMenu(link, menu);
+    item.classList.remove(CLASS_NAME_SHOW$4);
+    this._relocatedMenus.set(item, {
+      menu,
+      parent: menu.parentNode,
+      nextSibling: menu.nextSibling
+    });
+    const submenu = document.createElement("div");
+    submenu.className = this._overflowMenu?.classList.contains(CLASS_NAME_MENU_END) ? CLASS_NAME_SUBMENU_START : CLASS_NAME_SUBMENU;
+    submenu.append(this._cloneAsMenuItem(link, true), menu);
+    return submenu;
+  }
+  _cloneAsProxy(link) {
+    const clonedLink = this._cloneAsMenuItem(link);
+    if (link.matches(SELECTOR_ANY_TOGGLE)) {
+      this._removeDataAttributes(clonedLink);
+      EventHandler.on(clonedLink, EVENT_CLICK$3, (event) => {
+        event.preventDefault();
+        link.click();
+        this._syncStates();
+      });
+    }
+    return clonedLink;
+  }
+  _removeDataAttributes(element) {
+    for (const name of element.getAttributeNames()) if ((name.startsWith("data-bs-") || name.startsWith("data-tblr-")) && !name.endsWith("-theme")) element.removeAttribute(name);
+  }
+  _isActive(link) {
+    return link.classList.contains(CLASS_NAME_ACTIVE$4) || Boolean(link.closest(SELECTOR_NAV_ITEM)?.classList.contains(CLASS_NAME_ACTIVE$4));
+  }
+  _syncStates() {
+    for (const [clonedLink, link] of this._clones) clonedLink.classList.toggle(CLASS_NAME_ACTIVE$4, this._isActive(link));
+  }
+  _cloneAsMenuItem(link, submenu = false) {
+    const clonedLink = link.cloneNode(true);
+    clonedLink.className = "dropdown-item";
+    clonedLink.removeAttribute("id");
+    this._clones.set(clonedLink, link);
+    if (clonedLink.getAttribute("role") === "tab") for (const name of ATTRIBUTES_TAB) clonedLink.removeAttribute(name);
+    if (this._isActive(link)) clonedLink.classList.add(CLASS_NAME_ACTIVE$4);
+    if (link.classList.contains("disabled") || link.hasAttribute("disabled")) clonedLink.classList.add("disabled");
+    if (submenu) {
+      this._removeDataAttributes(clonedLink);
+      clonedLink.classList.add("dropdown-toggle");
+      clonedLink.removeAttribute("href");
+      clonedLink.setAttribute("data-bs-toggle", "dropdown");
+      clonedLink.setAttribute("data-bs-auto-close", "outside");
+      clonedLink.setAttribute("aria-haspopup", "true");
+      clonedLink.setAttribute("aria-expanded", "false");
+      if (clonedLink.tagName === "A") {
+        clonedLink.setAttribute("role", "button");
+        if (!clonedLink.hasAttribute("tabindex")) clonedLink.setAttribute("tabindex", "0");
+      }
+    }
+    return clonedLink;
+  }
+  _findItemMenu(item, link) {
+    const sibling = SelectorEngine.next(link, SELECTOR_MENU)[0];
+    if (sibling && !sibling.classList.contains(CLASS_NAME_OVERFLOW_MENU)) {
+      this._itemMenus.set(item, sibling);
+      return sibling;
+    }
+    const nested = SelectorEngine.findOne(SELECTOR_MENU, item);
+    if (nested && !nested.classList.contains(CLASS_NAME_OVERFLOW_MENU)) {
+      this._itemMenus.set(item, nested);
+      return nested;
+    }
+    const cached = this._itemMenus.get(item);
+    if (cached?.isConnected) return cached;
+    this._itemMenus.delete(item);
+    return null;
+  }
+  _resetMenu(toggle, menu) {
+    Dropdown.getInstance(toggle)?.dispose();
+    toggle.classList.remove(CLASS_NAME_SHOW$4);
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.parentElement?.classList.remove(CLASS_NAME_SHOW$4);
+    menu.classList.remove(CLASS_NAME_SHOW$4);
+  }
+  _restoreRelocatedMenus() {
+    for (const { menu, parent, nextSibling } of this._relocatedMenus.values()) {
+      const toggle = menu.previousElementSibling;
+      if (toggle?.matches(SELECTOR_MENU_TOGGLE)) this._resetMenu(toggle, menu);
+      if (nextSibling) nextSibling.before(menu);
+      else parent.append(menu);
+    }
+    this._relocatedMenus.clear();
+  }
+  _restoreItems() {
+    if (this._overflowToggle && this._overflowMenu) this._resetMenu(this._overflowToggle, this._overflowMenu);
+    this._restoreRelocatedMenus();
+    this._setHidden([], this._overflowToggle?.closest(SELECTOR_NAV_ITEM) ?? null, false);
+    this._clearMenu();
+  }
+  _clearMenu() {
+    for (const clonedLink of this._clones.keys()) EventHandler.off(clonedLink, EVENT_KEY$7);
+    this._clones.clear();
+    this._overflowMenu?.replaceChildren();
+    this._overflowItems = [];
+  }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = NavOverflow2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
+  }
+};
+onDOMContentLoaded(() => {
+  initAll(SELECTOR_DATA_TOGGLE$7, NavOverflow);
+});
+defineJQueryPlugin(NavOverflow);
+var NAME$12 = "offcanvas";
+var EVENT_KEY$6 = `.bs.offcanvas`;
 var DATA_API_KEY$1 = ".data-api";
-var EVENT_LOAD_DATA_API$2 = `load${EVENT_KEY$3}${DATA_API_KEY$1}`;
+var EVENT_LOAD_DATA_API$2 = `load${EVENT_KEY$6}${DATA_API_KEY$1}`;
 var ESCAPE_KEY = "Escape";
 var CLASS_NAME_SHOW$3 = "show";
 var CLASS_NAME_SHOWING$1 = "showing";
 var CLASS_NAME_HIDING = "hiding";
 var CLASS_NAME_BACKDROP = "offcanvas-backdrop";
 var OPEN_SELECTOR = ".offcanvas.show";
-var EVENT_SHOW$3 = `show${EVENT_KEY$3}`;
-var EVENT_SHOWN$3 = `shown${EVENT_KEY$3}`;
-var EVENT_HIDE$3 = `hide${EVENT_KEY$3}`;
-var EVENT_HIDE_PREVENTED = `hidePrevented${EVENT_KEY$3}`;
-var EVENT_HIDDEN$3 = `hidden${EVENT_KEY$3}`;
-var EVENT_RESIZE = `resize${EVENT_KEY$3}`;
-var EVENT_CLICK_DATA_API$1 = `click${EVENT_KEY$3}${DATA_API_KEY$1}`;
-var EVENT_KEYDOWN_DISMISS = `keydown.dismiss${EVENT_KEY$3}`;
-var SELECTOR_DATA_TOGGLE$1 = '[data-bs-toggle="offcanvas"], [data-tblr-toggle="offcanvas"]';
-var Default$5 = {
+var EVENT_SHOW$3 = `show${EVENT_KEY$6}`;
+var EVENT_SHOWN$3 = `shown${EVENT_KEY$6}`;
+var EVENT_HIDE$3 = `hide${EVENT_KEY$6}`;
+var EVENT_HIDE_PREVENTED = `hidePrevented${EVENT_KEY$6}`;
+var EVENT_HIDDEN$3 = `hidden${EVENT_KEY$6}`;
+var EVENT_RESIZE = `resize${EVENT_KEY$6}`;
+var EVENT_CLICK_DATA_API$1 = `click${EVENT_KEY$6}${DATA_API_KEY$1}`;
+var EVENT_KEYDOWN_DISMISS = `keydown.dismiss${EVENT_KEY$6}`;
+var SELECTOR_DATA_TOGGLE$6 = '[data-bs-toggle="offcanvas"], [data-tblr-toggle="offcanvas"]';
+var Default$11 = {
   backdrop: true,
   keyboard: true,
   scroll: false
 };
-var DefaultType$5 = {
+var DefaultType$11 = {
   backdrop: "(boolean|string)",
   keyboard: "boolean",
   scroll: "boolean"
 };
-var Offcanvas = class extends BaseComponent {
+var Offcanvas = class Offcanvas2 extends BaseComponent {
   constructor(element, config) {
     super(element, config);
     this._isShown = false;
+    this._returnFocusTarget = null;
     this._backdrop = this._initializeBackDrop();
     this._focustrap = this._initializeFocusTrap();
     this._addEventListeners();
   }
   static get Default() {
-    return Default$5;
+    return Default$11;
   }
   static get DefaultType() {
-    return DefaultType$5;
+    return DefaultType$11;
   }
   static get NAME() {
-    return NAME$6;
+    return NAME$12;
   }
   toggle(relatedTarget) {
     return this._isShown ? this.hide() : this.show(relatedTarget);
   }
   show(relatedTarget) {
     if (this._isShown) return;
-    if (EventHandler.trigger(this._element, EVENT_SHOW$3, { relatedTarget }).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW$3, { relatedTarget })?.defaultPrevented) return;
+    this._returnFocusTarget = getFocusReturnTarget(relatedTarget, this._element);
     this._isShown = true;
     this._backdrop.show();
     if (!this._config.scroll) new ScrollBarHelper().hide();
@@ -16263,18 +18095,22 @@ var Offcanvas = class extends BaseComponent {
   }
   hide() {
     if (!this._isShown) return;
-    if (EventHandler.trigger(this._element, EVENT_HIDE$3).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE$3)?.defaultPrevented) return;
     this._focustrap.deactivate();
     this._element.blur();
     this._isShown = false;
     this._element.classList.add(CLASS_NAME_HIDING);
     this._backdrop.hide();
+    const element = this._element;
+    const returnFocusTarget = this._returnFocusTarget;
+    this._returnFocusTarget = null;
     const completeCallback = () => {
       this._element.classList.remove(CLASS_NAME_SHOW$3, CLASS_NAME_HIDING);
       this._element.removeAttribute("aria-modal");
       this._element.removeAttribute("role");
       if (!this._config.scroll) new ScrollBarHelper().reset();
-      EventHandler.trigger(this._element, EVENT_HIDDEN$3);
+      EventHandler.trigger(element, EVENT_HIDDEN$3);
+      if (!Offcanvas2.getInstance(element)?._isShown) restoreFocus(returnFocusTarget, element);
     };
     this._queueCallback(completeCallback, this._element, true);
   }
@@ -16313,14 +18149,20 @@ var Offcanvas = class extends BaseComponent {
       EventHandler.trigger(this._element, EVENT_HIDE_PREVENTED);
     });
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Offcanvas2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+      data[config](this);
+    });
+  }
 };
-EventHandler.on(document, EVENT_CLICK_DATA_API$1, SELECTOR_DATA_TOGGLE$1, function(event) {
+EventHandler.on(document, EVENT_CLICK_DATA_API$1, SELECTOR_DATA_TOGGLE$6, function(event) {
   const target = SelectorEngine.getElementFromSelector(this);
   if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
+  if (!target) return;
   if (isDisabled(this)) return;
-  EventHandler.one(target, EVENT_HIDDEN$3, () => {
-    if (isVisible(this)) this.focus();
-  });
   const alreadyOpen = SelectorEngine.findOne(OPEN_SELECTOR);
   if (alreadyOpen && alreadyOpen !== target) Offcanvas.getInstance(alreadyOpen).hide();
   Offcanvas.getOrCreateInstance(target).toggle(this);
@@ -16331,99 +18173,10 @@ EventHandler.on(window, EVENT_LOAD_DATA_API$2, () => {
 EventHandler.on(window, EVENT_RESIZE, () => {
   for (const element of SelectorEngine.find("[aria-modal][class*=show][class*=offcanvas-]")) if (getComputedStyle(element).position !== "fixed") Offcanvas.getOrCreateInstance(element).hide();
 });
-enableDismissTrigger(Offcanvas);
-var DefaultAllowlist = {
-  "*": [
-    "class",
-    "dir",
-    "id",
-    "lang",
-    "role",
-    /^aria-[\w-]*$/i
-  ],
-  "a": [
-    "target",
-    "href",
-    "title",
-    "rel"
-  ],
-  "area": [],
-  "b": [],
-  "br": [],
-  "col": [],
-  "code": [],
-  "dd": [],
-  "div": [],
-  "dl": [],
-  "dt": [],
-  "em": [],
-  "hr": [],
-  "h1": [],
-  "h2": [],
-  "h3": [],
-  "h4": [],
-  "h5": [],
-  "h6": [],
-  "i": [],
-  "img": [
-    "src",
-    "srcset",
-    "alt",
-    "title",
-    "width",
-    "height"
-  ],
-  "li": [],
-  "ol": [],
-  "p": [],
-  "pre": [],
-  "s": [],
-  "small": [],
-  "span": [],
-  "sub": [],
-  "sup": [],
-  "strong": [],
-  "u": [],
-  "ul": []
-};
-var uriAttributes = /* @__PURE__ */ new Set([
-  "background",
-  "cite",
-  "href",
-  "itemtype",
-  "longdesc",
-  "poster",
-  "src",
-  "xlink:href"
-]);
-var SAFE_URL_PATTERN = /^(?!javascript:)(?:[a-z0-9+.-]+:|[^&:/?#]*(?:[/?#]|$))/i;
-var allowedAttribute = (attribute, allowedAttributeList) => {
-  const attributeName = attribute.nodeName.toLowerCase();
-  if (allowedAttributeList.includes(attributeName)) {
-    if (uriAttributes.has(attributeName)) return Boolean(SAFE_URL_PATTERN.test(attribute.nodeValue));
-    return true;
-  }
-  return allowedAttributeList.filter((attributeRegex) => attributeRegex instanceof RegExp).some((regex) => regex.test(attributeName));
-};
-function sanitizeHtml(unsafeHtml, allowList, sanitizeFunction) {
-  if (!unsafeHtml.length) return unsafeHtml;
-  if (sanitizeFunction && typeof sanitizeFunction === "function") return sanitizeFunction(unsafeHtml);
-  const createdDocument = new window.DOMParser().parseFromString(unsafeHtml, "text/html");
-  const elements = Array.from(createdDocument.body.querySelectorAll("*"));
-  for (const element of elements) {
-    const elementName = element.nodeName.toLowerCase();
-    if (!Object.keys(allowList).includes(elementName)) {
-      element.remove();
-      continue;
-    }
-    const attributeList = Array.from(element.attributes);
-    const allowedAttributes = [...allowList["*"] || [], ...allowList[elementName] || []];
-    for (const attribute of attributeList) if (!allowedAttribute(attribute, allowedAttributes)) element.removeAttribute(attribute.nodeName);
-  }
-  return createdDocument.body.innerHTML;
-}
-var NAME$5 = "TemplateFactory";
-var Default$4 = {
+enableDismissTrigger(Offcanvas, "hide", ".offcanvas, .offcanvas-sm, .offcanvas-md, .offcanvas-lg, .offcanvas-xl, .offcanvas-xxl");
+defineJQueryPlugin(Offcanvas);
+var NAME$11 = "TemplateFactory";
+var Default$10 = {
   allowList: DefaultAllowlist,
   content: {},
   extraClass: "",
@@ -16432,7 +18185,7 @@ var Default$4 = {
   sanitizeFn: null,
   template: "<div></div>"
 };
-var DefaultType$4 = {
+var DefaultType$10 = {
   allowList: "object",
   content: "object",
   extraClass: "(string|function)",
@@ -16451,13 +18204,13 @@ var TemplateFactory = class extends Config {
     this._config = this._getConfig(config);
   }
   static get Default() {
-    return Default$4;
+    return Default$10;
   }
   static get DefaultType() {
-    return DefaultType$4;
+    return DefaultType$10;
   }
   static get NAME() {
-    return NAME$5;
+    return NAME$11;
   }
   getContent() {
     return Object.values(this._config.content).map((config) => this._resolvePossibleFunction(config)).filter(Boolean);
@@ -16467,7 +18220,10 @@ var TemplateFactory = class extends Config {
   }
   changeContent(content) {
     this._checkContent(content);
-    this._config.content = _objectSpread2(_objectSpread2({}, this._config.content), content);
+    this._config.content = {
+      ...this._config.content,
+      ...content
+    };
     return this;
   }
   toHtml() {
@@ -16497,7 +18253,7 @@ var TemplateFactory = class extends Config {
       templateElement.remove();
       return;
     }
-    if (isElement(content)) {
+    if (isElement$1(content)) {
       this._putElementInTemplate(getElement(content), templateElement);
       return;
     }
@@ -16522,7 +18278,7 @@ var TemplateFactory = class extends Config {
     templateElement.textContent = element.textContent;
   }
 };
-var NAME$4 = "tooltip";
+var NAME$10 = "tooltip";
 var DISALLOWED_ATTRIBUTES = /* @__PURE__ */ new Set([
   "sanitize",
   "allowList",
@@ -16543,7 +18299,7 @@ var EVENT_HIDDEN$2 = "hidden";
 var EVENT_SHOW$2 = "show";
 var EVENT_SHOWN$2 = "shown";
 var EVENT_INSERTED = "inserted";
-var EVENT_CLICK$1 = "click";
+var EVENT_CLICK$2 = "click";
 var EVENT_FOCUSIN$1 = "focusin";
 var EVENT_FOCUSOUT$1 = "focusout";
 var EVENT_MOUSEENTER = "mouseenter";
@@ -16555,7 +18311,7 @@ var AttachmentMap = {
   BOTTOM: "bottom",
   LEFT: isRTL() ? "right" : "left"
 };
-var Default$3 = {
+var Default$9 = {
   allowList: DefaultAllowlist,
   animation: true,
   boundary: "clippingParents",
@@ -16579,7 +18335,7 @@ var Default$3 = {
   title: "",
   trigger: "hover focus"
 };
-var DefaultType$3 = {
+var DefaultType$9 = {
   allowList: "object",
   animation: "boolean",
   boundary: "(string|element)",
@@ -16598,7 +18354,7 @@ var DefaultType$3 = {
   title: "(string|element|function)",
   trigger: "string"
 };
-var Tooltip = class extends BaseComponent {
+var Tooltip = class Tooltip2 extends BaseComponent {
   constructor(element, config) {
     if (typeof lib_exports === "undefined") throw new TypeError("Bootstrap's tooltips require Popper (https://popper.js.org/docs/v2/)");
     super(element, config);
@@ -16610,18 +18366,20 @@ var Tooltip = class extends BaseComponent {
     this._templateFactory = null;
     this._newContent = null;
     this.tip = null;
-    this._hideModalHandler = null;
+    this._hideModalHandler = () => {
+      if (this._element) this.hide();
+    };
     this._setListeners();
     if (!this._config.selector) this._fixTitle();
   }
   static get Default() {
-    return Default$3;
+    return Default$9;
   }
   static get DefaultType() {
-    return DefaultType$3;
+    return DefaultType$9;
   }
   static get NAME() {
-    return NAME$4;
+    return NAME$10;
   }
   enable() {
     this._isEnabled = true;
@@ -16652,7 +18410,7 @@ var Tooltip = class extends BaseComponent {
     if (!(this._isWithContent() && this._isEnabled)) return;
     const showEvent = EventHandler.trigger(this._element, this.constructor.eventName(EVENT_SHOW$2));
     const isInTheDom = (findShadowRoot(this._element) || this._element.ownerDocument.documentElement).contains(this._element);
-    if (showEvent.defaultPrevented || !isInTheDom) return;
+    if (showEvent?.defaultPrevented || !isInTheDom) return;
     this._disposePopper();
     const tip = this._getTipElement();
     this._element.setAttribute("aria-describedby", tip.getAttribute("id"));
@@ -16663,7 +18421,7 @@ var Tooltip = class extends BaseComponent {
     }
     this._popper = this._createPopper(tip);
     tip.classList.add(CLASS_NAME_SHOW$2);
-    if ("ontouchstart" in document.documentElement) for (const element of [].concat(...document.body.children)) EventHandler.on(element, "mouseover", noop);
+    if ("ontouchstart" in document.documentElement) for (const element of Array.from(document.body.children)) EventHandler.on(element, "mouseover", noop);
     const complete = () => {
       EventHandler.trigger(this._element, this.constructor.eventName(EVENT_SHOWN$2));
       if (this._isHovered === false) this._leave();
@@ -16673,9 +18431,9 @@ var Tooltip = class extends BaseComponent {
   }
   hide() {
     if (!this._isShown()) return;
-    if (EventHandler.trigger(this._element, this.constructor.eventName(EVENT_HIDE$2)).defaultPrevented) return;
+    if (EventHandler.trigger(this._element, this.constructor.eventName(EVENT_HIDE$2))?.defaultPrevented) return;
     this._getTipElement().classList.remove(CLASS_NAME_SHOW$2);
-    if ("ontouchstart" in document.documentElement) for (const element of [].concat(...document.body.children)) EventHandler.off(element, "mouseover", noop);
+    if ("ontouchstart" in document.documentElement) for (const element of Array.from(document.body.children)) EventHandler.off(element, "mouseover", noop);
     this._activeTrigger[TRIGGER_CLICK] = false;
     this._activeTrigger[TRIGGER_FOCUS] = false;
     this._activeTrigger[TRIGGER_HOVER] = false;
@@ -16717,10 +18475,11 @@ var Tooltip = class extends BaseComponent {
   }
   _getTemplateFactory(content) {
     if (this._templateFactory) this._templateFactory.changeContent(content);
-    else this._templateFactory = new TemplateFactory(_objectSpread2(_objectSpread2({}, this._config), {}, {
+    else this._templateFactory = new TemplateFactory({
+      ...this._config,
       content,
       extraClass: this._resolvePossibleFunction(this._config.customClass)
-    }));
+    });
     return this._templateFactory;
   }
   _getContentForTemplate() {
@@ -16786,11 +18545,14 @@ var Tooltip = class extends BaseComponent {
       ]
     };
     const popperConfig = execute(this._config.popperConfig, [void 0, defaultBsPopperConfig]);
-    return _objectSpread2(_objectSpread2({}, defaultBsPopperConfig), typeof popperConfig === "object" && popperConfig !== null ? popperConfig : {});
+    return {
+      ...defaultBsPopperConfig,
+      ...typeof popperConfig === "object" && popperConfig !== null ? popperConfig : {}
+    };
   }
   _setListeners() {
     const triggers = this._config.trigger.split(" ");
-    for (const trigger of triggers) if (trigger === "click") EventHandler.on(this._element, this.constructor.eventName(EVENT_CLICK$1), this._config.selector, (event) => {
+    for (const trigger of triggers) if (trigger === "click") EventHandler.on(this._element, this.constructor.eventName(EVENT_CLICK$2), this._config.selector, (event) => {
       const context = this._initializeOnDelegatedTarget(event);
       context._activeTrigger[TRIGGER_CLICK] = !(context._isShown() && context._activeTrigger[TRIGGER_CLICK]);
       context.toggle();
@@ -16809,9 +18571,6 @@ var Tooltip = class extends BaseComponent {
         context._leave();
       });
     }
-    this._hideModalHandler = () => {
-      if (this._element) this.hide();
-    };
     EventHandler.on(this._element.closest(SELECTOR_MODAL), EVENT_MODAL_HIDE, this._hideModalHandler);
   }
   _fixTitle() {
@@ -16829,14 +18588,21 @@ var Tooltip = class extends BaseComponent {
     this._isHovered = true;
     this._setTimeout(() => {
       if (this._isHovered) this.show();
-    }, this._config.delay.show);
+    }, this._getDelay().show);
   }
   _leave() {
     if (this._isWithActiveTrigger()) return;
     this._isHovered = false;
     this._setTimeout(() => {
       if (!this._isHovered) this.hide();
-    }, this._config.delay.hide);
+    }, this._getDelay().hide);
+  }
+  _getDelay() {
+    const { delay } = this._config;
+    return typeof delay === "number" ? {
+      show: delay,
+      hide: delay
+    } : delay;
   }
   _setTimeout(handler, timeout2) {
     clearTimeout(this._timeout);
@@ -16848,11 +18614,14 @@ var Tooltip = class extends BaseComponent {
   _getConfig(config) {
     const dataAttributes = Manipulator.getDataAttributes(this._element);
     for (const dataAttribute of Object.keys(dataAttributes)) if (DISALLOWED_ATTRIBUTES.has(dataAttribute)) delete dataAttributes[dataAttribute];
-    config = _objectSpread2(_objectSpread2({}, dataAttributes), typeof config === "object" && config ? config : {});
-    config = this._mergeConfigObj(config);
-    config = this._configAfterMerge(config);
-    this._typeCheckConfig(config);
-    return config;
+    let merged = {
+      ...dataAttributes,
+      ...typeof config === "object" && config ? config : {}
+    };
+    merged = this._mergeConfigObj(merged);
+    merged = this._configAfterMerge(merged);
+    this._typeCheckConfig(merged);
+    return merged;
   }
   _configAfterMerge(config) {
     config.container = config.container === false ? document.body : getElement(config.container);
@@ -16860,13 +18629,15 @@ var Tooltip = class extends BaseComponent {
       show: config.delay,
       hide: config.delay
     };
-    if (typeof config.title === "number") config.title = config.title.toString();
-    if (typeof config.content === "number") config.content = config.content.toString();
+    const raw = config;
+    if (typeof raw.title === "number") raw.title = raw.title.toString();
+    if (typeof raw.content === "number") raw.content = raw.content.toString();
     return config;
   }
   _getDelegateConfig() {
     const config = {};
-    for (const [key, value] of Object.entries(this._config)) if (this.constructor.Default[key] !== value) config[key] = value;
+    const defaults = this.constructor.Default;
+    for (const [key, value] of Object.entries(this._config)) if (defaults[key] !== value) config[key] = value;
     config.selector = false;
     config.trigger = "manual";
     return config;
@@ -16881,27 +18652,43 @@ var Tooltip = class extends BaseComponent {
       this.tip = null;
     }
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Tooltip2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
+  }
 };
-var NAME$3 = "popover";
+defineJQueryPlugin(Tooltip);
+var NAME$9 = "popover";
 var SELECTOR_TITLE = ".popover-header";
 var SELECTOR_CONTENT = ".popover-body";
-var Default$2 = _objectSpread2(_objectSpread2({}, Tooltip.Default), {}, {
+var Default$8 = {
+  ...Tooltip.Default,
   content: "",
   offset: [0, 8],
   placement: "right",
   template: '<div class="popover" role="tooltip"><div class="popover-arrow"></div><h3 class="popover-header"></h3><div class="popover-body"></div></div>',
   trigger: "click"
-});
-var DefaultType$2 = _objectSpread2(_objectSpread2({}, Tooltip.DefaultType), {}, { content: "(null|string|element|function)" });
-var Popover = class extends Tooltip {
+};
+var DefaultType$8 = {
+  ...Tooltip.DefaultType,
+  content: "(null|string|element|function)"
+};
+var Popover = class Popover2 extends Tooltip {
+  constructor(element, config) {
+    super(element, config);
+  }
   static get Default() {
-    return Default$2;
+    return Default$8;
   }
   static get DefaultType() {
-    return DefaultType$2;
+    return DefaultType$8;
   }
   static get NAME() {
-    return NAME$3;
+    return NAME$9;
   }
   _isWithContent() {
     return Boolean(this._getTitle() || this._getContent());
@@ -16915,23 +18702,32 @@ var Popover = class extends Tooltip {
   _getContent() {
     return this._resolvePossibleFunction(this._config.content);
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Popover2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
+  }
 };
-var NAME$2 = "scrollspy";
-var EVENT_KEY$2 = `.bs.scrollspy`;
+defineJQueryPlugin(Popover);
+var NAME$8 = "scrollspy";
+var EVENT_KEY$5 = `.bs.scrollspy`;
 var DATA_API_KEY = ".data-api";
-var EVENT_ACTIVATE = `activate${EVENT_KEY$2}`;
-var EVENT_CLICK = `click${EVENT_KEY$2}`;
-var EVENT_LOAD_DATA_API$1 = `load${EVENT_KEY$2}${DATA_API_KEY}`;
+var EVENT_ACTIVATE = `activate${EVENT_KEY$5}`;
+var EVENT_CLICK$1 = `click${EVENT_KEY$5}`;
+var EVENT_LOAD_DATA_API$1 = `load${EVENT_KEY$5}${DATA_API_KEY}`;
 var CLASS_NAME_DROPDOWN_ITEM = "dropdown-item";
-var CLASS_NAME_ACTIVE$1 = "active";
+var CLASS_NAME_ACTIVE$3 = "active";
 var SELECTOR_DATA_SPY = '[data-bs-spy="scroll"], [data-tblr-spy="scroll"]';
 var SELECTOR_TARGET_LINKS = "[href]";
 var SELECTOR_NAV_LIST_GROUP = ".nav, .list-group";
 var SELECTOR_NAV_LINKS = ".nav-link";
 var SELECTOR_LINK_ITEMS = `${SELECTOR_NAV_LINKS}, .nav-item > ${SELECTOR_NAV_LINKS}, .list-group-item`;
 var SELECTOR_DROPDOWN = ".dropdown";
-var SELECTOR_DROPDOWN_TOGGLE$1 = ".dropdown-toggle";
-var Default$1 = {
+var SELECTOR_DROPDOWN_TOGGLE$2 = ".dropdown-toggle";
+var Default$7 = {
   offset: null,
   rootMargin: "0px 0px -25%",
   smoothScroll: false,
@@ -16942,14 +18738,14 @@ var Default$1 = {
     1
   ]
 };
-var DefaultType$1 = {
+var DefaultType$7 = {
   offset: "(number|null)",
   rootMargin: "string",
   smoothScroll: "boolean",
   target: "element",
   threshold: "array"
 };
-var ScrollSpy = class extends BaseComponent {
+var ScrollSpy = class ScrollSpy2 extends BaseComponent {
   constructor(element, config) {
     super(element, config);
     this._targetLinks = /* @__PURE__ */ new Map();
@@ -16964,13 +18760,13 @@ var ScrollSpy = class extends BaseComponent {
     this.refresh();
   }
   static get Default() {
-    return Default$1;
+    return Default$7;
   }
   static get DefaultType() {
-    return DefaultType$1;
+    return DefaultType$7;
   }
   static get NAME() {
-    return NAME$2;
+    return NAME$8;
   }
   refresh() {
     this._initializeTargetsAndObservables();
@@ -16986,13 +18782,14 @@ var ScrollSpy = class extends BaseComponent {
   _configAfterMerge(config) {
     config.target = getElement(config.target) || document.body;
     config.rootMargin = config.offset ? `${config.offset}px 0px -30%` : config.rootMargin;
-    if (typeof config.threshold === "string") config.threshold = config.threshold.split(",").map((value) => Number.parseFloat(value));
+    const threshold = config.threshold;
+    if (typeof threshold === "string") config.threshold = threshold.split(",").map((value) => Number.parseFloat(value));
     return config;
   }
   _maybeEnableSmoothScroll() {
     if (!this._config.smoothScroll) return;
-    EventHandler.off(this._config.target, EVENT_CLICK);
-    EventHandler.on(this._config.target, EVENT_CLICK, SELECTOR_TARGET_LINKS, (event) => {
+    EventHandler.off(this._config.target, EVENT_CLICK$1);
+    EventHandler.on(this._config.target, EVENT_CLICK$1, SELECTOR_TARGET_LINKS, (event) => {
       const observableSection = this._observableSections.get(event.target.hash);
       if (observableSection) {
         event.preventDefault();
@@ -17058,54 +18855,65 @@ var ScrollSpy = class extends BaseComponent {
     if (this._activeTarget === target) return;
     this._clearActiveClass(this._config.target);
     this._activeTarget = target;
-    target.classList.add(CLASS_NAME_ACTIVE$1);
+    target.classList.add(CLASS_NAME_ACTIVE$3);
     this._activateParents(target);
     EventHandler.trigger(this._element, EVENT_ACTIVATE, { relatedTarget: target });
   }
   _activateParents(target) {
     if (target.classList.contains(CLASS_NAME_DROPDOWN_ITEM)) {
-      SelectorEngine.findOne(SELECTOR_DROPDOWN_TOGGLE$1, target.closest(SELECTOR_DROPDOWN)).classList.add(CLASS_NAME_ACTIVE$1);
+      SelectorEngine.findOne(SELECTOR_DROPDOWN_TOGGLE$2, target.closest(SELECTOR_DROPDOWN)).classList.add(CLASS_NAME_ACTIVE$3);
       return;
     }
-    for (const listGroup of SelectorEngine.parents(target, SELECTOR_NAV_LIST_GROUP)) for (const item of SelectorEngine.prev(listGroup, SELECTOR_LINK_ITEMS)) item.classList.add(CLASS_NAME_ACTIVE$1);
+    for (const listGroup of SelectorEngine.parents(target, SELECTOR_NAV_LIST_GROUP)) for (const item of SelectorEngine.prev(listGroup, SELECTOR_LINK_ITEMS)) item.classList.add(CLASS_NAME_ACTIVE$3);
   }
   _clearActiveClass(parent) {
-    parent.classList.remove(CLASS_NAME_ACTIVE$1);
-    const activeNodes = SelectorEngine.find(`${SELECTOR_TARGET_LINKS}.${CLASS_NAME_ACTIVE$1}`, parent);
-    for (const node of activeNodes) node.classList.remove(CLASS_NAME_ACTIVE$1);
+    parent.classList.remove(CLASS_NAME_ACTIVE$3);
+    const activeNodes = SelectorEngine.find(`${SELECTOR_TARGET_LINKS}.${CLASS_NAME_ACTIVE$3}`, parent);
+    for (const node of activeNodes) node.classList.remove(CLASS_NAME_ACTIVE$3);
+  }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = ScrollSpy2.getOrCreateInstance(this, config);
+      if (typeof config !== "string") return;
+      if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
   }
 };
 EventHandler.on(window, EVENT_LOAD_DATA_API$1, () => {
   for (const spy of SelectorEngine.find(SELECTOR_DATA_SPY)) ScrollSpy.getOrCreateInstance(spy);
 });
-var NAME$1 = "tab";
-var EVENT_KEY$1 = `.bs.tab`;
-var EVENT_HIDE$1 = `hide${EVENT_KEY$1}`;
-var EVENT_HIDDEN$1 = `hidden${EVENT_KEY$1}`;
-var EVENT_SHOW$1 = `show${EVENT_KEY$1}`;
-var EVENT_SHOWN$1 = `shown${EVENT_KEY$1}`;
-var EVENT_CLICK_DATA_API = `click${EVENT_KEY$1}`;
-var EVENT_KEYDOWN = `keydown${EVENT_KEY$1}`;
-var EVENT_LOAD_DATA_API = `load${EVENT_KEY$1}`;
+defineJQueryPlugin(ScrollSpy);
+var NAME$7 = "tab";
+var EVENT_KEY$4 = `.bs.tab`;
+var EVENT_HIDE$1 = `hide${EVENT_KEY$4}`;
+var EVENT_HIDDEN$1 = `hidden${EVENT_KEY$4}`;
+var EVENT_SHOW$1 = `show${EVENT_KEY$4}`;
+var EVENT_SHOWN$1 = `shown${EVENT_KEY$4}`;
+var EVENT_CLICK_DATA_API = `click${EVENT_KEY$4}`;
+var EVENT_KEYDOWN = `keydown${EVENT_KEY$4}`;
+var EVENT_LOAD_DATA_API = `load${EVENT_KEY$4}`;
 var ARROW_LEFT_KEY = "ArrowLeft";
 var ARROW_RIGHT_KEY = "ArrowRight";
 var ARROW_UP_KEY = "ArrowUp";
 var ARROW_DOWN_KEY = "ArrowDown";
 var HOME_KEY = "Home";
 var END_KEY = "End";
-var CLASS_NAME_ACTIVE = "active";
+var CLASS_NAME_ACTIVE$2 = "active";
 var CLASS_NAME_FADE$1 = "fade";
 var CLASS_NAME_SHOW$1 = "show";
 var CLASS_DROPDOWN = "dropdown";
-var SELECTOR_DROPDOWN_TOGGLE = ".dropdown-toggle";
+var SELECTOR_DROPDOWN_TOGGLE$1 = ".dropdown-toggle";
 var SELECTOR_DROPDOWN_MENU = ".dropdown-menu";
-var NOT_SELECTOR_DROPDOWN_TOGGLE = `:not(${SELECTOR_DROPDOWN_TOGGLE})`;
+var SELECTOR_NAV_OVERFLOW_TOGGLE = ".nav-overflow-toggle";
+var SELECTOR_NAV_OVERFLOW_MENU = ".nav-overflow-menu";
+var NOT_SELECTOR_DROPDOWN_TOGGLE = `:not(${SELECTOR_DROPDOWN_TOGGLE$1})`;
 var SELECTOR_TAB_PANEL = '.list-group, .nav, [role="tablist"]';
 var SELECTOR_OUTER = ".nav-item, .list-group-item";
 var SELECTOR_INNER = `.nav-link${NOT_SELECTOR_DROPDOWN_TOGGLE}, .list-group-item${NOT_SELECTOR_DROPDOWN_TOGGLE}, [role="tab"]${NOT_SELECTOR_DROPDOWN_TOGGLE}`;
-var SELECTOR_DATA_TOGGLE = '[data-bs-toggle="tab"], [data-bs-toggle="pill"], [data-bs-toggle="list"], [data-tblr-toggle="tab"], [data-tblr-toggle="pill"], [data-tblr-toggle="list"]';
-var SELECTOR_INNER_ELEM = `${SELECTOR_INNER}, ${SELECTOR_DATA_TOGGLE}`;
-var SELECTOR_DATA_TOGGLE_ACTIVE = `.${CLASS_NAME_ACTIVE}[data-bs-toggle="tab"], .${CLASS_NAME_ACTIVE}[data-bs-toggle="pill"], .${CLASS_NAME_ACTIVE}[data-bs-toggle="list"], .${CLASS_NAME_ACTIVE}[data-tblr-toggle="tab"], .${CLASS_NAME_ACTIVE}[data-tblr-toggle="pill"], .${CLASS_NAME_ACTIVE}[data-tblr-toggle="list"]`;
+var SELECTOR_DATA_TOGGLE$5 = '[data-bs-toggle="tab"], [data-bs-toggle="pill"], [data-bs-toggle="list"], [data-tblr-toggle="tab"], [data-tblr-toggle="pill"], [data-tblr-toggle="list"]';
+var SELECTOR_INNER_ELEM = `${SELECTOR_INNER}, ${SELECTOR_DATA_TOGGLE$5}`;
+var SELECTOR_DATA_TOGGLE_ACTIVE = `.${CLASS_NAME_ACTIVE$2}[data-bs-toggle="tab"], .${CLASS_NAME_ACTIVE$2}[data-bs-toggle="pill"], .${CLASS_NAME_ACTIVE$2}[data-bs-toggle="list"], .${CLASS_NAME_ACTIVE$2}[data-tblr-toggle="tab"], .${CLASS_NAME_ACTIVE$2}[data-tblr-toggle="pill"], .${CLASS_NAME_ACTIVE$2}[data-tblr-toggle="list"]`;
 var Tab = class Tab2 extends BaseComponent {
   constructor(element) {
     super(element);
@@ -17115,21 +18923,20 @@ var Tab = class Tab2 extends BaseComponent {
     EventHandler.on(this._element, EVENT_KEYDOWN, (event) => this._keydown(event));
   }
   static get NAME() {
-    return NAME$1;
+    return NAME$7;
   }
   show() {
     const innerElem = this._element;
     if (this._elemIsActive(innerElem)) return;
     const active = this._getActiveElem();
     const hideEvent = active ? EventHandler.trigger(active, EVENT_HIDE$1, { relatedTarget: innerElem }) : null;
-    const showEvent = EventHandler.trigger(innerElem, EVENT_SHOW$1, { relatedTarget: active });
-    if ((showEvent === null || showEvent === void 0 ? void 0 : showEvent.defaultPrevented) || (hideEvent === null || hideEvent === void 0 ? void 0 : hideEvent.defaultPrevented)) return;
+    if (EventHandler.trigger(innerElem, EVENT_SHOW$1, { relatedTarget: active })?.defaultPrevented || hideEvent?.defaultPrevented) return;
     this._deactivate(active, innerElem);
     this._activate(innerElem, active);
   }
   _activate(element, relatedElem) {
     if (!element) return;
-    element.classList.add(CLASS_NAME_ACTIVE);
+    element.classList.add(CLASS_NAME_ACTIVE$2);
     this._activate(SelectorEngine.getElementFromSelector(element));
     const complete = () => {
       if (element.getAttribute("role") !== "tab") {
@@ -17145,7 +18952,7 @@ var Tab = class Tab2 extends BaseComponent {
   }
   _deactivate(element, relatedElem) {
     if (!element) return;
-    element.classList.remove(CLASS_NAME_ACTIVE);
+    element.classList.remove(CLASS_NAME_ACTIVE$2);
     element.blur();
     this._deactivate(SelectorEngine.getElementFromSelector(element));
     const complete = () => {
@@ -17171,7 +18978,7 @@ var Tab = class Tab2 extends BaseComponent {
     ].includes(event.key)) return;
     event.stopPropagation();
     event.preventDefault();
-    const children = this._getChildren().filter((element) => !isDisabled(element));
+    const children = this._getChildren().filter((element) => !isDisabled(element) && isVisible(element));
     let nextActiveElement;
     if ([HOME_KEY, END_KEY].includes(event.key)) nextActiveElement = children[event.key === HOME_KEY ? 0 : children.length - 1];
     else {
@@ -17184,7 +18991,7 @@ var Tab = class Tab2 extends BaseComponent {
     }
   }
   _getChildren() {
-    return SelectorEngine.find(SELECTOR_INNER_ELEM, this._parent);
+    return SelectorEngine.find(SELECTOR_INNER_ELEM, this._parent).filter((child) => !child.matches(SELECTOR_NAV_OVERFLOW_TOGGLE) && !child.closest(SELECTOR_NAV_OVERFLOW_MENU));
   }
   _getActiveElem() {
     return this._getChildren().find((child) => this._elemIsActive(child)) || null;
@@ -17216,7 +19023,7 @@ var Tab = class Tab2 extends BaseComponent {
       const el = SelectorEngine.findOne(selector, outerElem);
       if (el) el.classList.toggle(className, open);
     };
-    toggle(SELECTOR_DROPDOWN_TOGGLE, CLASS_NAME_ACTIVE);
+    toggle(SELECTOR_DROPDOWN_TOGGLE$1, CLASS_NAME_ACTIVE$2);
     toggle(SELECTOR_DROPDOWN_MENU, CLASS_NAME_SHOW$1);
     outerElem.setAttribute("aria-expanded", String(open));
   }
@@ -17224,7 +19031,7 @@ var Tab = class Tab2 extends BaseComponent {
     if (!element.hasAttribute(attribute)) element.setAttribute(attribute, value);
   }
   _elemIsActive(elem) {
-    return elem.classList.contains(CLASS_NAME_ACTIVE);
+    return elem.classList.contains(CLASS_NAME_ACTIVE$2);
   }
   _getInnerElement(elem) {
     return elem.matches(SELECTOR_INNER_ELEM) ? elem : SelectorEngine.findOne(SELECTOR_INNER_ELEM, elem);
@@ -17232,8 +19039,16 @@ var Tab = class Tab2 extends BaseComponent {
   _getOuterElement(elem) {
     return elem.closest(SELECTOR_OUTER) || elem;
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Tab2.getOrCreateInstance(this);
+      if (typeof config !== "string") return;
+      if (data[config] === void 0 || config.startsWith("_") || config === "constructor") throw new TypeError(`No method named "${config}"`);
+      data[config]();
+    });
+  }
 };
-EventHandler.on(document, EVENT_CLICK_DATA_API, SELECTOR_DATA_TOGGLE, function(event) {
+EventHandler.on(document, EVENT_CLICK_DATA_API, SELECTOR_DATA_TOGGLE$5, function(event) {
   if (["A", "AREA"].includes(this.tagName)) event.preventDefault();
   if (isDisabled(this)) return;
   Tab.getOrCreateInstance(this).show();
@@ -17241,31 +19056,32 @@ EventHandler.on(document, EVENT_CLICK_DATA_API, SELECTOR_DATA_TOGGLE, function(e
 EventHandler.on(window, EVENT_LOAD_DATA_API, () => {
   for (const element of SelectorEngine.find(SELECTOR_DATA_TOGGLE_ACTIVE)) Tab.getOrCreateInstance(element);
 });
-var NAME = "toast";
-var EVENT_KEY = `.bs.toast`;
-var EVENT_MOUSEOVER = `mouseover${EVENT_KEY}`;
-var EVENT_MOUSEOUT = `mouseout${EVENT_KEY}`;
-var EVENT_FOCUSIN = `focusin${EVENT_KEY}`;
-var EVENT_FOCUSOUT = `focusout${EVENT_KEY}`;
-var EVENT_HIDE = `hide${EVENT_KEY}`;
-var EVENT_HIDDEN = `hidden${EVENT_KEY}`;
-var EVENT_SHOW = `show${EVENT_KEY}`;
-var EVENT_SHOWN = `shown${EVENT_KEY}`;
+defineJQueryPlugin(Tab);
+var NAME$6 = "toast";
+var EVENT_KEY$3 = `.bs.toast`;
+var EVENT_MOUSEOVER = `mouseover${EVENT_KEY$3}`;
+var EVENT_MOUSEOUT = `mouseout${EVENT_KEY$3}`;
+var EVENT_FOCUSIN = `focusin${EVENT_KEY$3}`;
+var EVENT_FOCUSOUT = `focusout${EVENT_KEY$3}`;
+var EVENT_HIDE = `hide${EVENT_KEY$3}`;
+var EVENT_HIDDEN = `hidden${EVENT_KEY$3}`;
+var EVENT_SHOW = `show${EVENT_KEY$3}`;
+var EVENT_SHOWN = `shown${EVENT_KEY$3}`;
 var CLASS_NAME_FADE = "fade";
 var CLASS_NAME_HIDE = "hide";
 var CLASS_NAME_SHOW = "show";
 var CLASS_NAME_SHOWING = "showing";
-var DefaultType = {
+var DefaultType$6 = {
   animation: "boolean",
   autohide: "boolean",
   delay: "number"
 };
-var Default = {
+var Default$6 = {
   animation: true,
   autohide: true,
   delay: 5e3
 };
-var Toast = class extends BaseComponent {
+var Toast = class Toast2 extends BaseComponent {
   constructor(element, config) {
     super(element, config);
     this._timeout = null;
@@ -17274,17 +19090,16 @@ var Toast = class extends BaseComponent {
     this._setListeners();
   }
   static get Default() {
-    return Default;
+    return Default$6;
   }
   static get DefaultType() {
-    return DefaultType;
+    return DefaultType$6;
   }
   static get NAME() {
-    return NAME;
+    return NAME$6;
   }
   show() {
-    const showEvent = EventHandler.trigger(this._element, EVENT_SHOW);
-    if (showEvent === null || showEvent === void 0 ? void 0 : showEvent.defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_SHOW)?.defaultPrevented) return;
     this._clearTimeout();
     if (this._config.animation) this._element.classList.add(CLASS_NAME_FADE);
     const complete = () => {
@@ -17299,8 +19114,7 @@ var Toast = class extends BaseComponent {
   }
   hide() {
     if (!this.isShown()) return;
-    const hideEvent = EventHandler.trigger(this._element, EVENT_HIDE);
-    if (hideEvent === null || hideEvent === void 0 ? void 0 : hideEvent.defaultPrevented) return;
+    if (EventHandler.trigger(this._element, EVENT_HIDE)?.defaultPrevented) return;
     const complete = () => {
       this._element.classList.add(CLASS_NAME_HIDE);
       this._element.classList.remove(CLASS_NAME_SHOWING, CLASS_NAME_SHOW);
@@ -17352,111 +19166,1457 @@ var Toast = class extends BaseComponent {
     clearTimeout(this._timeout);
     this._timeout = null;
   }
+  static jQueryInterface(config) {
+    return this.each(function() {
+      const data = Toast2.getOrCreateInstance(this, config);
+      if (typeof config === "string") {
+        if (typeof data[config] === "undefined") throw new TypeError(`No method named "${config}"`);
+        data[config](this);
+      }
+    });
+  }
 };
 enableDismissTrigger(Toast);
-[].slice.call(document.querySelectorAll('[data-bs-toggle="dropdown"]')).map(function(dropdownTriggerEl) {
-  return new Dropdown(dropdownTriggerEl, { boundary: dropdownTriggerEl.getAttribute("data-bs-boundary") === "viewport" ? document.documentElement : "clippingParents" });
-});
-var syncSidebarToggles = (folded) => {
-  for (const toggle of document.querySelectorAll('[data-bs-toggle="sidebar-folded"]')) toggle.setAttribute("aria-pressed", String(folded));
-};
-var sidebarIsFolded = () => {
-  var _document$documentEle;
-  return ((_document$documentEle = document.documentElement.getAttribute("data-bs-sidebar")) !== null && _document$documentEle !== void 0 ? _document$documentEle : "").startsWith("folded") || !!document.querySelector(".navbar-vertical.navbar-folded, .navbar-vertical.navbar-folded-hover");
-};
-var hideSidebarDropdowns = (except) => {
-  for (const toggle of document.querySelectorAll('.navbar-vertical [data-bs-toggle="dropdown"][aria-expanded="true"]')) if (toggle !== except) {
-    var _Dropdown$getInstance;
-    (_Dropdown$getInstance = Dropdown.getInstance(toggle)) === null || _Dropdown$getInstance === void 0 || _Dropdown$getInstance.hide();
+defineJQueryPlugin(Toast);
+onDOMContentLoaded(() => {
+  for (const dropdownTriggerEl of document.querySelectorAll('[data-bs-toggle="dropdown"], [data-tblr-toggle="dropdown"]')) try {
+    const options = { boundary: Manipulator.getDataAttribute(dropdownTriggerEl, "boundary") === "viewport" ? document.documentElement : "clippingParents" };
+    Dropdown.getOrCreateInstance(dropdownTriggerEl, options);
+  } catch (error) {
+    console.error(error);
   }
+});
+var SELECTOR_DROPDOWN_TOGGLE = ':is([data-bs-toggle="dropdown"], [data-tblr-toggle="dropdown"])';
+var syncSidebarToggles = (folded) => {
+  for (const toggle of document.querySelectorAll('[data-bs-toggle="sidebar-folded"], [data-tblr-toggle="sidebar-folded"]')) toggle.setAttribute("aria-pressed", String(folded));
+};
+var sidebarIsFolded = () => (document.documentElement.getAttribute("data-bs-sidebar") ?? "").startsWith("folded") || !!document.querySelector(".navbar-vertical.navbar-folded, .navbar-vertical.navbar-folded-hover");
+var hideSidebarDropdowns = (except) => {
+  for (const toggle of document.querySelectorAll(`.navbar-vertical ${SELECTOR_DROPDOWN_TOGGLE}[aria-expanded="true"]`)) if (toggle !== except) Dropdown.getInstance(toggle)?.hide();
 };
 document.addEventListener("click", (event) => {
   if (!sidebarIsFolded()) return;
   const target = event.target;
-  if (target.closest(".navbar-vertical .dropdown-menu")) return;
-  hideSidebarDropdowns(target.closest('.navbar-vertical [data-bs-toggle="dropdown"]'));
+  if (!(target instanceof Element) || target.closest(".navbar-vertical .dropdown-menu")) return;
+  hideSidebarDropdowns(target.closest(`.navbar-vertical ${SELECTOR_DROPDOWN_TOGGLE}`));
 });
 document.addEventListener("mouseleave", (event) => {
   const target = event.target;
   if (!(target instanceof Element) || !target.matches(".navbar-vertical")) return;
   if (document.documentElement.getAttribute("data-bs-sidebar") === "folded-hover" || target.classList.contains("navbar-folded-hover")) hideSidebarDropdowns();
 }, true);
-document.addEventListener("DOMContentLoaded", () => {
-  var _document$documentEle2;
-  const folded = ((_document$documentEle2 = document.documentElement.getAttribute("data-bs-sidebar")) !== null && _document$documentEle2 !== void 0 ? _document$documentEle2 : "").startsWith("folded");
+onDOMContentLoaded(() => {
+  const folded = (document.documentElement.getAttribute("data-bs-sidebar") ?? "").startsWith("folded");
   syncSidebarToggles(folded);
   if (folded) for (const menu of document.querySelectorAll(".navbar-vertical .dropdown-menu.show")) {
-    var _menu$parentElement;
     menu.classList.remove("show");
-    (_menu$parentElement = menu.parentElement) === null || _menu$parentElement === void 0 || (_menu$parentElement = _menu$parentElement.querySelector('[data-bs-toggle="dropdown"]')) === null || _menu$parentElement === void 0 || _menu$parentElement.setAttribute("aria-expanded", "false");
+    menu.parentElement?.querySelector(SELECTOR_DROPDOWN_TOGGLE)?.setAttribute("aria-expanded", "false");
   }
 });
 document.addEventListener("click", (event) => {
-  var _html$getAttribute;
-  if (!event.target.closest('[data-bs-toggle="sidebar-folded"]')) return;
+  if (!(event.target instanceof Element ? event.target.closest('[data-bs-toggle="sidebar-folded"], [data-tblr-toggle="sidebar-folded"]') : null)) return;
   const html = document.documentElement;
-  const willFold = !((_html$getAttribute = html.getAttribute("data-bs-sidebar")) !== null && _html$getAttribute !== void 0 ? _html$getAttribute : "").startsWith("folded");
+  const willFold = !(html.getAttribute("data-bs-sidebar") ?? "").startsWith("folded");
   if (willFold) html.setAttribute("data-bs-sidebar", "folded-hover");
   else html.removeAttribute("data-bs-sidebar");
-  localStorage.setItem("tabler-sidebar", willFold ? "folded-hover" : "default");
+  try {
+    localStorage.setItem("tabler-sidebar", willFold ? "folded-hover" : "default");
+  } catch {
+  }
   syncSidebarToggles(willFold);
   hideSidebarDropdowns();
   document.dispatchEvent(new CustomEvent("tabler:sidebar-folded", { detail: { folded: willFold } }));
 });
-[].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]')).map(function(tooltipTriggerEl) {
-  var _tooltipTriggerEl$get;
-  return new Tooltip(tooltipTriggerEl, {
-    delay: {
-      show: 50,
-      hide: 50
-    },
-    html: tooltipTriggerEl.getAttribute("data-bs-html") === "true",
-    placement: (_tooltipTriggerEl$get = tooltipTriggerEl.getAttribute("data-bs-placement")) !== null && _tooltipTriggerEl$get !== void 0 ? _tooltipTriggerEl$get : "auto"
-  });
+onDOMContentLoaded(() => {
+  for (const tooltipTriggerEl of document.querySelectorAll('[data-bs-toggle="tooltip"], [data-tblr-toggle="tooltip"]')) try {
+    const options = {
+      delay: Manipulator.getDataAttribute(tooltipTriggerEl, "delay") ?? {
+        show: 50,
+        hide: 50
+      },
+      placement: Manipulator.getDataAttribute(tooltipTriggerEl, "placement") ?? "auto"
+    };
+    Tooltip.getOrCreateInstance(tooltipTriggerEl, options);
+  } catch (error) {
+    console.error(error);
+  }
 });
-[].slice.call(document.querySelectorAll('[data-bs-toggle="popover"]')).map(function(popoverTriggerEl) {
-  var _popoverTriggerEl$get;
-  return new Popover(popoverTriggerEl, {
-    delay: {
-      show: 50,
-      hide: 50
-    },
-    html: popoverTriggerEl.getAttribute("data-bs-html") === "true",
-    placement: (_popoverTriggerEl$get = popoverTriggerEl.getAttribute("data-bs-placement")) !== null && _popoverTriggerEl$get !== void 0 ? _popoverTriggerEl$get : "auto"
-  });
+onDOMContentLoaded(() => {
+  for (const popoverTriggerEl of document.querySelectorAll('[data-bs-toggle="popover"], [data-tblr-toggle="popover"]')) try {
+    const options = {
+      delay: Manipulator.getDataAttribute(popoverTriggerEl, "delay") ?? {
+        show: 50,
+        hide: 50
+      },
+      placement: Manipulator.getDataAttribute(popoverTriggerEl, "placement") ?? "auto"
+    };
+    Popover.getOrCreateInstance(popoverTriggerEl, options);
+  } catch (error) {
+    console.error(error);
+  }
 });
-[].slice.call(document.querySelectorAll('[data-bs-toggle="switch-icon"]')).map(function(switchTriggerEl) {
-  switchTriggerEl.addEventListener("click", (e2) => {
-    e2.stopPropagation();
-    const active = switchTriggerEl.classList.toggle("active");
-    switchTriggerEl.setAttribute("aria-pressed", active ? "true" : "false");
-  });
-});
+var NAME$5 = "switch-icon";
+var EVENT_KEY$2 = `.${`bs.${NAME$5}`}`;
+var EVENT_CLICK = `click${EVENT_KEY$2}`;
+var EVENT_TOGGLE = `toggle${EVENT_KEY$2}`;
+var EVENT_CHANGE$2 = `change${EVENT_KEY$2}`;
+var CLASS_NAME_ACTIVE$1 = "active";
+var CLASS_NAME_DISABLED = "disabled";
+var CLASS_NAME_LOADING = "switch-icon-loading";
+var SELECTOR_SWITCH_ICON = ".switch-icon";
+var SELECTOR_DATA_TOGGLE$4 = `[data-bs-toggle="${NAME$5}"], [data-tblr-toggle="${NAME$5}"]`;
+var Default$5 = {};
+var DefaultType$5 = {};
+var _iconElement, _SwitchIcon_instances, setActive_fn, setLoading_fn, _a;
+var SwitchIcon = (_a = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    __privateAdd(this, _SwitchIcon_instances);
+    __privateAdd(this, _iconElement);
+    if (!this._element) return;
+    __privateSet(this, _iconElement, this._element.matches(SELECTOR_SWITCH_ICON) ? this._element : SelectorEngine.findOne(SELECTOR_SWITCH_ICON, this._element) ?? this._element);
+    if (!this._element.hasAttribute("aria-pressed")) this._element.setAttribute("aria-pressed", String(this.isActive));
+    EventHandler.on(this._element, EVENT_CLICK, (event) => {
+      event.stopPropagation();
+      if (this._element.classList.contains(CLASS_NAME_DISABLED) || this._element.getAttribute("aria-disabled") === "true") return;
+      this.toggle();
+    });
+  }
+  static get Default() {
+    return Default$5;
+  }
+  static get DefaultType() {
+    return DefaultType$5;
+  }
+  static get NAME() {
+    return NAME$5;
+  }
+  get isActive() {
+    return __privateGet(this, _iconElement).classList.contains(CLASS_NAME_ACTIVE$1);
+  }
+  get isLoading() {
+    return __privateGet(this, _iconElement).classList.contains(CLASS_NAME_LOADING);
+  }
+  toggle(force) {
+    if (this.isLoading) return;
+    const active = force ?? !this.isActive;
+    let pending;
+    if (EventHandler.trigger(this._element, EVENT_TOGGLE, {
+      active,
+      wait: (promise) => {
+        pending = promise;
+      }
+    })?.defaultPrevented) return;
+    if (!pending) {
+      __privateMethod(this, _SwitchIcon_instances, setActive_fn).call(this, active);
+      return;
+    }
+    __privateMethod(this, _SwitchIcon_instances, setLoading_fn).call(this, true);
+    pending.then(() => __privateMethod(this, _SwitchIcon_instances, setActive_fn).call(this, active), () => void 0).finally(() => __privateMethod(this, _SwitchIcon_instances, setLoading_fn).call(this, false));
+  }
+  dispose() {
+    __privateMethod(this, _SwitchIcon_instances, setLoading_fn).call(this, false);
+    super.dispose();
+  }
+}, _iconElement = new WeakMap(), _SwitchIcon_instances = new WeakSet(), setActive_fn = function(active) {
+  if (!this._element) return;
+  __privateGet(this, _iconElement).classList.toggle(CLASS_NAME_ACTIVE$1, active);
+  this._element.setAttribute("aria-pressed", String(active));
+  EventHandler.trigger(this._element, EVENT_CHANGE$2, { active });
+}, setLoading_fn = function(loading) {
+  if (!this._element) return;
+  __privateGet(this, _iconElement).classList.toggle(CLASS_NAME_LOADING, loading);
+  if (loading) this._element.setAttribute("aria-busy", "true");
+  else this._element.removeAttribute("aria-busy");
+}, _a);
+initAll(SELECTOR_DATA_TOGGLE$4, SwitchIcon);
 var EnableActivationTabsFromLocationHash = () => {
   const locationHash = window.location.hash;
-  if (locationHash) [].slice.call(document.querySelectorAll('[data-bs-toggle="tab"]')).filter((tab) => tab.hash === locationHash).map((tab) => {
-    new Tab(tab).show();
+  if (!locationHash) return;
+  for (const tab of document.querySelectorAll('[data-bs-toggle="tab"], [data-tblr-toggle="tab"]')) {
+    if (tab.hash !== locationHash) continue;
+    try {
+      Tab.getOrCreateInstance(tab).show();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+};
+onDOMContentLoaded(EnableActivationTabsFromLocationHash);
+var SELECTOR_DATA_TOGGLE$3 = '[data-bs-toggle="toast"], [data-tblr-toggle="toast"]';
+document.addEventListener("click", (event) => {
+  const trigger = event.target instanceof Element ? event.target.closest(SELECTOR_DATA_TOGGLE$3) : null;
+  if (!trigger) return;
+  if (["A", "AREA"].includes(trigger.tagName)) event.preventDefault();
+  if (isDisabled(trigger)) return;
+  const toastEl = SelectorEngine.getElementFromSelector(trigger);
+  if (toastEl) Toast.getOrCreateInstance(toastEl).show();
+});
+var NAME$4 = "sortable";
+var DATA_ATTRIBUTE = `data-${NAME$4}`;
+var SELECTOR_DATA_SORTABLE = `[${DATA_ATTRIBUTE}]`;
+var Default$4 = {};
+var DefaultType$4 = {};
+var Sortable = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._sortable = null;
+    if (!this._element || !window.Sortable) return;
+    this._sortable = new window.Sortable(this._element, this._config);
+  }
+  static get Default() {
+    return Default$4;
+  }
+  static get DefaultType() {
+    return DefaultType$4;
+  }
+  static get NAME() {
+    return NAME$4;
+  }
+  /** The SortableJS instance, for options the component does not expose. */
+  get sortable() {
+    return this._sortable;
+  }
+  toArray() {
+    return this._sortable?.toArray() ?? [];
+  }
+  sort(order2, useAnimation) {
+    this._sortable?.sort(order2, useAnimation);
+  }
+  dispose() {
+    this._sortable?.destroy();
+    super.dispose();
+  }
+  _mergeConfigObj(config, element) {
+    let dataOptions = {};
+    const raw = element?.getAttribute(DATA_ATTRIBUTE);
+    if (raw) try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) dataOptions = parsed;
+    } catch {
+    }
+    return super._mergeConfigObj({
+      ...dataOptions,
+      ...config
+    }, element);
+  }
+};
+initAll(SELECTOR_DATA_SORTABLE, Sortable);
+var NAME$3 = "otpInput";
+var EVENT_KEY$1 = `.${`bs.${NAME$3}`}`;
+var EVENT_INPUT = `input${EVENT_KEY$1}`;
+var EVENT_COMPLETE = `complete${EVENT_KEY$1}`;
+var CLASS_NAME_INPUT = "otp-input";
+var CLASS_NAME_RENDERED = "otp-rendered";
+var CLASS_NAME_SLOTS = "otp-slots";
+var CLASS_NAME_SLOT = "otp-slot";
+var CLASS_NAME_SLOT_FILLED = "otp-slot-filled";
+var CLASS_NAME_SLOT_ACTIVE = "otp-slot-active";
+var CLASS_NAME_SEPARATOR = "otp-separator";
+var SELECTOR_DATA_TOGGLE$2 = '[data-bs-toggle="otp"], [data-tblr-toggle="otp"]';
+var SELECTOR_INPUT$1 = "input";
+var SYNC_EVENTS = [
+  "blur",
+  "keyup",
+  "select"
+];
+var POINTER_END_EVENTS$1 = ["click", "pointercancel"];
+var MASK_CHARACTER = "\u2022";
+var TYPES = {
+  numeric: {
+    inputmode: "numeric",
+    pattern: "[0-9]*",
+    filter: /[^0-9]/g
+  },
+  alphanumeric: {
+    inputmode: "text",
+    pattern: "[A-Za-z0-9]*",
+    filter: /[^A-Za-z0-9]/g
+  },
+  alpha: {
+    inputmode: "text",
+    pattern: "[A-Za-z]*",
+    filter: /[^A-Za-z]/g
+  }
+};
+var MAX_LENGTH = 32;
+var Default$3 = {
+  groups: null,
+  length: null,
+  mask: false,
+  separator: "\xB7",
+  type: "numeric"
+};
+var DefaultType$3 = {
+  groups: "(array|null)",
+  length: "(number|null)",
+  mask: "boolean",
+  separator: "string",
+  type: "string"
+};
+var OtpInput = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._length = 0;
+    this._wasComplete = false;
+    this._slots = [];
+    this._slotsContainer = null;
+    this._pointerActive = false;
+    this._pointerIndex = 0;
+    this._composedValue = null;
+    this._onInput = (event) => {
+      if (event.isComposing) return;
+      const composed = this._composedValue;
+      this._composedValue = null;
+      if (composed !== null && composed === this._input.value) return;
+      this._handleInput();
+    };
+    this._onCompositionEnd = () => {
+      this._handleInput();
+      this._composedValue = this._input.value;
+    };
+    this._onBeforeInput = (event) => this._handleBeforeInput(event);
+    this._onPaste = (event) => this._handlePaste(event);
+    this._onFocus = () => this._handleFocus();
+    this._onPointerDown = (event) => this._handlePointerDown(event);
+    this._onPointerEnd = () => {
+      this._pointerActive = false;
+    };
+    this._onSync = () => this._render();
+    this._onSelectionChange = () => {
+      if (document.activeElement === this._input) this._render();
+    };
+    if (!this._element) return;
+    const input = SelectorEngine.findOne(SELECTOR_INPUT$1, this._element);
+    if (!input) return;
+    this._input = input;
+    this._type = TYPES[this._config.type] ?? TYPES.numeric;
+    this._length = this._resolveLength();
+    this._setupInput();
+    this._renderSlots();
+    this._addEventListeners();
+    this._render();
+    this._wasComplete = this._input.value.length === this._length;
+  }
+  static get Default() {
+    return Default$3;
+  }
+  static get DefaultType() {
+    return DefaultType$3;
+  }
+  static get NAME() {
+    return NAME$3;
+  }
+  getValue() {
+    return this._input.value;
+  }
+  setValue(value) {
+    this._input.value = this._sanitize(String(value));
+    this._render();
+    this._checkComplete();
+  }
+  clear() {
+    this._input.value = "";
+    this._render();
+    this._input.focus();
+  }
+  focus() {
+    this._pointerActive = false;
+    this._input.focus();
+    this._selectSlot(this._firstEmptyIndex());
+    this._render();
+  }
+  dispose() {
+    if (!this._input) {
+      super.dispose();
+      return;
+    }
+    this._input.removeEventListener("input", this._onInput);
+    this._input.removeEventListener("beforeinput", this._onBeforeInput);
+    this._input.removeEventListener("paste", this._onPaste);
+    this._input.removeEventListener("focus", this._onFocus);
+    this._input.removeEventListener("pointerdown", this._onPointerDown);
+    this._input.removeEventListener("compositionend", this._onCompositionEnd);
+    for (const type of POINTER_END_EVENTS$1) this._input.removeEventListener(type, this._onPointerEnd);
+    for (const type of SYNC_EVENTS) this._input.removeEventListener(type, this._onSync);
+    document.removeEventListener("selectionchange", this._onSelectionChange);
+    this._slotsContainer?.remove();
+    this._element.classList.remove(CLASS_NAME_RENDERED);
+    super.dispose();
+  }
+  _resolveLength() {
+    const candidates = [this._config.length, Number.parseInt(this._input.getAttribute("maxlength") ?? "", 10)];
+    const { groups } = this._config;
+    if (Array.isArray(groups) && groups.length > 0) candidates.push(groups.reduce((sum, group) => sum + Number(group), 0));
+    for (const candidate of candidates) if (typeof candidate === "number" && Number.isInteger(candidate) && candidate > 0) return Math.min(candidate, MAX_LENGTH);
+    return 6;
+  }
+  _setupInput() {
+    const input = this._input;
+    if (input.type !== "text" && input.type !== "tel") input.type = "text";
+    input.classList.add(CLASS_NAME_INPUT);
+    input.setAttribute("maxlength", String(this._length));
+    input.setAttribute("inputmode", this._type.inputmode);
+    input.setAttribute("pattern", this._type.pattern);
+    if (!input.getAttribute("autocomplete")) input.setAttribute("autocomplete", "one-time-code");
+    if (input.value) input.value = this._sanitize(input.value);
+  }
+  _renderSlots() {
+    const container = document.createElement("div");
+    container.className = CLASS_NAME_SLOTS;
+    container.setAttribute("aria-hidden", "true");
+    const { groups, separator } = this._config;
+    let groupIndex = 0;
+    let inGroup = 0;
+    for (let i2 = 0; i2 < this._length; i2++) {
+      const slot = document.createElement("div");
+      slot.className = CLASS_NAME_SLOT;
+      container.append(slot);
+      this._slots.push(slot);
+      if (groups && groups.length > 0) {
+        inGroup++;
+        if (inGroup === groups[groupIndex] && i2 < this._length - 1) {
+          const separatorEl = document.createElement("div");
+          separatorEl.className = CLASS_NAME_SEPARATOR;
+          separatorEl.textContent = separator;
+          container.append(separatorEl);
+          groupIndex = Math.min(groupIndex + 1, groups.length - 1);
+          inGroup = 0;
+        }
+      }
+    }
+    this._slotsContainer = container;
+    this._element.append(container);
+    this._element.classList.add(CLASS_NAME_RENDERED);
+  }
+  _addEventListeners() {
+    this._input.addEventListener("input", this._onInput);
+    this._input.addEventListener("beforeinput", this._onBeforeInput);
+    this._input.addEventListener("paste", this._onPaste);
+    this._input.addEventListener("focus", this._onFocus);
+    this._input.addEventListener("pointerdown", this._onPointerDown);
+    this._input.addEventListener("compositionend", this._onCompositionEnd);
+    for (const type of POINTER_END_EVENTS$1) this._input.addEventListener(type, this._onPointerEnd);
+    document.addEventListener("selectionchange", this._onSelectionChange);
+    for (const type of SYNC_EVENTS) this._input.addEventListener(type, this._onSync);
+  }
+  _handleFocus() {
+    if (this._pointerActive) {
+      this._pointerActive = false;
+      this._selectSlot(this._pointerIndex);
+      this._render();
+      return;
+    }
+    this._selectSlot(this._firstEmptyIndex());
+    this._render();
+  }
+  _handleInput() {
+    const sanitized = this._sanitize(this._input.value);
+    if (sanitized !== this._input.value) this._input.value = sanitized;
+    if (document.activeElement === this._input) this._selectSlot(this._firstEmptyIndex());
+    this._afterValueChange();
+  }
+  _handlePaste(event) {
+    const text = event.clipboardData?.getData("text");
+    if (!text || this._input.readOnly) return;
+    event.preventDefault();
+    const clean = [...text.replace(this._type.filter, "")];
+    if (clean.length === 0) return;
+    const start2 = Math.min(this._input.selectionStart ?? 0, this._length - 1);
+    const chars = [...this._input.value];
+    chars.splice(start2, clean.length, ...clean);
+    this._input.value = chars.join("").slice(0, this._length);
+    this._selectSlot(this._firstEmptyIndex());
+    this._afterValueChange();
+  }
+  _handleBeforeInput(event) {
+    const { inputType, data } = event;
+    if (inputType === "insertText" && data && data.length === 1) {
+      event.preventDefault();
+      const char = this._sanitize(data);
+      if (!char) return;
+      const index = Math.min(this._input.selectionStart ?? 0, this._length - 1);
+      const end = Math.max(this._input.selectionEnd ?? index, index + 1);
+      const chars = [...this._input.value];
+      chars.splice(index, end - index, char);
+      this._input.value = chars.join("").slice(0, this._length);
+      this._selectSlot(index + 1);
+      this._afterValueChange();
+      return;
+    }
+    if (inputType === "deleteContentBackward") {
+      event.preventDefault();
+      const before = this._input.value;
+      const start2 = this._input.selectionStart ?? 0;
+      const end = this._input.selectionEnd ?? start2;
+      const chars = [...this._input.value];
+      if (end > start2) {
+        chars.splice(start2, end - start2);
+        this._input.value = chars.join("");
+        this._selectSlot(start2);
+      } else if (start2 > 0) {
+        chars.splice(start2 - 1, 1);
+        this._input.value = chars.join("");
+        this._selectSlot(start2 - 1);
+      }
+      this._afterValueChange(before);
+      return;
+    }
+    if (inputType === "deleteContentForward") {
+      event.preventDefault();
+      const before = this._input.value;
+      const start2 = this._input.selectionStart ?? 0;
+      const end = this._input.selectionEnd ?? start2;
+      const chars = [...this._input.value];
+      if (end > start2) {
+        chars.splice(start2, end - start2);
+        this._input.value = chars.join("");
+      } else if (start2 < chars.length) {
+        chars.splice(start2, 1);
+        this._input.value = chars.join("");
+      }
+      this._selectSlot(start2);
+      this._afterValueChange(before);
+    }
+  }
+  _handlePointerDown(event) {
+    const index = this._slotIndexFromPoint(event.clientX);
+    if (index === null) return;
+    const target = Math.min(index, this._firstEmptyIndex());
+    if (document.activeElement === this._input) {
+      event.preventDefault();
+      this._selectSlot(target);
+      this._render();
+      return;
+    }
+    this._pointerActive = true;
+    this._pointerIndex = target;
+  }
+  _slotIndexFromPoint(x2) {
+    const rtl = getComputedStyle(this._element).direction === "rtl";
+    for (const [index, slot] of this._slots.entries()) {
+      const rect = slot.getBoundingClientRect();
+      if ((rtl ? x2 >= rect.left : x2 <= rect.right) || index === this._slots.length - 1) return index;
+    }
+    return null;
+  }
+  _afterValueChange(before) {
+    this._render();
+    if (before !== void 0 && before === this._input.value) return;
+    EventHandler.trigger(this._element, EVENT_INPUT, { value: this._input.value });
+    this._checkComplete();
+  }
+  _firstEmptyIndex() {
+    return Math.min(this._input.value.length, this._length - 1);
+  }
+  _selectSlot(index) {
+    const clamped = Math.max(0, Math.min(index, this._length - 1));
+    const end = clamped < this._input.value.length ? clamped + 1 : clamped;
+    this._input.setSelectionRange(clamped, end);
+  }
+  _sanitize(value) {
+    return value.replace(this._type.filter, "").slice(0, this._length);
+  }
+  _render() {
+    const { value } = this._input;
+    const isFocused = document.activeElement === this._input;
+    const caret = Math.min(this._input.selectionStart ?? value.length, this._length - 1);
+    for (const [index, slot] of this._slots.entries()) {
+      const char = value[index] ?? "";
+      slot.textContent = char && this._config.mask ? MASK_CHARACTER : char;
+      slot.classList.toggle(CLASS_NAME_SLOT_FILLED, Boolean(char));
+      slot.classList.toggle(CLASS_NAME_SLOT_ACTIVE, isFocused && index === caret);
+    }
+  }
+  _checkComplete() {
+    const { value } = this._input;
+    const complete = value.length === this._length;
+    if (complete && !this._wasComplete) EventHandler.trigger(this._element, EVENT_COMPLETE, { value });
+    this._wasComplete = complete;
+  }
+};
+initAll(SELECTOR_DATA_TOGGLE$2, OtpInput);
+var NAME$2 = "sparkline";
+var EVENT_KEY = `.${`bs.${NAME$2}`}`;
+var EVENT_RENDERED = `rendered${EVENT_KEY}`;
+var EVENT_UPDATED = `updated${EVENT_KEY}`;
+var CLASS_NAME_SVG = "sparkline-svg";
+var CLASS_NAME_LABEL = "sparkline-label";
+var SELECTOR_DATA_TOGGLE$1 = `[data-bs-toggle="${NAME$2}"], [data-tblr-toggle="${NAME$2}"]`;
+var CSS_VAR_PREFIX = "--tblr-sparkline";
+var SVG_NS = "http://www.w3.org/2000/svg";
+var Default$2 = {
+  type: "line",
+  values: [],
+  width: 80,
+  height: 24,
+  min: null,
+  max: null,
+  fill: "none",
+  spot: "none",
+  pad: 2,
+  barGap: 2,
+  barRadius: 2,
+  label: null,
+  threshold: null,
+  animation: 300
+};
+var DefaultType$2 = {
+  type: "string",
+  values: "array",
+  width: "number",
+  height: "number",
+  min: "(number|null)",
+  max: "(number|null)",
+  fill: "string",
+  spot: "string",
+  pad: "number",
+  barGap: "number",
+  barRadius: "number",
+  label: "(string|number|boolean|null)",
+  threshold: "(number|null)",
+  animation: "number"
+};
+var svgEl = (tag) => document.createElementNS(SVG_NS, tag);
+var setAttr = (el, attrs) => {
+  for (const [key, value] of Object.entries(attrs)) if (value !== null && value !== void 0) el.setAttribute(key, String(value));
+};
+var cssVar = (name) => `var(${CSS_VAR_PREFIX}-${name})`;
+var clampSpan = (min2, max2) => {
+  const span = max2 - min2;
+  return span === 0 ? 1 : span;
+};
+var parseNumberList = (input) => {
+  const raw = typeof input === "string" ? input.trim() : "";
+  if (!raw) return [];
+  if (raw.startsWith("[")) try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map(Number).filter(Number.isFinite) : [];
+  } catch {
+    return [];
+  }
+  return raw.split(",").map((value) => Number(value.trim())).filter(Number.isFinite);
+};
+var toValues = (input) => {
+  if (Array.isArray(input)) return input.map(Number).filter(Number.isFinite);
+  if (typeof input === "number") return Number.isFinite(input) ? [input] : [];
+  return parseNumberList(input);
+};
+var rangeOf = (values, minForced, maxForced, ...include) => {
+  const min2 = minForced ?? Math.min(...values, ...include);
+  const max2 = maxForced ?? Math.max(...values, ...include);
+  return {
+    min: min2,
+    max: max2,
+    span: clampSpan(min2, max2)
+  };
+};
+var NUMBER_RE = /-?\d*\.?\d+(?:e[-+]?\d+)?/g;
+var lerpAttr = (from, to, t2) => {
+  const a3 = from.match(NUMBER_RE);
+  const b4 = to.match(NUMBER_RE);
+  if (!a3 || !b4 || a3.length !== b4.length || from.replace(NUMBER_RE, "#") !== to.replace(NUMBER_RE, "#")) return to;
+  let i2 = 0;
+  return to.replace(NUMBER_RE, () => {
+    const value = Number(a3[i2]) + (Number(b4[i2]) - Number(a3[i2])) * t2;
+    i2++;
+    return String(Math.round(value * 1e3) / 1e3);
   });
 };
-EnableActivationTabsFromLocationHash();
-[].slice.call(document.querySelectorAll('[data-bs-toggle="toast"]')).map(function(toastTriggerEl) {
-  const target = toastTriggerEl.getAttribute("data-bs-target");
-  if (target === null) return;
-  const toastEl = new Toast(target);
-  toastTriggerEl.addEventListener("click", () => {
-    toastEl.show();
-  });
-});
-var sortableElements = document.querySelectorAll("[data-sortable]");
-if (sortableElements.length) sortableElements.forEach(function(element) {
-  let options = {};
-  try {
-    const rawOptions = element.getAttribute("data-sortable");
-    options = rawOptions ? JSON.parse(rawOptions) : {};
-  } catch (e2) {
+var easeOut = (t2) => 1 - (1 - t2) ** 3;
+var findIndexByMode = (values, mode) => {
+  if (values.length === 0 || mode === "none") return -1;
+  if (mode === "last") return values.length - 1;
+  let idx = 0;
+  for (let i2 = 1; i2 < values.length; i2++) if (mode === "min" ? values[i2] < values[idx] : values[i2] > values[idx]) idx = i2;
+  return idx;
+};
+var getCssNumber = (element, name, fallback) => {
+  const raw = getComputedStyle(element).getPropertyValue(`${CSS_VAR_PREFIX}-${name}`).trim();
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? value : fallback;
+};
+var Sparkline = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._userConfig = {};
+    this._frame = 0;
+    if (!this._element) return;
+    this._userConfig = { ...config };
+    this.render();
   }
-  if (window.Sortable) new window.Sortable(element, options);
-});
+  static get Default() {
+    return Default$2;
+  }
+  static get DefaultType() {
+    return DefaultType$2;
+  }
+  static get NAME() {
+    return NAME$2;
+  }
+  update(values) {
+    const serialized = Array.isArray(values) ? values.join(",") : String(values);
+    const attribute = this._element.hasAttribute("data-tblr-values") ? "data-tblr-values" : "data-bs-values";
+    this._element.setAttribute(attribute, serialized);
+    delete this._userConfig.values;
+    this.render();
+    EventHandler.trigger(this._element, EVENT_UPDATED);
+  }
+  render() {
+    this._config = this._getConfig(this._userConfig);
+    const previous = this._element.querySelector("svg");
+    this._element.querySelector(`.${CLASS_NAME_LABEL}`)?.remove();
+    if (this._config.values.length === 0) {
+      cancelAnimationFrame(this._frame);
+      previous?.remove();
+      EventHandler.trigger(this._element, EVENT_RENDERED);
+      return;
+    }
+    let svg;
+    switch (this._config.type) {
+      case "bar":
+        svg = this._renderBars();
+        break;
+      case "tristate":
+        svg = this._renderTristate();
+        break;
+      case "circle":
+        svg = this._renderCircle();
+        break;
+      default:
+        svg = this._renderLine();
+    }
+    if (previous && this._canAnimate(previous, svg)) this._animate(previous, svg);
+    else {
+      cancelAnimationFrame(this._frame);
+      previous?.remove();
+      this._element.append(svg);
+    }
+    const text = this._labelText();
+    if (text !== "") {
+      const label = document.createElement("span");
+      label.className = CLASS_NAME_LABEL;
+      label.textContent = text;
+      this._element.append(label);
+    }
+    EventHandler.trigger(this._element, EVENT_RENDERED);
+  }
+  dispose() {
+    cancelAnimationFrame(this._frame);
+    this._element.querySelector("svg")?.remove();
+    this._element.querySelector(`.${CLASS_NAME_LABEL}`)?.remove();
+    super.dispose();
+  }
+  _configAfterMerge(config) {
+    config.values = toValues(config.values);
+    return config;
+  }
+  _labelText() {
+    const { label, values, type } = this._config;
+    if (label === null || label === false || label === "") return "";
+    if (label !== "auto" && label !== true) return String(label);
+    if (type === "circle") return `${Math.round(this._circleRatio() * 100)}%`;
+    return String(values[values.length - 1]);
+  }
+  _circleRatio() {
+    const cfg = this._config;
+    const value = cfg.values[0] ?? 0;
+    const max2 = cfg.max ?? (cfg.values.length > 1 ? cfg.values[1] : 100);
+    const min2 = cfg.min ?? 0;
+    return Math.max(0, Math.min(1, (value - min2) / clampSpan(min2, max2)));
+  }
+  _canAnimate(from, to) {
+    if (this._config.animation <= 0 || prefersReducedMotion()) return false;
+    if (from.getAttribute("viewBox") !== to.getAttribute("viewBox") || from.children.length !== to.children.length) return false;
+    return Array.from(from.children).every((child, i2) => child.tagName === to.children[i2].tagName);
+  }
+  _animate(from, to) {
+    cancelAnimationFrame(this._frame);
+    const pairs = Array.from(to.children).map((target, i2) => {
+      const source = from.children[i2];
+      const tweens = [];
+      for (const { name } of Array.from(source.attributes)) if (!target.hasAttribute(name)) source.removeAttribute(name);
+      for (const { name, value } of Array.from(target.attributes)) {
+        const start2 = source.getAttribute(name);
+        if (start2 === null || start2 === value) source.setAttribute(name, value);
+        else tweens.push([
+          name,
+          start2,
+          value
+        ]);
+      }
+      return {
+        source,
+        tweens
+      };
+    });
+    const duration = this._config.animation;
+    const started = performance.now();
+    const step = (now) => {
+      const t2 = easeOut(Math.min(1, (now - started) / duration));
+      for (const { source, tweens } of pairs) for (const [name, start2, end] of tweens) source.setAttribute(name, t2 >= 1 ? end : lerpAttr(start2, end, t2));
+      if (t2 < 1) this._frame = requestAnimationFrame(step);
+    };
+    this._frame = requestAnimationFrame(step);
+  }
+  _hairline(svg, y4, color, dashed = false) {
+    const line = svgEl("line");
+    setAttr(line, {
+      "x1": 0,
+      "x2": this._config.width,
+      "y1": y4,
+      "y2": y4,
+      "stroke": cssVar(color),
+      "stroke-width": 1,
+      "stroke-dasharray": dashed ? "3 2" : null,
+      "vector-effect": "non-scaling-stroke"
+    });
+    svg.append(line);
+  }
+  _createSvg() {
+    const { width, height } = this._config;
+    const svg = svgEl("svg");
+    setAttr(svg, {
+      "viewBox": `0 0 ${width} ${height}`,
+      "preserveAspectRatio": "none",
+      "width": width,
+      "height": height,
+      "class": CLASS_NAME_SVG,
+      "aria-hidden": "true"
+    });
+    return svg;
+  }
+  _renderLine() {
+    const cfg = this._config;
+    const svg = this._createSvg();
+    const { min: min2, span } = rangeOf(cfg.values, cfg.min, cfg.max, ...cfg.threshold === null ? [] : [cfg.threshold]);
+    const yOf = (value) => cfg.pad + (1 - (value - min2) / span) * (cfg.height - cfg.pad * 2);
+    const ys = cfg.values.length === 1 ? [yOf(cfg.values[0]), yOf(cfg.values[0])] : cfg.values.map(yOf);
+    const step = cfg.width / (ys.length - 1);
+    if (cfg.threshold !== null) this._hairline(svg, yOf(cfg.threshold), "threshold", true);
+    if (cfg.fill === "auto") {
+      const area = svgEl("path");
+      setAttr(area, {
+        d: this._areaPath(ys, step, cfg.height),
+        fill: cssVar("fill"),
+        stroke: "none"
+      });
+      svg.append(area);
+    }
+    const line = svgEl("polyline");
+    setAttr(line, {
+      "points": ys.map((y4, i2) => `${i2 * step},${y4}`).join(" "),
+      "fill": "none",
+      "stroke": cssVar("stroke"),
+      "stroke-width": cssVar("stroke-width"),
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    });
+    svg.append(line);
+    const spotIndex = findIndexByMode(cfg.values, cfg.spot);
+    if (spotIndex >= 0) {
+      const spot = svgEl("circle");
+      setAttr(spot, {
+        cx: cfg.values.length === 1 ? cfg.width / 2 : spotIndex * step,
+        cy: ys[spotIndex],
+        r: getCssNumber(this._element, "spot-size", 2),
+        fill: cssVar("spot")
+      });
+      svg.append(spot);
+    }
+    return svg;
+  }
+  _areaPath(ys, step, height) {
+    return `${ys.map((y4, i2) => `${i2 === 0 ? "M" : "L"} ${i2 * step} ${y4}`).join(" ")} L ${(ys.length - 1) * step} ${height} L 0 ${height} Z`;
+  }
+  _renderBars() {
+    const cfg = this._config;
+    const svg = this._createSvg();
+    const { min: min2, span } = rangeOf(cfg.values, cfg.min, cfg.max, 0, ...cfg.threshold === null ? [] : [cfg.threshold]);
+    const yOf = (value) => cfg.height - (value - min2) / span * cfg.height;
+    const count = cfg.values.length;
+    const barWidth = (cfg.width - cfg.barGap * (count - 1)) / count;
+    const zeroY = yOf(0);
+    if (min2 < 0) this._hairline(svg, zeroY, "zero");
+    if (cfg.threshold !== null) this._hairline(svg, yOf(cfg.threshold), "threshold", true);
+    const clip = (y4) => Math.max(0, Math.min(cfg.height, y4));
+    cfg.values.forEach((value, i2) => {
+      const top = clip(yOf(Math.max(value, 0)));
+      const bottom2 = clip(yOf(Math.min(value, 0)));
+      const below = cfg.threshold === null ? value < 0 : value < cfg.threshold;
+      const bar = svgEl("rect");
+      setAttr(bar, {
+        x: i2 * (barWidth + cfg.barGap),
+        y: top,
+        width: barWidth,
+        height: bottom2 - top,
+        rx: cfg.barRadius,
+        fill: cssVar(below ? "negative" : "stroke")
+      });
+      svg.append(bar);
+    });
+    return svg;
+  }
+  _renderTristate() {
+    const cfg = this._config;
+    const svg = this._createSvg();
+    const count = cfg.values.length;
+    const barWidth = (cfg.width - cfg.barGap * (count - 1)) / count;
+    const zeroY = cfg.height / 2;
+    const tick = Math.min(2, zeroY);
+    this._hairline(svg, zeroY, "zero");
+    cfg.values.forEach((value, i2) => {
+      const bar = svgEl("rect");
+      const attrs = value > 0 ? {
+        y: 0,
+        height: zeroY,
+        fill: "stroke"
+      } : value < 0 ? {
+        y: zeroY,
+        height: zeroY,
+        fill: "negative"
+      } : {
+        y: zeroY - tick / 2,
+        height: tick,
+        fill: "track"
+      };
+      setAttr(bar, {
+        x: i2 * (barWidth + cfg.barGap),
+        y: attrs.y,
+        width: barWidth,
+        height: attrs.height,
+        rx: cfg.barRadius,
+        fill: cssVar(attrs.fill)
+      });
+      svg.append(bar);
+    });
+    return svg;
+  }
+  _renderCircle() {
+    const cfg = this._config;
+    const svg = this._createSvg();
+    const strokeWidth = getCssNumber(this._element, "stroke-width", 2);
+    const radius = Math.max(0, Math.min(cfg.width, cfg.height) / 2 - strokeWidth / 2);
+    const cx = cfg.width / 2;
+    const cy = cfg.height / 2;
+    const ratio = this._circleRatio();
+    const circumference = 2 * Math.PI * radius;
+    const track = svgEl("circle");
+    setAttr(track, {
+      "cx": cx,
+      "cy": cy,
+      "r": radius,
+      "fill": "none",
+      "stroke": cssVar("track"),
+      "stroke-width": strokeWidth
+    });
+    svg.append(track);
+    const ring = svgEl("circle");
+    setAttr(ring, {
+      "cx": cx,
+      "cy": cy,
+      "r": radius,
+      "fill": "none",
+      "stroke": cssVar("stroke"),
+      "stroke-width": strokeWidth,
+      "stroke-linecap": "round",
+      "stroke-dasharray": circumference,
+      "stroke-dashoffset": circumference * (1 - ratio),
+      "transform": `rotate(-90 ${cx} ${cy})`
+    });
+    svg.append(ring);
+    return svg;
+  }
+};
+initAll(SELECTOR_DATA_TOGGLE$1, Sparkline);
+var NAME$1 = "strength";
+var EVENT_CHANGE$1 = `change${`.${`bs.${NAME$1}`}`}`;
+var CLASS_NAME_ACTIVE = "active";
+var SELECTOR_DATA_STRENGTH = `[data-bs-${NAME$1}], [data-tblr-${NAME$1}]`;
+var SELECTOR_SEGMENT = `.${NAME$1}-segment`;
+var SELECTOR_TEXT = `.${NAME$1}-text`;
+var SELECTOR_PASSWORD = 'input[type="password"]';
+var LEVELS = [
+  "weak",
+  "fair",
+  "good",
+  "strong"
+];
+var Default$1 = {
+  input: null,
+  minLength: 8,
+  messages: {
+    weak: "Weak",
+    fair: "Fair",
+    good: "Good",
+    strong: "Strong"
+  },
+  weights: {
+    minLength: 1,
+    extraLength: 1,
+    longPassword: 1,
+    lowercase: 1,
+    uppercase: 1,
+    numbers: 1,
+    special: 1,
+    multipleSpecial: 1
+  },
+  thresholds: [
+    2,
+    4,
+    6
+  ],
+  scorer: null
+};
+var DefaultType$1 = {
+  input: "(string|null)",
+  minLength: "number",
+  messages: "object",
+  weights: "object",
+  thresholds: "array",
+  scorer: "(function|null)"
+};
+var Strength = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._input = null;
+    this._segments = [];
+    this._text = null;
+    this._emptyText = "";
+    this._level = null;
+    this._onInput = () => this.evaluate();
+    if (!this._element) return;
+    this._input = this._getInput();
+    this._segments = SelectorEngine.find(SELECTOR_SEGMENT, this._element);
+    this._text = this._getText();
+    this._emptyText = this._text?.textContent?.trim() ?? "";
+    this._setUpAria();
+    if (!this._input) return;
+    this._input.addEventListener("input", this._onInput);
+    this.evaluate();
+  }
+  static get Default() {
+    return Default$1;
+  }
+  static get DefaultType() {
+    return DefaultType$1;
+  }
+  static get NAME() {
+    return NAME$1;
+  }
+  get level() {
+    return this._level;
+  }
+  evaluate() {
+    if (!this._input) return;
+    const password = this._input.value;
+    const score = this._score(password);
+    const level = this._level_(score);
+    if (level === this._level) return;
+    this._level = level;
+    this._render(level);
+    EventHandler.trigger(this._element, EVENT_CHANGE$1, {
+      strength: level,
+      score
+    });
+  }
+  dispose() {
+    this._input?.removeEventListener("input", this._onInput);
+    super.dispose();
+  }
+  _configAfterMerge(config) {
+    return {
+      ...config,
+      messages: {
+        ...Default$1.messages,
+        ...config.messages
+      },
+      weights: {
+        ...Default$1.weights,
+        ...config.weights
+      }
+    };
+  }
+  _getInput() {
+    const { input } = this._config;
+    if (input) return getElement(input);
+    const parent = this._element.parentElement;
+    const fields = parent ? SelectorEngine.find(SELECTOR_PASSWORD, parent) : [];
+    const precedingFields = fields.filter((field) => Boolean(field.compareDocumentPosition(this._element) & Node.DOCUMENT_POSITION_FOLLOWING));
+    return precedingFields[precedingFields.length - 1] ?? fields[0] ?? null;
+  }
+  _getText() {
+    const parent = this._element.parentElement;
+    return parent ? SelectorEngine.findOne(SELECTOR_TEXT, parent) : null;
+  }
+  _setUpAria() {
+    const element = this._element;
+    element.setAttribute("role", "progressbar");
+    element.setAttribute("aria-valuemin", "0");
+    element.setAttribute("aria-valuemax", String(LEVELS.length));
+    element.setAttribute("aria-valuenow", "0");
+    if (!element.hasAttribute("aria-label") && !element.hasAttribute("aria-labelledby")) element.setAttribute("aria-label", "Password strength");
+    for (const segment of this._segments) segment.setAttribute("aria-hidden", "true");
+    this._text?.setAttribute("aria-live", "polite");
+  }
+  _score(password) {
+    if (!password) return 0;
+    const { scorer, weights, minLength } = this._config;
+    if (typeof scorer === "function") return scorer(password);
+    return [
+      [password.length >= minLength, weights.minLength],
+      [password.length >= minLength + 4, weights.extraLength],
+      [password.length >= 16, weights.longPassword],
+      [/[a-z]/.test(password), weights.lowercase],
+      [/[A-Z]/.test(password), weights.uppercase],
+      [/\d/.test(password), weights.numbers],
+      [/[^\dA-Za-z]/.test(password), weights.special],
+      [(password.match(/[^\dA-Za-z]/g) ?? []).length > 1, weights.multipleSpecial]
+    ].reduce((score, [passed, weight]) => score + (passed ? weight ?? 0 : 0), 0);
+  }
+  _level_(score) {
+    if (score <= 0) return null;
+    const index = this._config.thresholds.findIndex((threshold) => score <= threshold);
+    return LEVELS[index === -1 ? LEVELS.length - 1 : index] ?? null;
+  }
+  _render(level) {
+    const element = this._element;
+    const index = level ? LEVELS.indexOf(level) : -1;
+    element.dataset.bsStrength = level ?? "";
+    element.setAttribute("aria-valuenow", String(index + 1));
+    if (level) element.setAttribute("aria-valuetext", this._config.messages[level] ?? level);
+    else element.removeAttribute("aria-valuetext");
+    const filled = level ? Math.ceil((index + 1) / LEVELS.length * this._segments.length) : 0;
+    for (const [position, segment] of this._segments.entries()) segment.classList.toggle(CLASS_NAME_ACTIVE, position < filled);
+    if (this._text) {
+      this._text.textContent = level ? this._config.messages[level] ?? "" : this._emptyText;
+      this._text.dataset.bsStrength = level ?? "";
+    }
+  }
+};
+initAll(SELECTOR_DATA_STRENGTH, Strength);
+var NAME = "numberInput";
+var DATA_NAME = "number-input";
+var EVENT_CHANGE = `change${`.${`bs.${NAME}`}`}`;
+var CLASS_NAME_NUMBER_INPUT = "number-input";
+var CLASS_NAME_BUTTON = "btn btn-icon";
+var SELECTOR_DATA_TOGGLE = `[data-bs-toggle="${DATA_NAME}"], [data-tblr-toggle="${DATA_NAME}"]`;
+var SELECTOR_INPUT = "input";
+var SELECTOR_ACTION = `[data-bs-${DATA_NAME}-action], [data-tblr-${DATA_NAME}-action]`;
+var ATTRIBUTES_ACTION = [`data-bs-${DATA_NAME}-action`, `data-tblr-${DATA_NAME}-action`];
+var ATTRIBUTE_ACTION = ATTRIBUTES_ACTION[0];
+var SIZES = ["sm", "lg"];
+var KEY_UP = "ArrowUp";
+var KEY_DOWN = "ArrowDown";
+var KEY_HOME = "Home";
+var KEY_END = "End";
+var POINTER_END_EVENTS = [
+  "pointerup",
+  "pointercancel",
+  "pointerleave"
+];
+var POINTER_ABORT_EVENTS = /* @__PURE__ */ new Set(["pointercancel", "pointerleave"]);
+var Default = {
+  min: null,
+  max: null,
+  step: null,
+  repeat: true,
+  repeatDelay: 400,
+  repeatInterval: 80,
+  decrementLabel: "Decrease",
+  incrementLabel: "Increase"
+};
+var DefaultType = {
+  min: "(number|null)",
+  max: "(number|null)",
+  step: "(number|null)",
+  repeat: "boolean",
+  repeatDelay: "number",
+  repeatInterval: "number",
+  decrementLabel: "string",
+  incrementLabel: "string"
+};
+var NumberInput = class extends BaseComponent {
+  constructor(element, config) {
+    super(element, config);
+    this._input = null;
+    this._buttons = [];
+    this._wrapper = null;
+    this._min = Number.NEGATIVE_INFINITY;
+    this._max = Number.POSITIVE_INFINITY;
+    this._step = 1;
+    this._precision = 0;
+    this._disallowed = /[^0-9]/g;
+    this._holdTimer = null;
+    this._repeatTimer = null;
+    this._held = false;
+    this._lastValue = "";
+    this._onClick = (event) => this._handleClick(event);
+    this._onPointerDown = (event) => this._handlePointerDown(event);
+    this._onPointerEnd = (event) => this._handlePointerEnd(event);
+    this._onKeyDown = (event) => this._handleKeyDown(event);
+    this._onBeforeInput = (event) => this._handleBeforeInput(event);
+    this._onInputChange = () => this._handleInputChange();
+    if (!this._element) return;
+    const input = this._element instanceof HTMLInputElement ? this._element : SelectorEngine.findOne(SELECTOR_INPUT, this._element);
+    if (!input) return;
+    this._input = input;
+    if (this._element === input) this._renderWrapper();
+    else this._buttons = SelectorEngine.find(SELECTOR_ACTION, this._element);
+    this._resolveBounds();
+    this._setUpInput();
+    this._addEventListeners();
+    this._update();
+  }
+  static get Default() {
+    return Default;
+  }
+  static get DefaultType() {
+    return DefaultType;
+  }
+  static get NAME() {
+    return NAME;
+  }
+  getValue() {
+    return this._parse(this._input?.value ?? "");
+  }
+  setValue(value) {
+    const parsed = this._parse(String(value));
+    if (parsed === null) return;
+    this._commit(parsed);
+  }
+  increment() {
+    this._stepBy(1);
+  }
+  decrement() {
+    this._stepBy(-1);
+  }
+  dispose() {
+    this._stopRepeat();
+    if (this._input) {
+      this._input.removeEventListener("keydown", this._onKeyDown);
+      this._input.removeEventListener("beforeinput", this._onBeforeInput);
+      this._input.removeEventListener("change", this._onInputChange);
+      this._input.removeEventListener("blur", this._onInputChange);
+    }
+    for (const button of this._buttons) {
+      button.removeEventListener("click", this._onClick);
+      button.removeEventListener("pointerdown", this._onPointerDown);
+      for (const type of POINTER_END_EVENTS) button.removeEventListener(type, this._onPointerEnd);
+    }
+    if (this._wrapper && this._input) this._wrapper.replaceWith(this._input);
+    super.dispose();
+  }
+  _renderWrapper() {
+    const input = this._input;
+    const wrapper = document.createElement("div");
+    wrapper.className = CLASS_NAME_NUMBER_INPUT;
+    for (const size of SIZES) if (input.classList.contains(`form-control-${size}`)) wrapper.classList.add(`${CLASS_NAME_NUMBER_INPUT}-${size}`);
+    const button = (action, label) => {
+      const element = document.createElement("button");
+      element.type = "button";
+      element.className = CLASS_NAME_BUTTON;
+      element.setAttribute(ATTRIBUTE_ACTION, action);
+      element.setAttribute("aria-label", label);
+      return element;
+    };
+    const decrement = button("decrement", this._config.decrementLabel);
+    const increment = button("increment", this._config.incrementLabel);
+    input.replaceWith(wrapper);
+    wrapper.append(decrement, input, increment);
+    this._wrapper = wrapper;
+    this._buttons = [decrement, increment];
+  }
+  _resolveBounds() {
+    const input = this._input;
+    const attribute = (name) => {
+      const value = Number.parseFloat(input.getAttribute(name) ?? "");
+      return Number.isFinite(value) ? value : null;
+    };
+    this._min = this._config.min ?? attribute("min") ?? Number.NEGATIVE_INFINITY;
+    this._max = this._config.max ?? attribute("max") ?? Number.POSITIVE_INFINITY;
+    const step = this._config.step ?? attribute("step");
+    this._step = step !== null && step > 0 ? step : 1;
+    const decimals = String(this._step).split(".")[1];
+    this._precision = decimals ? decimals.length : 0;
+    const allowed = `0-9${this._min < 0 ? "-" : ""}${this._precision > 0 ? ".," : ""}`;
+    this._disallowed = new RegExp(`[^${allowed}]`, "g");
+  }
+  _setUpInput() {
+    const input = this._input;
+    if (input.type !== "number") {
+      input.setAttribute("role", "spinbutton");
+      if (!input.hasAttribute("inputmode")) input.setAttribute("inputmode", this._precision > 0 ? "decimal" : "numeric");
+    }
+    const current = this._parse(input.value);
+    if (current !== null) input.value = this._format(this._clamp(current));
+    this._lastValue = input.value;
+  }
+  _addEventListeners() {
+    const input = this._input;
+    input.addEventListener("keydown", this._onKeyDown);
+    input.addEventListener("beforeinput", this._onBeforeInput);
+    input.addEventListener("change", this._onInputChange);
+    input.addEventListener("blur", this._onInputChange);
+    for (const button of this._buttons) {
+      button.addEventListener("click", this._onClick);
+      button.addEventListener("pointerdown", this._onPointerDown);
+      for (const type of POINTER_END_EVENTS) button.addEventListener(type, this._onPointerEnd);
+    }
+  }
+  _actionOf(button) {
+    for (const name of ATTRIBUTES_ACTION) {
+      const action = button.getAttribute(name);
+      if (action === "increment" || action === "decrement") return action;
+    }
+    return null;
+  }
+  _handleClick(event) {
+    const button = event.currentTarget;
+    event.preventDefault();
+    if (this._held) {
+      this._held = false;
+      return;
+    }
+    this._runAction(this._actionOf(button));
+  }
+  _handlePointerDown(event) {
+    const button = event.currentTarget;
+    const action = this._actionOf(button);
+    this._stopRepeat();
+    this._held = false;
+    if (!this._config.repeat || !action || isDisabled(button) || this._isLocked()) return;
+    if (event.pointerType === "mouse") event.preventDefault();
+    const step = () => {
+      this._runAction(action);
+      if (isDisabled(button)) this._held = false;
+    };
+    this._holdTimer = setTimeout(() => {
+      this._holdTimer = null;
+      this._held = true;
+      this._repeatTimer = setInterval(step, this._config.repeatInterval);
+      step();
+    }, this._config.repeatDelay);
+  }
+  _handlePointerEnd(event) {
+    this._stopRepeat();
+    if (POINTER_ABORT_EVENTS.has(event.type)) this._held = false;
+  }
+  _stopRepeat() {
+    if (this._holdTimer !== null) {
+      clearTimeout(this._holdTimer);
+      this._holdTimer = null;
+    }
+    if (this._repeatTimer !== null) {
+      clearInterval(this._repeatTimer);
+      this._repeatTimer = null;
+    }
+  }
+  _runAction(action) {
+    if (action === "increment") this.increment();
+    else if (action === "decrement") this.decrement();
+  }
+  _handleKeyDown(event) {
+    const handler = {
+      [KEY_UP]: () => this.increment(),
+      [KEY_DOWN]: () => this.decrement(),
+      [KEY_HOME]: () => this._commit(this._min),
+      [KEY_END]: () => this._commit(this._max)
+    }[event.key];
+    if (!handler || this._isLocked()) return;
+    if (event.key === KEY_HOME && !Number.isFinite(this._min) || event.key === KEY_END && !Number.isFinite(this._max)) return;
+    event.preventDefault();
+    handler();
+  }
+  _handleBeforeInput(event) {
+    const { data, inputType } = event;
+    if (!data || !inputType.startsWith("insert")) return;
+    const clean = data.replace(this._disallowed, "");
+    if (clean === data) return;
+    event.preventDefault();
+    if (clean === "") return;
+    const input = this._input;
+    const start2 = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start2;
+    input.setRangeText(clean, start2, end, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  _handleInputChange() {
+    const input = this._input;
+    if (input.value === this._lastValue) return;
+    const parsed = this._parse(input.value);
+    if (parsed === null) {
+      input.value = this._lastValue;
+      this._update();
+      return;
+    }
+    this._commit(parsed);
+  }
+  _stepBy(direction) {
+    if (this._isLocked()) return;
+    const current = this.getValue() ?? this._fallbackValue();
+    this._commit(current + direction * this._step);
+  }
+  _fallbackValue() {
+    if (Number.isFinite(this._min) && this._min > 0) return this._min;
+    if (Number.isFinite(this._max) && this._max < 0) return this._max;
+    return 0;
+  }
+  _commit(value) {
+    const input = this._input;
+    const previousValue = this._parse(this._lastValue);
+    const next = this._clamp(value);
+    const formatted = this._format(next);
+    const changed = this._lastValue !== formatted;
+    const rewritten = input.value !== formatted;
+    input.value = formatted;
+    this._lastValue = formatted;
+    this._update();
+    if (!changed && !rewritten) return;
+    if (rewritten) {
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (!changed) return;
+    EventHandler.trigger(this._element, EVENT_CHANGE, {
+      value: next,
+      previousValue
+    });
+    if (next === this._min || next === this._max) this._stopRepeat();
+  }
+  _isLocked() {
+    const input = this._input;
+    return input.disabled || input.readOnly;
+  }
+  _clamp(value) {
+    return Math.min(this._max, Math.max(this._min, value));
+  }
+  _parse(value) {
+    const trimmed = value.trim().replace(",", ".");
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  _format(value) {
+    return value.toFixed(this._precision);
+  }
+  _update() {
+    const input = this._input;
+    const value = this.getValue();
+    const locked = this._isLocked();
+    for (const button of this._buttons) {
+      const action = this._actionOf(button);
+      const atBound = value !== null && (action === "increment" && value >= this._max || action === "decrement" && value <= this._min);
+      button.disabled = locked || atBound;
+    }
+    if (input.getAttribute("role") !== "spinbutton") return;
+    if (Number.isFinite(this._min)) input.setAttribute("aria-valuemin", this._format(this._min));
+    if (Number.isFinite(this._max)) input.setAttribute("aria-valuemax", this._format(this._max));
+    if (value === null) input.removeAttribute("aria-valuenow");
+    else input.setAttribute("aria-valuenow", this._format(value));
+  }
+};
+initAll(SELECTOR_DATA_TOGGLE, NumberInput);
 
 // src/vendor.js
 var import_huebee = __toESM(require_huebee(), 1);
@@ -17493,8 +20653,8 @@ var c = (e2) => {
   let t2, s2;
   for (t2 = e2.t; t2 < e2.o && (s2 = e2.l.charAt(t2), s2 !== "~" && s2 !== ")"); t2++)
     ;
-  const l4 = e2.l.slice(e2.t, t2);
-  return s2 === "~" && t2++, e2.t = t2, l4;
+  const l3 = e2.l.slice(e2.t, t2);
+  return s2 === "~" && t2++, e2.t = t2, l3;
 };
 var h = (e2) => e2.l.charAt(e2.t);
 var f = (e2) => {
@@ -17502,23 +20662,23 @@ var f = (e2) => {
 };
 var U = {};
 var d = (e2) => {
-  let t2, s2, l4 = h(e2);
-  if (!l4)
+  let t2, s2, l3 = h(e2);
+  if (!l3)
     return U;
-  if (l4 === "(") {
+  if (l3 === "(") {
     let r2;
-    for (f(e2), t2 = {}; l4 = h(e2), l4 && l4 !== ")"; )
-      s2 = a(c(e2)), l4 = h(e2), r2 = !l4 || l4 === ")" || d(e2), t2[s2] = r2;
-    l4 === ")" && f(e2);
-  } else if (l4 === "!") {
-    for (f(e2), t2 = []; l4 = h(e2), l4 && l4 !== "~" && l4 !== ")"; )
+    for (f(e2), t2 = {}; l3 = h(e2), l3 && l3 !== ")"; )
+      s2 = a(c(e2)), l3 = h(e2), r2 = !l3 || l3 === ")" || d(e2), t2[s2] = r2;
+    l3 === ")" && f(e2);
+  } else if (l3 === "!") {
+    for (f(e2), t2 = []; l3 = h(e2), l3 && l3 !== "~" && l3 !== ")"; )
       t2.push(d(e2));
-    l4 === "~" && f(e2);
+    l3 === "~" && f(e2);
   } else
-    l4 === "_" ? (f(e2), s2 = a(c(e2)), s2.charAt(0) === "D" ? t2 = new Date(s2.slice(1)) : s2 in y ? t2 = y[s2] : p("Unknown dict reference", s2)) : l4 === "*" ? (f(e2), t2 = a(c(e2))) : l4 === "~" ? (f(e2), t2 = true) : D.test(l4) ? (t2 = +c(e2), isNaN(t2) && p("Not a number", l4)) : S.test(l4) ? t2 = a(c(e2)) : p("Cannot decode part ", e2.l.slice(e2.t, e2.t + 10));
+    l3 === "_" ? (f(e2), s2 = a(c(e2)), s2.charAt(0) === "D" ? t2 = new Date(s2.slice(1)) : s2 in y ? t2 = y[s2] : p("Unknown dict reference", s2)) : l3 === "*" ? (f(e2), t2 = a(c(e2))) : l3 === "~" ? (f(e2), t2 = true) : D.test(l3) ? (t2 = +c(e2), isNaN(t2) && p("Not a number", l3)) : S.test(l3) ? t2 = a(c(e2)) : p("Cannot decode part ", e2.l.slice(e2.t, e2.t + 10));
   return t2;
 };
-var _ = (e2, t2, s2, l4) => {
+var _ = (e2, t2, s2, l3) => {
   let r2, i2 = typeof e2;
   if (i2 === "number")
     t2.push(isFinite(e2) ? e2.toString() : s2 ? isNaN(e2) ? "_n" : e2 > 0 ? "_I" : "_J" : g);
@@ -17531,16 +20691,16 @@ var _ = (e2, t2, s2, l4) => {
       if (s2 && e2 instanceof Date)
         t2.push("_D" + e2.toJSON().replace("T00:00:00.000Z", ""));
       else if (typeof e2.toJSON == "function")
-        _(e2.toJSON(), t2, s2, l4);
+        _(e2.toJSON(), t2, s2, l3);
       else if (Array.isArray(e2)) {
         t2.push("!");
         for (let n2 = 0; n2 < e2.length; n2++)
-          r2 = e2[n2], r2 === true ? t2.push("_T") : _(r2, t2, s2, l4 + 1);
+          r2 = e2[n2], r2 === true ? t2.push("_T") : _(r2, t2, s2, l3 + 1);
         t2.push("");
       } else {
         t2.push("(");
         for (const n2 of Object.keys(e2))
-          r2 = e2[n2], r2 !== void 0 && typeof r2 != "function" && (t2.push(I(n2)), _(r2, t2, s2, l4 + 1));
+          r2 = e2[n2], r2 !== void 0 && typeof r2 != "function" && (t2.push(I(n2)), _(r2, t2, s2, l3 + 1));
         for (; t2[t2.length - 1] === ""; )
           t2.pop();
         t2.push(")");
@@ -17548,18 +20708,18 @@ var _ = (e2, t2, s2, l4) => {
     else
       t2.push(g);
   else
-    t2.push(s2 || l4 === 0 ? "_U" : g);
+    t2.push(s2 || l3 === 0 ? "_U" : g);
 };
 var w = { true: "*true", false: "*false", null: "*null" };
 var m = (e2, t2) => {
-  let s2, l4 = [], r2 = "", i2 = false, n2 = t2?.short, o2 = t2?.rich;
-  _(e2, l4, o2, 0);
-  let u2 = l4.length;
+  let s2, l3 = [], r2 = "", i2 = false, n2 = t2?.short, o2 = t2?.rich;
+  _(e2, l3, o2, 0);
+  let u2 = l3.length;
   do
-    s2 = l4[--u2];
+    s2 = l3[--u2];
   while (s2 === "" || n2 && s2 === ")");
-  for (let N2 = 0; u2 >= N2; N2++)
-    s2 = l4[N2], i2 && s2 !== ")" && (r2 += "~"), r2 += s2, i2 = !(s2 === "!" || s2 === "(" || s2 === ")");
+  for (let N3 = 0; u2 >= N3; N3++)
+    s2 = l3[N3], i2 && s2 !== ")" && (r2 += "~"), r2 += s2, i2 = !(s2 === "!" || s2 === "(" || s2 === ")");
   return n2 ? 6 > r2.length && (s2 = w[r2], s2 && (r2 = s2)) : r2 += "~", r2;
 };
 var R = /^({|\[|"|true$|false$|null$)/;
@@ -17571,8 +20731,8 @@ var Z = (e2, t2) => {
     return o2 > u2 && (n2 += r2.slice(u2, o2)), n2;
   })(e2)), R.test(e2))
     return JSON.parse(e2);
-  const s2 = e2.length, l4 = d({ l: e2, t: 0, o: s2 });
-  return l4 === U || l4;
+  const s2 = e2.length, l3 = d({ l: e2, t: 0, o: s2 });
+  return l3 === U || l3;
 };
 var E = (e2, t2, s2) => {
   try {
@@ -17585,7 +20745,7 @@ var E = (e2, t2, s2) => {
 // src/vendor.js
 var FilePond = __toESM(require_filepond(), 1);
 
-// node_modules/.pnpm/@yaireo+tagify@4.38.0_prop-types@15.8.1_react-dom@19.2.8_react@19.2.8__react@19.2.8/node_modules/@yaireo/tagify/dist/tagify.esm.js
+// node_modules/.pnpm/@yaireo+tagify@4.39.0_prop-types@15.8.1_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/@yaireo/tagify/dist/tagify.esm.js
 var t = "&#8203;";
 var e = { isEnabled: () => window.TAGIFY_DEBUG ?? true, log(...t2) {
   this.isEnabled() && console.log("[Tagify]:", ...t2);
@@ -17688,15 +20848,15 @@ var D2 = { ...{ events: { binding(t2 = true) {
 }, callbacks: { onKeyDown(t2) {
   if (this.state.hasFocus && !this.state.composing) {
     var s2 = this.settings, i2 = s2.dropdown.includeSelectedTags, a3 = this.DOM.dropdown.querySelector(s2.classNames.dropdownItemActiveSelector), n2 = this.dropdown.getSuggestionDataByNode(a3), o2 = "mix" == s2.mode, r2 = "select" == s2.mode;
-    s2.hooks.beforeKeyDown(t2, { tagify: this }).then(((l4) => {
+    s2.hooks.beforeKeyDown(t2, { tagify: this }).then(((l3) => {
       switch (t2.key) {
         case "ArrowDown":
         case "ArrowUp":
         case "Down":
         case "Up":
           t2.preventDefault();
-          var d3 = this.dropdown.getAllSuggestionsRefs(), h3 = "ArrowUp" == t2.key || "Up" == t2.key;
-          a3 && (a3 = this.dropdown.getNextOrPrevOption(a3, !h3)), a3 && a3.matches(s2.classNames.dropdownItemSelector) || (a3 = d3[h3 ? d3.length - 1 : 0]), this.dropdown.highlightOption(a3, true);
+          var d4 = this.dropdown.getAllSuggestionsRefs(), h3 = "ArrowUp" == t2.key || "Up" == t2.key;
+          a3 && (a3 = this.dropdown.getNextOrPrevOption(a3, !h3)), a3 && a3.matches(s2.classNames.dropdownItemSelector) || (a3 = d4[h3 ? d4.length - 1 : 0]), this.dropdown.highlightOption(a3, true);
           break;
         case "PageUp":
         case "PageDown": {
@@ -17787,8 +20947,8 @@ var D2 = { ...{ events: { binding(t2 = true) {
   var i2 = this.settings, a3 = i2.dropdown.includeSelectedTags, { clearOnSelect: n2, closeOnSelect: o2 } = i2.dropdown;
   if (!t2) return this.addTags(this.state.inputText, true), void (o2 && this.dropdown.hide());
   e2 = e2 || {};
-  var r2 = t2.getAttribute("value"), l4 = "noMatch" == r2, h3 = "mix" == i2.mode, g3 = this.suggestedListItems.find(((t3) => (t3.value ?? t3) == r2));
-  if (this.trigger("dropdown:select", { data: g3, elm: t2, event: e2 }), g3 || l4) {
+  var r2 = t2.getAttribute("value"), l3 = "noMatch" == r2, h3 = "mix" == i2.mode, g3 = this.suggestedListItems.find(((t3) => (t3.value ?? t3) == r2));
+  if (this.trigger("dropdown:select", { data: g3, elm: t2, event: e2 }), g3 || l3) {
     if (this.state.editing) {
       let t3 = this.normalizeTags([g3])[0];
       g3 = i2.transformTag.call(this, t3) || t3, this.onEditTagDone(null, d2({ __isValid: true }, g3));
@@ -17806,27 +20966,27 @@ var D2 = { ...{ events: { binding(t2 = true) {
   var e2 = this.dropdown.filterListItems("");
   return t2 || (e2 = this.state.dropdown.suggestions), this.addTags(e2, true), this;
 }, filterListItems(t2, e2) {
-  var s2, i2, a3, n2, o2, r2 = this.settings, d3 = r2.dropdown, h3 = (e2 = e2 || {}, []), c3 = [], p3 = r2.whitelist, u2 = d3.maxItems >= 0 ? d3.maxItems : 1 / 0, m4 = d3.includeSelectedTags, v3 = "function" == typeof d3.sortby, f4 = d3.searchKeys, T3 = 0;
-  if (!(t2 = "select" == r2.mode && this.value.length && this.value[0][r2.tagTextProp] == t2 ? "" : t2) || !f4.length) {
-    h3 = m4 ? p3 : p3.filter(((t3) => !this.isTagDuplicate(l(t3) ? t3.value : t3)));
-    var w3 = v3 ? d3.sortby(h3, o2) : h3.slice(0, u2);
-    return this.state.dropdown.suggestions = w3, w3;
+  var s2, i2, a3, n2, o2, r2 = this.settings, d4 = r2.dropdown, h3 = (e2 = e2 || {}, []), c3 = [], p3 = r2.whitelist, u2 = d4.maxItems >= 0 ? d4.maxItems : 1 / 0, m3 = d4.includeSelectedTags, v3 = "function" == typeof d4.sortby, f3 = d4.searchKeys, T3 = 0;
+  if (!(t2 = "select" == r2.mode && this.value.length && this.value[0][r2.tagTextProp] == t2 ? "" : t2) || !f3.length) {
+    h3 = m3 ? p3 : p3.filter(((t3) => !this.isTagDuplicate(l(t3) ? t3.value : t3)));
+    var w4 = v3 ? d4.sortby(h3, o2) : h3.slice(0, u2);
+    return this.state.dropdown.suggestions = w4, w4;
   }
   function b4(t3, e3) {
     return e3.toLowerCase().split(" ").every(((e4) => t3.includes(e4.toLowerCase())));
   }
-  for (o2 = d3.caseSensitive ? "" + t2 : ("" + t2).toLowerCase(); T3 < p3.length; T3++) {
+  for (o2 = d4.caseSensitive ? "" + t2 : ("" + t2).toLowerCase(); T3 < p3.length; T3++) {
     let t3, r3;
     s2 = p3[T3] instanceof Object ? p3[T3] : { value: p3[T3] };
-    let u3 = !Object.keys(s2).some(((t4) => f4.includes(t4))) ? ["value"] : f4;
-    d3.fuzzySearch && !e2.exact ? (a3 = u3.reduce(((t4, e3) => t4 + " " + (s2[e3] || "")), "").toLowerCase().trim(), d3.accentedSearch && (a3 = g2(a3), o2 = g2(o2)), t3 = 0 == a3.indexOf(o2), r3 = a3 === o2, i2 = b4(a3, o2)) : (t3 = true, i2 = u3.some(((t4) => {
+    let u3 = !Object.keys(s2).some(((t4) => f3.includes(t4))) ? ["value"] : f3;
+    d4.fuzzySearch && !e2.exact ? (a3 = u3.reduce(((t4, e3) => t4 + " " + (s2[e3] || "")), "").toLowerCase().trim(), d4.accentedSearch && (a3 = g2(a3), o2 = g2(o2)), t3 = 0 == a3.indexOf(o2), r3 = a3 === o2, i2 = b4(a3, o2)) : (t3 = true, i2 = u3.some(((t4) => {
       var i3 = "" + (s2[t4] || "");
-      return d3.accentedSearch && (i3 = g2(i3), o2 = g2(o2)), d3.caseSensitive || (i3 = i3.toLowerCase()), r3 = i3 === o2, e2.exact ? i3 === o2 : 0 == i3.indexOf(o2);
-    }))), n2 = !d3.includeSelectedTags && this.isTagDuplicate(l(s2) ? s2.value : s2), i2 && !n2 && (r3 && t3 ? c3.push(s2) : "startsWith" == d3.sortby && t3 ? h3.unshift(s2) : h3.push(s2));
+      return d4.accentedSearch && (i3 = g2(i3), o2 = g2(o2)), d4.caseSensitive || (i3 = i3.toLowerCase()), r3 = i3 === o2, e2.exact ? i3 === o2 : 0 == i3.indexOf(o2);
+    }))), n2 = !d4.includeSelectedTags && this.isTagDuplicate(l(s2) ? s2.value : s2), i2 && !n2 && (r3 && t3 ? c3.push(s2) : "startsWith" == d4.sortby && t3 ? h3.unshift(s2) : h3.push(s2));
   }
   this.state.dropdown.suggestions = c3.concat(h3);
-  w3 = v3 ? d3.sortby(c3.concat(h3), o2) : c3.concat(h3).slice(0, u2);
-  return this.state.dropdown.suggestions = w3, w3;
+  w4 = v3 ? d4.sortby(c3.concat(h3), o2) : c3.concat(h3).slice(0, u2);
+  return this.state.dropdown.suggestions = w4, w4;
 }, getMappedValue(t2) {
   var e2 = this.settings.dropdown.mapValueTo;
   return e2 ? "function" == typeof e2 ? e2(t2) : t2[e2] || t2.value : t2.value;
@@ -17845,7 +21005,7 @@ var D2 = { ...{ events: { binding(t2 = true) {
 }, getAllSuggestionsRefs() {
   return [...this.DOM.dropdown.content.querySelectorAll(this.settings.classNames.dropdownItemSelector)];
 }, show(t2) {
-  var e2, i2, a3, n2 = this.settings, o2 = "mix" == n2.mode && !n2.enforceWhitelist, r2 = !n2.whitelist || !n2.whitelist.length, d3 = "manual" == n2.dropdown.position;
+  var e2, i2, a3, n2 = this.settings, o2 = "mix" == n2.mode && !n2.enforceWhitelist, r2 = !n2.whitelist || !n2.whitelist.length, d4 = "manual" == n2.dropdown.position;
   if (t2 = void 0 === t2 ? this.state.inputText : t2, !(r2 && !o2 && !n2.templates.dropdownItemNoMatch || false === n2.dropdown.enabled || this.state.isLoading || this.settings.readonly)) {
     if (clearTimeout(this.dropdownHide__bindEventsTimeout), this.suggestedListItems = this.dropdown.filterListItems(t2), t2 && !this.suggestedListItems.length && (this.trigger("dropdown:noMatch", t2), n2.templates.dropdownItemNoMatch && (a3 = n2.templates.dropdownItemNoMatch.call(this, { value: t2 }))), !a3) {
       if (this.suggestedListItems.length) t2 && o2 && !this.state.editing.scope && !s(this.suggestedListItems[0].value, t2) && this.suggestedListItems.unshift({ value: t2 });
@@ -17855,7 +21015,7 @@ var D2 = { ...{ events: { binding(t2 = true) {
       }
       i2 = "" + (l(e2 = this.suggestedListItems[0]) ? e2.value : e2), n2.autoComplete && i2 && 0 == i2.indexOf(t2) && this.input.autocomplete.suggest.call(this, e2);
     }
-    this.dropdown.fill(a3), n2.dropdown.highlightFirst && this.dropdown.highlightOption(this.DOM.dropdown.content.querySelector(n2.classNames.dropdownItemSelector)), this.state.dropdown.visible || setTimeout(this.dropdown.events.binding.bind(this)), this.state.dropdown.visible = t2 || true, this.state.dropdown.query = t2, this.setStateSelection(), d3 || setTimeout((() => {
+    this.dropdown.fill(a3), n2.dropdown.highlightFirst && this.dropdown.highlightOption(this.DOM.dropdown.content.querySelector(n2.classNames.dropdownItemSelector)), this.state.dropdown.visible || setTimeout(this.dropdown.events.binding.bind(this)), this.state.dropdown.visible = t2 || true, this.state.dropdown.query = t2, this.setStateSelection(), d4 || setTimeout((() => {
       this.dropdown.position(), this.dropdown.render();
     })), setTimeout((() => {
       this.trigger("dropdown:show", this.DOM.dropdown);
@@ -17884,7 +21044,7 @@ var D2 = { ...{ events: { binding(t2 = true) {
 }, position(t2) {
   var e2 = this.settings.dropdown, s2 = this.dropdown.getAppendTarget();
   if ("manual" != e2.position && s2) {
-    var i2, a3, n2, o2, r2, l4, d3, h3, g3, c3, p3 = this.DOM.dropdown, u2 = e2.RTL, m4 = s2 === document.body, v3 = s2 === this.DOM.scope, f4 = m4 ? window.pageYOffset : s2.scrollTop, T3 = document.fullscreenElement || document.webkitFullscreenElement || document.documentElement, w3 = T3.clientHeight, b4 = Math.max(T3.clientWidth || 0, window.innerWidth || 0), y4 = b4 > 480 ? e2.position : "all", x3 = this.DOM["input" == y4 ? "input" : "scope"];
+    var i2, a3, n2, o2, r2, l3, d4, h3, g3, c3, p3 = this.DOM.dropdown, u2 = e2.RTL, m3 = s2 === document.body, v3 = s2 === this.DOM.scope, f3 = m3 ? window.pageYOffset : s2.scrollTop, T3 = document.fullscreenElement || document.webkitFullscreenElement || document.documentElement, w4 = T3.clientHeight, b4 = Math.max(T3.clientWidth || 0, window.innerWidth || 0), y4 = b4 > 480 ? e2.position : "all", x2 = this.DOM["input" == y4 ? "input" : "scope"];
     if (t2 = t2 || p3.clientHeight, this.state.dropdown.visible) {
       if ("text" == y4 ? (n2 = (i2 = (function() {
         const t3 = document.getSelection();
@@ -17895,18 +21055,18 @@ var D2 = { ...{ events: { binding(t2 = true) {
           if (s3.getBoundingClientRect) return s3.getBoundingClientRect();
         }
         return { left: -9999, top: -9999 };
-      })()).bottom, a3 = i2.top, o2 = i2.left, r2 = "auto") : (l4 = (function(t3) {
+      })()).bottom, a3 = i2.top, o2 = i2.left, r2 = "auto") : (l3 = (function(t3) {
         var e3 = 0, s3 = 0;
         for (t3 = t3.parentNode; t3 && t3 != T3; ) e3 += t3.offsetTop || 0, s3 += t3.offsetLeft || 0, t3 = t3.parentNode;
         return { top: e3, left: s3 };
-      })(s2), i2 = x3.getBoundingClientRect(), a3 = v3 ? -1 : i2.top - l4.top, n2 = (v3 ? i2.height : i2.bottom - l4.top) - 1, o2 = v3 ? -1 : i2.left - l4.left, r2 = i2.width + "px"), !m4) {
+      })(s2), i2 = x2.getBoundingClientRect(), a3 = v3 ? -1 : i2.top - l3.top, n2 = (v3 ? i2.height : i2.bottom - l3.top) - 1, o2 = v3 ? -1 : i2.left - l3.left, r2 = i2.width + "px"), !m3) {
         let t3 = (function() {
           for (var t4 = 0, s3 = e2.appendTarget.parentNode; s3; ) t4 += s3.scrollTop || 0, s3 = s3.parentNode;
           return t4;
         })();
         a3 += t3, n2 += t3;
       }
-      a3 = Math.floor(a3), n2 = Math.ceil(n2), h3 = b4 - o2 < 120, g3 = ((d3 = e2.placeAbove ?? w3 - i2.bottom < t2) ? a3 : n2) + f4, c3 = o2 + (u2 && i2.width || 0) + window.pageXOffset, c3 = "text" == y4 && h3 ? "right: 0;" : `left: ${c3}px;`, p3.style.cssText = `${c3} top: ${g3}px; min-width: ${r2}; max-width: ${r2}`, p3.setAttribute("placement", d3 ? "top" : "bottom"), p3.setAttribute("position", y4);
+      a3 = Math.floor(a3), n2 = Math.ceil(n2), h3 = b4 - o2 < 120, g3 = ((d4 = e2.placeAbove ?? w4 - i2.bottom < t2) ? a3 : n2) + f3, c3 = o2 + (u2 && i2.width || 0) + window.pageXOffset, c3 = "text" == y4 && h3 ? "right: 0;" : `left: ${c3}px;`, p3.style.cssText = `${c3} top: ${g3}px; min-width: ${r2}; max-width: ${r2}`, p3.setAttribute("placement", d4 ? "top" : "bottom"), p3.setAttribute("position", y4);
     }
   }
 } };
@@ -17993,7 +21153,7 @@ var E2 = { customBinding() {
 }, callbacks: { onFocusBlur(t2) {
   var e2 = this.settings, s2 = m2.call(this, t2.relatedTarget), i2 = u.call(this, t2.target), a3 = t2.target.matches(e2.classNames.tagXSelector), n2 = "focusin" == t2.type, o2 = "focusout" == t2.type;
   a3 && "mix" != e2.mode && e2.focusInputOnRemove && this.DOM.input.focus(), s2 && n2 && !i2 && !a3 && this.toggleFocusClass(this.state.hasFocus = +/* @__PURE__ */ new Date());
-  var r2 = t2.target ? this.trim(this.DOM.input.textContent) : "", l4 = this.value?.[0]?.[e2.tagTextProp], d3 = e2.dropdown.enabled >= 0, h3 = { relatedTarget: t2.relatedTarget }, g3 = this.state.actions.selectOption && (d3 || !e2.dropdown.closeOnSelect), c3 = this.state.actions.addNew && d3;
+  var r2 = t2.target ? this.trim(this.DOM.input.textContent) : "", l3 = this.value?.[0]?.[e2.tagTextProp], d4 = e2.dropdown.enabled >= 0, h3 = { relatedTarget: t2.relatedTarget }, g3 = this.state.actions.selectOption && (d4 || !e2.dropdown.closeOnSelect), c3 = this.state.actions.addNew && d4;
   if (o2) {
     if ("mix" != e2.mode) t2.relatedTarget && this.DOM.dropdown?.contains(t2.relatedTarget) || this.repositionScopeInput("reset", { focus: false });
     if (t2.relatedTarget === this.DOM.scope) return this.dropdown.hide(), void this.DOM.input.focus();
@@ -18011,7 +21171,7 @@ var E2 = { customBinding() {
           let t3 = this.getTagElms()[0];
           r2 = this.trim(t3.textContent);
         }
-        l4 === r2 && (r2 = "");
+        l3 === r2 && (r2 = "");
       }
       r2 && !this.state.actions.selectOption && e2.addTagOnBlur && e2.addTagOn.includes("blur") && this.addTags(r2, true);
     }
@@ -18022,16 +21182,16 @@ var E2 = { customBinding() {
 }, onCompositionEnd(t2) {
   this.state.composing = false;
 }, onWindowKeyDown(t2) {
-  var e2, s2 = this.settings, i2 = document.activeElement, a3 = m2.call(this, i2) && this.DOM.scope.contains(i2), n2 = i2 === this.DOM.input, o2 = a3 && i2.hasAttribute("readonly"), r2 = this.DOM.scope.querySelector(this.settings.classNames.tagTextSelector), l4 = this.state.dropdown.visible;
-  if (("Tab" === t2.key && l4 || this.state.hasFocus || a3 && !o2) && !n2) {
+  var e2, s2 = this.settings, i2 = document.activeElement, a3 = m2.call(this, i2) && this.DOM.scope.contains(i2), n2 = i2 === this.DOM.input, o2 = a3 && i2.hasAttribute("readonly"), r2 = this.DOM.scope.querySelector(this.settings.classNames.tagTextSelector), l3 = this.state.dropdown.visible;
+  if (("Tab" === t2.key && l3 || this.state.hasFocus || a3 && !o2) && !n2) {
     e2 = i2.nextElementSibling;
-    var d3 = t2.target.matches(s2.classNames.tagXSelector);
+    var d4 = t2.target.matches(s2.classNames.tagXSelector);
     switch (t2.key) {
       case "Backspace":
         s2.readonly || this.state.editing || (this.removeTags(i2), (e2 || this.DOM.input).focus());
         break;
       case "Enter":
-        if (d3) return void this.removeTags(t2.target.parentNode);
+        if (d4) return void this.removeTags(t2.target.parentNode);
         s2.a11y.focusableTags && u.call(this, i2) && setTimeout(this.editTag.bind(this), 0, i2);
         break;
       case "ArrowDown":
@@ -18056,20 +21216,20 @@ var E2 = { customBinding() {
           case "Delete":
           case "Backspace":
             if (this.state.editing) return;
-            var a3 = document.getSelection(), n2 = "Delete" == t2.key && a3.anchorOffset == (a3.anchorNode.length || 0), r2 = a3.anchorNode.previousSibling, l4 = 1 == a3.anchorNode.nodeType || !a3.anchorOffset && r2 && 1 == r2.nodeType && a3.anchorNode.previousSibling;
+            var a3 = document.getSelection(), n2 = "Delete" == t2.key && a3.anchorOffset == (a3.anchorNode.length || 0), r2 = a3.anchorNode.previousSibling, l3 = 1 == a3.anchorNode.nodeType || !a3.anchorOffset && r2 && 1 == r2.nodeType && a3.anchorNode.previousSibling;
             !(function(t3) {
               var e3 = document.createElement("div");
               t3.replace(/\&#?[0-9a-z]+;/gi, (function(t4) {
                 return e3.innerHTML = t4, e3.innerText;
               }));
             })(this.DOM.input.innerHTML);
-            var d3, h3, g3, p3 = this.getTagElms(), u2 = 1 === a3.anchorNode.length && a3.anchorNode.nodeValue == String.fromCharCode(8203);
-            if ("edit" == e2.backspace && l4) return d3 = 1 == a3.anchorNode.nodeType ? null : a3.anchorNode.previousElementSibling, setTimeout(this.editTag.bind(this), 0, d3), void t2.preventDefault();
-            if (c2() && l4 instanceof Element) return g3 = o(l4), l4.hasAttribute("readonly") || l4.remove(), this.DOM.input.focus(), void setTimeout((() => {
+            var d4, h3, g3, p3 = this.getTagElms(), u2 = 1 === a3.anchorNode.length && a3.anchorNode.nodeValue == String.fromCharCode(8203);
+            if ("edit" == e2.backspace && l3) return d4 = 1 == a3.anchorNode.nodeType ? null : a3.anchorNode.previousElementSibling, setTimeout(this.editTag.bind(this), 0, d4), void t2.preventDefault();
+            if (c2() && l3 instanceof Element) return g3 = o(l3), l3.hasAttribute("readonly") || l3.remove(), this.DOM.input.focus(), void setTimeout((() => {
               w2(g3), this.DOM.input.click();
             }));
             if ("BR" == a3.anchorNode.nodeName) return;
-            if ((n2 || l4) && 1 == a3.anchorNode.nodeType ? h3 = 0 == a3.anchorOffset ? n2 ? p3[0] : null : p3[Math.min(p3.length, a3.anchorOffset) - 1] : n2 ? h3 = a3.anchorNode.nextElementSibling : l4 instanceof Element && (h3 = l4), 3 == a3.anchorNode.nodeType && !a3.anchorNode.nodeValue && a3.anchorNode.previousElementSibling && t2.preventDefault(), (l4 || n2) && !e2.backspace) return void t2.preventDefault();
+            if ((n2 || l3) && 1 == a3.anchorNode.nodeType ? h3 = 0 == a3.anchorOffset ? n2 ? p3[0] : null : p3[Math.min(p3.length, a3.anchorOffset) - 1] : n2 ? h3 = a3.anchorNode.nextElementSibling : l3 instanceof Element && (h3 = l3), 3 == a3.anchorNode.nodeType && !a3.anchorNode.nodeValue && a3.anchorNode.previousElementSibling && t2.preventDefault(), (l3 || n2) && !e2.backspace) return void t2.preventDefault();
             if ("Range" != a3.type && !a3.anchorOffset && a3.anchorNode == this.DOM.input && "Delete" != t2.key) return void t2.preventDefault();
             if ("Range" != a3.type && h3 && h3.hasAttribute("readonly")) return void w2(o(h3));
             "Delete" == t2.key && u2 && T(a3.anchorNode.nextSibling) && this.removeTags(a3.anchorNode.nextSibling);
@@ -18082,7 +21242,7 @@ var E2 = { customBinding() {
         }
         return true;
       }
-      var m4 = "manual" == e2.dropdown.position;
+      var m3 = "manual" == e2.dropdown.position;
       switch (t2.key) {
         case "Backspace":
           var v3 = this.getTagElmBeforeInput();
@@ -18112,11 +21272,11 @@ var E2 = { customBinding() {
         case "Tab":
           if (!e2.addTagOn.includes(t2.key.toLowerCase())) break;
         case "Enter":
-          if (this.state.dropdown.visible && !m4) return;
-          var f4 = this.state.autoCompleteData || s2;
-          if (!f4 && "Tab" === t2.key) return true;
+          if (this.state.dropdown.visible && !m3) return;
+          var f3 = this.state.autoCompleteData || s2;
+          if (!f3 && "Tab" === t2.key) return true;
           t2.preventDefault(), setTimeout((() => {
-            this.state.dropdown.visible && !m4 || this.state.actions.selectOption || !e2.addTagOn.includes(t2.key.toLowerCase()) || (this.addTags([f4], true), this.state.autoCompleteData = null);
+            this.state.dropdown.visible && !m3 || this.state.actions.selectOption || !e2.addTagOn.includes(t2.key.toLowerCase()) || (this.addTags([f3], true), this.state.autoCompleteData = null);
           }));
       }
     })).catch(((t3) => t3));
@@ -18128,14 +21288,14 @@ var E2 = { customBinding() {
   var s2 = this.input.normalize.call(this, void 0, { trim: false }), i2 = s2.length >= e2.dropdown.enabled, a3 = { value: s2, inputElm: this.DOM.input }, n2 = this.validateTag({ value: s2 });
   "select" == e2.mode && this.toggleScopeValidation(n2), a3.isValid = n2, this.state.inputText != s2 && (this.input.set.call(this, s2, false), -1 != s2.search(e2.delimiters) ? this.addTags(s2) && this.input.set.call(this) : e2.dropdown.enabled >= 0 && this.dropdown[i2 ? "show" : "hide"](s2), this.trigger("input", a3));
 }, onMixTagsInput(t2) {
-  var e2, s2, i2, a3, n2, o2, r2, l4, h3 = this.settings, g3 = this.value.length, p3 = this.getTagElms(), u2 = document.createDocumentFragment(), m4 = (l4 = window.getSelection()).rangeCount ? l4.getRangeAt(0) : null, v3 = [].map.call(p3, ((t3) => T(t3).value));
+  var e2, s2, i2, a3, n2, o2, r2, l3, h3 = this.settings, g3 = this.value.length, p3 = this.getTagElms(), u2 = document.createDocumentFragment(), m3 = (l3 = window.getSelection()).rangeCount ? l3.getRangeAt(0) : null, v3 = [].map.call(p3, ((t3) => T(t3).value));
   if ("deleteContentBackward" == t2.inputType && c2() && this.events.callbacks.onKeydown.call(this, { target: t2.target, key: "Backspace" }), b2(this.getTagElms()), this.value.slice().forEach(((t3) => {
     t3.readonly && !v3.includes(t3.value) && u2.appendChild(this.createTagElem(t3));
-  })), u2.childNodes.length && m4 && (m4.insertNode(u2), this.setRangeAtStartEnd(false, u2.lastChild)), p3.length != g3) return this.value = [].map.call(this.getTagElms(), ((t3) => T(t3))), void this.update({ withoutChangeEvent: true });
+  })), u2.childNodes.length && m3 && (m3.insertNode(u2), this.setRangeAtStartEnd(false, u2.lastChild)), p3.length != g3) return this.value = [].map.call(this.getTagElms(), ((t3) => T(t3))), void this.update({ withoutChangeEvent: true });
   if (this.hasMaxTags()) return true;
-  if (window.getSelection && (l4 = window.getSelection()).rangeCount > 0 && 3 == l4.anchorNode.nodeType) {
-    if ((m4 = l4.getRangeAt(0).cloneRange()).collapse(true), m4.setStart(l4.focusNode, 0), i2 = (e2 = m4.toString().slice(0, m4.endOffset)).split(h3.pattern).length - 1, (s2 = e2.match(h3.pattern)) && (a3 = e2.slice(e2.lastIndexOf(s2[s2.length - 1]))), a3) {
-      if (this.state.actions.ArrowLeft = false, this.state.tag = { prefix: a3.match(h3.pattern)[0], value: a3.replace(h3.pattern, "") }, this.state.tag.baseOffset = l4.baseOffset - this.state.tag.value.length, r2 = this.state.tag.value.match(h3.delimiters)) return this.state.tag.value = this.state.tag.value.replace(h3.delimiters, ""), this.state.tag.delimiters = r2[0], this.addTags(this.state.tag.value, h3.dropdown.clearOnSelect), void this.dropdown.hide();
+  if (window.getSelection && (l3 = window.getSelection()).rangeCount > 0 && 3 == l3.anchorNode.nodeType) {
+    if ((m3 = l3.getRangeAt(0).cloneRange()).collapse(true), m3.setStart(l3.focusNode, 0), i2 = (e2 = m3.toString().slice(0, m3.endOffset)).split(h3.pattern).length - 1, (s2 = e2.match(h3.pattern)) && (a3 = e2.slice(e2.lastIndexOf(s2[s2.length - 1]))), a3) {
+      if (this.state.actions.ArrowLeft = false, this.state.tag = { prefix: a3.match(h3.pattern)[0], value: a3.replace(h3.pattern, "") }, this.state.tag.baseOffset = l3.baseOffset - this.state.tag.value.length, r2 = this.state.tag.value.match(h3.delimiters)) return this.state.tag.value = this.state.tag.value.replace(h3.delimiters, ""), this.state.tag.delimiters = r2[0], this.addTags(this.state.tag.value, h3.dropdown.clearOnSelect), void this.dropdown.hide();
       n2 = this.state.tag.value.length >= h3.dropdown.enabled;
       try {
         o2 = (o2 = this.state.flaggedTags[this.state.tag.baseOffset]).prefix == this.state.tag.prefix && o2.value[0] == this.state.tag.value[0], this.state.flaggedTags[this.state.tag.baseOffset] && !this.state.tag.value && delete this.state.flaggedTags[this.state.tag.baseOffset];
@@ -18201,9 +21361,9 @@ var E2 = { customBinding() {
   var s2 = u.call(this, e2.relatedTarget);
   if ("select" == this.settings.mode && s2 && e2.relatedTarget.contains(e2.target)) this.dropdown.hide();
   else if (this.state.editing && (this.state.hasFocus || this.toggleFocusClass(), this.DOM.scope.contains(document.activeElement) || this.trigger("blur", {}), this.DOM.scope.contains(t2))) {
-    var i2, a3, n2 = this.settings, o2 = t2.closest("." + n2.classNames.tag), r2 = T(o2), l4 = this.input.normalize.call(this, t2), h3 = { [n2.tagTextProp]: l4, __tagId: r2.__tagId }, g3 = r2.__originalData, c3 = this.editTagChangeDetected(d2(r2, h3)), p3 = this.validateTag(h3);
-    if (l4) if (c3) {
-      if (i2 = this.hasMaxTags(), a3 = d2({}, g3, { [n2.tagTextProp]: this.trim(l4), __isValid: p3 }), n2.transformTag.call(this, a3, g3), true !== (p3 = (!i2 || true === g3.__isValid) && this.validateTag(a3))) {
+    var i2, a3, n2 = this.settings, o2 = t2.closest("." + n2.classNames.tag), r2 = T(o2), l3 = this.input.normalize.call(this, t2), h3 = { [n2.tagTextProp]: l3, __tagId: r2.__tagId }, g3 = r2.__originalData, c3 = this.editTagChangeDetected(d2(r2, h3)), p3 = this.validateTag(h3);
+    if (l3) if (c3) {
+      if (i2 = this.hasMaxTags(), a3 = d2({}, g3, { [n2.tagTextProp]: this.trim(l3), __isValid: p3 }), n2.transformTag.call(this, a3, g3), true !== (p3 = (!i2 || true === g3.__isValid) && this.validateTag(a3))) {
         if (this.trigger("invalid", { data: a3, tag: o2, message: p3 }), n2.editTags.keepInvalid) return;
         n2.keepInvalidTags ? a3.__isValid = p3 : a3 = g3;
       } else n2.keepInvalidTags && (delete a3.title, delete a3["aria-invalid"], delete a3.class);
@@ -18278,7 +21438,7 @@ function N(t2, s2) {
       else {
         try {
           var r2 = "object" == typeof a4 ? a4 : { value: a4 };
-          if ((r2 = n2.cloneData ? d2({}, r2) : r2).tagify = this, a4.event && (r2.event = this.cloneEvent(a4.event)), a4 instanceof Object) for (var l4 in a4) a4[l4] instanceof HTMLElement && (r2[l4] = a4[l4]);
+          if ((r2 = n2.cloneData ? d2({}, r2) : r2).tagify = this, a4.event && (r2.event = this.cloneEvent(a4.event)), a4 instanceof Object) for (var l3 in a4) a4[l3] instanceof HTMLElement && (r2[l3] = a4[l3]);
           o2 = new CustomEvent(i4, { detail: r2 });
         } catch (t4) {
           e.warn(t4);
@@ -18433,9 +21593,9 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
   this.getTagTextNode(t2).innerHTML = r(e2);
 }, editTag(t2, s2) {
   t2 = t2 || this.getLastTag(), s2 = s2 || {};
-  var i2 = this.settings, a3 = this.getTagTextNode(t2), n2 = this.getNodeIndex(t2), o2 = T(t2), r2 = this.events.callbacks, l4 = true, h3 = "select" == i2.mode;
+  var i2 = this.settings, a3 = this.getTagTextNode(t2), n2 = this.getNodeIndex(t2), o2 = T(t2), r2 = this.events.callbacks, l3 = true, h3 = "select" == i2.mode;
   if (!h3 && this.dropdown.hide(), a3) {
-    if (!(o2 instanceof Object && "editable" in o2) || o2.editable) return o2 = T(t2, { __originalData: d2({}, o2), __originalHTML: t2.cloneNode(true) }), T(o2.__originalHTML, o2.__originalData), a3.setAttribute("contenteditable", true), t2.classList.add(i2.classNames.tagEditing), this.events.callbacks.onEditTagFocus.call(this, t2), a3.addEventListener("click", r2.onEditTagClick.bind(this, t2)), a3.addEventListener("blur", r2.onEditTagBlur.bind(this, this.getTagTextNode(t2))), a3.addEventListener("input", r2.onEditTagInput.bind(this, a3)), a3.addEventListener("paste", r2.onEditTagPaste.bind(this, a3)), a3.addEventListener("keydown", ((e2) => r2.onEditTagkeydown.call(this, e2, t2))), a3.addEventListener("compositionstart", r2.onCompositionStart.bind(this)), a3.addEventListener("compositionend", r2.onCompositionEnd.bind(this)), s2.skipValidation || (l4 = this.editTagToggleValidity(t2)), a3.originalIsValid = l4, this.trigger("edit:start", { tag: t2, index: n2, data: o2, isValid: l4 }), a3.focus(), !h3 && this.setRangeAtStartEnd(false, a3), 0 === i2.dropdown.enabled && !h3 && this.dropdown.show(), this.state.hasFocus = true, this;
+    if (!(o2 instanceof Object && "editable" in o2) || o2.editable) return o2 = T(t2, { __originalData: d2({}, o2), __originalHTML: t2.cloneNode(true) }), T(o2.__originalHTML, o2.__originalData), a3.setAttribute("contenteditable", true), t2.classList.add(i2.classNames.tagEditing), this.events.callbacks.onEditTagFocus.call(this, t2), a3.addEventListener("click", r2.onEditTagClick.bind(this, t2)), a3.addEventListener("blur", r2.onEditTagBlur.bind(this, this.getTagTextNode(t2))), a3.addEventListener("input", r2.onEditTagInput.bind(this, a3)), a3.addEventListener("paste", r2.onEditTagPaste.bind(this, a3)), a3.addEventListener("keydown", ((e2) => r2.onEditTagkeydown.call(this, e2, t2))), a3.addEventListener("compositionstart", r2.onCompositionStart.bind(this)), a3.addEventListener("compositionend", r2.onCompositionEnd.bind(this)), s2.skipValidation || (l3 = this.editTagToggleValidity(t2)), a3.originalIsValid = l3, this.trigger("edit:start", { tag: t2, index: n2, data: o2, isValid: l3 }), a3.focus(), !h3 && this.setRangeAtStartEnd(false, a3), 0 === i2.dropdown.enabled && !h3 && this.dropdown.show(), this.state.hasFocus = true, this;
   } else e.warn("Cannot find element in Tag template: .", i2.classNames.tagTextSelector);
 }, editTagToggleValidity(t2, s2) {
   var i2;
@@ -18574,24 +21734,24 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
     o3 && o3 instanceof Object ? n2.push(o3) : "mix" != i2 && (null == t3.value && (t3.value = t3[a3]), n2.push(t3));
   })), n2.length && (t2 = n2)), t2;
 }, parseMixTags(t2, e2) {
-  var { mixTagsInterpolator: s2, duplicates: i2, transformTag: a3, enforceWhitelist: n2, maxTags: o2, tagTextProp: r2 } = this.settings, l4 = e2?.skipDOM, d3 = l4 ? document.createDocumentFragment() : null, h3 = [];
+  var { mixTagsInterpolator: s2, duplicates: i2, transformTag: a3, enforceWhitelist: n2, maxTags: o2, tagTextProp: r2 } = this.settings, l3 = e2?.skipDOM, d4 = l3 ? document.createDocumentFragment() : null, h3 = [];
   if (t2 = t2.split(s2[0]).map(((t3, e3) => {
-    var g4, c3, p3, u2 = t3.split(s2[1]), m4 = u2[0], v3 = h3.length == o2;
-    if (l4 && 0 == e3 && t3) return d3.appendChild(document.createTextNode(t3)), "";
+    var g4, c3, p3, u2 = t3.split(s2[1]), m3 = u2[0], v3 = h3.length == o2;
+    if (l3 && 0 == e3 && t3) return d4.appendChild(document.createTextNode(t3)), "";
     try {
-      if (m4 == +m4) throw Error;
-      c3 = JSON.parse(m4);
+      if (m3 == +m3) throw Error;
+      c3 = JSON.parse(m3);
     } catch (t4) {
-      c3 = this.normalizeTags(m4)[0] || { value: m4 };
+      c3 = this.normalizeTags(m3)[0] || { value: m3 };
     }
     if (a3.call(this, c3), v3 || !(u2.length > 1) || n2 && !this.isTagWhitelisted(c3.value) || !i2 && this.isTagDuplicate(c3.value)) {
-      if (t3) return l4 ? (d3.appendChild(document.createTextNode(s2[0] + t3)), "") : e3 ? s2[0] + t3 : t3;
+      if (t3) return l3 ? (d4.appendChild(document.createTextNode(s2[0] + t3)), "") : e3 ? s2[0] + t3 : t3;
     } else {
-      if (c3[g4 = c3[r2] ? r2 : "value"] = this.trim(c3[g4]), p3 = this.createTagElem(c3), h3.push(c3), p3.classList.add(this.settings.classNames.tagNoAnimation), l4) return d3.appendChild(p3), u2[1] && d3.appendChild(document.createTextNode(u2[1])), "";
+      if (c3[g4 = c3[r2] ? r2 : "value"] = this.trim(c3[g4]), p3 = this.createTagElem(c3), h3.push(c3), p3.classList.add(this.settings.classNames.tagNoAnimation), l3) return d4.appendChild(p3), u2[1] && d4.appendChild(document.createTextNode(u2[1])), "";
       u2[0] = p3.outerHTML, this.value.push(c3);
     }
     return u2.join("");
-  })).join(""), l4) return d3.__tagifyTagsData = h3, d3;
+  })).join(""), l3) return d4.__tagifyTagsData = h3, d4;
   this.DOM.input.innerHTML = t2, this.DOM.input.appendChild(document.createTextNode("")), this.DOM.input.normalize();
   var g3 = this.getTagElms();
   return g3.forEach(((t3, e3) => T(t3, h3[e3]))), this.update({ withoutChangeEvent: true }), b2(g3, this.state.hasFocus), t2;
@@ -18606,9 +21766,9 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
       return e4 = "string" == typeof t4 ? t4 : t4[n2] || t4.value, e4 = String(e4), { originalItem: t4, value: e4, searchValue: e4.toLowerCase() };
     })).sort(((t4, e4) => e4.value.length - t4.value.length));
   }));
-  const l4 = new RegExp(e2.source, "g"), d3 = [];
+  const l3 = new RegExp(e2.source, "g"), d4 = [];
   let h3;
-  for (; null !== (h3 = l4.exec(t2)); ) {
+  for (; null !== (h3 = l3.exec(t2)); ) {
     const e3 = h3[0], s3 = h3.index, n3 = s3 + e3.length, o3 = t2.slice(n3), g4 = r2[e3];
     if (!g4) continue;
     let c3 = null, p3 = 0;
@@ -18626,12 +21786,12 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
       const t3 = "string" == typeof c3.originalItem ? { value: c3.value, prefix: e3 } : { ...c3.originalItem, prefix: e3 };
       if (true === this.validateTag(t3)) {
         const e4 = `${i2[0]}${JSON.stringify(t3)}${i2[1]}`;
-        d3.push({ start: s3, end: n3 + p3, replacement: e4 }), l4.lastIndex = n3 + p3;
+        d4.push({ start: s3, end: n3 + p3, replacement: e4 }), l3.lastIndex = n3 + p3;
       }
     }
   }
   let g3 = t2;
-  return d3.reverse().forEach((({ start: t3, end: e3, replacement: s3 }) => {
+  return d4.reverse().forEach((({ start: t3, end: e3, replacement: s3 }) => {
     g3 = g3.slice(0, t3) + s3 + g3.slice(e3);
   })), g3;
 }, replaceTextWithNode(t2, e2) {
@@ -18672,9 +21832,9 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
   return this.DOM.input.removeAttribute("style"), t2.forEach(((t3) => {
     const e3 = this.prepareNewTagNode(t3, { skipInvalid: s2 || a3.skipInvalid });
     if (!e3) return;
-    const l4 = e3.tagElm;
-    if (t3 = e3.tagData, n2 = e3.aggregatedInvalidInput, i2.push(l4), "select" == a3.mode) return this.selectTag(l4, t3);
-    o2.appendChild(l4), this.postProcessNewTagNode(l4, t3), r2.push({ tagElm: l4, tagData: t3 });
+    const l3 = e3.tagElm;
+    if (t3 = e3.tagData, n2 = e3.aggregatedInvalidInput, i2.push(l3), "select" == a3.mode) return this.selectTag(l3, t3);
+    o2.appendChild(l3), this.postProcessNewTagNode(l3, t3), r2.push({ tagElm: l3, tagData: t3 });
   })), this.appendTag(o2), r2.forEach((({ tagElm: t3, tagData: e3 }) => this.trigger("add", { tag: t3, index: this.getTagIdx(e3), data: e3 }))), this.update(), t2.length && e2 && (this.input.set.call(this, a3.createInvalidTags ? "" : n2.join(a3._delimiters)), this.setRangeAtStartEnd(false, this.DOM.input)), this.dropdown.refilter(), i2;
 }, addMixTags(t2) {
   if ((t2 = this.normalizeTags(t2))[0].prefix || this.state.tag) return this.prefixedTextToTag(t2[0]);
@@ -18710,8 +21870,8 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
   if ("mix" == a3.mode || this.state.dropdown.visible) return false;
   if (!s2 || !i2 || n2 != i2) return false;
   if (o2) {
-    var l4 = this.getTagElms(), d3 = l4[l4.length - 1];
-    return !!d3 && (d3.nextElementSibling !== s2 && (d3.after(s2), r2 && s2.focus(), true));
+    var l3 = this.getTagElms(), d4 = l3[l3.length - 1];
+    return !!d4 && (d4.nextElementSibling !== s2 && (d4.after(s2), r2 && s2.focus(), true));
   }
   if (!a3.allowCaretBetweenTags) return false;
   if ("left" === t2 || "ArrowLeft" === t2) {
@@ -18800,7 +21960,7 @@ N.prototype = { _dropdown: D2, placeCaretAfterNode: w2, getSetTagData: T, helper
   })(this.DOM.input), t2;
 } }, N.prototype.removeTag = N.prototype.removeTags;
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/contrib/microevent.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/contrib/microevent.js
 function forEvents(events, callback) {
   events.split(/\s+/).forEach((event) => {
     callback(event);
@@ -18848,7 +22008,7 @@ var MicroEvent = class {
   }
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/contrib/microplugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/contrib/microplugin.js
 function MicroPlugin(Interface) {
   Interface.plugins = {};
   return class extends Interface {
@@ -19166,8 +22326,8 @@ var sequencesToPattern = (sequences, all = true) => {
   return arrayToPattern(sequences.map((sequence) => {
     let seq = [];
     const len = all ? sequence.length() : sequence.length() - 1;
-    for (let j2 = 0; j2 < len; j2++) {
-      seq.push(substringsToPattern(sequence.substrs[j2] || "", min_replacement));
+    for (let j = 0; j < len; j++) {
+      seq.push(substringsToPattern(sequence.substrs[j] || "", min_replacement));
     }
     return sequencePattern(seq);
   }));
@@ -19621,7 +22781,7 @@ var Sifter = class {
   }
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/utils.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/utils.js
 var hash_key = (value) => {
   if (typeof value === "undefined" || value === null)
     return null;
@@ -19734,7 +22894,7 @@ var iterate2 = (object, callback) => {
   }
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/vanilla.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/vanilla.js
 var getDom = (query) => {
   if (query.jquery) {
     return query[0];
@@ -19834,7 +22994,7 @@ var nodeIndex = (el, amongst) => {
   }
   return i2;
 };
-var setAttr = (el, attrs) => {
+var setAttr2 = (el, attrs) => {
   iterate2(attrs, (val, attr) => {
     if (val == null) {
       el.removeAttribute(attr);
@@ -19848,7 +23008,7 @@ var replaceNode = (existing, replacement) => {
     existing.parentNode.replaceChild(replacement, existing);
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/contrib/highlight.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/contrib/highlight.js
 var highlight = (element, regex) => {
   if (regex === null)
     return;
@@ -19896,21 +23056,21 @@ var removeHighlight = (el) => {
   });
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/constants.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/constants.js
 var KEY_A = 65;
 var KEY_RETURN = 13;
 var KEY_ESC = 27;
 var KEY_LEFT = 37;
-var KEY_UP = 38;
+var KEY_UP2 = 38;
 var KEY_RIGHT = 39;
-var KEY_DOWN = 40;
+var KEY_DOWN2 = 40;
 var KEY_BACKSPACE = 8;
 var KEY_DELETE = 46;
 var KEY_TAB = 9;
 var IS_MAC = typeof navigator === "undefined" ? false : /Mac/.test(navigator.userAgent);
 var KEY_SHORTCUT = IS_MAC ? "metaKey" : "ctrlKey";
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/defaults.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/defaults.js
 var defaults_default = {
   options: [],
   optgroups: [],
@@ -19996,7 +23156,7 @@ var defaults_default = {
   }
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/getSettings.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/getSettings.js
 function getSettings(input, settings_user) {
   var settings = Object.assign({}, defaults_default, settings_user);
   var attr_data = settings.dataAttr;
@@ -20091,10 +23251,10 @@ function getSettings(input, settings_user) {
     });
   };
   var init_textbox = () => {
-    var _a2, _b;
+    var _a4, _b;
     const data_raw = input.getAttribute(attr_data);
     if (!data_raw) {
-      var value = (_b = (_a2 = input === null || input === void 0 ? void 0 : input.value) === null || _a2 === void 0 ? void 0 : _a2.trim()) !== null && _b !== void 0 ? _b : "";
+      var value = (_b = (_a4 = input === null || input === void 0 ? void 0 : input.value) === null || _a4 === void 0 ? void 0 : _a4.trim()) !== null && _b !== void 0 ? _b : "";
       if (!settings.allowEmptyOption && !value.length)
         return;
       const values = value.split(settings.delimiter);
@@ -20120,7 +23280,7 @@ function getSettings(input, settings_user) {
   return Object.assign({}, defaults_default, settings_element, settings_user);
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/tom-select.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/tom-select.js
 var instance_i = 0;
 var TomSelect = class extends MicroPlugin(MicroEvent) {
   constructor(input_arg, user_settings) {
@@ -20213,7 +23373,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       var attrs = ["autocorrect", "autocapitalize", "autocomplete", "spellcheck", "aria-label"];
       iterate2(attrs, (attr) => {
         if (input.getAttribute(attr)) {
-          setAttr(control_input, { [attr]: input.getAttribute(attr) });
+          setAttr2(control_input, { [attr]: input.getAttribute(attr) });
         }
       });
       control_input.tabIndex = -1;
@@ -20249,10 +23409,10 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     const focus_node = self2.focus_node;
     const passive_event = { passive: true };
     const listboxId = self2.inputId + "-ts-dropdown";
-    setAttr(dropdown_content, {
+    setAttr2(dropdown_content, {
       id: listboxId
     });
-    setAttr(focus_node, {
+    setAttr2(focus_node, {
       role: "combobox",
       "aria-haspopup": "listbox",
       "aria-expanded": "false",
@@ -20264,10 +23424,10 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     const label_click = self2.focus.bind(self2);
     if (label) {
       addEvent(label, "click", label_click);
-      setAttr(label, { for: control_id });
+      setAttr2(label, { for: control_id });
       const label_id = getId(label, self2.inputId + "-ts-label");
-      setAttr(focus_node, { "aria-labelledby": label_id });
-      setAttr(dropdown_content, { "aria-labelledby": label_id });
+      setAttr2(focus_node, { "aria-labelledby": label_id });
+      setAttr2(dropdown_content, { "aria-labelledby": label_id });
     }
     wrapper.style.width = input.style.width;
     wrapper.style.minWidth = input.style.minWidth;
@@ -20277,10 +23437,10 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       addClasses([wrapper, dropdown], classes_plugins);
     }
     if ((settings.maxItems === null || settings.maxItems > 1) && self2.is_select_tag) {
-      setAttr(input, { multiple: "multiple" });
+      setAttr2(input, { multiple: "multiple" });
     }
     if (settings.placeholder) {
-      setAttr(control_input, { placeholder: settings.placeholder });
+      setAttr2(control_input, { placeholder: settings.placeholder });
     }
     if (!settings.splitOn && settings.delimiter) {
       settings.splitOn = new RegExp("\\s*" + escape_regex(settings.delimiter) + "+\\s*");
@@ -20595,7 +23755,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
         self2.clearActiveItems();
         return;
       // down: open dropdown or move selection down
-      case KEY_DOWN:
+      case KEY_DOWN2:
         if (!self2.isOpen && self2.hasOptions) {
           self2.open();
         } else if (self2.activeOption) {
@@ -20606,7 +23766,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
         preventDefault(e2);
         return;
       // up: move selection up
-      case KEY_UP:
+      case KEY_UP2:
         if (self2.activeOption) {
           let prev = self2.getAdjacent(self2.activeOption, -1);
           if (prev)
@@ -21004,8 +24164,8 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     if (!option2)
       return;
     this.activeOption = option2;
-    setAttr(this.focus_node, { "aria-activedescendant": option2.getAttribute("id") });
-    setAttr(option2, { "aria-selected": "true" });
+    setAttr2(this.focus_node, { "aria-activedescendant": option2.getAttribute("id") });
+    setAttr2(option2, { "aria-selected": "true" });
     addClasses(option2, "active");
     if (scroll)
       this.scrollToOption(option2);
@@ -21047,10 +24207,10 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
   clearActiveOption() {
     if (this.activeOption) {
       removeClasses(this.activeOption, "active");
-      setAttr(this.activeOption, { "aria-selected": null });
+      setAttr2(this.activeOption, { "aria-selected": null });
     }
     this.activeOption = null;
-    setAttr(this.focus_node, { "aria-activedescendant": null });
+    setAttr2(this.focus_node, { "aria-activedescendant": null });
   }
   /**
    * Selects all items (CTRL + A).
@@ -21077,13 +24237,13 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     var self2 = this;
     if (!self2.control.contains(self2.control_input))
       return;
-    setAttr(self2.control_input, { placeholder: self2.settings.placeholder });
+    setAttr2(self2.control_input, { placeholder: self2.settings.placeholder });
     if (self2.activeItems.length > 0 || !self2.isFocused && self2.settings.hidePlaceholder && self2.items.length > 0) {
       self2.setTextboxValue();
       self2.isInputHidden = true;
     } else {
       if (self2.settings.hidePlaceholder && self2.items.length > 0) {
-        setAttr(self2.control_input, { placeholder: "" });
+        setAttr2(self2.control_input, { placeholder: "" });
       }
       self2.isInputHidden = false;
     }
@@ -21141,12 +24301,10 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
    */
   getSearchOptions() {
     var settings = this.settings;
-    var sort = settings.sortField;
-    if (typeof settings.sortField === "string") {
-      sort = [{ field: settings.sortField }];
-    }
+    var fields = typeof settings.searchField === "string" ? [settings.searchField] : settings.searchField;
+    var sort = typeof settings.sortField === "string" ? [{ field: settings.sortField }] : settings.sortField;
     return {
-      fields: settings.searchField,
+      fields,
       conjunction: settings.searchConjunction,
       sort,
       nesting: settings.nesting
@@ -21191,7 +24349,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
    *
    */
   refreshOptions(triggerDropdown = true) {
-    var i2, j2, k2, n2, optgroup, optgroups, html, has_create_option, active_group;
+    var i2, j, k, n2, optgroup, optgroups, html, has_create_option, active_group;
     var create;
     const groups = {};
     const groups_order = [];
@@ -21243,8 +24401,8 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       }
       optgroup = option2[self2.settings.optgroupField] || "";
       optgroups = Array.isArray(optgroup) ? optgroup : [optgroup];
-      for (j2 = 0, k2 = optgroups && optgroups.length; j2 < k2; j2++) {
-        optgroup = optgroups[j2];
+      for (j = 0, k = optgroups && optgroups.length; j < k; j++) {
+        optgroup = optgroups[j];
         let order2 = option2.$order;
         let self_optgroup = self2.optgroups[optgroup];
         if (self_optgroup === void 0 && typeof self2.settings.optionGroupRegister === "function") {
@@ -21260,9 +24418,9 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
           order2 = self_optgroup.$order;
         }
         const [group_order_i, group_fragment] = getGroupFragment(optgroup, order2);
-        if (j2 > 0) {
+        if (j > 0) {
           option_el = option_el.cloneNode(true);
-          setAttr(option_el, { id: option2.$id + "-clone-" + j2, "aria-selected": null });
+          setAttr2(option_el, { id: option2.$id + "-clone-" + j, "aria-selected": null });
           option_el.classList.add("ts-cloned");
           removeClasses(option_el, "active");
           if (self2.activeOption && self2.activeOption.dataset.value == opt_value) {
@@ -21388,6 +24546,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       return false;
     }
     data.$order = data.$order || ++self2.order;
+    self2.order = Math.max(self2.order, data.$order);
     data.$id = self2.inputId + "-opt-" + data.$order;
     self2.options[key] = data;
     self2.isDropdownContentStale = true;
@@ -21422,6 +24581,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     if (key === null)
       return false;
     data.$order = data.$order || ++this.order;
+    this.order = Math.max(this.order, data.$order);
     this.optgroups[key] = data;
     return key;
   }
@@ -21612,7 +24772,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
   addItems(values, silent) {
     var self2 = this;
     var items = Array.isArray(values) ? values : [values];
-    items = items.filter((x3) => self2.items.indexOf(x3) === -1);
+    items = items.filter((x2) => self2.items.indexOf(x2) === -1);
     const last_item = items[items.length - 1];
     items.forEach((item) => {
       self2.isPending = item !== last_item;
@@ -21694,7 +24854,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       return;
     var i2, idx;
     const value = item.dataset.value;
-    i2 = nodeIndex(item);
+    i2 = nodeIndex(item, ".item");
     item.remove();
     if (item.classList.contains("active")) {
       idx = self2.activeItems.indexOf(item);
@@ -21850,7 +25010,9 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
         if (!option_el) {
           option_el = getDom('<option value="' + escape_html(value) + '">' + escape_html(label2) + "</option>");
         }
-        if (option_el != empty_option) {
+        if (!value) {
+          self2.input.prepend(option_el);
+        } else {
           self2.input.append(option_el);
         }
         selected.push(option_el);
@@ -21896,7 +25058,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     if (self2.isLocked || self2.isOpen || self2.settings.mode === "multi" && self2.isFull())
       return;
     self2.isOpen = true;
-    setAttr(self2.focus_node, { "aria-expanded": "true" });
+    setAttr2(self2.focus_node, { "aria-expanded": "true" });
     self2.refreshState();
     applyCSS(self2.dropdown, { visibility: "hidden", display: "block" });
     self2.positionDropdown();
@@ -21917,7 +25079,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
       }
     }
     self2.isOpen = false;
-    setAttr(self2.focus_node, { "aria-expanded": "false" });
+    setAttr2(self2.focus_node, { "aria-expanded": "false" });
     applyCSS(self2.dropdown, { display: "none" });
     if (self2.settings.hideSelected) {
       self2.clearActiveOption();
@@ -22183,26 +25345,26 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
     html = getDom(html);
     if (templateName === "option" || templateName === "option_create") {
       if (data[self2.settings.disabledField]) {
-        setAttr(html, { "aria-disabled": "true" });
+        setAttr2(html, { "aria-disabled": "true" });
       } else {
-        setAttr(html, { "data-selectable": "" });
+        setAttr2(html, { "data-selectable": "" });
       }
     } else if (templateName === "optgroup") {
       id = data.group[self2.settings.optgroupValueField];
-      setAttr(html, { "data-group": id });
+      setAttr2(html, { "data-group": id });
       if (data.group[self2.settings.disabledField]) {
-        setAttr(html, { "data-disabled": "" });
+        setAttr2(html, { "data-disabled": "" });
       }
     }
     if (templateName === "option" || templateName === "item") {
       const value = get_hash(data[self2.settings.valueField]);
-      setAttr(html, { "data-value": value });
+      setAttr2(html, { "data-value": value });
       if (templateName === "item") {
         addClasses(html, self2.settings.itemClass);
-        setAttr(html, { "data-ts-item": "" });
+        setAttr2(html, { "data-ts-item": "" });
       } else {
         addClasses(html, self2.settings.optionClass);
-        setAttr(html, {
+        setAttr2(html, {
           role: "option",
           id: data.$id
         });
@@ -22281,7 +25443,7 @@ var TomSelect = class extends MicroPlugin(MicroEvent) {
   }
 };
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/change_listener/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/change_listener/plugin.js
 var addEvent2 = (target, type, callback, options) => {
   target.addEventListener(type, callback, options);
 };
@@ -22291,7 +25453,7 @@ function plugin() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/checkbox_options/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/checkbox_options/plugin.js
 var hash_key2 = (value) => {
   if (typeof value === "undefined" || value === null) return null;
   return get_hash2(value);
@@ -22410,7 +25572,7 @@ function plugin2(userOptions) {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/clear_button/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/clear_button/plugin.js
 var getDom3 = (query) => {
   if (query.jquery) {
     return query[0];
@@ -22458,7 +25620,7 @@ function plugin3(userOptions) {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/drag_drop/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/drag_drop/plugin.js
 var preventDefault3 = (evt, stop = false) => {
   if (evt) {
     evt.preventDefault();
@@ -22501,7 +25663,7 @@ var isHtmlString4 = (arg) => {
   }
   return false;
 };
-var setAttr2 = (el, attrs) => {
+var setAttr3 = (el, attrs) => {
   iterate3(attrs, (val, attr) => {
     if (val == null) {
       el.removeAttribute(attr);
@@ -22539,7 +25701,7 @@ function plugin4() {
     var orig_render_item = self2.settings.render.item;
     self2.settings.render.item = (data, escape) => {
       const item = getDom4(orig_render_item.call(self2, data, escape));
-      setAttr2(item, {
+      setAttr3(item, {
         "draggable": "true"
       });
       const mousedown = (evt) => {
@@ -22603,7 +25765,7 @@ function plugin4() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/dropdown_header/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/dropdown_header/plugin.js
 var preventDefault4 = (evt, stop = false) => {
   if (evt) {
     evt.preventDefault();
@@ -22657,7 +25819,7 @@ function plugin5(userOptions) {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/caret_position/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/caret_position/plugin.js
 var iterate4 = (object, callback) => {
   if (Array.isArray(object)) {
     object.forEach(callback);
@@ -22715,8 +25877,8 @@ function plugin6() {
     } else {
       new_pos = Math.max(0, Math.min(self2.items.length, new_pos));
       if (new_pos != self2.caretPos && !self2.isPending) {
-        self2.controlChildren().forEach((child, j2) => {
-          if (j2 < new_pos) {
+        self2.controlChildren().forEach((child, j) => {
+          if (j < new_pos) {
             self2.control_input.insertAdjacentElement("beforebegin", child);
           } else {
             self2.control.appendChild(child);
@@ -22740,7 +25902,7 @@ function plugin6() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/dropdown_input/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/dropdown_input/plugin.js
 var KEY_ESC2 = 27;
 var KEY_TAB2 = 9;
 var preventDefault5 = (evt, stop = false) => {
@@ -22866,7 +26028,7 @@ function plugin7() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/input_autogrow/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/input_autogrow/plugin.js
 var addEvent5 = (target, type, callback, options) => {
   target.addEventListener(type, callback, options);
 };
@@ -22894,7 +26056,7 @@ function plugin8() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/no_backspace_delete/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/no_backspace_delete/plugin.js
 function plugin9() {
   var self2 = this;
   var orig_deleteSelection = self2.deleteSelection;
@@ -22906,7 +26068,7 @@ function plugin9() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/no_active_items/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/no_active_items/plugin.js
 function plugin10() {
   this.hook("instead", "setActiveItem", () => {
   });
@@ -22914,7 +26076,7 @@ function plugin10() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/optgroup_columns/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/optgroup_columns/plugin.js
 var KEY_LEFT2 = 37;
 var KEY_RIGHT2 = 39;
 var parentMatch2 = (target, selector, wrapper) => {
@@ -22966,7 +26128,7 @@ function plugin11() {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/remove_button/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/remove_button/plugin.js
 var preventDefault6 = (evt, stop = false) => {
   if (evt) {
     evt.preventDefault();
@@ -23040,7 +26202,7 @@ function plugin12(userOptions) {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/restore_on_backspace/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/restore_on_backspace/plugin.js
 function plugin13(userOptions) {
   const self2 = this;
   const options = Object.assign({
@@ -23061,7 +26223,7 @@ function plugin13(userOptions) {
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/plugins/virtual_scroll/plugin.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/plugins/virtual_scroll/plugin.js
 var iterate6 = (object, callback) => {
   if (Array.isArray(object)) {
     object.forEach(callback);
@@ -23079,6 +26241,15 @@ var addClasses3 = (elmts, ...classes) => {
   elmts.map((el) => {
     norm_classes.map((cls) => {
       el.classList.add(cls);
+    });
+  });
+};
+var removeClasses3 = (elmts, ...classes) => {
+  var norm_classes = classesArray4(classes);
+  elmts = castAsArray4(elmts);
+  elmts.map((el) => {
+    norm_classes.map((cls) => {
+      el.classList.remove(cls);
     });
   });
 };
@@ -23105,6 +26276,7 @@ function plugin14() {
   const orig_canLoad = self2.canLoad;
   const orig_clearActiveOption = self2.clearActiveOption;
   const orig_loadCallback = self2.loadCallback;
+  const orig_load = self2.load;
   var pagination = {};
   var dropdown_content;
   var loading_more = false;
@@ -23114,6 +26286,7 @@ function plugin14() {
   var default_pagination;
   var default_options = [];
   var html_values = [];
+  var preload_requested = false;
   if (!self2.settings.shouldLoadMore) {
     self2.settings.shouldLoadMore = () => {
       const scroll_percent = dropdown_content.clientHeight / (dropdown_content.scrollHeight - dropdown_content.scrollTop);
@@ -23180,9 +26353,22 @@ function plugin14() {
     }
     return canLoadMore(query);
   });
-  self2.hook("instead", "loadCallback", (options, optgroups) => {
+  const loadCallbackForQuery = (query, was_loading_more, options, optgroups) => {
+    loading_more = was_loading_more;
+    if (query !== self2.lastValue) {
+      self2.loading = Math.max(self2.loading - 1, 0);
+      if (!self2.loading) {
+        removeClasses3(self2.wrapper, self2.settings.loadingClass);
+      }
+      pagination[query] = self2.settings.firstUrl.call(self2, query);
+      if (query === "" && !default_values_loaded) {
+        self2.wrapper.classList.remove("preloaded");
+      }
+      loading_more = false;
+      return;
+    }
     if (!loading_more) {
-      const activeFilter = self2.lastValue !== "" ? (_option, value) => self2.items.indexOf(value) >= 0 || html_values.indexOf(value) >= 0 : clearFilter;
+      const activeFilter = query !== "" ? (_option, value) => self2.items.indexOf(value) >= 0 || html_values.indexOf(value) >= 0 : clearFilter;
       self2.clearOptions(activeFilter);
     } else if (load_more_opt) {
       const first_option = options[0];
@@ -23191,15 +26377,45 @@ function plugin14() {
       }
     }
     orig_loadCallback.call(self2, options, optgroups);
-    if (!loading_more && !default_values_loaded) {
+    if (!loading_more && !default_values_loaded && query === "") {
       default_values_loaded = true;
-      if (self2.lastValue === "") {
-        default_values = Object.keys(self2.options);
-        default_pagination = pagination[""];
-        default_options = Object.values(self2.options);
-      }
+      default_values = Object.keys(self2.options);
+      default_pagination = pagination[""];
+      default_options = Object.values(self2.options);
     }
     loading_more = false;
+    if (self2.isOpen) {
+      loadMoreIfNeeded();
+    }
+  };
+  const loadMoreIfNeeded = () => {
+    if (!self2.settings.shouldLoadMore.call(self2)) {
+      return;
+    }
+    if (!canLoadMore(self2.lastValue)) {
+      return;
+    }
+    if (loading_more) return;
+    loading_more = true;
+    self2.load.call(self2, self2.lastValue);
+  };
+  self2.hook("instead", "load", (query) => {
+    const was_loading_more = loading_more;
+    const outer_callback = self2.loadCallback;
+    self2.loadCallback = (options, optgroups) => {
+      loadCallbackForQuery(query, was_loading_more, options, optgroups);
+    };
+    try {
+      return orig_load.call(self2, query);
+    } finally {
+      self2.loadCallback = outer_callback;
+    }
+  });
+  self2.hook("instead", "loadCallback", (options, optgroups) => {
+    loadCallbackForQuery(self2.lastValue, loading_more, options, optgroups);
+  });
+  self2.hook("before", "preload", () => {
+    preload_requested = true;
   });
   self2.hook("before", "refreshOptions", () => {
     if (self2.activeOption && "option" !== self2.activeOption.getAttribute("role")) {
@@ -23229,6 +26445,9 @@ function plugin14() {
   });
   const restoreDefaults = () => {
     if (!default_values_loaded) {
+      if (preload_requested && !self2.wrapper.classList.contains("preloaded") && self2.isFocused) {
+        self2.preload();
+      }
       return;
     }
     self2.addOptions(default_options);
@@ -23256,21 +26475,11 @@ function plugin14() {
         return `<div class="no-more-results">No more results</div>`;
       }
     }, self2.settings.render);
-    dropdown_content.addEventListener("scroll", () => {
-      if (!self2.settings.shouldLoadMore.call(self2)) {
-        return;
-      }
-      if (!canLoadMore(self2.lastValue)) {
-        return;
-      }
-      if (loading_more) return;
-      loading_more = true;
-      self2.load.call(self2, self2.lastValue);
-    });
+    dropdown_content.addEventListener("scroll", loadMoreIfNeeded);
   });
 }
 
-// node_modules/.pnpm/tom-select@2.6.2/node_modules/tom-select/dist/esm/tom-select.complete.js
+// node_modules/.pnpm/tom-select@2.7.0/node_modules/tom-select/dist/esm/tom-select.complete.js
 TomSelect.define("change_listener", plugin);
 TomSelect.define("checkbox_options", plugin2);
 TomSelect.define("clear_button", plugin3);
@@ -23290,204 +26499,332 @@ var tom_select_complete_default = TomSelect;
 // src/vendor.js
 var import_sweetalert2 = __toESM(require_sweetalert2_all(), 1);
 
-// node_modules/.pnpm/marked@18.0.11/node_modules/marked/lib/marked.esm.js
-function A2() {
+// node_modules/.pnpm/marked@18.3.0/node_modules/marked/lib/marked.esm.js
+function G() {
   return { async: false, breaks: false, extensions: null, gfm: true, hooks: null, pedantic: false, renderer: null, silent: false, tokenizer: null, walkTokens: null };
 }
-var R2 = A2();
-function j(l4) {
-  R2 = l4;
+var _2 = G();
+function pe(l3) {
+  _2 = l3;
 }
-var z = { exec: () => null };
-function I3(l4) {
+var v2 = { exec: () => null };
+function H(l3) {
   let e2 = [];
   return (t2) => {
-    let n2 = Math.max(0, Math.min(3, t2 - 1)), s2 = e2[n2];
-    return s2 || (s2 = l4(n2), e2[n2] = s2), s2;
+    let n2 = Math.max(0, Math.min(3, t2 - 1)), r2 = e2[n2];
+    return r2 || (r2 = l3(n2), e2[n2] = r2), r2;
   };
 }
-function k(l4, e2 = "") {
-  let t2 = typeof l4 == "string" ? l4 : l4.source, n2 = { replace: (s2, r2) => {
-    let i2 = typeof r2 == "string" ? r2 : r2.source;
-    return i2 = i2.replace(m3.caret, "$1"), t2 = t2.replace(s2, i2), n2;
+function d3(l3, e2 = "") {
+  let t2 = typeof l3 == "string" ? l3 : l3.source, n2 = { replace: (r2, s2) => {
+    let o2 = typeof s2 == "string" ? s2 : s2.source;
+    return o2 = o2.replace(T2.caret, "$1"), t2 = t2.replace(r2, o2), n2;
   }, getRegex: () => new RegExp(t2, e2) };
   return n2;
 }
-var Oe = ((l4 = "") => {
+var $e = ((l3 = "") => {
   try {
-    return !!new RegExp("(?<=1)(?<!1)" + l4);
+    return !!new RegExp("(?<=1)(?<!1)" + l3);
   } catch {
     return false;
   }
 })();
-var m3 = { codeRemoveIndent: /^(?: {1,4}| {0,3}\t)/gm, outputLinkReplace: /\\([\[\]])/g, indentCodeCompensation: /^(\s+)(?:```)/, beginningSpace: /^\s+/, endingHash: /#$/, startingSpaceChar: /^ /, endingSpaceChar: / $/, nonSpaceChar: /[^ ]/, newLineCharGlobal: /\n/g, tabCharGlobal: /\t/g, multipleSpaceGlobal: /\s+/g, blankLine: /^[ \t]*$/, doubleBlankLine: /\n[ \t]*\n[ \t]*$/, blockquoteStart: /^ {0,3}>/, blockquoteSetextReplace: /\n {0,3}((?:=+|-+) *)(?=\n|$)/g, blockquoteSetextReplace2: /^ {0,3}>[ \t]?/gm, listReplaceNesting: /^ {1,4}(?=( {4})*[^ ])/g, listIsTask: /^\[[ xX]\] +\S/, listReplaceTask: /^\[[ xX]\] +/, listTaskCheckbox: /\[[ xX]\]/, anyLine: /\n.*\n/, hrefBrackets: /^<(.*)>$/, tableDelimiter: /[:|]/, tableAlignChars: /^\||\| *$/g, tableRowBlankLine: /\n[ \t]*$/, tableAlignRight: /^ *-+: *$/, tableAlignCenter: /^ *:-+: *$/, tableAlignLeft: /^ *:-+ *$/, startATag: /^<a /i, endATag: /^<\/a>/i, startPreScriptTag: /^<(pre|code|kbd|script)(\s|>)/i, endPreScriptTag: /^<\/(pre|code|kbd|script)(\s|>)/i, startAngleBracket: /^</, endAngleBracket: />$/, pedanticHrefTitle: /^([^'"]*[^\s])\s+(['"])(.*)\2/, unicodeAlphaNumeric: /[\p{L}\p{N}]/u, escapeTest: /[&<>"']/, escapeReplace: /[&<>"']/g, escapeTestNoEncode: /[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/, escapeReplaceNoEncode: /[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, caret: /(^|[^\[])\^/g, percentDecode: /%25/g, findPipe: /\|/g, splitPipe: / \|/, slashPipe: /\\\|/g, carriageReturn: /\r\n|\r/g, spaceLine: /^ +$/gm, notSpaceStart: /^\S*/, endingNewline: /\n$/, listItemRegex: (l4) => new RegExp(`^( {0,3}${l4})((?:[	 ][^\\n]*)?(?:\\n|$))`), nextBulletRegex: I3((l4) => new RegExp(`^ {0,${l4}}(?:[*+-]|\\d{1,9}[.)])((?:[ 	][^\\n]*)?(?:\\n|$))`)), hrRegex: I3((l4) => new RegExp(`^ {0,${l4}}((?:- *){3,}|(?:_ *){3,}|(?:\\* *){3,})(?:\\n+|$)`)), fencesBeginRegex: I3((l4) => new RegExp(`^ {0,${l4}}(?:\`\`\`|~~~)`)), headingBeginRegex: I3((l4) => new RegExp(`^ {0,${l4}}#`)), htmlBeginRegex: I3((l4) => new RegExp(`^ {0,${l4}}<(?:[a-z].*>|!--)`, "i")), blockquoteBeginRegex: I3((l4) => new RegExp(`^ {0,${l4}}>`)) };
-var Te = /^(?:[ \t]*(?:\n|$))+/;
-var we = /^((?: {4}| {0,3}\t)[^\n]+(?:\n(?:[ \t]*(?:\n|$))*)?)+/;
-var ye = /^ {0,3}(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})([^\n]*)(?:\n|$)(?:|([\s\S]*?)(?:\n|$))(?: {0,3}\1[~`]* *(?=\n|$)|$)/;
-var q = /^ {0,3}((?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/;
-var Pe = /^ {0,3}(#{1,6})(?=\s|$)(.*)(?:\n+|$)/;
-var U2 = / {0,3}(?:[*+-]|\d{1,9}[.)])/;
-var oe = /^(?!bull |blockCode|fences|blockquote|heading|html|table)((?:.|\n(?!\s*?\n|bull |blockCode|fences|blockquote|heading|html|table))+?)\n {0,3}(=+|-+) *(?:\n+|$)/;
-var ae = k(oe).replace(/bull/g, U2).replace(/blockCode/g, /(?: {4}| {0,3}\t)/).replace(/fences/g, / {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g, / {0,3}>/).replace(/heading/g, / {0,3}#{1,6}(?:\s|$)/).replace(/html/g, / {0,3}<[^\n>]+>\n/).replace(/\|table/g, "").getRegex();
-var Se = k(oe).replace(/bull/g, U2).replace(/blockCode/g, /(?: {4}| {0,3}\t)/).replace(/fences/g, / {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g, / {0,3}>/).replace(/heading/g, / {0,3}#{1,6}(?:\s|$)/).replace(/html/g, / {0,3}<[^\n>]+>\n/).replace(/table/g, / {0,3}\|?(?:[:\- ]*\|)+[\:\- ]*\n/).getRegex();
-var K = /^([^\n]+(?:\n(?!hr|heading|lheading|blockquote|fences|list|html|table|[ \t]+\n)[^\n]+)*)/;
-var _e = /^[^\n]+/;
-var W = /(?!\s*\])(?:\\[\s\S]|[^\[\]\\])+/;
-var $e = k(/^ {0,3}\[(label)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)(title))? *(?:\n+|$)/).replace("label", W).replace("title", /(?:"(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\))/).getRegex();
-var Le = k(/^(bull)([ \t][^\n]*?)?(?:\n|$)/).replace(/bull/g, U2).getRegex();
-var Q = "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
-var X = /<!--(?:-?>|[\s\S]*?(?:-->|$))/;
-var Ee = k("^ {0,3}(?:<(script|pre|style|textarea)[\\s>][\\s\\S]*?(?:</\\1>[^\\n]*\\n*|$)|comment[^\\n]*(\\n+|$)|<\\?[\\s\\S]*?(?:\\?>[^\\n]*\\n*|$)|<![A-Z][\\s\\S]*?(?:>[^\\n]*\\n*|$)|<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>[^\\n]*\\n*|$)|</?(tag)(?: +|\\n|/?>)[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|<(?!script|pre|style|textarea)([a-z][\\w-]*)(?:attribute)*? */?>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|</(?!script|pre|style|textarea)[a-z][\\w-]*\\s*>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$))", "i").replace("comment", X).replace("tag", Q).replace("attribute", / +[a-zA-Z:_][\w.:-]*(?: *= *"[^"\n]*"| *= *'[^'\n]*'| *= *[^\s"'=<>`]+)?/).getRegex();
-var le = (l4) => k(K).replace("hr", q).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("|lheading", "").replace("|table", "").replace("blockquote", " {0,3}>").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", l4).replace("html", "</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag", Q).getRegex();
-var ze = le(/ {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]/);
-var Me = le(/ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|\n|$)/);
-var Ae = k(/^( {0,3}> ?(paragraph|[^\n]*)(?:\n|$))+/).replace("paragraph", Me).getRegex();
-var J2 = { blockquote: Ae, code: we, def: $e, fences: ye, heading: Pe, hr: q, html: Ee, lheading: ae, list: Le, newline: Te, paragraph: ze, table: z, text: _e };
-var se = k("^ *([^\\n ].*)\\n {0,3}((?:\\| *)?:?-+:? *(?:\\| *:?-+:? *)*(?:\\| *)?)(?:\\n((?:(?! *\\n|hr|heading|blockquote|code|fences|list|html).*(?:\\n|$))*)\\n*|$)").replace("hr", q).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("blockquote", " {0,3}>").replace("code", "(?: {4}| {0,3}	)[^\\n]").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", " {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html", "</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag", Q).getRegex();
-var Ie = { ...J2, lheading: Se, table: se, paragraph: k(K).replace("hr", q).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("|lheading", "").replace("table", se).replace("blockquote", " {0,3}>").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", " {0,3}(?:[*+-]|1[.)])[ \\t]+[^ \\t\\n]").replace("html", "</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag", Q).getRegex() };
-var Ce = { ...J2, html: k(`^ *(?:comment *(?:\\n|\\s*$)|<(tag)[\\s\\S]+?</\\1> *(?:\\n{2,}|\\s*$)|<tag(?:"[^"]*"|'[^']*'|\\s[^'"/>\\s]*)*?/?> *(?:\\n{2,}|\\s*$))`).replace("comment", X).replace(/tag/g, "(?!(?:a|em|strong|small|s|cite|q|dfn|abbr|data|time|code|var|samp|kbd|sub|sup|i|b|u|mark|ruby|rt|rp|bdi|bdo|span|br|wbr|ins|del|img)\\b)\\w+(?!:|[^\\w\\s@]*@)\\b").getRegex(), def: /^ *\[([^\]]+)\]: *<?([^\s>]+)>?(?: +(["(][^\n]+[")]))? *(?:\n+|$)/, heading: /^(#{1,6})(.*)(?:\n+|$)/, fences: z, lheading: /^(.+?)\n {0,3}(=+|-+) *(?:\n+|$)/, paragraph: k(K).replace("hr", q).replace("heading", ` *#{1,6} *[^
-]`).replace("lheading", ae).replace("|table", "").replace("blockquote", " {0,3}>").replace("|fences", "").replace("|list", "").replace("|html", "").replace("|tag", "").getRegex() };
-var Be = /^\\([!"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])/;
-var De = /^(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/;
-var ue = /^( {2,}|\\)\n(?!\s*$)/;
-var qe = /^(`+|[^`])(?:(?= {2,}\n)|[\s\S]*?(?:(?=[\\<!\[`*_]|\b_|$)|[^ ](?= {2,}\n)))/;
-var _2 = /[\p{P}\p{S}]/u;
-var C2 = /[\s\p{P}\p{S}]/u;
-var v2 = /[^\s\p{P}\p{S}]/u;
-var ve = k(/^((?![*_])punctSpace)/, "u").replace(/punctSpace/g, C2).getRegex();
-var He = /[\p{Pi}\p{Ps}"']/u;
-var pe = /(?!~)[\p{P}\p{S}]/u;
-var Ze = /(?!~)[\s\p{P}\p{S}]/u;
-var Ge = /(?:[^\s\p{P}\p{S}]|~)/u;
-var Qe = k(/link|precode-code|html/, "g").replace("link", /\[(?:[^\[\]`]|(?<a>`+)[^`]+\k<a>(?!`))*?\]\((?:\\[\s\S]|[^\\\(\)]|\((?:\\[\s\S]|[^\\\(\)])*\))*\)/).replace("precode-", Oe ? "(?<!`)()" : "(^^|[^`])").replace("code", /(?<b>`+)[^`]+\k<b>(?!`)/).replace("html", /<(?! )[^<>]*?>/).getRegex();
-var ce = /^(?:\*+(?:((?!\*)punct)|([^\s*]))?)|^_+(?:((?!_)punct)|([^\s_]))?/;
-var Ne = k(ce, "u").replace(/punct/g, _2).getRegex();
-var je = k(ce, "u").replace(/punct/g, pe).getRegex();
-var Fe = /^(?:\*+(?:((?!\*)(?!openQuote)punct)|([^\s*]))?)|^_+(?:((?!_)(?!openQuote)punct)|([^\s_]))?/;
-var Ue = k(Fe, "u").replace(/openQuote/g, He).replace(/punct/g, _2).getRegex();
-var he = "^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)punctSpace(\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|notPunctSpace(\\*+)(?=notPunctSpace)";
-var Ke = k(he, "gu").replace(/notPunctSpace/g, v2).replace(/punctSpace/g, C2).replace(/punct/g, _2).getRegex();
-var We = k(he, "gu").replace(/notPunctSpace/g, Ge).replace(/punctSpace/g, Ze).replace(/punct/g, pe).getRegex();
-var Xe = "^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)[\\s](\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|(?:(?!\\*)punct|notPunctSpace)(\\*+)(?!\\*)(?=notPunctSpace)";
-var Je = k(Xe, "gu").replace(/notPunctSpace/g, v2).replace(/punctSpace/g, C2).replace(/punct/g, _2).getRegex();
-var Ve = k("^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)punctSpace(_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)", "gu").replace(/notPunctSpace/g, v2).replace(/punctSpace/g, C2).replace(/punct/g, _2).getRegex();
-var Ye = "^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)[\\s](_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)|(?:(?!_)punct|notPunctSpace)(_+)(?!_)(?=notPunctSpace)";
-var et = k(Ye, "gu").replace(/notPunctSpace/g, v2).replace(/punctSpace/g, C2).replace(/punct/g, _2).getRegex();
-var tt = k(/^~~?(?:((?!~)punct)|[^\s~])/, "u").replace(/punct/g, _2).getRegex();
-var nt = "^[^~]+(?=[^~])|(?!~)punct(~~?)(?=[\\s]|$)|notPunctSpace(~~?)(?!~)(?=punctSpace|$)|(?!~)punctSpace(~~?)(?=notPunctSpace)|[\\s](~~?)(?!~)(?=punct)|(?!~)punct(~~?)(?!~)(?=punct)|notPunctSpace(~~?)(?=notPunctSpace)";
-var rt = k(nt, "gu").replace(/notPunctSpace/g, v2).replace(/punctSpace/g, C2).replace(/punct/g, _2).getRegex();
-var st = k(/\\(punct)/, "gu").replace(/punct/g, _2).getRegex();
-var it = k(/^<(scheme:[^\s\x00-\x1f<>]*|email)>/).replace("scheme", /[a-zA-Z][a-zA-Z0-9+.-]{1,31}/).replace("email", /[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])/).getRegex();
-var ot = k(X).replace("(?:-->|$)", "-->").getRegex();
-var at = k("^comment|^</[a-zA-Z][\\w:-]*\\s*>|^<[a-zA-Z][\\w-]*(?:attribute)*?\\s*/?>|^<\\?[\\s\\S]*?\\?>|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>").replace("comment", ot).replace("attribute", /\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?/).getRegex();
-var G = /(?:\[(?:\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\])|[^\[\]\\`])*?/;
-var lt = k(/^!?\[(label)\]\(\s*(href)(?:(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)(title))?\s*\)/).replace("label", G).replace("href", /<(?:\\.|[^\n<>\\])+>|[^ \t\n\x00-\x1f]+|(?=\))/).replace("title", /"(?:\\"?|[^"\\])*"|'(?:\\'?|[^'\\])*'|\((?:\\\)?|[^)\\])*\)/).getRegex();
-var ke = k(/^!?\[(label)\]\[(ref)\]/).replace("label", G).replace("ref", W).getRegex();
-var de = k(/^!?\[(ref)\](?:\[\])?/).replace("ref", W).getRegex();
-var ut = k("reflink|nolink(?!\\()", "g").replace("reflink", ke).replace("nolink", de).getRegex();
-var ie = /[hH][tT][tT][pP][sS]?|[fF][tT][pP]/;
-var V = { _backpedal: z, anyPunctuation: st, autolink: it, blockSkip: Qe, br: ue, code: De, del: z, delLDelim: z, delRDelim: z, emStrongLDelim: Ne, emStrongRDelimAst: Ke, emStrongRDelimUnd: Ve, escape: Be, link: lt, nolink: de, punctuation: ve, reflink: ke, reflinkSearch: ut, tag: at, text: qe, url: z };
-var pt = { ...V, emStrongLDelim: Ue, emStrongRDelimAst: Je, emStrongRDelimUnd: et, link: k(/^!?\[(label)\]\((.*?)\)/).replace("label", G).getRegex(), reflink: k(/^!?\[(label)\]\s*\[([^\]]*)\]/).replace("label", G).getRegex() };
-var F = { ...V, emStrongRDelimAst: We, emStrongLDelim: je, delLDelim: tt, delRDelim: rt, url: k(/^((?:protocol):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*|^email/).replace("protocol", ie).replace("email", /[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![-_])/).getRegex(), _backpedal: /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/, del: /^(~~?)(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))\1(?=[^~]|$)/, text: k(/^(`+|~+|[^`~])(?:(?=[`~])|(?= {2,}\n)|(?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)|[\s\S]*?(?:(?=[\\<!\[`*~_]|\b_|protocol:\/\/|www\.|$)|[^ ](?= {2,}\n)|[^a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-](?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)))/).replace("protocol", ie).getRegex() };
-var ct = { ...F, br: k(ue).replace("{2,}", "*").getRegex(), text: k(F.text).replace("\\b_", "\\b_| {2,}\\n").replace(/\{2,\}/g, "*").getRegex() };
-var H = { normal: J2, gfm: Ie, pedantic: Ce };
-var B = { normal: V, gfm: F, breaks: ct, pedantic: pt };
-var ht = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-var ge = (l4) => ht[l4];
-function T2(l4, e2) {
+var Ce = "^ *([^\\n ].*)\\n {0,3}((?:\\| *)?:?-+:? *(?:\\| *:?-+:? *)*(?:\\| *)?)";
+var T2 = { codeRemoveIndent: /^(?: {0,3}\t| {1,4})/gm, listInterruptsParagraph: /^ {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]/, outputLinkReplace: /\\([\[\]])/g, indentCodeCompensation: /^(\s+)(?:```)/, beginningSpace: /^\s+/, endingHash: /#$/, startingSpaceChar: /^ /, endingSpaceChar: / $/, endingSpaceTabChar: /[ \t]$/, nonSpaceChar: /[^ ]/, newLineCharGlobal: /\n/g, tabCharGlobal: /\t/g, leadingSpaceTab: /^[ \t]+/, multipleSpaceGlobal: /\s+/g, blankLine: /^[ \t]*$/, doubleBlankLine: /\n[ \t]*\n[ \t]*$/, textIndentedContinuation: /^(?:\n(?: {4}| {0,3}\t)[ \t]*[^ \t\n][^\n]*)+/, blockquoteStart: /^ {0,3}>/, blockquoteSetextReplace: /\n {0,3}((?:=+|-+)[ \t]*)(?=\n|$)/g, blockquoteSetextReplace2: /^ {0,3}>[ \t]?/gm, blockquoteMarkerWhitespace: /^( {0,3}>)(\t[ \t]*)/gm, blockquoteFenceOpen: /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/, blockquoteFenceClose: /^ {0,3}(`{3,}|~{3,})[ \t]*$/, blockquoteListItemStart: /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/, nestedBlockMarker: /^ {0,3}(?:(?:[*+-]|\d{1,9}[.)])(?: |$)|> ?)/, listReplaceNesting: /^ {1,4}(?=( {4})*[^ ])/g, listIsTask: /^\[[ xX]\][ \t]+\S/, listReplaceTask: /^\[[ xX]\][ \t]+/, listTaskCheckbox: /\[[ xX]\]/, anyLine: /\n.*\n/, hrefBrackets: /^<(.*)>$/, tableHeader: new RegExp(Ce + "(?:\\n|$)"), tableDelimiter: /[:|]/, tableAlignChars: /^\||\| *$/g, tableRowBlankLine: /\n[ \t]*$/, tableAlignRight: /^ *-+: *$/, tableAlignCenter: /^ *:-+: *$/, tableAlignLeft: /^ *:-+ *$/, startATag: /^<a /i, endATag: /^<\/a>/i, startPreScriptTag: /^<(pre|code|kbd|script)(\s|>)/i, endPreScriptTag: /^<\/(pre|code|kbd|script)(\s|>)/i, startAngleBracket: /^</, endAngleBracket: />$/, pedanticHrefTitle: /^([^'"]*[^\s])\s+(['"])(.*)\2/, unicodeAlphaNumeric: /[\p{L}\p{N}]/u, numericCharacterReference: /&#(?:(\d{1,7})|[Xx]([A-Fa-f0-9]{1,6}));/, numericCharacterReferenceOrAmpersand: /&#(?:(\d{1,7})|[Xx]([A-Fa-f0-9]{1,6}));|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, escapeTest: /[&<>"']/, escapeReplace: /[&<>"']/g, escapeTestNoEncode: /[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/, escapeReplaceNoEncode: /[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, caret: /(^|[^\[])\^/g, percentDecode: /%25/g, findPipe: /\|/g, splitPipe: / \|/, slashPipe: /\\\|/g, carriageReturn: /\r\n|\r/g, spaceLine: /^ +$/gm, notSpaceStart: /^\S*/, endingNewline: /\n$/, listItemRegex: (l3) => new RegExp(`^( {0,3}${l3})((?:[	 ][^\\n]*)?(?:\\n|$))`), nextBulletRegex: H((l3) => new RegExp(`^ {0,${l3}}(?:[*+-]|\\d{1,9}[.)])((?:[ 	][^\\n]*)?(?:\\n|$))`)), hrRegex: H((l3) => new RegExp(`^ {0,${l3}}((?:-[ 	]*){3,}|(?:_[ 	]*){3,}|(?:\\*[ 	]*){3,})(?:\\n+|$)`)), fencesBeginRegex: H((l3) => new RegExp(`^ {0,${l3}}(?:\`\`\`|~~~)`)), headingBeginRegex: H((l3) => new RegExp(`^ {0,${l3}}#{1,6}(?:\\s|$)`)), pedanticHeadingBeginRegex: H((l3) => new RegExp(`^ {0,${l3}}#`)), htmlBeginRegex: H((l3) => new RegExp(`^ {0,${l3}}(?:</?(?:${ge})(?:[ \\t]+|$|/?>)|<(?:(?:script|pre|style|textarea)(?:[\\s>]|$)|!--)|<\\?|<![A-Za-z]|<!\\[CDATA\\[)`, "i")), blockquoteBeginRegex: H((l3) => new RegExp(`^ {0,${l3}}>`)), nestedContainerMarkers: /^(?: {0,3}(?:(?:[*+-]|\d{1,9}[.)])[ \t]+|>[ \t]?))+/ };
+var Ue = /^(?:[ \t]*(?:\n|$))+/;
+var Ke = /^((?: {4}| {0,3}\t)[^\n]+(?:\n(?:[ \t]*(?:\n|$))*)?)+/;
+var Xe = /^ {0,3}(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})([^\n]*)(?:\n|$)(?:|([\s\S]*?)(?:\n|$))(?: {0,3}(?:(?=`)\1`*|(?=~)\1~*)[ \t]*(?=\n|$)|$)/;
+var V = /^ {0,3}((?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/;
+var Ve = /^ {0,3}(#{1,6})(?=\s|$)(.*)(?:\n+|$)/;
+var de = / {0,3}(?:[*+-]|\d{1,9}[.)])/;
+var ge = "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
+var J2 = d3(" {0,3}(?:</?(?:tag)(?:[ \\t]+|\\n|/?>)|<(?:(?:script|pre|style|textarea)(?:[\\s>]|$)|!--)|<\\?|<![A-Za-z]|<!\\[CDATA\\[)").replace("tag", ge).getRegex();
+var Le = /^(?!bull |blockCode|fences|blockquote|heading|html|table)((?:.|\n(?!\s*?\n|bull |fences|blockquote|heading|hr|html|table))+?)\n {0,3}(=+|-+)[ \t]*(?:\n+|$)/;
+var Ie = d3(Le).replace(/bull/g, de).replace(/blockCode/g, /(?: {4}| {0,3}\t)/).replace(/fences/g, / {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g, / {0,3}>/).replace(/heading/g, / {0,3}#{1,6}(?:\s|$)/).replace(/hr/g, / {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/).replace(/\|table/g, "").replace(/html/g, J2).getRegex();
+var Je = d3(Le).replace(/bull/g, de).replace(/blockCode/g, /(?: {4}| {0,3}\t)/).replace(/fences/g, / {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g, / {0,3}>/).replace(/heading/g, / {0,3}#{1,6}(?:\s|$)/).replace(/hr/g, / {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/).replace(/table/g, / {0,3}\|?(?:[:\- ]*\|)+[\:\- ]*\n/).replace(/html/g, J2).getRegex();
+var ke = /^([^\n]+(?:\n(?!hr|heading|lheading|blockquote|fences|list|html|table|[ \t]+\n)[^\n]+)*)/;
+var Ye = /^[^\n]+/;
+var fe = /(?!\s*\])(?:\\[\s\S]|[^\[\]\\\n]|\n(?![ \t]*\n))+/;
+var et = d3(/^ {0,3}\[(label)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<(?:\\.|[^\n<>\\])*>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)(title))? *(?:\n+|$)/).replace("label", fe).replace("title", /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\\n]|\n(?!\n))*'|\((?:\\[\s\S]|[^()\\])*\))/).getRegex();
+var tt = d3(/^(bull)([ \t][^\n]*?)?(?:\n|$)/).replace(/bull/g, de).getRegex();
+var me = /<!--(?:-?>|[\s\S]*?(?:-->|$))/;
+var nt = d3("^ {0,3}(?:<(script|pre|style|textarea)[\\s>][\\s\\S]*?(?:</\\1>[^\\n]*\\n*|$)|comment[^\\n]*(\\n+|$)|<\\?[\\s\\S]*?(?:\\?>[^\\n]*\\n*|$)|<![A-Z][\\s\\S]*?(?:>[^\\n]*\\n*|$)|<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>[^\\n]*\\n*|$)|</?(tag)(?:[ \\t]+|\\n|/?>|$)[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|<(?!(?:script|pre|style|textarea)(?![a-z0-9-]))([a-z][a-z0-9-]*)(?:attribute)*?[ \\t]*/?>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|</[a-z][a-z0-9-]*\\s*>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$))", "i").replace("comment", me).replace("tag", ge).replace("attribute", /[ \t]+[a-zA-Z:_][\w.:-]*(?:[ \t]*=[ \t]*"[^"\n]*"|[ \t]*=[ \t]*'[^'\n]*'|[ \t]*=[ \t]*[^\s"'=<>`]+)?/).getRegex();
+var Ae = (l3) => d3(ke).replace("hr", V).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("|lheading", "").replace("|table", "").replace("blockquote", " {0,3}>").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", l3).replace("html", J2).getRegex();
+var rt = Ae(/ {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]/);
+var st = Ae(/ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|\n|$)/);
+var ye = / {0,3}> ?(?:(?!blank)(paragraph)|[^\n]*)(?:\n|$)/;
+var it = d3(/^(first)(?:next)*/).replace("first", d3(ye).replace("blank", /[ \t]*(?:\n|$)| {4}/).getRegex()).replace("next", d3(ye).replace("blank", /[ \t]*(?:\n|$)/).getRegex()).replace(/paragraph/g, st).getRegex();
+var xe = { blockquote: it, code: Ke, def: et, fences: Xe, heading: Ve, hr: V, html: nt, lheading: Ie, list: tt, newline: Ue, paragraph: rt, table: v2, text: Ye };
+var ot = d3(Ce + "(?:\\n((?:(?! *\\n|hr|heading|blockquote|code|fences|list|html).*(?:\\n|$))*)\\n*|$)").replace("hr", V).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("blockquote", " {0,3}>").replace("code", "(?: {4}| {0,3}	)[^\\n]").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", " {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html", J2).getRegex();
+var at = { ...xe, lheading: Je, table: ot, paragraph: d3(ke).replace("hr", V).replace("heading", " {0,3}#{1,6}(?:\\s|$)").replace("|lheading", "").replace("table", T2.tableHeader).replace("blockquote", " {0,3}>").replace("fences", " {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list", " {0,3}(?:[*+-]|1[.)])[ \\t]+[^ \\t\\n]").replace("html", J2).getRegex() };
+var lt = { ...xe, html: d3(`^ *(?:comment(?: *\\n|\\s*$)|<(tag)[\\s\\S]+?</\\1>(?: *\\n{2,}|\\s*$)|<tag(?:"[^"]*"|'[^']*'|\\s[^'"/>\\s]*)*?/?>(?: *\\n{2,}|\\s*$))`).replace("comment", me).replace(/tag/g, "(?!(?:a|em|strong|small|s|cite|q|dfn|abbr|data|time|code|var|samp|kbd|sub|sup|i|b|u|mark|ruby|rt|rp|bdi|bdo|span|br|wbr|ins|del|img)\\b)\\w+(?!:|[^\\w\\s@]*@)\\b").getRegex(), def: /^ *\[([^\]]+)\]: *<?([^\s>]+)>?(?: +(["(][^\n]+[")]))? *(?:\n+|$)/, heading: /^(#{1,6})(.*)(?:\n+|$)/, fences: v2, lheading: /^(.+?)\n {0,3}(=+|-+) *(?:\n+|$)/, paragraph: d3(ke).replace("hr", V).replace("heading", ` *#{1,6} *[^
+]`).replace("|table", "").replace("blockquote", " {0,3}>").replace("|fences", "").replace("|list", "").replace("|html", "").replace("|tag", "").replace("lheading", Ie).getRegex() };
+var ut = /^\\([!"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])/;
+var ct = /^(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/;
+var Ee = /^( {2,}|\\)\n(?!\s*$)[ \t]*/;
+var pt = /^(`+|[^`])(?:(?= {2,}\n)|[\s\S]*?(?:(?=[\\<!\[`*_]|\b_|$)|[^ ](?= {2,}\n)))/;
+var I3 = /[\p{P}\p{S}]/u;
+var N2 = /[\s\p{P}\p{S}]/u;
+var Y = /[^\s\p{P}\p{S}]/u;
+var ht = d3(/^((?![*_])punctSpace)/, "u").replace(/punctSpace/g, N2).getRegex();
+var dt = /[\p{Pi}\p{Ps}"']/u;
+var ze = /(?!~)[\p{P}\p{S}]/u;
+var gt = /(?!~)[\s\p{P}\p{S}]/u;
+var kt = /(?:[^\s\p{P}\p{S}]|~)/u;
+var ft = d3(/link|precode-code|html/, "g").replace("link", /\[(?:[^\[\]`]|(?<a>`+)[^`]+\k<a>(?!`))*?\]\((?:\\[\s\S]|[^\\\(\)]|\((?:\\[\s\S]|[^\\\(\)])*\))*\)/).replace("precode-", $e ? "(?<!`)()" : "(^^|[^`])").replace("code", /(?<b>`+)[^`]+\k<b>(?!`)/).replace("html", /<(?! )[^<>]*?>/).getRegex();
+var Me = /^(?:\*+(?:((?!\*)punct)|([^\s*]))?)|^_+(?:((?!_)punct)|([^\s_]))?/;
+var mt = d3(Me, "u").replace(/punct/g, I3).getRegex();
+var xt = d3(Me, "u").replace(/punct/g, ze).getRegex();
+var bt = /^(?:\*+(?:((?!\*)(?!openQuote)punct)|([^\s*]))?)|^_+(?:((?!_)(?!openQuote)punct)|([^\s_]))?/;
+var Rt = d3(bt, "u").replace(/openQuote/g, dt).replace(/punct/g, I3).getRegex();
+var Be = "^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)punctSpace(\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|notPunctSpace(\\*+)(?=notPunctSpace)";
+var Tt = d3(Be, "gu").replace(/notPunctSpace/g, Y).replace(/punctSpace/g, N2).replace(/punct/g, I3).getRegex();
+var Ot = d3(Be, "gu").replace(/notPunctSpace/g, kt).replace(/punctSpace/g, gt).replace(/punct/g, ze).getRegex();
+var wt = "^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)[\\s](\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|(?:(?!\\*)punct|notPunctSpace)(\\*+)(?!\\*)(?=notPunctSpace)";
+var Pt = d3(wt, "gu").replace(/notPunctSpace/g, Y).replace(/punctSpace/g, N2).replace(/punct/g, I3).getRegex();
+var yt = d3("^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)punctSpace(_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)", "gu").replace(/notPunctSpace/g, Y).replace(/punctSpace/g, N2).replace(/punct/g, I3).getRegex();
+var St = "^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)[\\s](_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)|(?:(?!_)punct|notPunctSpace)(_+)(?!_)(?=notPunctSpace)";
+var _t = d3(St, "gu").replace(/notPunctSpace/g, Y).replace(/punctSpace/g, N2).replace(/punct/g, I3).getRegex();
+var $t = d3(/^~~?(?:((?!~)punct)|[^\s~])/, "u").replace(/punct/g, I3).getRegex();
+var Ct = "^[^~]+(?=[^~])|(?!~)punct(~~?)(?=[\\s]|$)|notPunctSpace(~~?)(?!~)(?=punctSpace|$)|(?!~)punctSpace(~~?)(?=notPunctSpace)|[\\s](~~?)(?!~)(?=punct)|(?!~)punct(~~?)(?!~)(?=punct)|notPunctSpace(~~?)(?=notPunctSpace)";
+var Lt = d3(Ct, "gu").replace(/notPunctSpace/g, Y).replace(/punctSpace/g, N2).replace(/punct/g, I3).getRegex();
+var It = d3(/\\(punct)/, "gu").replace(/punct/g, I3).getRegex();
+var At = d3(/(`+)(?:[^`]|[^`][\s\S]*?[^`])\1(?!`)|`+|\\(punct)/, "gu").replace(/punct/g, I3).getRegex();
+var Et = d3(/^<(scheme:[^\s\x00-\x1f<>]*|email)>/).replace("scheme", /[a-zA-Z][a-zA-Z0-9+.-]{1,31}/).replace("email", /[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])/).getRegex();
+var zt = d3(me).replace("(?:-->|$)", "-->").getRegex();
+var Mt = d3("^comment|^</[a-zA-Z][a-zA-Z0-9-]*\\s*>|^<[a-zA-Z][a-zA-Z0-9-]*(?:attribute)*?\\s*/?>|^<\\?[\\s\\S]*?\\?>|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>").replace("comment", zt).replace("attribute", /\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?/).getRegex();
+var De = /\[(?:\\[\s\S]|[^\[\]\\])*\]/;
+var ie = d3(/(?:\[(?:brackets|\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\])|[^\[\]\\`])*?/).replace("brackets", De).getRegex();
+var oe = /\\[^ \t\n\x00-\x1f]|\\(?=[ \t\n])|[^ \t\n\x00-\x1f\\()]/;
+var Bt = d3(/\((?:char)*\)/).replace("char", oe).getRegex();
+var Dt = d3(/\((?:char|p1)*\)/).replace("char", oe).replace("p1", Bt).getRegex();
+var qt = d3(/\((?:char|p2)*\)/).replace("char", oe).replace("p2", Dt).getRegex();
+var Ht = d3(/(?!<)(?:char|p3)+/).replace("char", oe).replace("p3", qt).getRegex();
+var vt = d3(/^!?\[(label)\]\([ \t\n]*(href)(?:(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)(title))?[ \t\n]*\)/).replace("label", ie).replace("href", d3(/<(?:\\.|[^\n<>\\])*>|bareHref|(?=\))/).replace("bareHref", Ht).getRegex()).replace("title", /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\)/).getRegex();
+var Zt = d3(/^!?\[(label)\]\[(ref)\]/).replace("label", ie).replace("ref", fe).getRegex();
+var jt = d3(/^!?\[(ref)\](?:\[\])?/).replace("ref", fe).getRegex();
+var Se = /(?!\s*\])(?:\\[\s\S]|[^\[\]\\]){1,999}/;
+var Ft = d3(/(?:[^\[\]\\`]*(?:\[(?:brackets|\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\]))){0,999}?[^\[\]\\`]*?/).replace("brackets", De).getRegex();
+var Gt = d3("reflink|nolink(?!\\()", "g").replace("reflink", d3(/^!?\[(label)\]\[(ref)\]/).replace("label", Ft).replace("ref", Se).getRegex()).replace("nolink", d3(/^!?\[(ref)\](?:\[\])?/).replace("ref", Se).getRegex()).getRegex();
+var _e = /[hH][tT][tT][pP][sS]?|[fF][tT][pP]/;
+var Nt = /[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/;
+var Qt = d3(/(?:mailto:email|xmpp:email(?:\/[A-Za-z0-9@.]+)?)/).replace(/email/g, Nt).getRegex();
+var be = { _backpedal: v2, anyPunctuation: It, anyPunctuationOutsideCode: At, autolink: Et, blockSkip: ft, br: Ee, code: ct, del: v2, delLDelim: v2, delRDelim: v2, emStrongLDelim: mt, emStrongRDelimAst: Tt, emStrongRDelimUnd: yt, escape: ut, link: vt, nolink: jt, punctuation: ht, reflink: Zt, reflinkSearch: Gt, tag: Mt, text: pt, url: v2 };
+var Wt = { ...be, emStrongLDelim: Rt, emStrongRDelimAst: Pt, emStrongRDelimUnd: _t, link: d3(/^!?\[(label)\]\((.*?)\)/).replace("label", ie).getRegex(), reflink: d3(/^!?\[(label)\]\s*\[([^\]]*)\]/).replace("label", ie).getRegex() };
+var he = { ...be, emStrongRDelimAst: Ot, emStrongLDelim: xt, delLDelim: $t, delRDelim: Lt, url: d3(/^emailProtocol|^((?:protocol):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*|^email/).replace("emailProtocol", Qt).replace("protocol", _e).replace("email", /[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/).getRegex(), _backpedal: /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/, del: /^(~~?)(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))\1(?=[^~]|$)/, text: d3(/^(?:[A-Za-z0-9.+-]+(?=@)|[^a-zA-Z0-9](?=emailProtocol)|(`+|~+|[^`~])(?:(?=[`~])|(?= {2,}\n)|(?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)|[\s\S]*?(?:(?=[\\<!\[`*~_]|\b_|protocol:\/\/|wwwStart|$)|[^ ](?= {2,}\n)|[^a-zA-Z0-9](?=emailProtocol)|[^a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-](?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@))))/).replace("protocol", _e).replace(/emailProtocol/g, /(?:mailto|xmpp):/).replace("wwwStart", $e ? "(?<![^\\s*_~(])www\\." : "www\\.").getRegex() };
+var Ut = { ...he, br: d3(Ee).replace("{2,}", "*").getRegex(), text: d3(he.text).replace("\\b_", "\\b_| {2,}\\n").replace(/\{2,\}/g, "*").getRegex() };
+var ee = { normal: xe, gfm: at, pedantic: lt };
+var Q = { normal: be, gfm: he, breaks: Ut, pedantic: Wt };
+var Kt = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+var qe = (l3) => Kt[l3];
+function y3(l3, e2) {
   if (e2) {
-    if (m3.escapeTest.test(l4)) return l4.replace(m3.escapeReplace, ge);
-  } else if (m3.escapeTestNoEncode.test(l4)) return l4.replace(m3.escapeReplaceNoEncode, ge);
-  return l4;
+    if (T2.escapeTest.test(l3)) return l3.replace(T2.escapeReplace, qe);
+  } else if (T2.escapeTestNoEncode.test(l3)) return l3.replace(T2.escapeReplaceNoEncode, qe);
+  return l3;
 }
-function Y(l4) {
+function ve(l3) {
+  return T2.numericCharacterReference.test(l3) ? l3.replace(T2.numericCharacterReferenceOrAmpersand, (e2, t2, n2) => {
+    if (t2 === void 0 && n2 === void 0) return "&amp;";
+    let r2 = t2 === void 0 ? Number.parseInt(n2, 16) : Number.parseInt(t2, 10);
+    return r2 === 0 || r2 > 1114111 || r2 >= 55296 && r2 <= 57343 ? "\uFFFD" : r2 === 38 ? "&amp;" : String.fromCodePoint(r2);
+  }) : l3;
+}
+function Re(l3) {
   try {
-    l4 = encodeURI(l4).replace(m3.percentDecode, "%");
+    l3 = encodeURI(l3).replace(T2.percentDecode, "%");
   } catch {
     return null;
   }
-  return l4;
+  return l3;
 }
-function ee(l4, e2) {
-  let t2 = l4.replace(m3.findPipe, (r2, i2, o2) => {
-    let u2 = false, a3 = i2;
-    for (; --a3 >= 0 && o2[a3] === "\\"; ) u2 = !u2;
-    return u2 ? "|" : " |";
-  }), n2 = t2.split(m3.splitPipe), s2 = 0;
+function ae(l3, e2) {
+  let t2 = l3.replace(T2.findPipe, (s2, o2, i2) => {
+    let a3 = false, c3 = o2;
+    for (; --c3 >= 0 && i2[c3] === "\\"; ) a3 = !a3;
+    return a3 ? "|" : " |";
+  }), n2 = t2.split(T2.splitPipe), r2 = 0;
   if (n2[0].trim() || n2.shift(), n2.length > 0 && !n2.at(-1)?.trim() && n2.pop(), e2) if (n2.length > e2) n2.splice(e2);
   else for (; n2.length < e2; ) n2.push("");
-  for (; s2 < n2.length; s2++) n2[s2] = n2[s2].trim().replace(m3.slashPipe, "|");
+  for (; r2 < n2.length; r2++) n2[r2] = n2[r2].trim().replace(T2.slashPipe, "|");
   return n2;
 }
-function $2(l4, e2, t2) {
-  let n2 = l4.length;
+function A2(l3, e2, t2) {
+  let n2 = l3.length;
   if (n2 === 0) return "";
-  let s2 = 0;
-  for (; s2 < n2; ) {
-    let r2 = l4.charAt(n2 - s2 - 1);
-    if (r2 === e2 && !t2) s2++;
-    else if (r2 !== e2 && t2) s2++;
+  let r2 = 0;
+  for (; r2 < n2; ) {
+    let s2 = l3.charAt(n2 - r2 - 1);
+    if (s2 === e2 && !t2) r2++;
+    else if (s2 !== e2 && t2) r2++;
     else break;
   }
-  return l4.slice(0, n2 - s2);
+  return l3.slice(0, n2 - r2);
 }
-function te(l4) {
-  let e2 = l4.split(`
+function Te(l3) {
+  let e2 = l3.split(`
 `), t2 = e2.length - 1;
-  for (; t2 >= 0 && m3.blankLine.test(e2[t2]); ) t2--;
-  return e2.length - t2 <= 2 ? l4 : e2.slice(0, t2 + 1).join(`
+  for (; t2 >= 0 && T2.blankLine.test(e2[t2]); ) t2--;
+  return e2.length - t2 <= 2 ? l3 : e2.slice(0, t2 + 1).join(`
 `);
 }
-function fe(l4, e2) {
-  if (l4.indexOf(e2[1]) === -1) return -1;
+function U2(l3) {
+  return l3.trim().replace(T2.multipleSpaceGlobal, " ").toLowerCase().toUpperCase().toLowerCase();
+}
+function Oe(l3, e2) {
+  if (l3.indexOf(e2[0]) === -1 && l3.indexOf(e2[1]) === -1) return -1;
   let t2 = 0;
-  for (let n2 = 0; n2 < l4.length; n2++) if (l4[n2] === "\\") n2++;
-  else if (l4[n2] === e2[0]) t2++;
-  else if (l4[n2] === e2[1] && (t2--, t2 < 0)) return n2;
+  for (let n2 = 0; n2 < l3.length; n2++) if (l3[n2] === "\\") n2++;
+  else if (l3[n2] === e2[0]) t2++;
+  else if (l3[n2] === e2[1] && (t2--, t2 < 0)) return n2;
   return t2 > 0 ? -2 : -1;
 }
-function me(l4, e2 = 0) {
+var W = /* @__PURE__ */ new WeakMap();
+function we(l3) {
+  let e2 = { "*": -1, _: -1 }, t2 = -1, n2 = l3.length;
+  for (let r2 = 0; r2 < n2; r2++) {
+    let s2 = l3[r2];
+    if (s2 !== "*" && s2 !== "_" && s2 !== "~") continue;
+    let o2 = r2 === 0 ? `
+` : l3[r2 - 1], i2 = r2 + 1;
+    for (; i2 < n2 && l3[i2] === s2; ) i2++;
+    o2 !== " " && o2 !== "	" && o2 !== `
+` && o2 !== "\r" && o2 !== "\f" && (s2 === "~" ? t2 = r2 : e2[s2] = r2), r2 = i2 - 1;
+  }
+  return { maskedSrc: l3, lastPossibleEmStrongCloserIndex: e2, lastPossibleDelCloserIndex: t2 };
+}
+function Ze(l3, e2) {
+  let t2 = we(e2), n2 = W.get(l3);
+  n2 ? n2.push(t2) : W.set(l3, [t2]);
+}
+function je(l3) {
+  let e2 = W.get(l3);
+  e2 && (e2.pop(), e2.length === 0 && W.delete(l3));
+}
+function le(l3, e2, t2) {
+  let n2 = W.get(l3)?.at(-1);
+  return n2 && n2.maskedSrc === e2 ? n2.lastPossibleEmStrongCloserIndex[t2] : we(e2).lastPossibleEmStrongCloserIndex[t2];
+}
+function ue(l3, e2) {
+  let t2 = W.get(l3)?.at(-1);
+  return t2 && t2.maskedSrc === e2 ? t2.lastPossibleDelCloserIndex : we(e2).lastPossibleDelCloserIndex;
+}
+function te(l3, e2 = 0) {
   let t2 = e2, n2 = "";
-  for (let s2 of l4) if (s2 === "	") {
-    let r2 = 4 - t2 % 4;
-    n2 += " ".repeat(r2), t2 += r2;
-  } else n2 += s2, t2++;
+  for (let r2 of l3) if (r2 === "	") {
+    let s2 = 4 - t2 % 4;
+    n2 += " ".repeat(s2), t2 += s2;
+  } else n2 += r2, t2++;
   return n2;
 }
-function xe(l4, e2, t2, n2, s2) {
-  let r2 = e2.href, i2 = e2.title || null, o2 = l4[1].replace(s2.other.outputLinkReplace, "$1"), u2 = l4[0].charAt(0) === "!";
-  n2.state.inLink = true;
-  let a3 = n2.state.linkEmitted, p3 = n2.state.inRawBlock;
-  n2.state.linkEmitted = false;
-  let c3 = n2.inlineTokens(o2), h3 = n2.state.linkEmitted;
-  if (n2.state.linkEmitted = a3, n2.state.inLink = false, !u2) {
-    if (h3) {
-      n2.state.inRawBlock = p3;
+function Fe(l3) {
+  let e2, t2 = false;
+  return l3.map((n2) => {
+    if (t2) return n2;
+    let { depth: r2, expanded: s2, keptIndent: o2, content: i2 } = Xt(n2, e2?.depth ?? 1 / 0);
+    if (e2?.depth !== r2 && (e2 = void 0), e2) {
+      let c3 = T2.blockquoteFenceClose.exec(i2)?.[1];
+      return !c3 || c3[0] !== e2.marker[0] || c3.length < e2.marker.length ? o2 : (e2 = void 0, s2);
+    }
+    if (t2 = T2.blockquoteListItemStart.test(i2), t2) return n2;
+    let a3 = T2.blockquoteFenceOpen.exec(i2)?.[1];
+    return a3 && (e2 = { marker: a3, depth: r2 }), s2;
+  }).join(`
+`);
+}
+function Xt(l3, e2) {
+  let t2 = 0, n2 = 0, r2 = 0, s2 = 0, o2 = "";
+  for (; r2 < e2; ) {
+    let u2 = t2, g3 = n2;
+    for (; l3[u2] === " " || l3[u2] === "	"; ) g3 += He(l3[u2], g3), u2++;
+    if (l3[u2] !== ">" || g3 - s2 > 3) break;
+    o2 += " ".repeat(g3 - n2) + ">", r2++, t2 = u2 + 1, n2 = g3 + 1, s2 = l3[t2] === " " || l3[t2] === "	" ? n2 + 1 : n2;
+  }
+  if (r2 === 0) return { depth: r2, expanded: l3, keptIndent: l3, content: l3 };
+  let i2 = "", a3 = "";
+  for (; (l3[t2] === " " || l3[t2] === "	") && n2 < s2 + 4; ) {
+    let u2 = He(l3[t2], n2);
+    i2 += " ".repeat(u2), a3 += n2 < s2 && u2 > 1 ? " ".repeat(u2) : l3[t2], n2 += u2, t2++;
+  }
+  let c3 = l3.slice(t2);
+  return { depth: r2, expanded: o2 + i2 + c3, keptIndent: o2 + a3 + c3, content: " ".repeat(Math.max(0, n2 - s2)) + c3 };
+}
+function He(l3, e2) {
+  return l3 === "	" ? 4 - e2 % 4 : 1;
+}
+function Vt(l3, e2) {
+  let t2 = "";
+  for (let n2 = 0; n2 < l3.length; n2++) {
+    if (l3[n2] === "`") {
+      let r2 = e2.inline.code.exec(l3.slice(n2));
+      if (r2) {
+        t2 += r2[0], n2 += r2[0].length - 1;
+        continue;
+      }
+    }
+    if (l3[n2] === "\\" && (l3[n2 + 1] === "[" || l3[n2 + 1] === "]")) {
+      t2 += l3[n2 + 1], n2++;
+      continue;
+    }
+    t2 += l3[n2];
+  }
+  return t2;
+}
+function Ge(l3, e2, t2, n2, r2) {
+  let s2 = e2.href, o2 = e2.title || null, i2 = Vt(l3[1], r2), a3 = l3[0].charAt(0) === "!", c3 = n2.state.inLink, u2 = n2.state.linkEmitted, g3 = n2.state.inRawBlock;
+  n2.state.inLink = true, n2.state.linkEmitted = false;
+  let h3 = n2.inlineTokens(i2), p3 = n2.state.linkEmitted;
+  if (n2.state.linkEmitted = u2, n2.state.inLink = c3, !a3) {
+    if (p3) {
+      n2.state.inRawBlock = g3;
       return;
     }
     n2.state.linkEmitted = true;
   }
-  return { type: u2 ? "image" : "link", raw: t2, href: r2, title: i2, text: o2, tokens: c3 };
+  return { type: a3 ? "image" : "link", raw: t2, href: s2, title: o2, text: i2, tokens: h3 };
 }
-function kt(l4, e2, t2) {
-  let n2 = l4.match(t2.other.indentCodeCompensation);
+function Jt(l3, e2, t2) {
+  let n2 = l3.match(t2.other.indentCodeCompensation);
   if (n2 === null) return e2;
-  let s2 = n2[1];
+  let r2 = n2[1];
   return e2.split(`
-`).map((r2) => {
-    let i2 = r2.match(t2.other.beginningSpace);
-    if (i2 === null) return r2;
-    let [o2] = i2;
-    return o2.length >= s2.length ? r2.slice(s2.length) : r2;
+`).map((s2) => {
+    let o2 = s2.match(t2.other.beginningSpace);
+    if (o2 === null) return s2;
+    let [i2] = o2;
+    return s2.slice(Math.min(i2.length, r2.length));
   }).join(`
 `);
 }
-var y3 = class {
+function Ne(l3, e2, t2, n2) {
+  if (!e2.includes("<")) return false;
+  for (let r2 = 0; r2 < e2.length; r2++) {
+    if (e2[r2] === "\\") {
+      r2++;
+      continue;
+    }
+    if (e2[r2] === "`") {
+      let i2 = n2.inline.code.exec(e2.slice(r2));
+      if (i2) {
+        r2 += i2[0].length - 1;
+        continue;
+      }
+    }
+    if (e2[r2] !== "<") continue;
+    let s2 = l3.slice(t2 + r2), o2 = n2.inline.tag.exec(s2) || n2.inline.autolink.exec(s2);
+    if (o2) {
+      if (o2[0].length > e2.length - r2) return true;
+      r2 += o2[0].length - 1;
+    }
+  }
+  return false;
+}
+var $2 = class {
   constructor(e2) {
     __publicField(this, "options");
     __publicField(this, "rules");
     __publicField(this, "lexer");
-    this.options = e2 || R2;
+    this.options = e2 || _2;
   }
   space(e2) {
     let t2 = this.rules.block.newline.exec(e2);
@@ -23496,15 +26833,17 @@ var y3 = class {
   code(e2) {
     let t2 = this.rules.block.code.exec(e2);
     if (t2) {
-      let n2 = this.options.pedantic ? t2[0] : te(t2[0]), s2 = n2.replace(this.rules.other.codeRemoveIndent, "");
-      return { type: "code", raw: n2, codeBlockStyle: "indented", text: s2 };
+      let n2 = this.options.pedantic ? t2[0] : Te(t2[0]), r2 = n2.replace(this.rules.other.codeRemoveIndent, "");
+      return { type: "code", raw: n2, codeBlockStyle: "indented", text: r2 };
     }
   }
   fences(e2) {
     let t2 = this.rules.block.fences.exec(e2);
     if (t2) {
-      let n2 = t2[0], s2 = kt(n2, t2[3] || "", this.rules);
-      return { type: "code", raw: n2, lang: t2[2] ? t2[2].trim().replace(this.rules.inline.anyPunctuation, "$1") : t2[2], text: s2 };
+      let n2 = t2[0], r2 = Jt(n2, t2[3] || "", this.rules);
+      return t2[3] !== void 0 && (r2 === "" || r2.endsWith(`
+`)) && (r2 += `
+`), { type: "code", raw: n2, lang: t2[2] ? t2[2].trim().replace(this.rules.inline.anyPunctuation, "$1") : t2[2], text: r2 };
     }
   }
   heading(e2) {
@@ -23512,155 +26851,195 @@ var y3 = class {
     if (t2) {
       let n2 = t2[2].trim();
       if (this.rules.other.endingHash.test(n2)) {
-        let s2 = $2(n2, "#");
-        (this.options.pedantic || !s2 || this.rules.other.endingSpaceChar.test(s2)) && (n2 = s2.trim());
+        let r2 = A2(n2, "#");
+        (this.options.pedantic || !r2 || this.rules.other.endingSpaceTabChar.test(r2)) && (n2 = r2.trim());
       }
-      return { type: "heading", raw: $2(t2[0], `
+      return { type: "heading", raw: A2(t2[0], `
 `), depth: t2[1].length, text: n2, tokens: this.lexer.inline(n2) };
     }
   }
   hr(e2) {
     let t2 = this.rules.block.hr.exec(e2);
-    if (t2) return { type: "hr", raw: $2(t2[0], `
+    if (t2) return { type: "hr", raw: A2(t2[0], `
 `) };
   }
   blockquote(e2) {
     let t2 = this.rules.block.blockquote.exec(e2);
     if (t2) {
-      let n2 = $2(t2[0], `
+      let n2 = A2(t2[0], `
 `).split(`
-`), s2 = "", r2 = "", i2 = [];
+`), r2 = "", s2 = "", o2 = [];
       for (; n2.length > 0; ) {
-        let o2 = false, u2 = [], a3;
-        for (a3 = 0; a3 < n2.length; a3++) if (this.rules.other.blockquoteStart.test(n2[a3])) u2.push(n2[a3]), o2 = true;
-        else if (!o2) u2.push(n2[a3]);
+        let i2 = false, a3 = [], c3;
+        for (c3 = 0; c3 < n2.length; c3++) if (this.rules.other.blockquoteStart.test(n2[c3])) a3.push(n2[c3]), i2 = true;
+        else if (!i2) a3.push(n2[c3]);
         else break;
-        n2 = n2.slice(a3);
-        let p3 = u2.join(`
-`), c3 = p3.replace(this.rules.other.blockquoteSetextReplace, `
+        n2 = n2.slice(c3);
+        let u2 = a3.join(`
+`), h3 = (this.lexer.state.top && !this.lexer.state.inBlockquote && u2.includes("	") ? Fe(a3) : u2).replace(this.rules.other.blockquoteMarkerWhitespace, (O3, k, m3) => m3.startsWith(" ") ? k + " " + m3.slice(1) : k + te(m3, k.length)).replace(this.rules.other.blockquoteSetextReplace, `
     $1`).replace(this.rules.other.blockquoteSetextReplace2, "");
-        s2 = s2 ? `${s2}
-${p3}` : p3, r2 = r2 ? `${r2}
-${c3}` : c3;
-        let h3 = this.lexer.state.top;
-        if (this.lexer.state.top = true, this.lexer.blockTokens(c3, i2, true), this.lexer.state.top = h3, n2.length === 0) break;
-        let d3 = i2.at(-1);
-        if (d3?.type === "code") break;
-        if (d3?.type === "blockquote") {
-          let O3 = d3, g3 = n2.join(`
-`), w3 = O3.raw + `
-` + g3.replace(this.rules.other.blockquoteSetextReplace2, ""), E3 = this.blockquote(w3);
-          i2[i2.length - 1] = E3, s2 = `${s2}
-${g3}`, r2 = r2.substring(0, r2.length - O3.text.length) + E3.text;
+        r2 = r2 ? `${r2}
+${u2}` : u2, s2 = s2 ? `${s2}
+${h3}` : h3;
+        let p3 = this.lexer.state.top, x2 = this.lexer.state.inBlockquote;
+        if (this.lexer.state.top = true, this.lexer.state.inBlockquote = true, this.lexer.blockTokens(h3, o2, true), this.lexer.state.top = p3, this.lexer.state.inBlockquote = x2, n2.length === 0) break;
+        let f3 = o2.at(-1);
+        if (f3?.type === "code" || f3?.type === "heading" || f3?.type === "hr" || f3?.type === "html" || f3?.type === "table") break;
+        if (f3?.type === "blockquote") {
+          let O3 = f3, k = n2.join(`
+`), m3 = O3.raw + `
+` + k.replace(this.rules.other.blockquoteSetextReplace2, "");
+          this.lexer.state.inBlockquote = true;
+          let S2 = this.blockquote(m3);
+          this.lexer.state.inBlockquote = x2, o2[o2.length - 1] = S2;
+          let R2 = m3.substring(S2.raw.length).replace(/^\n/, ""), B = R2 ? R2.split(`
+`).length : 0, L = B ? n2.slice(0, -B) : n2;
+          if (L.length > 0 && (r2 = `${r2}
+${L.join(`
+`)}`), s2 = s2.substring(0, s2.length - O3.text.length) + S2.text, n2 = n2.slice(L.length), n2.length > 0 && this.rules.other.blockquoteStart.test(n2[0])) continue;
           break;
-        } else if (d3?.type === "list") {
-          let O3 = d3, g3 = O3.raw + `
+        } else if (f3?.type === "list") {
+          let O3 = f3, k = O3.raw + `
 ` + n2.join(`
-`), w3 = this.list(g3);
-          i2[i2.length - 1] = w3, s2 = s2.substring(0, s2.length - d3.raw.length) + w3.raw, r2 = r2.substring(0, r2.length - O3.raw.length) + w3.raw, n2 = g3.substring(i2.at(-1).raw.length).split(`
+`), m3 = this.list(k);
+          o2[o2.length - 1] = m3;
+          let S2 = m3.raw.length > O3.raw.length ? k.slice(O3.raw.length + 1, m3.raw.length).split(`
+`).length : 0;
+          if (S2 > 0) {
+            let R2 = n2.slice(0, S2).join(`
 `);
+            r2 = `${r2}
+${R2}`, s2 = `${s2}
+${R2}`;
+          }
+          if (n2 = n2.slice(S2), n2.length > 0 && !this.rules.other.blockquoteStart.test(n2[0])) break;
           continue;
         }
       }
-      return { type: "blockquote", raw: s2, tokens: i2, text: r2 };
+      return { type: "blockquote", raw: r2, tokens: o2, text: s2 };
     }
   }
   list(e2) {
     let t2 = this.rules.block.list.exec(e2);
     if (t2) {
-      let n2 = t2[1].trim(), s2 = n2.length > 1, r2 = { type: "list", raw: "", ordered: s2, start: s2 ? +n2.slice(0, -1) : "", loose: false, items: [] };
-      n2 = s2 ? `\\d{1,9}\\${n2.slice(-1)}` : `\\${n2}`, this.options.pedantic && (n2 = s2 ? n2 : "[*+-]");
-      let i2 = this.rules.other.listItemRegex(n2), o2 = false;
+      if (!this.options.pedantic && this.lexer.state.lastToken?.type === "text" && !this.rules.other.listInterruptsParagraph.test(e2)) return;
+      let n2 = e2, r2 = () => n2.length - e2.length, s2 = t2[1].trim(), o2 = s2.length > 1, i2 = { type: "list", raw: "", ordered: o2, start: o2 ? +s2.slice(0, -1) : "", loose: false, items: [] };
+      s2 = o2 ? `\\d{1,9}\\${s2.slice(-1)}` : `\\${s2}`, this.options.pedantic && (s2 = o2 ? s2 : "[*+-]");
+      let a3 = this.rules.other.listItemRegex(s2), c3 = false;
       for (; e2; ) {
-        let a3 = false, p3 = "", c3 = "";
-        if (!(t2 = i2.exec(e2)) || this.rules.block.hr.test(e2)) break;
-        p3 = t2[0], e2 = e2.substring(p3.length);
-        let h3 = me(t2[2].split(`
-`, 1)[0], t2[1].length), d3 = e2.split(`
-`, 1)[0], O3 = !h3.trim(), g3 = 0;
-        if (this.options.pedantic ? (g3 = 2, c3 = h3.trimStart()) : O3 ? g3 = t2[1].length + 1 : (g3 = h3.search(this.rules.other.nonSpaceChar), g3 = g3 > 4 ? 1 : g3, c3 = h3.slice(g3), g3 += t2[1].length), O3 && this.rules.other.blankLine.test(d3) && (p3 += d3 + `
-`, e2 = e2.substring(d3.length + 1), a3 = true), !a3) {
-          let w3 = this.rules.other.nextBulletRegex(g3), E3 = this.rules.other.hrRegex(g3), ne = this.rules.other.fencesBeginRegex(g3), re = this.rules.other.headingBeginRegex(g3), be = this.rules.other.htmlBeginRegex(g3), Re = this.rules.other.blockquoteBeginRegex(g3);
+        let h3 = false, p3 = "";
+        if (!(t2 = a3.exec(e2)) || this.rules.block.hr.test(e2)) break;
+        let x2 = r2();
+        e2 = e2.substring(t2[0].length);
+        let f3 = t2[2].split(`
+`, 1)[0], O3 = t2[1].length, k = this.options.pedantic ? te(f3, O3) : f3.replace(this.rules.other.leadingSpaceTab, (L) => te(L, O3)), m3 = e2.split(`
+`, 1)[0], S2 = !k.trim(), R2 = 0;
+        if (this.options.pedantic ? (R2 = 2, p3 = k.trimStart()) : S2 ? R2 = O3 + 1 : (R2 = k.search(this.rules.other.nonSpaceChar), R2 = R2 > 4 ? 1 : R2, p3 = k.slice(R2), R2 += O3), S2 && this.rules.other.blankLine.test(m3) && (e2 = e2.substring(m3.length + 1), h3 = true), !h3) {
+          let L = this.rules.other.nextBulletRegex(R2), K = this.rules.other.hrRegex(R2), re = this.rules.other.fencesBeginRegex(R2), q = this.options.pedantic ? this.rules.other.pedanticHeadingBeginRegex(R2) : this.rules.other.headingBeginRegex(R2), X = this.rules.other.htmlBeginRegex(R2), se = this.rules.other.blockquoteBeginRegex(R2), ce = false;
           for (; e2; ) {
-            let N2 = e2.split(`
-`, 1)[0], D3;
-            if (d3 = N2, this.options.pedantic ? (d3 = d3.replace(this.rules.other.listReplaceNesting, "  "), D3 = d3) : D3 = d3.replace(this.rules.other.tabCharGlobal, "    "), ne.test(d3) || re.test(d3) || be.test(d3) || Re.test(d3) || w3.test(d3) || E3.test(d3)) break;
-            if (D3.search(this.rules.other.nonSpaceChar) >= g3 || !d3.trim()) c3 += `
-` + D3.slice(g3);
+            let Pe = e2.split(`
+`, 1)[0], j;
+            if (m3 = Pe, this.options.pedantic ? (m3 = m3.replace(this.rules.other.listReplaceNesting, "  "), j = m3) : j = m3.replace(this.rules.other.leadingSpaceTab, (C2) => te(C2)), re.test(m3) || q.test(m3) || X.test(m3) || se.test(m3) || L.test(m3) || K.test(m3)) break;
+            if (j.search(this.rules.other.nonSpaceChar) >= R2 || !m3.trim()) p3 += `
+` + j.slice(R2), ce = false;
             else {
-              if (O3 || h3.replace(this.rules.other.tabCharGlobal, "    ").search(this.rules.other.nonSpaceChar) >= 4 || ne.test(h3) || re.test(h3) || E3.test(h3)) break;
-              c3 += `
-` + d3;
+              if (S2) break;
+              let C2 = k;
+              if (!this.options.pedantic && !p3.includes(`
+`) && !k.includes("	")) {
+                let F;
+                for (; !K.test(C2) && (F = this.rules.other.nestedBlockMarker.exec(C2)); ) C2 = C2.slice(F[0].length);
+                if (!C2.trim()) break;
+              }
+              if (C2.replace(this.rules.other.tabCharGlobal, "    ").search(this.rules.other.nonSpaceChar) >= 4 || re.test(C2) || q.test(C2) || X.test(C2) || K.test(C2)) break;
+              if (!this.options.pedantic && !ce) {
+                let F = k.replace(this.rules.other.nestedContainerMarkers, "");
+                if (this.rules.block.fences.test(F) || this.rules.block.heading.test(F) || this.rules.block.hr.test(F)) break;
+              }
+              let We = !this.options.pedantic && /^ {0,3}(?:=+|-+) *$/.test(m3) && this.rules.block.lheading.test(`${k}
+${m3}`) ? `    ${j.replace(/^ {0,3}/, "")}` : m3;
+              p3 += `
+` + We, ce = true;
             }
-            O3 = !d3.trim(), p3 += N2 + `
-`, e2 = e2.substring(N2.length + 1), h3 = D3.slice(g3);
+            S2 = !m3.trim(), e2 = e2.substring(Pe.length + 1), k = j.slice(R2);
           }
         }
-        r2.loose || (o2 ? r2.loose = true : this.rules.other.doubleBlankLine.test(p3) && (o2 = true)), r2.items.push({ type: "list_item", raw: p3, task: !!this.options.gfm && this.rules.other.listIsTask.test(c3), loose: false, text: c3, tokens: [] }), r2.raw += p3;
+        let B = n2.slice(x2, r2());
+        i2.loose || (c3 ? i2.loose = true : this.rules.other.doubleBlankLine.test(B) && (c3 = true)), i2.items.push({ type: "list_item", raw: B, task: !!this.options.gfm && this.rules.other.listIsTask.test(p3), loose: false, text: p3, tokens: [] });
       }
-      let u2 = r2.items.at(-1);
+      let u2 = i2.items.at(-1);
       if (u2) u2.raw = u2.raw.trimEnd(), u2.text = u2.text.trimEnd();
       else return;
-      r2.raw = r2.raw.trimEnd();
-      for (let a3 of r2.items) if (this.lexer.state.top = false, a3.tokens = this.lexer.blockTokens(a3.text, []), !r2.loose) {
-        let p3 = a3.tokens.filter((h3) => h3.type === "space"), c3 = p3.length > 0 && p3.some((h3) => this.rules.other.anyLine.test(h3.raw));
-        r2.loose = c3;
+      i2.raw = n2.slice(0, r2()).trimEnd();
+      let g3 = [];
+      for (let h3 of i2.items) if (this.lexer.state.top = false, g3.push(this.lexer.inlineQueue.length), h3.tokens = this.lexer.blockTokens(h3.text, []), !i2.loose) {
+        let p3 = h3.tokens.filter((f3) => f3.type === "space"), x2 = p3.length > 0 && p3.some((f3) => this.rules.other.anyLine.test(f3.raw));
+        i2.loose = x2;
       }
-      for (let a3 of r2.items) {
-        let p3 = a3.tokens[0];
-        if (a3.task && (p3?.type === "text" || p3?.type === "paragraph")) {
-          a3.text = a3.text.replace(this.rules.other.listReplaceTask, ""), p3.raw = p3.raw.replace(this.rules.other.listReplaceTask, ""), p3.text = p3.text.replace(this.rules.other.listReplaceTask, "");
-          for (let h3 = this.lexer.inlineQueue.length - 1; h3 >= 0; h3--) if (this.rules.other.listIsTask.test(this.lexer.inlineQueue[h3].src)) {
-            this.lexer.inlineQueue[h3].src = this.lexer.inlineQueue[h3].src.replace(this.rules.other.listReplaceTask, "");
+      for (let h3 = 0; h3 < i2.items.length; h3++) {
+        let p3 = i2.items[h3], x2 = p3.tokens[0];
+        if (p3.task && (x2?.type === "text" || x2?.type === "paragraph")) {
+          p3.text = p3.text.replace(this.rules.other.listReplaceTask, ""), x2.raw = x2.raw.replace(this.rules.other.listReplaceTask, ""), x2.text = x2.text.replace(this.rules.other.listReplaceTask, "");
+          let f3 = this.lexer.inlineQueue;
+          for (let k = g3[h3]; k < f3.length; k++) if (f3[k].tokens === x2.tokens) {
+            f3[k].src = f3[k].src.replace(this.rules.other.listReplaceTask, "");
             break;
           }
-          let c3 = this.rules.other.listTaskCheckbox.exec(a3.raw);
-          if (c3) {
-            let h3 = { type: "checkbox", raw: c3[0] + " ", checked: c3[0] !== "[ ]" };
-            a3.checked = h3.checked, r2.loose ? a3.tokens[0] && ["paragraph", "text"].includes(a3.tokens[0].type) && "tokens" in a3.tokens[0] && a3.tokens[0].tokens ? (a3.tokens[0].raw = h3.raw + a3.tokens[0].raw, a3.tokens[0].text = h3.raw + a3.tokens[0].text, a3.tokens[0].tokens.unshift(h3)) : a3.tokens.unshift({ type: "paragraph", raw: h3.raw, text: h3.raw, tokens: [h3] }) : a3.tokens.unshift(h3);
+          let O3 = this.rules.other.listTaskCheckbox.exec(p3.raw);
+          if (O3) {
+            let k = { type: "checkbox", raw: O3[0] + " ", checked: O3[0] !== "[ ]" };
+            p3.checked = k.checked, i2.loose ? p3.tokens[0] && ["paragraph", "text"].includes(p3.tokens[0].type) && "tokens" in p3.tokens[0] && p3.tokens[0].tokens ? (p3.tokens[0].raw = k.raw + p3.tokens[0].raw, p3.tokens[0].text = k.raw + p3.tokens[0].text, p3.tokens[0].tokens.unshift(k)) : p3.tokens.unshift({ type: "paragraph", raw: k.raw, text: k.raw, tokens: [k] }) : p3.tokens.unshift(k);
           }
-        } else a3.task && (a3.task = false);
+        } else p3.task && (p3.task = false);
       }
-      if (r2.loose) for (let a3 of r2.items) {
-        a3.loose = true;
-        for (let p3 of a3.tokens) p3.type === "text" && (p3.type = "paragraph");
+      if (i2.loose) for (let h3 of i2.items) {
+        h3.loose = true;
+        for (let p3 of h3.tokens) p3.type === "text" && (p3.type = "paragraph");
       }
-      return r2;
+      return i2;
     }
   }
   html(e2) {
     let t2 = this.rules.block.html.exec(e2);
     if (t2) {
-      let n2 = te(t2[0]);
+      if (this.lexer.state.lastToken?.type === "paragraph" && !this.rules.other.htmlBeginRegex(4).test(e2)) return;
+      let n2 = Te(t2[0]);
       return { type: "html", block: true, raw: n2, pre: t2[1] === "pre" || t2[1] === "script" || t2[1] === "style", text: n2 };
     }
   }
   def(e2) {
     let t2 = this.rules.block.def.exec(e2);
     if (t2) {
-      let n2 = t2[1].toLowerCase().replace(this.rules.other.multipleSpaceGlobal, " "), s2 = t2[2] ? t2[2].replace(this.rules.other.hrefBrackets, "$1").replace(this.rules.inline.anyPunctuation, "$1") : "", r2 = t2[3] ? t2[3].substring(1, t2[3].length - 1).replace(this.rules.inline.anyPunctuation, "$1") : t2[3];
-      return { type: "def", tag: n2, raw: $2(t2[0], `
-`), href: s2, title: r2 };
+      if (!this.rules.other.startAngleBracket.test(t2[2]) && Oe(t2[2], "()") !== -1) return;
+      let n2 = U2(t2[1]), r2 = t2[2] ? t2[2].replace(this.rules.other.hrefBrackets, "$1").replace(this.rules.inline.anyPunctuation, "$1") : "", s2 = t2[3] ? t2[3].substring(1, t2[3].length - 1).replace(this.rules.inline.anyPunctuation, "$1") : t2[3];
+      return { type: "def", tag: n2, raw: A2(t2[0], `
+`), href: r2, title: s2 };
     }
   }
   table(e2) {
-    let t2 = this.rules.block.table.exec(e2);
-    if (!t2 || !this.rules.other.tableDelimiter.test(t2[2])) return;
-    let n2 = ee(t2[1]), s2 = t2[2].replace(this.rules.other.tableAlignChars, "").split("|"), r2 = t2[3]?.trim() ? t2[3].replace(this.rules.other.tableRowBlankLine, "").split(`
-`) : [], i2 = { type: "table", raw: $2(t2[0], `
+    let t2, n2;
+    if (this.options.gfm && !this.options.pedantic) {
+      let i2 = this.rules.other.tableHeader.exec(e2);
+      if (!i2 || !this.rules.other.tableDelimiter.test(i2[2]) || (t2 = ae(i2[1]), n2 = i2[2].replace(this.rules.other.tableAlignChars, "").split("|"), t2.length !== n2.length)) return;
+    }
+    let r2 = this.rules.block.table.exec(e2);
+    if (!r2 || !this.rules.other.tableDelimiter.test(r2[2])) return;
+    t2 ?? (t2 = ae(r2[1])), n2 ?? (n2 = r2[2].replace(this.rules.other.tableAlignChars, "").split("|"));
+    let s2 = r2[3]?.trim() ? r2[3].replace(this.rules.other.tableRowBlankLine, "").split(`
+`) : [], o2 = { type: "table", raw: A2(r2[0], `
 `), header: [], align: [], rows: [] };
-    if (n2.length === s2.length) {
-      for (let o2 of s2) this.rules.other.tableAlignRight.test(o2) ? i2.align.push("right") : this.rules.other.tableAlignCenter.test(o2) ? i2.align.push("center") : this.rules.other.tableAlignLeft.test(o2) ? i2.align.push("left") : i2.align.push(null);
-      for (let o2 = 0; o2 < n2.length; o2++) i2.header.push({ text: n2[o2], tokens: this.lexer.inline(n2[o2]), header: true, align: i2.align[o2] });
-      for (let o2 of r2) i2.rows.push(ee(o2, i2.header.length).map((u2, a3) => ({ text: u2, tokens: this.lexer.inline(u2), header: false, align: i2.align[a3] })));
-      return i2;
+    if (t2.length === n2.length) {
+      for (let i2 of n2) this.rules.other.tableAlignRight.test(i2) ? o2.align.push("right") : this.rules.other.tableAlignCenter.test(i2) ? o2.align.push("center") : this.rules.other.tableAlignLeft.test(i2) ? o2.align.push("left") : o2.align.push(null);
+      for (let i2 = 0; i2 < t2.length; i2++) o2.header.push({ text: t2[i2], tokens: this.lexer.inline(t2[i2]), header: true, align: o2.align[i2] });
+      for (let i2 of s2) o2.rows.push(ae(i2, o2.header.length).map((a3, c3) => ({ text: a3, tokens: this.lexer.inline(a3), header: false, align: o2.align[c3] })));
+      return o2;
     }
   }
   lheading(e2) {
     let t2 = this.rules.block.lheading.exec(e2);
     if (t2) {
       let n2 = t2[1].trim();
-      return { type: "heading", raw: $2(t2[0], `
+      return { type: "heading", raw: A2(t2[0], `
 `), depth: t2[2].charAt(0) === "=" ? 1 : 2, text: n2, tokens: this.lexer.inline(n2) };
     }
   }
@@ -23674,258 +27053,297 @@ ${g3}`, r2 = r2.substring(0, r2.length - O3.text.length) + E3.text;
   }
   text(e2) {
     let t2 = this.rules.block.text.exec(e2);
-    if (t2) return { type: "text", raw: t2[0], text: t2[0], tokens: this.lexer.inline(t2[0]) };
+    if (t2) {
+      let n2 = t2[0], r2 = t2[0], s2 = this.rules.other.textIndentedContinuation.exec(e2.slice(n2.length));
+      return s2 && (n2 += s2[0], r2 += s2[0].replace(this.rules.other.codeRemoveIndent, "")), { type: "text", raw: n2, text: r2, tokens: this.lexer.inline(r2) };
+    }
   }
   escape(e2) {
+    if (e2.charCodeAt(0) !== 92) return;
     let t2 = this.rules.inline.escape.exec(e2);
     if (t2) return { type: "escape", raw: t2[0], text: t2[1] };
   }
   tag(e2) {
+    if (e2.charCodeAt(0) !== 60) return;
     let t2 = this.rules.inline.tag.exec(e2);
     if (t2) return !this.lexer.state.inLink && this.rules.other.startATag.test(t2[0]) ? this.lexer.state.inLink = true : this.lexer.state.inLink && this.rules.other.endATag.test(t2[0]) && (this.lexer.state.inLink = false), !this.lexer.state.inRawBlock && this.rules.other.startPreScriptTag.test(t2[0]) ? this.lexer.state.inRawBlock = true : this.lexer.state.inRawBlock && this.rules.other.endPreScriptTag.test(t2[0]) && (this.lexer.state.inRawBlock = false), { type: "html", raw: t2[0], inLink: this.lexer.state.inLink, inRawBlock: this.lexer.state.inRawBlock, block: false, text: t2[0] };
   }
   link(e2) {
-    let t2 = this.rules.inline.link.exec(e2);
-    if (t2) {
-      let n2 = t2[2].trim();
-      if (!this.options.pedantic && this.rules.other.startAngleBracket.test(n2)) {
-        if (!this.rules.other.endAngleBracket.test(n2)) return;
-        let i2 = $2(n2.slice(0, -1), "\\");
-        if ((n2.length - i2.length) % 2 === 0) return;
+    if (this.lexer.state.linkParenPossible === false) return;
+    let t2 = e2.charCodeAt(0);
+    if (t2 !== 91 && t2 !== 33) return;
+    let n2 = this.rules.inline.link.exec(e2);
+    if (n2) {
+      let r2 = n2[0].charAt(0) === "!" ? 2 : 1;
+      if (!this.options.pedantic && Ne(e2, n2[1], r2, this.rules)) return;
+      let s2 = n2[2].trim();
+      if (!this.options.pedantic && this.rules.other.startAngleBracket.test(s2)) {
+        if (!this.rules.other.endAngleBracket.test(s2)) return;
+        let c3 = A2(s2.slice(0, -1), "\\");
+        if ((s2.length - c3.length) % 2 === 0) return;
       } else {
-        let i2 = fe(t2[2], "()");
-        if (i2 === -2) return;
-        if (i2 > -1) {
-          let u2 = (t2[0].indexOf("!") === 0 ? 5 : 4) + t2[1].length + i2;
-          t2[2] = t2[2].substring(0, i2), t2[0] = t2[0].substring(0, u2).trim(), t2[3] = "";
+        let c3 = Oe(n2[2], "()");
+        if (c3 === -2) return;
+        if (c3 > -1) {
+          let g3 = (n2[0].indexOf("!") === 0 ? 5 : 4) + n2[1].length + c3;
+          n2[2] = n2[2].substring(0, c3), n2[0] = n2[0].substring(0, g3).trim(), n2[3] = "";
         }
       }
-      let s2 = t2[2], r2 = "";
+      let o2 = A2(n2[0].slice(0, -1), "\\");
+      if ((n2[0].length - o2.length) % 2 === 0) return;
+      let i2 = n2[2], a3 = "";
       if (this.options.pedantic) {
-        let i2 = this.rules.other.pedanticHrefTitle.exec(s2);
-        i2 && (s2 = i2[1], r2 = i2[3]);
-      } else r2 = t2[3] ? t2[3].slice(1, -1) : "";
-      return s2 = s2.trim(), this.rules.other.startAngleBracket.test(s2) && (this.options.pedantic && !this.rules.other.endAngleBracket.test(n2) ? s2 = s2.slice(1) : s2 = s2.slice(1, -1)), xe(t2, { href: s2 && s2.replace(this.rules.inline.anyPunctuation, "$1"), title: r2 && r2.replace(this.rules.inline.anyPunctuation, "$1") }, t2[0], this.lexer, this.rules);
+        let c3 = this.rules.other.pedanticHrefTitle.exec(i2);
+        c3 && (i2 = c3[1], a3 = c3[3]);
+      } else a3 = n2[3] ? n2[3].slice(1, -1) : "";
+      return i2 = i2.trim(), this.rules.other.startAngleBracket.test(i2) && (this.options.pedantic && !this.rules.other.endAngleBracket.test(s2) ? i2 = i2.slice(1) : i2 = i2.slice(1, -1)), Ge(n2, { href: i2 && i2.replace(this.rules.inline.anyPunctuation, "$1"), title: a3 && a3.replace(this.rules.inline.anyPunctuation, "$1") }, n2[0], this.lexer, this.rules);
     }
   }
   reflink(e2, t2) {
-    let n2;
-    if ((n2 = this.rules.inline.reflink.exec(e2)) || (n2 = this.rules.inline.nolink.exec(e2))) {
-      let s2 = (n2[2] || n2[1]).replace(this.rules.other.multipleSpaceGlobal, " "), r2 = t2[s2.toLowerCase()];
-      if (!r2) {
-        let i2 = n2[0].charAt(0);
+    let n2 = e2.charCodeAt(0);
+    if (n2 !== 91 && n2 !== 33) return;
+    let r2;
+    if ((r2 = this.rules.inline.reflink.exec(e2)) || (r2 = this.rules.inline.nolink.exec(e2))) {
+      let s2 = r2[0].charAt(0) === "!" ? 2 : 1;
+      if (!this.options.pedantic && Ne(e2, r2[1], s2, this.rules)) return;
+      let o2 = t2[U2(r2[2] || r2[1])];
+      if (!o2) {
+        let i2 = r2[0].charAt(0);
         return { type: "text", raw: i2, text: i2 };
       }
-      return xe(n2, r2, n2[0], this.lexer, this.rules);
+      return Ge(r2, o2, r2[0], this.lexer, this.rules);
     }
   }
   emStrong(e2, t2, n2 = "") {
-    let s2 = this.rules.inline.emStrongLDelim.exec(e2);
-    if (!s2 || !s2[1] && !s2[2] && !s2[3] && !s2[4] || s2[4] && n2.match(this.rules.other.unicodeAlphaNumeric)) return;
-    if (!(s2[1] || s2[3] || "") || !n2 || this.rules.inline.punctuation.exec(n2)) {
-      let i2 = [...s2[0]].length - 1, o2, u2, a3 = i2, p3 = 0, c3 = s2[0][0], h3 = n2 === c3, d3 = c3 === "*" ? this.rules.inline.emStrongRDelimAst : this.rules.inline.emStrongRDelimUnd;
-      for (d3.lastIndex = 0, t2 = t2.slice(-1 * e2.length + i2); (s2 = d3.exec(t2)) !== null; ) {
-        if (o2 = s2[1] || s2[2] || s2[3] || s2[4] || s2[5] || s2[6], !o2) continue;
-        if (u2 = [...o2].length, s2[3] || s2[4]) {
-          a3 += u2;
+    let r2 = this.rules.inline.emStrongLDelim.exec(e2);
+    if (!r2 || !r2[1] && !r2[2] && !r2[3] && !r2[4]) return;
+    let s2 = r2[0][0], o2 = n2 === s2, i2 = t2.length - e2.length, a3 = i2;
+    for (; !this.options.pedantic && a3 > 0 && t2[a3 - 1] === s2; ) a3--;
+    let c3 = [...t2.slice(Math.max(0, a3 - 2), a3)].at(-1) ?? "", u2 = c3 === "*" || c3 === "_" || !!this.rules.inline.punctuation.exec(c3);
+    a3 < i2 && (n2 = c3);
+    let g3 = a3 < i2 ? u2 : n2 === "*" || n2 === "_" || !!this.rules.inline.punctuation.exec(n2);
+    if (r2[4] && n2.match(this.rules.other.unicodeAlphaNumeric)) return;
+    let h3 = r2[1] || r2[3] || "";
+    if (!h3 || !n2 || g3) {
+      let p3 = [...r2[0]].length - 1, x2, f3, O3 = p3, k = 0, m3 = i2 - a3 + p3, S2 = !this.options.pedantic && !!c3.trim() && (!!h3 || s2 === "*" && !u2);
+      if (s2 !== "*" && s2 !== "_") return;
+      let R2 = s2 === "*" ? this.rules.inline.emStrongRDelimAst : this.rules.inline.emStrongRDelimUnd, B = le(this, t2, s2), L = t2.length - e2.length + p3;
+      if (B < L) return;
+      t2 = t2.slice(-1 * e2.length + p3);
+      let K = B - L;
+      for (R2.lastIndex = 0; (r2 = R2.exec(t2)) !== null && !(r2.index > K); ) {
+        if (x2 = r2[1] || r2[2] || r2[3] || r2[4] || r2[5] || r2[6], !x2) continue;
+        if (f3 = [...x2].length, r2[3] || r2[4]) {
+          O3 += f3;
           continue;
-        } else if (s2[5] || s2[6]) {
-          if (i2 % 3 && !((i2 + u2) % 3)) {
-            p3 += u2;
-            continue;
-          }
-          if (h3) break;
+        } else if ((r2[5] || r2[6] || S2) && m3 % 3 && !((m3 + f3) % 3)) {
+          if (o2 && (r2[5] || r2[6])) break;
+          k += f3;
+          continue;
         }
-        if (a3 -= u2, a3 > 0) continue;
-        u2 = Math.min(u2, u2 + a3 + p3);
-        let O3 = [...s2[0]][0].length, g3 = e2.slice(0, i2 + s2.index + O3 + u2);
-        if (Math.min(i2, u2) % 2) {
-          let E3 = g3.slice(1, -1);
-          return { type: "em", raw: g3, text: E3, tokens: this.lexer.inlineTokens(E3) };
+        if (O3 -= f3, O3 > 0) continue;
+        f3 = Math.min(f3, f3 + O3 + k);
+        let re = [...r2[0]][0].length, q = e2.slice(0, p3 + r2.index + re + f3);
+        if (Math.min(p3, f3) % 2) {
+          let se = q.slice(1, -1);
+          return { type: "em", raw: q, text: se, tokens: this.lexer.inlineTokens(se) };
         }
-        let w3 = g3.slice(2, -2);
-        return { type: "strong", raw: g3, text: w3, tokens: this.lexer.inlineTokens(w3) };
+        let X = q.slice(2, -2);
+        return { type: "strong", raw: q, text: X, tokens: this.lexer.inlineTokens(X) };
       }
     }
   }
   codespan(e2) {
+    if (e2.charCodeAt(0) !== 96) return;
     let t2 = this.rules.inline.code.exec(e2);
     if (t2) {
-      let n2 = t2[2].replace(this.rules.other.newLineCharGlobal, " "), s2 = this.rules.other.nonSpaceChar.test(n2), r2 = this.rules.other.startingSpaceChar.test(n2) && this.rules.other.endingSpaceChar.test(n2);
-      return s2 && r2 && (n2 = n2.substring(1, n2.length - 1)), { type: "codespan", raw: t2[0], text: n2 };
+      let n2 = t2[2].replace(this.rules.other.newLineCharGlobal, " "), r2 = this.rules.other.nonSpaceChar.test(n2), s2 = this.rules.other.startingSpaceChar.test(n2) && this.rules.other.endingSpaceChar.test(n2);
+      return r2 && s2 && (n2 = n2.substring(1, n2.length - 1)), { type: "codespan", raw: t2[0], text: n2 };
     }
   }
   br(e2) {
-    let t2 = this.rules.inline.br.exec(e2);
-    if (t2) return { type: "br", raw: t2[0] };
+    let t2 = e2.charCodeAt(0);
+    if (t2 !== 32 && t2 !== 92 && t2 !== 10) return;
+    let n2 = this.rules.inline.br.exec(e2);
+    if (n2) return { type: "br", raw: n2[0] };
   }
   del(e2, t2, n2 = "") {
-    let s2 = this.rules.inline.delLDelim.exec(e2);
-    if (!s2) return;
-    if (!(s2[1] || "") || !n2 || this.rules.inline.punctuation.exec(n2)) {
-      let i2 = [...s2[0]].length - 1, o2, u2, a3 = i2, p3 = this.rules.inline.delRDelim;
-      for (p3.lastIndex = 0, t2 = t2.slice(-1 * e2.length + i2); (s2 = p3.exec(t2)) !== null; ) {
-        if (o2 = s2[1] || s2[2] || s2[3] || s2[4] || s2[5] || s2[6], !o2 || (u2 = [...o2].length, u2 !== i2)) continue;
-        if (s2[3] || s2[4]) {
-          a3 += u2;
+    if (e2.charCodeAt(0) !== 126) return;
+    let r2 = this.rules.inline.delLDelim.exec(e2);
+    if (!r2) return;
+    if (!(r2[1] || "") || !n2 || this.rules.inline.punctuation.exec(n2)) {
+      let o2 = [...r2[0]].length - 1, i2, a3, c3 = o2, u2 = this.rules.inline.delRDelim, g3 = ue(this, t2), h3 = t2.length - e2.length + o2;
+      if (g3 < h3) return;
+      t2 = t2.slice(-1 * e2.length + o2);
+      let p3 = g3 - h3;
+      for (u2.lastIndex = 0; (r2 = u2.exec(t2)) !== null && !(r2.index > p3); ) {
+        if (i2 = r2[1] || r2[2] || r2[3] || r2[4] || r2[5] || r2[6], !i2 || (a3 = [...i2].length, a3 !== o2)) continue;
+        if (r2[3] || r2[4]) {
+          c3 += a3;
           continue;
         }
-        if (a3 -= u2, a3 > 0) continue;
-        u2 = Math.min(u2, u2 + a3);
-        let c3 = [...s2[0]][0].length, h3 = e2.slice(0, i2 + s2.index + c3 + u2), d3 = h3.slice(i2, -i2);
-        return { type: "del", raw: h3, text: d3, tokens: this.lexer.inlineTokens(d3) };
+        if (c3 -= a3, c3 > 0) continue;
+        a3 = Math.min(a3, a3 + c3);
+        let x2 = [...r2[0]][0].length, f3 = e2.slice(0, o2 + r2.index + x2 + a3), O3 = f3.slice(o2, -o2);
+        return { type: "del", raw: f3, text: O3, tokens: this.lexer.inlineTokens(O3) };
       }
     }
   }
   autolink(e2) {
+    if (e2.charCodeAt(0) !== 60) return;
     let t2 = this.rules.inline.autolink.exec(e2);
     if (t2) {
-      let n2, s2;
-      return t2[2] === "@" ? (n2 = t2[1], s2 = "mailto:" + n2) : (n2 = t2[1], s2 = n2), { type: "link", raw: t2[0], text: n2, href: s2, tokens: [{ type: "text", raw: n2, text: n2 }] };
+      let n2, r2;
+      return t2[2] === "@" ? (n2 = t2[1], r2 = "mailto:" + n2) : (n2 = t2[1], r2 = n2), { type: "link", raw: t2[0], text: n2, href: r2, autolink: true, tokens: [{ type: "text", raw: n2, text: n2 }] };
     }
   }
   url(e2) {
     let t2;
     if (t2 = this.rules.inline.url.exec(e2)) {
-      let n2, s2;
-      if (t2[2] === "@") n2 = t2[0], s2 = "mailto:" + n2;
+      let n2, r2;
+      if (t2[2] === "@") n2 = t2[0], r2 = "mailto:" + n2;
       else {
-        let r2;
+        let s2;
         do
-          r2 = t2[0], t2[0] = this.rules.inline._backpedal.exec(t2[0])?.[0] ?? "";
-        while (r2 !== t2[0]);
-        n2 = t2[0], t2[1] === "www." ? s2 = "http://" + t2[0] : s2 = t2[0];
+          s2 = t2[0], t2[0] = this.rules.inline._backpedal.exec(t2[0])?.[0] ?? "";
+        while (s2 !== t2[0]);
+        n2 = t2[0], t2[1] === "www." ? r2 = "http://" + t2[0] : r2 = t2[0];
       }
-      return { type: "link", raw: t2[0], text: n2, href: s2, tokens: [{ type: "text", raw: n2, text: n2 }] };
+      return { type: "link", raw: t2[0], text: n2, href: r2, autolink: true, tokens: [{ type: "text", raw: n2, text: n2 }] };
     }
   }
   inlineText(e2) {
     let t2 = this.rules.inline.text.exec(e2);
     if (t2) {
       let n2 = this.lexer.state.inRawBlock;
-      return { type: "text", raw: t2[0], text: t2[0], escaped: n2 };
+      return { type: "text", raw: t2[0], text: n2 ? t2[0] : ve(t2[0]), escaped: n2 };
     }
   }
 };
-var x2 = class l2 {
+var _l_instances, t_fn, e_fn, n_fn, r_fn, _a2;
+var w3 = (_a2 = class {
   constructor(e2) {
+    __privateAdd(this, _l_instances);
     __publicField(this, "tokens");
     __publicField(this, "options");
     __publicField(this, "state");
     __publicField(this, "inlineQueue");
     __publicField(this, "tokenizer");
-    this.tokens = [], this.tokens.links = /* @__PURE__ */ Object.create(null), this.options = e2 || R2, this.options.tokenizer = this.options.tokenizer || new y3(), this.tokenizer = this.options.tokenizer, this.tokenizer.options = this.options, this.tokenizer.lexer = this, this.inlineQueue = [], this.state = { inLink: false, inRawBlock: false, linkEmitted: false, top: true };
-    let t2 = { other: m3, block: H.normal, inline: B.normal };
-    this.options.pedantic ? (t2.block = H.pedantic, t2.inline = B.pedantic) : this.options.gfm && (t2.block = H.gfm, this.options.breaks ? t2.inline = B.breaks : t2.inline = B.gfm), this.tokenizer.rules = t2;
+    this.tokens = [], this.tokens.links = /* @__PURE__ */ Object.create(null), this.options = e2 || _2, this.options.tokenizer = this.options.tokenizer || new $2(), this.tokenizer = this.options.tokenizer, this.tokenizer.options = this.options, this.tokenizer.lexer = this, this.inlineQueue = [], this.state = { inLink: false, inRawBlock: false, linkEmitted: false, linkParenPossible: true, top: true, inBlockquote: false };
+    let t2 = { other: T2, block: ee.normal, inline: Q.normal };
+    this.options.pedantic ? (t2.block = ee.pedantic, t2.inline = Q.pedantic) : this.options.gfm && (t2.block = ee.gfm, this.options.breaks ? t2.inline = Q.breaks : t2.inline = Q.gfm), this.tokenizer.rules = t2;
   }
   static get rules() {
-    return { block: H, inline: B };
+    return { block: ee, inline: Q };
   }
   static lex(e2, t2) {
-    return new l2(t2).lex(e2);
+    return new _a2(t2).lex(e2);
   }
   static lexInline(e2, t2) {
-    return new l2(t2).inlineTokens(e2);
+    return new _a2(t2).inlineTokens(e2);
   }
   lex(e2) {
-    e2 = e2.replace(m3.carriageReturn, `
+    e2 = e2.replace(T2.carriageReturn, `
 `), this.blockTokens(e2, this.tokens);
     for (let t2 = 0; t2 < this.inlineQueue.length; t2++) {
       let n2 = this.inlineQueue[t2];
-      this.inlineTokens(n2.src, n2.tokens);
+      this.state.inRawBlock = false, this.inlineTokens(n2.src, n2.tokens);
     }
     return this.inlineQueue = [], this.tokens;
   }
   blockTokens(e2, t2 = [], n2 = false) {
-    this.tokenizer.lexer = this, this.options.pedantic && (e2 = e2.replace(m3.tabCharGlobal, "    ").replace(m3.spaceLine, ""));
-    let s2 = 1 / 0;
+    this.tokenizer.lexer = this;
+    let r2 = this.state.lastToken;
+    this.options.pedantic && (e2 = e2.replace(T2.tabCharGlobal, "    ").replace(T2.spaceLine, ""));
+    let s2 = 1 / 0, o2, i2 = this.options.gfm && !this.options.pedantic && this.tokenizer.paragraph === $2.prototype.paragraph;
     for (; e2; ) {
       if (e2.length < s2) s2 = e2.length;
       else {
         this.infiniteLoopError(e2.charCodeAt(0));
         break;
       }
-      let r2;
-      if (this.options.extensions?.block?.some((o2) => (r2 = o2.call({ lexer: this }, e2, t2)) ? (e2 = e2.substring(r2.raw.length), t2.push(r2), true) : false)) continue;
-      if (r2 = this.tokenizer.space(e2)) {
-        e2 = e2.substring(r2.raw.length);
-        let o2 = t2.at(-1);
-        r2.raw.length === 1 && o2 !== void 0 ? o2.raw += `
-` : t2.push(r2);
+      this.state.lastToken = t2.at(-1);
+      let a3;
+      if (this.options.extensions?.block?.some((u2) => (a3 = u2.call({ lexer: this }, e2, t2)) ? (e2 = e2.substring(a3.raw.length), t2.push(a3), true) : false)) continue;
+      if (a3 = this.tokenizer.space(e2)) {
+        e2 = e2.substring(a3.raw.length);
+        let u2 = t2.at(-1);
+        a3.raw.length === 1 && u2 !== void 0 ? u2.raw += `
+` : t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.code(e2)) {
-        e2 = e2.substring(r2.raw.length);
-        let o2 = t2.at(-1);
-        o2?.type === "paragraph" || o2?.type === "text" ? (o2.raw += (o2.raw.endsWith(`
+      if (a3 = this.tokenizer.code(e2)) {
+        e2 = e2.substring(a3.raw.length);
+        let u2 = t2.at(-1);
+        u2?.type === "paragraph" || u2?.type === "text" ? (u2.raw += (u2.raw.endsWith(`
 `) ? "" : `
-`) + r2.raw, o2.text += `
-` + r2.text, this.inlineQueue.at(-1).src = o2.text) : t2.push(r2);
+`) + a3.raw, u2.text += `
+` + a3.text, this.inlineQueue.at(-1).src = u2.text) : t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.fences(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.fences(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.heading(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.heading(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.hr(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.hr(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.blockquote(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.blockquote(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.list(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.list(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.html(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.html(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.def(e2)) {
-        e2 = e2.substring(r2.raw.length);
-        let o2 = t2.at(-1);
-        o2?.type === "paragraph" || o2?.type === "text" ? (o2.raw += (o2.raw.endsWith(`
+      if (a3 = this.tokenizer.def(e2)) {
+        e2 = e2.substring(a3.raw.length);
+        let u2 = t2.at(-1);
+        u2?.type === "paragraph" || u2?.type === "text" ? (u2.raw += (u2.raw.endsWith(`
 `) ? "" : `
-`) + r2.raw, o2.text += `
-` + r2.raw, this.inlineQueue.at(-1).src = o2.text) : this.tokens.links[r2.tag] || (this.tokens.links[r2.tag] = { href: r2.href, title: r2.title }, t2.push(r2));
+`) + a3.raw, u2.text += `
+` + a3.raw, this.inlineQueue.at(-1).src = u2.text) : (this.tokens.links[a3.tag] || (this.tokens.links[a3.tag] = { href: a3.href, title: a3.title }), t2.push(a3));
         continue;
       }
-      if (r2 = this.tokenizer.table(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.table(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      if (r2 = this.tokenizer.lheading(e2)) {
-        e2 = e2.substring(r2.raw.length), t2.push(r2);
+      if (a3 = this.tokenizer.lheading(e2)) {
+        e2 = e2.substring(a3.raw.length), t2.push(a3);
         continue;
       }
-      let i2 = e2;
+      let c3 = e2;
       if (this.options.extensions?.startBlock) {
-        let o2 = 1 / 0, u2 = e2.slice(1), a3;
+        let u2 = 1 / 0, g3 = e2.slice(1), h3;
         this.options.extensions.startBlock.forEach((p3) => {
-          a3 = p3.call({ lexer: this }, u2), typeof a3 == "number" && a3 >= 0 && (o2 = Math.min(o2, a3));
-        }), o2 < 1 / 0 && o2 >= 0 && (i2 = e2.substring(0, o2 + 1));
+          h3 = p3.call({ lexer: this }, g3), typeof h3 == "number" && h3 >= 0 && (u2 = Math.min(u2, h3));
+        }), u2 < 1 / 0 && u2 >= 0 && (c3 = e2.substring(0, u2 + 1));
       }
-      if (this.state.top && (r2 = this.tokenizer.paragraph(i2))) {
-        let o2 = t2.at(-1);
-        n2 && o2?.type === "paragraph" ? (o2.raw += (o2.raw.endsWith(`
+      if (this.state.top && (a3 = this.tokenizer.paragraph(c3))) {
+        let u2 = t2.at(-1);
+        (n2 || u2 === o2 && i2) && u2?.type === "paragraph" ? (u2.raw += (u2.raw.endsWith(`
 `) ? "" : `
-`) + r2.raw, o2.text += `
-` + r2.text, this.inlineQueue.pop(), this.inlineQueue.at(-1).src = o2.text) : t2.push(r2), n2 = i2.length !== e2.length, e2 = e2.substring(r2.raw.length);
+`) + a3.raw, u2.text += `
+` + a3.text, this.inlineQueue.pop(), this.inlineQueue.at(-1).src = u2.text, o2 = u2) : (t2.push(a3), o2 = a3), n2 = c3.length !== e2.length, e2 = e2.substring(a3.raw.length);
         continue;
       }
-      if (r2 = this.tokenizer.text(e2)) {
-        e2 = e2.substring(r2.raw.length);
-        let o2 = t2.at(-1);
-        o2?.type === "text" ? (o2.raw += (o2.raw.endsWith(`
+      if (a3 = this.tokenizer.text(e2)) {
+        e2 = e2.substring(a3.raw.length);
+        let u2 = t2.at(-1);
+        u2?.type === "text" ? (u2.raw += (u2.raw.endsWith(`
 `) ? "" : `
-`) + r2.raw, o2.text += `
-` + r2.text, this.inlineQueue.pop(), this.inlineQueue.at(-1).src = o2.text) : t2.push(r2);
+`) + a3.raw, u2.text += `
+` + a3.text, this.inlineQueue.pop(), this.inlineQueue.at(-1).src = u2.text) : t2.push(a3);
         continue;
       }
       if (e2) {
@@ -23933,7 +27351,7 @@ var x2 = class l2 {
         break;
       }
     }
-    return this.state.top = true, t2;
+    return this.state.top = true, this.state.lastToken = r2, t2;
   }
   inline(e2, t2 = []) {
     return this.inlineQueue.push({ src: e2, tokens: t2 }), t2;
@@ -23943,122 +27361,175 @@ var x2 = class l2 {
     let t2 = this.tokenizer.rules.inline.link;
     for (let n2 of e2.matchAll(this.tokenizer.rules.inline.blockSkip)) if (t2.test(n2[0]) && e2.charAt(n2.index - 1) !== "!") return true;
     for (let n2 of e2.matchAll(this.tokenizer.rules.inline.reflinkSearch)) {
-      let s2 = n2[0], r2 = s2.lastIndexOf("[");
-      if (!(s2.charAt(0) === "!" || !Object.hasOwn(this.tokens.links, s2.slice(r2 + 1, -1))) && !(r2 > 1 && this.linkInText(s2.slice(1, r2 - 1)))) return true;
+      let r2 = n2[0], s2 = r2.lastIndexOf("[");
+      if (!(r2.charAt(0) === "!" || !Object.hasOwn(this.tokens.links, U2(r2.slice(s2 + 1, -1)))) && !(s2 > 1 && this.linkInText(r2.slice(1, s2 - 1)))) return true;
     }
     return false;
   }
   inlineTokens(e2, t2 = []) {
     this.tokenizer.lexer = this;
-    let n2 = e2;
-    if (this.tokens.links && e2.includes("[")) {
-      let o2 = this.tokenizer.rules.inline.reflinkSearch, u2 = (a3) => {
-        let p3 = a3.lastIndexOf("[");
-        if (!Object.hasOwn(this.tokens.links, a3.slice(p3 + 1, -1))) return a3;
-        if (p3 > 1 && a3.charAt(0) !== "!") {
-          let c3 = a3.slice(1, p3 - 1);
-          if (this.linkInText(c3)) return "[" + c3.replace(o2, u2) + "][" + "a".repeat(a3.length - p3 - 2) + "]";
-        }
-        return "[" + "a".repeat(a3.length - 2) + "]";
-      };
-      n2 = n2.replace(o2, u2);
+    let n2 = this.state.linkParenPossible;
+    this.state.linkParenPossible = e2.includes(")");
+    try {
+      return __privateMethod(this, _l_instances, t_fn).call(this, e2, t2);
+    } finally {
+      this.state.linkParenPossible = n2;
     }
-    n2 = n2.replace(this.tokenizer.rules.inline.anyPunctuation, (o2) => "+".repeat(o2.length)), n2 = n2.replace(this.tokenizer.rules.inline.blockSkip, (o2, u2, a3) => {
-      let p3 = a3 ? a3.length : 0;
-      return o2.slice(0, p3) + "[" + "a".repeat(o2.length - p3 - 2) + "]";
-    }), n2 = this.options.hooks?.emStrongMask?.call({ lexer: this }, n2) ?? n2;
-    let s2 = false, r2 = "", i2 = 1 / 0;
-    for (; e2; ) {
-      if (e2.length < i2) i2 = e2.length;
-      else {
-        this.infiniteLoopError(e2.charCodeAt(0));
-        break;
-      }
-      s2 || (r2 = ""), s2 = false;
-      let o2;
-      if (this.options.extensions?.inline?.some((a3) => (o2 = a3.call({ lexer: this }, e2, t2)) ? (e2 = e2.substring(o2.raw.length), t2.push(o2), true) : false)) continue;
-      if (o2 = this.tokenizer.escape(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.tag(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.link(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.reflink(e2, this.tokens.links)) {
-        e2 = e2.substring(o2.raw.length);
-        let a3 = t2.at(-1);
-        o2.type === "text" && a3?.type === "text" ? (a3.raw += o2.raw, a3.text += o2.text) : t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.emStrong(e2, n2, r2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.codespan(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.br(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.del(e2, n2, r2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (o2 = this.tokenizer.autolink(e2)) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      if (!this.state.inLink && (o2 = this.tokenizer.url(e2))) {
-        e2 = e2.substring(o2.raw.length), t2.push(o2);
-        continue;
-      }
-      let u2 = e2;
-      if (this.options.extensions?.startInline) {
-        let a3 = 1 / 0, p3 = e2.slice(1), c3;
-        this.options.extensions.startInline.forEach((h3) => {
-          c3 = h3.call({ lexer: this }, p3), typeof c3 == "number" && c3 >= 0 && (a3 = Math.min(a3, c3));
-        }), a3 < 1 / 0 && a3 >= 0 && (u2 = e2.substring(0, a3 + 1));
-      }
-      if (o2 = this.tokenizer.inlineText(u2)) {
-        e2 = e2.substring(o2.raw.length), o2.raw.slice(-1) !== "_" && (r2 = o2.raw.slice(-1)), s2 = true;
-        let a3 = t2.at(-1);
-        a3?.type === "text" ? (a3.raw += o2.raw, a3.text += o2.text) : t2.push(o2);
-        continue;
-      }
-      if (e2) {
-        this.infiniteLoopError(e2.charCodeAt(0));
-        break;
-      }
-    }
-    return t2;
   }
   infiniteLoopError(e2) {
     let t2 = "Infinite loop on byte: " + e2;
     if (this.options.silent) console.error(t2);
     else throw new Error(t2);
   }
-};
-var P = class {
+}, _l_instances = new WeakSet(), t_fn = function(e2, t2) {
+  let n2 = e2.includes("*") || e2.includes("_") || e2.includes("~"), r2 = n2 || this.options.hooks?.emStrongMask || this.tokenizer.emStrong !== $2.prototype.emStrong || this.tokenizer.del !== $2.prototype.del ? __privateMethod(this, _l_instances, r_fn).call(this, e2) : e2;
+  if (!n2) return __privateMethod(this, _l_instances, e_fn).call(this, e2, r2, t2);
+  Ze(this.tokenizer, r2);
+  try {
+    return __privateMethod(this, _l_instances, e_fn).call(this, e2, r2, t2);
+  } finally {
+    je(this.tokenizer);
+  }
+}, e_fn = function(e2, t2, n2) {
+  let r2 = false, s2 = "", o2 = 1 / 0;
+  for (; e2; ) {
+    if (e2.length < o2) o2 = e2.length;
+    else {
+      this.infiniteLoopError(e2.charCodeAt(0));
+      break;
+    }
+    r2 || (s2 = ""), r2 = false;
+    let i2;
+    if (this.options.extensions?.inline?.some((u2) => (i2 = u2.call({ lexer: this }, e2, n2)) ? (e2 = e2.substring(i2.raw.length), n2.push(i2), true) : false)) continue;
+    if (i2 = this.tokenizer.escape(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.tag(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.link(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.reflink(e2, this.tokens.links)) {
+      e2 = e2.substring(i2.raw.length);
+      let u2 = n2.at(-1);
+      i2.type === "text" && u2?.type === "text" ? (u2.raw += i2.raw, u2.text += i2.text) : n2.push(i2);
+      continue;
+    }
+    let a3 = e2[0];
+    if (a3 === "*" || a3 === "_") {
+      let u2 = t2.length - e2.length;
+      if (le(this.tokenizer, t2, a3) <= u2) {
+        let h3 = 1;
+        for (; h3 < e2.length && e2.charCodeAt(h3) === a3.charCodeAt(0); ) h3++;
+        let p3 = e2.substring(0, h3), x2 = n2.at(-1);
+        x2?.type === "text" && !x2.escaped ? (x2.raw += p3, x2.text += p3) : n2.push({ type: "text", raw: p3, text: p3, escaped: false }), e2 = e2.substring(h3), s2 = a3, r2 = true;
+        continue;
+      }
+    } else if (a3 === "~") {
+      let u2 = t2.length - e2.length;
+      if (ue(this.tokenizer, t2) <= u2) {
+        let h3 = 1;
+        for (; h3 < e2.length && e2.charCodeAt(h3) === 126; ) h3++;
+        let p3 = e2.substring(0, h3), x2 = n2.at(-1);
+        x2?.type === "text" && !x2.escaped ? (x2.raw += p3, x2.text += p3) : n2.push({ type: "text", raw: p3, text: p3, escaped: false }), e2 = e2.substring(h3), s2 = a3, r2 = true;
+        continue;
+      }
+    }
+    if (i2 = this.tokenizer.emStrong(e2, t2, s2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.codespan(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.br(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.del(e2, t2, s2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (i2 = this.tokenizer.autolink(e2)) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    if (!this.state.inLink && (i2 = this.tokenizer.url(e2))) {
+      e2 = e2.substring(i2.raw.length), n2.push(i2);
+      continue;
+    }
+    let c3 = e2;
+    if (this.options.extensions?.startInline) {
+      let u2 = 1 / 0, g3 = e2.slice(1), h3;
+      this.options.extensions.startInline.forEach((p3) => {
+        h3 = p3.call({ lexer: this }, g3), typeof h3 == "number" && h3 >= 0 && (u2 = Math.min(u2, h3));
+      }), u2 < 1 / 0 && u2 >= 0 && (c3 = e2.substring(0, u2 + 1));
+    }
+    if (i2 = this.tokenizer.inlineText(c3)) {
+      e2 = e2.substring(i2.raw.length), i2.raw.slice(-1) !== "_" && (s2 = i2.raw.slice(-1)), r2 = true;
+      let u2 = n2.at(-1);
+      u2?.type === "text" ? (u2.raw += i2.raw, u2.text += i2.text) : n2.push(i2);
+      continue;
+    }
+    if (e2) {
+      this.infiniteLoopError(e2.charCodeAt(0));
+      break;
+    }
+  }
+  return n2;
+}, n_fn = function(e2) {
+  let { blockSkip: t2, tag: n2, autolink: r2 } = this.tokenizer.rules.inline, s2 = "", o2 = 0, i2;
+  for (t2.lastIndex = 0; i2 = t2.exec(e2); ) {
+    let a3 = i2.index + (i2[2] ? i2[2].length : 0), c3 = i2.index + i2[0].length;
+    if (e2.charAt(a3) === "<") {
+      let u2 = e2.slice(a3), g3 = n2.exec(u2) || r2.exec(u2);
+      if (!g3) {
+        t2.lastIndex = a3 + 1;
+        continue;
+      }
+      c3 = a3 + g3[0].length, t2.lastIndex = c3;
+    }
+    s2 += e2.slice(o2, a3) + "[" + "a".repeat(c3 - a3 - 2) + "]", o2 = c3;
+  }
+  return s2 + e2.slice(o2);
+}, r_fn = function(e2) {
+  let t2 = e2;
+  if (this.tokens.links && e2.includes("[")) {
+    let n2 = this.tokenizer.rules.inline.reflinkSearch, r2 = (s2) => {
+      let o2 = s2.lastIndexOf("[");
+      if (!Object.hasOwn(this.tokens.links, U2(s2.slice(o2 + 1, -1)))) return s2;
+      if (o2 > 1 && s2.charAt(0) !== "!") {
+        let i2 = s2.slice(1, o2 - 1);
+        if (this.linkInText(i2)) return "[" + i2.replace(n2, r2) + "][" + "a".repeat(s2.length - o2 - 2) + "]";
+      }
+      return "[" + "a".repeat(s2.length - 2) + "]";
+    };
+    t2 = t2.replace(n2, r2);
+  }
+  return t2 = t2.replace(this.tokenizer.rules.inline.anyPunctuationOutsideCode, (n2, r2, s2) => s2 ? "+".repeat(n2.length) : r2 ? r2 + n2.slice(r2.length, -r2.length).replace(/`/g, "+") + r2 : n2), t2 = __privateMethod(this, _l_instances, n_fn).call(this, t2), t2 = this.options.hooks?.emStrongMask?.call({ lexer: this }, t2) ?? t2, t2;
+}, _a2);
+function Qe(l3) {
+  return l3.map((e2) => e2.type === "codespan" || e2.type === "escape" ? { ...e2, text: y3(e2.text, true) } : "tokens" in e2 && e2.tokens ? { ...e2, tokens: Qe(e2.tokens) } : e2);
+}
+var E3 = class {
   constructor(e2) {
     __publicField(this, "options");
     __publicField(this, "parser");
-    this.options = e2 || R2;
+    this.options = e2 || _2;
   }
   space(e2) {
     return "";
   }
   code({ text: e2, lang: t2, escaped: n2 }) {
-    let s2 = (t2 || "").match(m3.notSpaceStart)?.[0], r2 = e2.replace(m3.endingNewline, "") + `
-`;
-    return s2 ? '<pre><code class="language-' + T2(s2) + '">' + (n2 ? r2 : T2(r2, true)) + `</code></pre>
-` : "<pre><code>" + (n2 ? r2 : T2(r2, true)) + `</code></pre>
+    let r2 = (t2 || "").match(T2.notSpaceStart)?.[0], s2 = e2 ? e2.replace(T2.endingNewline, "") + `
+` : "";
+    return r2 ? '<pre><code class="language-' + y3(r2) + '">' + (n2 ? s2 : y3(s2, true)) + `</code></pre>
+` : "<pre><code>" + (n2 ? s2 : y3(s2, true)) + `</code></pre>
 `;
   }
   blockquote({ tokens: e2 }) {
@@ -24081,14 +27552,14 @@ ${this.parser.parse(e2)}</blockquote>
 `;
   }
   list(e2) {
-    let t2 = e2.ordered, n2 = e2.start, s2 = "";
-    for (let o2 = 0; o2 < e2.items.length; o2++) {
-      let u2 = e2.items[o2];
-      s2 += this.listitem(u2);
+    let t2 = e2.ordered, n2 = e2.start, r2 = "";
+    for (let i2 = 0; i2 < e2.items.length; i2++) {
+      let a3 = e2.items[i2];
+      r2 += this.listitem(a3);
     }
-    let r2 = t2 ? "ol" : "ul", i2 = t2 && n2 !== 1 ? ' start="' + n2 + '"' : "";
-    return "<" + r2 + i2 + `>
-` + s2 + "</" + r2 + `>
+    let s2 = t2 ? "ol" : "ul", o2 = t2 && n2 !== 1 ? ' start="' + n2 + '"' : "";
+    return "<" + s2 + o2 + `>
+` + r2 + "</" + s2 + `>
 `;
   }
   listitem(e2) {
@@ -24104,19 +27575,19 @@ ${this.parser.parse(e2)}</blockquote>
   }
   table(e2) {
     let t2 = "", n2 = "";
-    for (let r2 = 0; r2 < e2.header.length; r2++) n2 += this.tablecell(e2.header[r2]);
+    for (let s2 = 0; s2 < e2.header.length; s2++) n2 += this.tablecell(e2.header[s2]);
     t2 += this.tablerow({ text: n2 });
-    let s2 = "";
-    for (let r2 = 0; r2 < e2.rows.length; r2++) {
-      let i2 = e2.rows[r2];
+    let r2 = "";
+    for (let s2 = 0; s2 < e2.rows.length; s2++) {
+      let o2 = e2.rows[s2];
       n2 = "";
-      for (let o2 = 0; o2 < i2.length; o2++) n2 += this.tablecell(i2[o2]);
-      s2 += this.tablerow({ text: n2 });
+      for (let i2 = 0; i2 < o2.length; i2++) n2 += this.tablecell(o2[i2]);
+      r2 += this.tablerow({ text: n2 });
     }
-    return s2 && (s2 = `<tbody>${s2}</tbody>`), `<table>
+    return r2 && (r2 = `<tbody>${r2}</tbody>`), `<table>
 <thead>
 ` + t2 + `</thead>
-` + s2 + `</table>
+` + r2 + `</table>
 `;
   }
   tablerow({ text: e2 }) {
@@ -24136,7 +27607,7 @@ ${e2}</tr>
     return `<em>${this.parser.parseInline(e2)}</em>`;
   }
   codespan({ text: e2 }) {
-    return `<code>${T2(e2, true)}</code>`;
+    return `<code>${y3(e2, true)}</code>`;
   }
   br(e2) {
     return "<br>";
@@ -24144,37 +27615,40 @@ ${e2}</tr>
   del({ tokens: e2 }) {
     return `<del>${this.parser.parseInline(e2)}</del>`;
   }
-  link({ href: e2, title: t2, tokens: n2 }) {
-    let s2 = this.parser.parseInline(n2), r2 = Y(e2);
-    if (r2 === null) return s2;
-    e2 = r2;
-    let i2 = '<a href="' + e2 + '"';
-    return t2 && (i2 += ' title="' + T2(t2) + '"'), i2 += ">" + s2 + "</a>", i2;
+  link({ href: e2, title: t2, text: n2, tokens: r2, autolink: s2 }) {
+    let o2 = s2 ? y3(n2, true) : this.parser.parseInline(r2), i2 = Re(e2);
+    if (i2 === null) return o2;
+    e2 = y3(i2, s2);
+    let a3 = '<a href="' + e2 + '"';
+    return t2 && (a3 += ' title="' + y3(t2) + '"'), a3 += ">" + o2 + "</a>", a3;
   }
-  image({ href: e2, title: t2, text: n2, tokens: s2 }) {
-    s2 && (n2 = this.parser.parseInline(s2, this.parser.textRenderer));
-    let r2 = Y(e2);
-    if (r2 === null) return T2(n2);
-    e2 = r2;
-    let i2 = `<img src="${e2}" alt="${T2(n2)}"`;
-    return t2 && (i2 += ` title="${T2(t2)}"`), i2 += ">", i2;
+  image({ href: e2, title: t2, text: n2, tokens: r2 }) {
+    r2 && (n2 = this.parser.parseInline(Qe(r2), this.parser.textRenderer));
+    let s2 = Re(e2);
+    if (s2 === null) return y3(n2);
+    e2 = s2;
+    let o2 = `<img src="${y3(e2)}" alt="${y3(n2)}"`;
+    return t2 && (o2 += ` title="${y3(t2)}"`), o2 += ">", o2;
   }
   text(e2) {
-    return "tokens" in e2 && e2.tokens ? this.parser.parseInline(e2.tokens) : "escaped" in e2 && e2.escaped ? e2.text : T2(e2.text);
+    return "tokens" in e2 && e2.tokens ? this.parser.parseInline(e2.tokens) : "escaped" in e2 && e2.escaped ? e2.text : y3(e2.text);
   }
 };
-var L = class {
-  strong({ text: e2 }) {
-    return e2;
+var M2 = class {
+  constructor() {
+    __publicField(this, "parser");
   }
-  em({ text: e2 }) {
-    return e2;
+  strong({ text: e2, tokens: t2 }) {
+    return t2 ? this.parser.parseInline(t2, this) : e2;
+  }
+  em({ text: e2, tokens: t2 }) {
+    return t2 ? this.parser.parseInline(t2, this) : e2;
   }
   codespan({ text: e2 }) {
     return e2;
   }
-  del({ text: e2 }) {
-    return e2;
+  del({ text: e2, tokens: t2 }) {
+    return t2 ? this.parser.parseInline(t2, this) : e2;
   }
   html({ text: e2 }) {
     return e2;
@@ -24182,96 +27656,97 @@ var L = class {
   text({ text: e2 }) {
     return e2;
   }
-  link({ text: e2 }) {
-    return "" + e2;
+  link({ text: e2, tokens: t2 }) {
+    return t2 ? this.parser.parseInline(t2, this) : e2;
   }
-  image({ text: e2 }) {
-    return "" + e2;
+  image({ text: e2, tokens: t2 }) {
+    return t2 ? this.parser.parseInline(t2, this) : e2;
   }
   br() {
-    return "";
+    return `
+`;
   }
   checkbox({ raw: e2 }) {
     return e2;
   }
 };
-var b3 = class l3 {
+var P = class l2 {
   constructor(e2) {
     __publicField(this, "options");
     __publicField(this, "renderer");
     __publicField(this, "textRenderer");
-    this.options = e2 || R2, this.options.renderer = this.options.renderer || new P(), this.renderer = this.options.renderer, this.renderer.options = this.options, this.renderer.parser = this, this.textRenderer = new L();
+    this.options = e2 || _2, this.options.renderer = this.options.renderer || new E3(), this.renderer = this.options.renderer, this.renderer.options = this.options, this.renderer.parser = this, this.textRenderer = new M2(), this.textRenderer.parser = this;
   }
   static parse(e2, t2) {
-    return new l3(t2).parse(e2);
+    return new l2(t2).parse(e2);
   }
   static parseInline(e2, t2) {
-    return new l3(t2).parseInline(e2);
+    return new l2(t2).parseInline(e2);
   }
   parse(e2) {
     this.renderer.parser = this;
     let t2 = "";
     for (let n2 = 0; n2 < e2.length; n2++) {
-      let s2 = e2[n2];
-      if (this.options.extensions?.renderers?.[s2.type]) {
-        let i2 = s2, o2 = this.options.extensions.renderers[i2.type].call({ parser: this }, i2);
-        if (o2 !== false || !["space", "hr", "heading", "code", "table", "blockquote", "list", "checkbox", "html", "def", "paragraph", "text"].includes(i2.type)) {
-          t2 += o2 || "";
+      let r2 = e2[n2], s2 = this.options.extensions?.renderers;
+      if (s2 && Object.hasOwn(s2, r2.type) && s2[r2.type]) {
+        let i2 = r2, a3 = s2[i2.type].call({ parser: this }, i2);
+        if (a3 !== false || !["space", "hr", "heading", "code", "table", "blockquote", "list", "checkbox", "html", "def", "paragraph", "text"].includes(i2.type)) {
+          t2 += a3 === false ? "" : a3 ?? "";
           continue;
         }
       }
-      let r2 = s2;
-      switch (r2.type) {
+      let o2 = r2;
+      switch (o2.type) {
         case "space": {
-          t2 += this.renderer.space(r2);
+          t2 += this.renderer.space(o2);
           break;
         }
         case "hr": {
-          t2 += this.renderer.hr(r2);
+          t2 += this.renderer.hr(o2);
           break;
         }
         case "heading": {
-          t2 += this.renderer.heading(r2);
+          t2 += this.renderer.heading(o2);
           break;
         }
         case "code": {
-          t2 += this.renderer.code(r2);
+          t2 += this.renderer.code(o2);
           break;
         }
         case "table": {
-          t2 += this.renderer.table(r2);
+          t2 += this.renderer.table(o2);
           break;
         }
         case "blockquote": {
-          t2 += this.renderer.blockquote(r2);
+          t2 += this.renderer.blockquote(o2);
           break;
         }
         case "list": {
-          t2 += this.renderer.list(r2);
+          t2 += this.renderer.list(o2);
           break;
         }
         case "checkbox": {
-          t2 += this.renderer.checkbox(r2);
+          t2 += this.renderer.checkbox(o2);
           break;
         }
         case "html": {
-          t2 += this.renderer.html(r2);
+          t2 += this.renderer.html(o2);
           break;
         }
         case "def": {
-          t2 += this.renderer.def(r2);
+          t2 += this.renderer.def(o2);
           break;
         }
         case "paragraph": {
-          t2 += this.renderer.paragraph(r2);
+          t2 += this.renderer.paragraph(o2);
           break;
         }
         case "text": {
-          t2 += this.renderer.text(r2);
+          t2 += this.renderer.text(o2);
           break;
         }
         default: {
-          let i2 = 'Token with "' + r2.type + '" type was not found.';
+          let i2 = 'Token with "' + o2.type + '" type was not found.';
           if (this.options.silent) return console.error(i2), "";
           throw new Error(i2);
         }
@@ -24282,16 +27757,16 @@ var b3 = class l3 {
   parseInline(e2, t2 = this.renderer) {
     this.renderer.parser = this;
     let n2 = "";
-    for (let s2 = 0; s2 < e2.length; s2++) {
-      let r2 = e2[s2];
-      if (this.options.extensions?.renderers?.[r2.type]) {
-        let o2 = this.options.extensions.renderers[r2.type].call({ parser: this }, r2);
-        if (o2 !== false || !["escape", "html", "link", "image", "checkbox", "strong", "em", "codespan", "br", "del", "text"].includes(r2.type)) {
-          n2 += o2 || "";
+    for (let r2 = 0; r2 < e2.length; r2++) {
+      let s2 = e2[r2], o2 = this.options.extensions?.renderers;
+      if (o2 && Object.hasOwn(o2, s2.type) && o2[s2.type]) {
+        let a3 = o2[s2.type].call({ parser: this }, s2);
+        if (a3 !== false || !["escape", "html", "link", "image", "checkbox", "strong", "em", "codespan", "br", "del", "text"].includes(s2.type)) {
+          n2 += a3 === false ? "" : a3 ?? "";
           continue;
         }
       }
-      let i2 = r2;
+      let i2 = s2;
       switch (i2.type) {
         case "escape": {
           n2 += t2.text(i2);
@@ -24338,21 +27813,21 @@ var b3 = class l3 {
           break;
         }
         default: {
-          let o2 = 'Token with "' + i2.type + '" type was not found.';
-          if (this.options.silent) return console.error(o2), "";
-          throw new Error(o2);
+          let a3 = 'Token with "' + i2.type + '" type was not found.';
+          if (this.options.silent) return console.error(a3), "";
+          throw new Error(a3);
         }
       }
     }
     return n2;
   }
 };
-var _a;
-var S2 = (_a = class {
+var _a3;
+var z = (_a3 = class {
   constructor(e2) {
     __publicField(this, "options");
     __publicField(this, "block");
-    this.options = e2 || R2;
+    this.options = e2 || _2;
   }
   preprocess(e2) {
     return e2;
@@ -24367,158 +27842,164 @@ var S2 = (_a = class {
     return e2;
   }
   provideLexer(e2 = this.block) {
-    return e2 ? x2.lex : x2.lexInline;
+    return e2 ? w3.lex : w3.lexInline;
   }
   provideParser(e2 = this.block) {
-    return e2 ? b3.parse : b3.parseInline;
+    return e2 ? P.parse : P.parseInline;
   }
-}, __publicField(_a, "passThroughHooks", /* @__PURE__ */ new Set(["preprocess", "postprocess", "processAllTokens", "emStrongMask"])), __publicField(_a, "passThroughHooksRespectAsync", /* @__PURE__ */ new Set(["preprocess", "postprocess", "processAllTokens"])), _a);
-var Z2 = class {
+}, __publicField(_a3, "passThroughHooks", /* @__PURE__ */ new Set(["preprocess", "postprocess", "processAllTokens", "emStrongMask"])), __publicField(_a3, "passThroughHooksRespectAsync", /* @__PURE__ */ new Set(["preprocess", "postprocess", "processAllTokens"])), _a3);
+function D3(l3, e2) {
+  if (Array.isArray(e2)) for (let t2 = 0; t2 < e2.length; t2++) l3.push(e2[t2]);
+  else l3.push(e2);
+}
+var ne = class {
   constructor(...e2) {
-    __publicField(this, "defaults", A2());
+    __publicField(this, "defaults", G());
     __publicField(this, "options", this.setOptions);
     __publicField(this, "parse", this.parseMarkdown(true));
     __publicField(this, "parseInline", this.parseMarkdown(false));
-    __publicField(this, "Parser", b3);
-    __publicField(this, "Renderer", P);
-    __publicField(this, "TextRenderer", L);
-    __publicField(this, "Lexer", x2);
-    __publicField(this, "Tokenizer", y3);
-    __publicField(this, "Hooks", S2);
+    __publicField(this, "Parser", P);
+    __publicField(this, "Renderer", E3);
+    __publicField(this, "TextRenderer", M2);
+    __publicField(this, "Lexer", w3);
+    __publicField(this, "Tokenizer", $2);
+    __publicField(this, "Hooks", z);
     this.use(...e2);
   }
   walkTokens(e2, t2) {
     let n2 = [];
-    for (let s2 of e2) switch (n2 = n2.concat(t2.call(this, s2)), s2.type) {
+    for (let r2 of e2) switch (D3(n2, t2.call(this, r2)), r2.type) {
       case "table": {
-        let r2 = s2;
-        for (let i2 of r2.header) n2 = n2.concat(this.walkTokens(i2.tokens, t2));
-        for (let i2 of r2.rows) for (let o2 of i2) n2 = n2.concat(this.walkTokens(o2.tokens, t2));
+        let s2 = r2;
+        for (let o2 of s2.header) D3(n2, this.walkTokens(o2.tokens, t2));
+        for (let o2 of s2.rows) for (let i2 of o2) D3(n2, this.walkTokens(i2.tokens, t2));
         break;
       }
       case "list": {
-        let r2 = s2;
-        n2 = n2.concat(this.walkTokens(r2.items, t2));
+        let s2 = r2;
+        D3(n2, this.walkTokens(s2.items, t2));
         break;
       }
       default: {
-        let r2 = s2;
-        this.defaults.extensions?.childTokens?.[r2.type] ? this.defaults.extensions.childTokens[r2.type].forEach((i2) => {
-          let o2 = r2[i2].flat(1 / 0);
-          n2 = n2.concat(this.walkTokens(o2, t2));
-        }) : r2.tokens && (n2 = n2.concat(this.walkTokens(r2.tokens, t2)));
+        let s2 = r2;
+        this.defaults.extensions?.childTokens?.[s2.type] ? this.defaults.extensions.childTokens[s2.type].forEach((o2) => {
+          if (s2[o2]) {
+            let i2 = s2[o2].flat(1 / 0);
+            D3(n2, this.walkTokens(i2, t2));
+          }
+        }) : s2.tokens && D3(n2, this.walkTokens(s2.tokens, t2));
       }
     }
     return n2;
   }
   use(...e2) {
-    let t2 = this.defaults.extensions || { renderers: {}, childTokens: {} };
+    let t2 = this.defaults.extensions || { renderers: /* @__PURE__ */ Object.create(null), childTokens: /* @__PURE__ */ Object.create(null) };
     return e2.forEach((n2) => {
-      let s2 = { ...n2 };
-      if (s2.async = this.defaults.async || s2.async || false, n2.extensions && (n2.extensions.forEach((r2) => {
-        if (!r2.name) throw new Error("extension name required");
-        if ("renderer" in r2) {
-          let i2 = t2.renderers[r2.name];
-          i2 ? t2.renderers[r2.name] = function(...o2) {
-            let u2 = r2.renderer.apply(this, o2);
-            return u2 === false && (u2 = i2.apply(this, o2)), u2;
-          } : t2.renderers[r2.name] = r2.renderer;
+      let r2 = { ...n2 };
+      if (r2.async = this.defaults.async || r2.async || false, n2.extensions && (n2.extensions.forEach((s2) => {
+        if (!s2.name) throw new Error("extension name required");
+        if ("renderer" in s2) {
+          let o2 = t2.renderers[s2.name];
+          o2 ? t2.renderers[s2.name] = function(...i2) {
+            let a3 = s2.renderer.apply(this, i2);
+            return a3 === false && (a3 = o2.apply(this, i2)), a3;
+          } : t2.renderers[s2.name] = s2.renderer;
         }
-        if ("tokenizer" in r2) {
-          if (!r2.level || r2.level !== "block" && r2.level !== "inline") throw new Error("extension level must be 'block' or 'inline'");
-          let i2 = t2[r2.level];
-          i2 ? i2.unshift(r2.tokenizer) : t2[r2.level] = [r2.tokenizer], r2.start && (r2.level === "block" ? t2.startBlock ? t2.startBlock.push(r2.start) : t2.startBlock = [r2.start] : r2.level === "inline" && (t2.startInline ? t2.startInline.push(r2.start) : t2.startInline = [r2.start]));
+        if ("tokenizer" in s2) {
+          if (!s2.level || s2.level !== "block" && s2.level !== "inline") throw new Error("extension level must be 'block' or 'inline'");
+          let o2 = t2[s2.level];
+          o2 ? o2.unshift(s2.tokenizer) : t2[s2.level] = [s2.tokenizer], s2.start && (s2.level === "block" ? t2.startBlock ? t2.startBlock.push(s2.start) : t2.startBlock = [s2.start] : s2.level === "inline" && (t2.startInline ? t2.startInline.push(s2.start) : t2.startInline = [s2.start]));
         }
-        "childTokens" in r2 && r2.childTokens && (t2.childTokens[r2.name] = r2.childTokens);
-      }), s2.extensions = t2), n2.renderer) {
-        let r2 = this.defaults.renderer || new P(this.defaults);
-        for (let i2 in n2.renderer) {
-          if (!(i2 in r2)) throw new Error(`renderer '${i2}' does not exist`);
-          if (["options", "parser"].includes(i2)) continue;
-          let o2 = i2, u2 = n2.renderer[o2], a3 = r2[o2];
-          r2[o2] = (...p3) => {
-            let c3 = u2.apply(r2, p3);
-            return c3 === false && (c3 = a3.apply(r2, p3)), c3 || "";
+        "childTokens" in s2 && s2.childTokens && (t2.childTokens[s2.name] = s2.childTokens);
+      }), r2.extensions = t2), n2.renderer) {
+        let s2 = this.defaults.renderer || new E3(this.defaults);
+        for (let o2 in n2.renderer) {
+          if (!(o2 in s2)) throw new Error(`renderer '${o2}' does not exist`);
+          if (["options", "parser"].includes(o2)) continue;
+          let i2 = o2, a3 = n2.renderer[i2], c3 = s2[i2];
+          s2[i2] = (...u2) => {
+            let g3 = a3.apply(s2, u2);
+            return g3 === false && (g3 = c3.apply(s2, u2)), g3 === false ? "" : g3 ?? "";
           };
         }
-        s2.renderer = r2;
+        r2.renderer = s2;
       }
       if (n2.tokenizer) {
-        let r2 = this.defaults.tokenizer || new y3(this.defaults);
-        for (let i2 in n2.tokenizer) {
-          if (!(i2 in r2)) throw new Error(`tokenizer '${i2}' does not exist`);
-          if (["options", "rules", "lexer"].includes(i2)) continue;
-          let o2 = i2, u2 = n2.tokenizer[o2], a3 = r2[o2];
-          r2[o2] = (...p3) => {
-            let c3 = u2.apply(r2, p3);
-            return c3 === false && (c3 = a3.apply(r2, p3)), c3;
+        let s2 = this.defaults.tokenizer || new $2(this.defaults);
+        for (let o2 in n2.tokenizer) {
+          if (!(o2 in s2)) throw new Error(`tokenizer '${o2}' does not exist`);
+          if (["options", "rules", "lexer"].includes(o2)) continue;
+          let i2 = o2, a3 = n2.tokenizer[i2], c3 = s2[i2];
+          s2[i2] = (...u2) => {
+            let g3 = a3.apply(s2, u2);
+            return g3 === false && (g3 = c3.apply(s2, u2)), g3;
           };
         }
-        s2.tokenizer = r2;
+        r2.tokenizer = s2;
       }
       if (n2.hooks) {
-        let r2 = this.defaults.hooks || new S2();
-        for (let i2 in n2.hooks) {
-          if (!(i2 in r2)) throw new Error(`hook '${i2}' does not exist`);
-          if (["options", "block"].includes(i2)) continue;
-          let o2 = i2, u2 = n2.hooks[o2], a3 = r2[o2];
-          S2.passThroughHooks.has(i2) ? r2[o2] = (p3) => {
-            if (this.defaults.async && S2.passThroughHooksRespectAsync.has(i2)) return (async () => {
-              let h3 = await u2.call(r2, p3);
-              return a3.call(r2, h3);
+        let s2 = this.defaults.hooks || new z();
+        for (let o2 in n2.hooks) {
+          if (!(o2 in s2)) throw new Error(`hook '${o2}' does not exist`);
+          if (["options", "block"].includes(o2)) continue;
+          let i2 = o2, a3 = n2.hooks[i2], c3 = s2[i2];
+          z.passThroughHooks.has(o2) ? s2[i2] = (u2) => {
+            if (s2.options.async && z.passThroughHooksRespectAsync.has(o2)) return (async () => {
+              let h3 = await a3.call(s2, u2);
+              return c3.call(s2, h3);
             })();
-            let c3 = u2.call(r2, p3);
-            return a3.call(r2, c3);
-          } : r2[o2] = (...p3) => {
-            if (this.defaults.async) return (async () => {
-              let h3 = await u2.apply(r2, p3);
-              return h3 === false && (h3 = await a3.apply(r2, p3)), h3;
+            let g3 = a3.call(s2, u2);
+            return c3.call(s2, g3);
+          } : s2[i2] = (...u2) => {
+            if (s2.options.async) return (async () => {
+              let h3 = await a3.apply(s2, u2);
+              return h3 === false && (h3 = await c3.apply(s2, u2)), h3;
             })();
-            let c3 = u2.apply(r2, p3);
-            return c3 === false && (c3 = a3.apply(r2, p3)), c3;
+            let g3 = a3.apply(s2, u2);
+            return g3 === false && (g3 = c3.apply(s2, u2)), g3;
           };
         }
-        s2.hooks = r2;
+        r2.hooks = s2;
       }
       if (n2.walkTokens) {
-        let r2 = this.defaults.walkTokens, i2 = n2.walkTokens;
-        s2.walkTokens = function(o2) {
-          let u2 = [];
-          return u2.push(i2.call(this, o2)), r2 && (u2 = u2.concat(r2.call(this, o2))), u2;
+        let s2 = this.defaults.walkTokens, o2 = n2.walkTokens;
+        r2.walkTokens = function(i2) {
+          let a3 = [];
+          return D3(a3, o2.call(this, i2)), s2 && D3(a3, s2.call(this, i2)), a3;
         };
       }
-      this.defaults = { ...this.defaults, ...s2 };
+      this.defaults = { ...this.defaults, ...r2 };
     }), this;
   }
   setOptions(e2) {
     return this.defaults = { ...this.defaults, ...e2 }, this;
   }
   lexer(e2, t2) {
-    return x2.lex(e2, t2 ?? this.defaults);
+    return w3.lex(e2, t2 ?? this.defaults);
   }
   parser(e2, t2) {
-    return b3.parse(e2, t2 ?? this.defaults);
+    return P.parse(e2, t2 ?? this.defaults);
   }
   parseMarkdown(e2) {
-    return (n2, s2) => {
-      let r2 = { ...s2 }, i2 = { ...this.defaults, ...r2 }, o2 = this.onError(!!i2.silent, !!i2.async);
-      if (this.defaults.async === true && r2.async === false) return o2(new Error("marked(): The async option was set to true by an extension. Remove async: false from the parse options object to return a Promise."));
-      if (typeof n2 > "u" || n2 === null) return o2(new Error("marked(): input parameter is undefined or null"));
-      if (typeof n2 != "string") return o2(new Error("marked(): input parameter is of type " + Object.prototype.toString.call(n2) + ", string expected"));
-      if (i2.hooks && (i2.hooks.options = i2, i2.hooks.block = e2), i2.async) return (async () => {
-        let u2 = i2.hooks ? await i2.hooks.preprocess(n2) : n2, p3 = await (i2.hooks ? await i2.hooks.provideLexer(e2) : e2 ? x2.lex : x2.lexInline)(u2, i2), c3 = i2.hooks ? await i2.hooks.processAllTokens(p3) : p3;
-        i2.walkTokens && await Promise.all(this.walkTokens(c3, i2.walkTokens));
-        let d3 = await (i2.hooks ? await i2.hooks.provideParser(e2) : e2 ? b3.parse : b3.parseInline)(c3, i2);
-        return i2.hooks ? await i2.hooks.postprocess(d3) : d3;
-      })().catch(o2);
+    return (n2, r2) => {
+      let s2 = { ...r2 }, o2 = { ...this.defaults, ...s2 }, i2 = this.onError(!!o2.silent, !!o2.async);
+      if (this.defaults.async === true && s2.async === false) return i2(new Error("marked(): The async option was set to true by an extension. Remove async: false from the parse options object to return a Promise."));
+      if (typeof n2 > "u" || n2 === null) return i2(new Error("marked(): input parameter is undefined or null"));
+      if (typeof n2 != "string") return i2(new Error("marked(): input parameter is of type " + Object.prototype.toString.call(n2) + ", string expected"));
+      if (o2.hooks && (o2.hooks.options = o2, o2.hooks.block = e2), o2.async) return (async () => {
+        let a3 = o2.hooks ? await o2.hooks.preprocess(n2) : n2, u2 = await (o2.hooks ? await o2.hooks.provideLexer(e2) : e2 ? w3.lex : w3.lexInline)(a3, o2), g3 = o2.hooks ? await o2.hooks.processAllTokens(u2) : u2;
+        o2.walkTokens && await Promise.all(this.walkTokens(g3, o2.walkTokens));
+        let p3 = await (o2.hooks ? await o2.hooks.provideParser(e2) : e2 ? P.parse : P.parseInline)(g3, o2);
+        return o2.hooks ? await o2.hooks.postprocess(p3) : p3;
+      })().catch(i2);
       try {
-        i2.hooks && (n2 = i2.hooks.preprocess(n2));
-        let a3 = (i2.hooks ? i2.hooks.provideLexer(e2) : e2 ? x2.lex : x2.lexInline)(n2, i2);
-        i2.hooks && (a3 = i2.hooks.processAllTokens(a3)), i2.walkTokens && this.walkTokens(a3, i2.walkTokens);
-        let c3 = (i2.hooks ? i2.hooks.provideParser(e2) : e2 ? b3.parse : b3.parseInline)(a3, i2);
-        return i2.hooks && (c3 = i2.hooks.postprocess(c3)), c3;
-      } catch (u2) {
-        return o2(u2);
+        o2.hooks && (n2 = o2.hooks.preprocess(n2));
+        let c3 = (o2.hooks ? o2.hooks.provideLexer(e2) : e2 ? w3.lex : w3.lexInline)(n2, o2);
+        o2.hooks && (c3 = o2.hooks.processAllTokens(c3)), o2.walkTokens && this.walkTokens(c3, o2.walkTokens);
+        let g3 = (o2.hooks ? o2.hooks.provideParser(e2) : e2 ? P.parse : P.parseInline)(c3, o2);
+        return o2.hooks && (g3 = o2.hooks.postprocess(g3)), g3;
+      } catch (a3) {
+        return i2(a3);
       }
     };
   }
@@ -24526,46 +28007,46 @@ var Z2 = class {
     return (n2) => {
       if (n2.message += `
 Please report this to https://github.com/markedjs/marked.`, e2) {
-        let s2 = "<p>An error occurred:</p><pre>" + T2(n2.message + "", true) + "</pre>";
-        return t2 ? Promise.resolve(s2) : s2;
+        let r2 = "<p>An error occurred:</p><pre>" + y3(n2.message + "", true) + "</pre>";
+        return t2 ? Promise.resolve(r2) : r2;
       }
       if (t2) return Promise.reject(n2);
       throw n2;
     };
   }
 };
-var M2 = new Z2();
-function f3(l4, e2) {
-  return M2.parse(l4, e2);
+var Z2 = new ne();
+function b3(l3, e2) {
+  return Z2.parse(l3, e2);
 }
-f3.options = f3.setOptions = function(l4) {
-  return M2.setOptions(l4), f3.defaults = M2.defaults, j(f3.defaults), f3;
+b3.options = b3.setOptions = function(l3) {
+  return Z2.setOptions(l3), b3.defaults = Z2.defaults, pe(b3.defaults), b3;
 };
-f3.getDefaults = A2;
-f3.defaults = R2;
-function dt(...l4) {
-  return M2.use(...l4), f3.defaults = M2.defaults, j(f3.defaults), f3;
+b3.getDefaults = G;
+b3.defaults = _2;
+function Yt(...l3) {
+  return Z2.use(...l3), b3.defaults = Z2.defaults, pe(b3.defaults), b3;
 }
-f3.use = dt;
-f3.walkTokens = function(l4, e2) {
-  return M2.walkTokens(l4, e2);
+b3.use = Yt;
+b3.walkTokens = function(l3, e2) {
+  return Z2.walkTokens(l3, e2);
 };
-f3.parseInline = M2.parseInline;
-f3.Parser = b3;
-f3.parser = b3.parse;
-f3.Renderer = P;
-f3.TextRenderer = L;
-f3.Lexer = x2;
-f3.lexer = x2.lex;
-f3.Tokenizer = y3;
-f3.Hooks = S2;
-f3.parse = f3;
-var nn = f3.options;
-var rn = f3.setOptions;
-var sn = f3.walkTokens;
-var on = f3.parseInline;
-var ln = b3.parse;
-var un = x2.lex;
+b3.parseInline = Z2.parseInline;
+b3.Parser = P;
+b3.parser = P.parse;
+b3.Renderer = E3;
+b3.TextRenderer = M2;
+b3.Lexer = w3;
+b3.lexer = w3.lex;
+b3.Tokenizer = $2;
+b3.Hooks = z;
+b3.parse = b3;
+var Gn = b3.options;
+var Nn = b3.setOptions;
+var Qn = b3.walkTokens;
+var Wn = b3.parseInline;
+var Kn = P.parse;
+var Xn = w3.lex;
 
 // src/vendor.js
 var alertIcons = {
@@ -24619,7 +28100,7 @@ window.JSURL = dist_exports;
 window.FilePond = FilePond;
 window.Tagify = N;
 window.TomSelect = tom_select_complete_default;
-window.marked = f3;
+window.marked = b3;
 window.BsModal = Modal;
 window.BsDropdown = Dropdown;
 var export_Huebee = import_huebee.default;
@@ -24638,7 +28119,7 @@ export {
   Toast,
   tom_select_complete_default as TomSelect,
   Tooltip,
-  f3 as marked
+  b3 as marked
 };
 /*! Bundled license information:
 
@@ -24660,20 +28141,20 @@ huebee/huebee.js:
 
 filepond/dist/filepond.js:
   (*!
-   * FilePond 4.32.12
+   * FilePond 4.32.15
    * Licensed under MIT, https://opensource.org/licenses/MIT/
    * Please visit https://pqina.nl/filepond/ for details.
    *)
 
 sweetalert2/dist/sweetalert2.all.js:
   (*!
-  * sweetalert2 v11.26.25
+  * sweetalert2 v11.26.26
   * Released under the MIT License.
   *)
 
 @tabler/core/dist/js/tabler.esm.js:
   (*!
-  * Tabler v1.5.0 (https://tabler.io)
+  * Tabler v1.7.5 (https://tabler.io)
   * Copyright 2018-2026 The Tabler Authors
   * Copyright 2018-2026 codecalm.net Paweł Kuna
   * Licensed under MIT (https://github.com/tabler/tabler/blob/master/LICENSE)

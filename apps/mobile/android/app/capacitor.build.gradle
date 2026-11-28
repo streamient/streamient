@@ -14,7 +14,6 @@ dependencies {
     implementation project(':capacitor-browser')
     implementation project(':capacitor-haptics')
     implementation project(':capacitor-network')
-    implementation project(':capgo-capacitor-share-target')
 
 }
 
