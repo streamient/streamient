@@ -14,6 +14,12 @@ Only the newest search can set results, errors, or loading state. Changing the p
 
 New chat and history selection are disabled while an answer streams, including history rows already open. A history request started before a new answer cannot replace that answer.
 
+## Native sharing
+
+The Android receiver and iOS Share extension queue incoming items in app-private storage. The app reads the queue after sign-in and on foregrounding. It acknowledges each item after save, cancellation, or handoff to the resumable upload registry. Android copies a granted content URI before losing access, and the iOS app and extension share an App Group container. On iOS, open Streamient after the extension confirms the share.
+
+URLs, plain text, PDFs, and `.eml` files open the corresponding editor or import form. Subject and body text can also be imported as email. Email import requires the account's email feature and limits `.eml` files to 20 MB.
+
 ## Document imports
 
 Uploads use integrity-checked chunks of at most 4 MB. Resume uses the server-confirmed offset. Terminal imports retry removal of app-owned shared copies. If cleanup fails, the registry entry and tray retry control remain available, and other uploads still restore. Cleanup retry does not send another cancel request for completed or canceled imports.

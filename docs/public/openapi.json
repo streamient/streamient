@@ -9914,6 +9914,101 @@
         }
       }
     },
+    "/mobile/emails": {
+      "post": {
+        "tags": [
+          "Mobile"
+        ],
+        "summary": "Import an email file or shared text",
+        "description": "Send an EML file of up to 20 MB with project_id in the query, or send the subject, body, and project_id as JSON. Requires email access.",
+        "security": [
+          {
+            "MobileOAuth": [
+              "knowledge:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "message/rfc822": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 20000000
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "project_id",
+                  "subject",
+                  "body"
+                ],
+                "properties": {
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  },
+                  "share_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Email imported"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired OAuth access token"
+          },
+          "403": {
+            "description": "Insufficient OAuth scope or tenant access"
+          },
+          "404": {
+            "description": "Project not found"
+          },
+          "409": {
+            "description": "Email already exists in another project"
+          },
+          "413": {
+            "description": "Email file exceeds 20 MB"
+          },
+          "415": {
+            "description": "Invalid content type"
+          }
+        }
+      }
+    },
     "/mobile/note-imports": {
       "post": {
         "tags": [

@@ -15,11 +15,12 @@ import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
 import { removeSharedFile } from "./lib/nativeFile";
 import { startRealtime } from "./lib/realtime";
-import { clearPendingShare, listenForShares, loadPendingShare, sharedTextKind } from "./lib/shareTarget";
+import { acknowledgeShare, listenForShares, loadPendingShares, sharedContent } from "./lib/shareTarget";
 import { forgetUpload, rememberUpload, restoreUploads, sourceSize, updateRememberedUpload, uploadNamespace, uploadWithResume, waitForProcessing, type UploadSource } from "./lib/uploads";
-import type { AppView, BootstrapResponse, ChatConversation, ChatMessage, FeedFilter, Project, RecordDetail, RecordSummary, RecordType, SearchResult, ServerOption, SharePayload, TokenSet, UploadSession } from "./types";
+import type { AppView, BootstrapResponse, ChatConversation, ChatMessage, FeedFilter, Project, RecordDetail, RecordSummary, RecordType, SearchResult, ServerOption, SharePayload, SharedFile, TokenSet, UploadSession } from "./types";
 
-type AddMode = "chooser" | "note" | "url" | "file";
+type AddMode = "chooser" | "note" | "url" | "file" | "email";
+type EmailDraft = { subject: string; body: string; projectId: string; file?: SharedFile };
 type UploadUi = { localId: string; session: UploadSession; source: UploadSource | null; name: string; mimeType: string; paused: boolean; manualPause: boolean };
 type NoteDraft = { id?: string; title: string; content: string; text: string; tags: string; projectId: string };
 
@@ -101,10 +102,13 @@ export function App() {
 	const [offline, setOffline] = useState(false);
 	const [projectDrawer, setProjectDrawer] = useState(false);
 	const [addDrawer, setAddDrawer] = useState(false);
+	const [shareRevision, setShareRevision] = useState(0);
+	const [uploadsRestored, setUploadsRestored] = useState(false);
 	const [addMode, setAddMode] = useState<AddMode>("chooser");
 	const [noteDraft, setNoteDraft] = useState<NoteDraft>({ title: "", content: "", text: "", tags: "", projectId: "" });
 	const [urlDraft, setUrlDraft] = useState({ url: "", title: "", projectId: "" });
 	const [fileDraft, setFileDraft] = useState<{ source: UploadSource | null; name: string; mimeType: string; projectId: string }>({ source: null, name: "", mimeType: "", projectId: "" });
+	const [emailDraft, setEmailDraft] = useState<EmailDraft>({ subject: "", body: "", projectId: "" });
 	const [saving, setSaving] = useState(false);
 	const [detail, setDetail] = useState<RecordDetail | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
@@ -129,8 +133,8 @@ export function App() {
 	const catchupEvents = useRef(new Set<Set<string>>());
 	const feedEvents = useRef(new Map<string, RecordSummary | null | undefined>());
 	const uploadControllers = useRef(new Map<string, AbortController>());
-	const bootstrapRef = useRef<BootstrapResponse | null>(null);
-	const activeProjectIdRef = useRef("");
+	const displayedShare = useRef<SharePayload | null>(null);
+	const closingShare = useRef(false);
 	const changeCursor = useRef("");
 	const feedLoad = useRef<Promise<void>>(Promise.resolve());
 	const feedKey = useRef("");
@@ -159,7 +163,9 @@ export function App() {
 		await clearAuth();
 		setTokens(null);
 		setBootstrap(null);
-		bootstrapRef.current = null;
+		displayedShare.current = null;
+		setAddDrawer(false);
+		setUploadsRestored(false);
 		uploadNamespaceRef.current = "";
 		setRecords([]);
 		setNextCursor(null);
@@ -185,6 +191,7 @@ export function App() {
 		setNoteDraft({ title: "", content: "", text: "", tags: "", projectId: "" });
 		setUrlDraft({ url: "", title: "", projectId: "" });
 		setFileDraft({ source: null, name: "", mimeType: "", projectId: "" });
+		setEmailDraft({ subject: "", body: "", projectId: "" });
 	}, []);
 
 	const handleTokens = useCallback((next: TokenSet | null) => {
@@ -211,7 +218,6 @@ export function App() {
 		const storedProject = localStorage.getItem(activeProjectKey(server));
 		const selected = data.projects.find((project) => project.id === storedProject)?.id || data.projects[0]?.id || "";
 		setBootstrap(data);
-		bootstrapRef.current = data;
 		setActiveProjectId((current) => data.projects.some((project) => project.id === current) ? current : selected);
 		changeCursor.current = data.change_cursor;
 	}, [server]);
@@ -263,14 +269,14 @@ export function App() {
 	}, []);
 
 	useEffect(() => {
-		let removeShare = () => undefined;
-		void listenForShares((share) => { if (bootstrapRef.current) void openSharedContent(share, activeProjectIdRef.current || bootstrapRef.current.projects[0]?.id || ""); }).then((remove) => { removeShare = remove; }).catch((error) => setError(String(error)));
-		return () => removeShare();
+		let disposed = false;
+		let removeShare: () => void = () => undefined;
+		void listenForShares(() => setShareRevision((value) => value + 1), setError).then((remove) => {
+			if (disposed) remove();
+			else removeShare = remove;
+		}).catch((error) => setError(String(error)));
+		return () => { disposed = true; removeShare(); };
 	}, []);
-
-	useEffect(() => {
-		activeProjectIdRef.current = activeProjectId;
-	}, [activeProjectId]);
 
 	useEffect(() => {
 		let networkListener: { remove: () => Promise<void> } | null = null;
@@ -293,29 +299,24 @@ export function App() {
 	}, [appearance]);
 
 	useEffect(() => {
-		if (!api) { setBootstrap(null); bootstrapRef.current = null; return; }
+		if (!api) { setBootstrap(null); return; }
 		let canceled = false;
 		const epoch = sessionEpoch.current;
 		setFeedLoading(true);
+		setUploadsRestored(false);
 		api.bootstrap().then(async (result) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
 			applyBootstrap(result.value);
 			setOffline(result.offline);
 			const namespace = uploadNamespace(server, result.value.user._id, result.value.account.host_id);
 			uploadNamespaceRef.current = namespace;
-			const pending = await loadPendingShare();
-			if (canceled || epoch !== sessionEpoch.current) return;
-			const storedProject = localStorage.getItem(activeProjectKey(server));
-			const pendingProjectId = result.value.projects.find((project) => project.id === storedProject)?.id || result.value.projects[0]?.id || "";
-			if (pending) await openSharedContent(pending, pendingProjectId);
-			if (canceled || epoch !== sessionEpoch.current) return;
 			const restored = await restoreUploads(namespace, (session) => api.uploadStatus(session.id).then(() => true).catch(() => false));
 			if (canceled || epoch !== sessionEpoch.current) return;
 			setUploads(restored.map(({ saved, source }) => ({ localId: saved.local_id, session: saved.session, source, name: saved.name, mimeType: saved.mime_type, paused: true, manualPause: false })));
 		}).catch((loadError) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
 			setError(loadError instanceof Error ? loadError.message : "Could not load Streamient");
-		}).finally(() => { if (!canceled && epoch === sessionEpoch.current) setFeedLoading(false); });
+		}).finally(() => { if (!canceled && epoch === sessionEpoch.current) { setFeedLoading(false); setUploadsRestored(true); } });
 		return () => { canceled = true; };
 	}, [api, applyBootstrap]);
 
@@ -433,16 +434,38 @@ export function App() {
 		return startRealtime(api, server, { hostId: realtimeHostId, userId: realtimeUserId }, (event, payload) => realtimeEventHandler.current(event, payload));
 	}, [api, server, realtimeHostId, realtimeUserId]);
 
-	async function openSharedContent(share: SharePayload, selectedProjectId = "") {
-		const projectId = selectedProjectId || activeProjectId || bootstrap?.projects[0]?.id || "";
-		const kind = sharedTextKind(share);
+	const shareSheetBlocked = addDrawer || projectDrawer || !!detail || detailLoading || uploadTray || historyDrawer;
+	useEffect(() => {
+		if (!activeProjectId || shareSheetBlocked || !uploadsRestored) return;
+		let canceled = false;
+		void loadPendingShares().then(async (shares) => {
+			for (const share of shares) {
+				if (canceled) return;
+				const uri = share.files[0]?.uri;
+				if (uri && uploads.some(({ source }) => source && !(source instanceof Blob) && source.uri === uri)) {
+					await acknowledgeShare(share.id);
+					continue;
+				}
+				openSharedContent(share, activeProjectId);
+				break;
+			}
+		}).catch((error) => { if (!canceled) setError(String(error)); });
+		return () => { canceled = true; };
+	}, [activeProjectId, shareSheetBlocked, shareRevision, uploads, uploadsRestored]);
+
+	function openSharedContent(share: SharePayload, projectId: string) {
+		const content = sharedContent(share);
+		displayedShare.current = share;
 		setAddDrawer(true);
-		setAddMode(kind);
-		if (kind === "file") {
-			const file = share.files[0];
-			setFileDraft({ source: { uri: file.uri, name: file.name, mimeType: file.mimeType }, name: file.name, mimeType: file.mimeType, projectId });
-		} else if (kind === "url") setUrlDraft({ url: share.texts.join("\n").trim(), title: share.title, projectId });
-		else setNoteDraft({ title: share.title, content: `<p>${share.texts.join("\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`, text: share.texts.join("\n"), tags: "", projectId });
+		setAddMode(content.kind);
+		if (content.kind === "file") setFileDraft({ source: content.file, name: content.file.name, mimeType: content.file.mimeType, projectId });
+		if (content.kind === "url") setUrlDraft({ url: content.url, title: content.title, projectId });
+		if (content.kind === "note") fillSharedNote(content.title, content.body, projectId);
+		if (content.kind === "email") setEmailDraft({ subject: content.subject, body: content.body, file: content.file, projectId });
+	}
+
+	function fillSharedNote(title: string, body: string, projectId: string) {
+		setNoteDraft({ title, content: `<p>${body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`, text: body, tags: "", projectId });
 	}
 
 	function openAdd(mode: AddMode = "chooser") {
@@ -454,12 +477,26 @@ export function App() {
 		if (mode === "file") setFileDraft({ source: null, name: "", mimeType: "", projectId: activeProjectId });
 	}
 
-	function closeAdd(preserveSource = false) {
-		if (!preserveSource && fileDraft.source && !(fileDraft.source instanceof Blob)) void removeSharedFile(fileDraft.source.uri).catch((error) => setError(String(error)));
+	async function closeAdd(preserveSource = false) {
+		if (closingShare.current) return;
+		closingShare.current = true;
+		const share = displayedShare.current;
+		const epoch = sessionEpoch.current;
+		const preservedUri = preserveSource && fileDraft.source && !(fileDraft.source instanceof Blob) ? fileDraft.source.uri : "";
+		try {
+			if (share) await acknowledgeShare(share.id);
+		} catch (error) {
+			if (epoch === sessionEpoch.current) setError(String(error));
+			return;
+		} finally { closingShare.current = false; }
+		if (epoch !== sessionEpoch.current) return;
+		displayedShare.current = null;
 		setFileDraft({ source: null, name: "", mimeType: "", projectId: "" });
-		void clearPendingShare().catch((error) => setError(String(error)));
 		setAddDrawer(false);
 		setAddMode("chooser");
+		for (const file of share?.files || []) {
+			if (file.uri !== preservedUri) void removeSharedFile(file.uri).catch((error) => setError(String(error)));
+		}
 	}
 
 	async function saveNote() {
@@ -472,14 +509,31 @@ export function App() {
 			const result = noteDraft.id ? await apiRef.updateNote(noteDraft.id, payload) : await apiRef.createNote(payload);
 			if (epoch !== sessionEpoch.current) return;
 			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
-			clearDraft(draftKey(server, bootstrap?.user._id || "", noteDraft.id));
-			await clearPendingShare();
-			closeAdd();
+			if (!displayedShare.current) clearDraft(draftKey(server, bootstrap?.user._id || "", noteDraft.id));
+			await closeAdd();
 			setDetail(null);
 			await refreshCounts();
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
 			void Swal.fire({ icon: "error", title: "Note not saved", text: saveError instanceof Error ? saveError.message : "Try again." });
+		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
+	}
+
+	async function saveEmail() {
+		if (!api || !emailDraft.projectId || !online || saving) return;
+		const epoch = sessionEpoch.current;
+		const shareId = displayedShare.current?.id;
+		setSaving(true);
+		try {
+			const result = emailDraft.file
+				? await api.importEmailFile(emailDraft.projectId, emailDraft.file.uri)
+				: await api.importEmailText(emailDraft.projectId, emailDraft.subject, emailDraft.body, shareId);
+			if (epoch !== sessionEpoch.current) return;
+			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			await closeAdd();
+			await refreshCounts();
+		} catch (error) {
+			if (epoch === sessionEpoch.current) void Swal.fire({ icon: "error", title: "Email not imported", text: error instanceof Error ? error.message : "Try again." });
 		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
 	}
 
@@ -492,8 +546,7 @@ export function App() {
 			const result = await apiRef.createUrl({ url: urlDraft.url, title: urlDraft.title, project_id: urlDraft.projectId });
 			if (epoch !== sessionEpoch.current) return;
 			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
-			await clearPendingShare();
-			closeAdd();
+			await closeAdd();
 			await refreshCounts();
 			if (result.duplicate) void Swal.fire({ icon: "info", title: "Already saved", text: "That URL is already in this project." });
 		} catch (saveError) {
@@ -577,8 +630,7 @@ export function App() {
 			if (epoch !== sessionEpoch.current) return;
 			setUploads((current) => [...current, item]);
 			setUploadTray(true);
-			closeAdd(true);
-			await clearPendingShare();
+			await closeAdd(true);
 			void runUpload(item);
 		} catch (uploadError) {
 			if (epoch !== sessionEpoch.current) return;
@@ -702,7 +754,6 @@ export function App() {
 	function chooseProject(id: string) {
 		const refreshCurrent = id === activeProjectId && view === "projects" && filter === "all";
 		setActiveProjectId(id);
-		activeProjectIdRef.current = id;
 		localStorage.setItem(activeProjectKey(server), id);
 		setProjectDrawer(false);
 		setFilter("all");
@@ -773,11 +824,13 @@ export function App() {
 
 		<Sheet open={projectDrawer} title="Switch project" onClose={() => setProjectDrawer(false)}>{bootstrap.projects.map((project) => <button key={project.id} className="project-row" onClick={() => chooseProject(project.id)}><span className="project-icon" style={{ background: `${project.color}20`, color: project.color }}><Icon name="folder" /></span><span className="project-info"><strong>{project.name}</strong><small>{countTotal(project)} records · {project.counts.notes} notes · {project.counts.memories} memories · {project.counts.urls} URLs{project.counts.emails === undefined ? "" : ` · ${project.counts.emails} emails`}</small></span>{project.id === activeProjectId && <Icon name="check_circle" className="check" />}</button>)}</Sheet>
 
-		<Sheet open={addDrawer} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : "Import document"} onClose={() => closeAdd()} wide={addMode === "note"}>
+		<Sheet open={addDrawer} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : "Import document"} onClose={() => { if (!saving) void closeAdd(); }} wide={addMode === "note"}>
 			{addMode === "chooser" && <div className="add-options"><button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong><small>Write with the rich-text editor</small></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong><small>Save a web page to a project</small></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("file")}><span className="option-icon file"><Icon name="upload_file" /></span><span><strong>Import document</strong><small>PDF, Word, text, Markdown, and more</small></span><Icon name="chevron_right" /></button></div>}
-			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => closeAdd()} onSave={() => void saveNote()} />}
-			{addMode === "url" && <UrlForm draft={urlDraft} projects={bootstrap.projects} saving={saving} onChange={setUrlDraft} onCancel={() => closeAdd()} onSave={() => void saveUrl()} />}
-			{addMode === "file" && <FileForm draft={fileDraft} projects={bootstrap.projects} saving={saving} onChange={setFileDraft} onCancel={() => closeAdd()} onSave={() => void startFileUpload()} />}
+			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); if (!displayedShare.current) saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveNote()} />}
+			{addMode === "note" && displayedShare.current && bootstrap.features.emails && <button className="button subtle" disabled={saving} type="button" onClick={() => { setEmailDraft({ subject: noteDraft.title, body: noteDraft.text, projectId: noteDraft.projectId }); setAddMode("email"); }}>Import as email</button>}
+			{addMode === "email" && <EmailForm draft={emailDraft} projects={bootstrap.projects} available={bootstrap.features.emails} saving={saving} onChange={setEmailDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveEmail()} onUseNote={() => { fillSharedNote(emailDraft.subject, emailDraft.body, emailDraft.projectId); setAddMode("note"); }} />}
+			{addMode === "url" && <UrlForm draft={urlDraft} projects={bootstrap.projects} saving={saving} onChange={setUrlDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveUrl()} />}
+			{addMode === "file" && <FileForm draft={fileDraft} projects={bootstrap.projects} saving={saving} onChange={setFileDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void startFileUpload()} />}
 		</Sheet>
 
 		<Sheet open={!!detail || detailLoading} title={detail?.title || "Record"} onClose={closeDetail} wide>{detailLoading && !detail ? <RecordSkeleton /> : detail && <RecordView record={detail} onEdit={editDetail} />}</Sheet>
@@ -812,6 +865,18 @@ function NoteForm({ draft, projects, saving, onChange, onCancel, onSave }: { dra
 
 function UrlForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: { url: string; title: string; projectId: string }; projects: Project[]; saving: boolean; onChange: (draft: { url: string; title: string; projectId: string }) => void; onCancel: () => void; onSave: () => void }) {
 	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><div className="form-group"><label htmlFor="url-value">URL</label><input id="url-value" className="form-control" type="url" required value={draft.url} onChange={(event) => onChange({ ...draft, url: event.target.value })} /></div><div className="form-group"><label htmlFor="url-title">Title <small>optional</small></label><input id="url-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel="Save URL" /></form>;
+}
+
+function EmailForm({ draft, projects, available, saving, onChange, onCancel, onSave, onUseNote }: { draft: EmailDraft; projects: Project[]; available: boolean; saving: boolean; onChange: (draft: EmailDraft) => void; onCancel: () => void; onSave: () => void; onUseNote: () => void }) {
+	return <form onSubmit={(event) => { event.preventDefault(); if (available && !saving) onSave(); }}>
+		{draft.file ? <p>{draft.file.name}</p> : <>
+			<div className="form-group"><label htmlFor="email-subject">Subject</label><input id="email-subject" className="form-control" value={draft.subject} onChange={(event) => onChange({ ...draft, subject: event.target.value })} /></div>
+			<div className="form-group"><label htmlFor="email-body">Body</label><textarea id="email-body" className="form-control" rows={6} value={draft.body} onChange={(event) => onChange({ ...draft, body: event.target.value })} /></div>
+			<button className="button subtle" disabled={saving} type="button" onClick={onUseNote}>Use as note</button>
+		</>}
+		<ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} />
+		{available ? <FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel="Import email" /> : <><p>Email import is unavailable on this account.</p><button className="button subtle" type="button" onClick={onCancel}>Cancel</button></>}
+	</form>;
 }
 
 function FileForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: { source: UploadSource | null; name: string; mimeType: string; projectId: string }; projects: Project[]; saving: boolean; onChange: (draft: { source: UploadSource | null; name: string; mimeType: string; projectId: string }) => void; onCancel: () => void; onSave: () => void }) {

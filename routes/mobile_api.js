@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { raw, Router } from 'express';
 import { avatarStyleValues } from '../modules/avatar.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
 import { requireOAuthScopes, generateSocketToken, SOCKET_TOKEN_EXPIRES_IN_SECONDS, SOCKET_TOKEN_REFRESH_AFTER_SECONDS } from '../middleware/auth.js';
@@ -14,6 +14,7 @@ import * as mobileService from '../services/mobile_service.js';
 import * as noteService from '../services/note_service.js';
 import * as urlService from '../services/url_service.js';
 import * as noteImportService from '../services/note_import_service.js';
+import * as emailIngestService from '../services/email_ingest_service.js';
 import { processChatStream, friendlyChatError } from '../services/ai_chat_service.js';
 import { listConversations, getConversationMessages } from '../modules/typesense.js';
 import { createLogger } from '../modules/logger.js';
@@ -174,6 +175,32 @@ router.post('/urls', requireOAuthScopes('knowledge:write'), async (req, res) => 
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile URL create error');
 		sendError(res, err, 'URL save failed');
+	}
+});
+
+router.post('/emails', requireOAuthScopes('knowledge:write'), raw({ type: 'message/rfc822', limit: 20_000_000, inflate: false }), async (req, res) => {
+	try {
+		if (!await emailAccess(req)) return res.status(403).json({ error: 'Email import is unavailable on this account' });
+		const isEmailFile = req.is('message/rfc822');
+		if (!isEmailFile && !req.is('application/json')) return res.status(415).json({ error: 'Send an email file or its subject and body' });
+		const project = isEmailFile ? req.query.project_id : req.body?.project_id;
+		if (typeof project !== 'string' || !await ensureProject(req, project)) return res.status(404).json({ error: 'Project not found' });
+		let input;
+		if (isEmailFile) {
+			if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Email file is empty' });
+			input = { raw_email: req.body };
+		} else {
+			const { subject, body, share_id: shareId } = req.body;
+			if (typeof subject !== 'string' || typeof body !== 'string' || !(subject.trim() || body.trim())) return res.status(400).json({ error: 'Provide an email subject or body' });
+			const isShareId = typeof shareId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(shareId);
+			const message_id = isShareId ? `streamient-mobile-share-${shareId}@streamient.invalid` : undefined;
+			input = { parsed_email: { subject, text: body, message_id } };
+		}
+		const email = await emailIngestService.ingestEmail(req.userId, req.host_id, { ...input, project }, auditCtx(req));
+		res.status(201).json({ record: mobileService.normalizeRecord('emails', email) });
+	} catch (err) {
+		if (err.message === 'Email content is empty after normalization') return res.status(400).json({ error: 'Email file contains no readable content' });
+		sendError(res, err, 'Email import failed');
 	}
 });
 

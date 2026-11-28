@@ -38,5 +38,5 @@ export async function uriChunk(uri: string, offset: number, length: number) {
 }
 
 export async function removeSharedFile(uri: string) {
-	if (Capacitor.getPlatform() === "ios") await NativeFileReader.removeSharedFile({ uri });
+	if (Capacitor.isNativePlatform()) await NativeFileReader.removeSharedFile({ uri });
 }

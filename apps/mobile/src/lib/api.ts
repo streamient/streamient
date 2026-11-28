@@ -1,5 +1,6 @@
 import { clearCachedJson, getCachedJson, setCachedJson } from "./cache";
 import { refreshTokens } from "./auth";
+import { uriChunk, uriSize } from "./nativeFile";
 import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
 
 type RequestOptions = { body?: unknown; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; signal?: AbortSignal };
@@ -176,6 +177,22 @@ export class StreamientApi {
 
 	createUrl(data: { url: string; title: string; project_id: string }) {
 		return this.request<{ record: RecordDetail; duplicate: boolean }>("/api/v1/mobile/urls", { method: "POST", body: data });
+	}
+
+	importEmailText(projectId: string, subject: string, body: string, shareId?: string) {
+		return this.request<{ record: RecordDetail }>("/api/v1/mobile/emails", { method: "POST", body: { project_id: projectId, subject, body, share_id: shareId } });
+	}
+
+	async importEmailFile(projectId: string, uri: string) {
+		const length = await uriSize(uri);
+		if (!Number.isSafeInteger(length) || length < 1) throw new Error("The email file is empty or unavailable.");
+		if (length > 20_000_000) throw new Error("Email files can be up to 20 MB.");
+		const body = await uriChunk(uri, 0, length);
+		if (body.size !== length) throw new Error("The email file ended before its expected size.");
+		const response = await this.authorizedFetch(`/api/v1/mobile/emails?project_id=${encodeURIComponent(projectId)}`, { method: "POST", headers: { "Content-Type": "message/rfc822" }, body });
+		const result = await response.json().catch(() => ({}));
+		if (!response.ok) throw new ApiError(result.error || `Email import failed (${response.status})`, response.status, result.code);
+		return result as { record: RecordDetail };
 	}
 
 	createUpload(data: { project_id: string; file_name: string; mime_type: string; upload_length: number; title?: string; tags?: string[] }) {
