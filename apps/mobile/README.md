@@ -20,7 +20,7 @@ The Android receiver and iOS Share extension queue incoming items in app-private
 
 URLs, plain text, PDFs, and `.eml` files open the corresponding editor or import form. Subject and body text can also be imported as email. Email import requires the account's email feature and limits `.eml` files to 20 MB.
 
-To email shared content to a project, choose **Email forwarding** in the system share sheet, select a Streamient project, and review the addressed draft. The available projects come from the signed-in app. Inside Streamient, tap **+** to open a draft for the current project or copy its forwarding address.
+To email shared content to a project, choose **Forward email** in the system share sheet, select a Streamient project, and review the addressed draft. The available projects come from the signed-in app. Inside Streamient, tap **+** and choose **Forward email** to open a draft for the current project.
 
 ## Document imports
 

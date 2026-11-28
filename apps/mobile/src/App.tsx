@@ -834,18 +834,12 @@ export function App() {
 		<Sheet open={projectDrawer} title="Switch project" onClose={() => setProjectDrawer(false)}>{bootstrap.projects.map((project) => <button key={project.id} className="project-row" onClick={() => chooseProject(project.id)}><span className="project-icon" style={{ background: `${project.color}20`, color: project.color }}><Icon name="folder" /></span><span className="project-info"><strong>{project.name}</strong><small>{countTotal(project)} records · {project.counts.notes} notes · {project.counts.memories} memories · {project.counts.urls} URLs{project.counts.emails === undefined ? "" : ` · ${project.counts.emails} emails`}</small></span>{project.id === activeProjectId && <Icon name="check_circle" className="check" />}</button>)}</Sheet>
 
 		<Sheet open={addDrawer} popover={addMode === "chooser"} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : "Document"} onClose={() => { if (!saving) void closeAdd(); }} wide={addMode === "note"}>
-			{addMode === "chooser" && <div className="add-options"><button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong></span><Icon name="chevron_right" /></button><button onClick={() => openAdd("file")}><span className="option-icon file"><Icon name="upload_file" /></span><span><strong>Document</strong></span><Icon name="chevron_right" /></button></div>}
-			{addMode === "chooser" && forwardingAddress && <div className="project-email-actions">
-					<a className="button subtle" href={`mailto:${forwardingAddress}`}><Icon name="mail" /><span><strong>Email to Streamient</strong><small>{activeProject?.name}</small></span></a>
-					<button className="icon-button" aria-label="Copy forwarding address" title="Copy forwarding address" onClick={async () => {
-						try {
-							await navigator.clipboard.writeText(forwardingAddress);
-							void Swal.fire({ toast: true, title: "Forwarding address copied", timer: 1500, showConfirmButton: false });
-						} catch {
-							void Swal.fire({ title: "Forwarding address", text: forwardingAddress });
-						}
-					}}><Icon name="content_copy" /></button>
-				</div>}
+			{addMode === "chooser" && <div className="add-options">
+				<button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong></span><Icon name="chevron_right" /></button>
+				<button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong></span><Icon name="chevron_right" /></button>
+				<button onClick={() => openAdd("file")}><span className="option-icon file"><Icon name="upload_file" /></span><span><strong>Document</strong></span><Icon name="chevron_right" /></button>
+				{forwardingAddress && <a href={`mailto:${forwardingAddress}`}><span className="option-icon note"><Icon name="mail" /></span><span><strong>Forward email</strong></span><Icon name="chevron_right" /></a>}
+			</div>}
 			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); if (!displayedShare.current) saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveNote()} />}
 			{addMode === "note" && displayedShare.current && bootstrap.features.emails && <button className="button subtle" disabled={saving} type="button" onClick={() => { setEmailDraft({ subject: noteDraft.title, body: noteDraft.text, projectId: noteDraft.projectId }); setAddMode("email"); }}>Import as email</button>}
 			{addMode === "email" && <EmailForm draft={emailDraft} projects={bootstrap.projects} available={bootstrap.features.emails} saving={saving} onChange={setEmailDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveEmail()} onUseNote={() => { fillSharedNote(emailDraft.subject, emailDraft.body, emailDraft.projectId); setAddMode("note"); }} />}

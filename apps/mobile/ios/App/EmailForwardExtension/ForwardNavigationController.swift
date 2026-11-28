@@ -16,7 +16,7 @@ private final class ForwardProjectPicker: UITableViewController, MFMailComposeVi
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Email forwarding"
+        title = "Forward email"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(finish))
         let snapshot = UserDefaults(suiteName: "group.com.streamient.mobile")?.dictionary(forKey: "emailForwarding")
         destinations = (snapshot?["projects"] as? [[String: String]] ?? []).filter {
