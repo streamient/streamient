@@ -35,7 +35,9 @@
 	}
 
 	function openPalette() {
+		if (!palette?.classList.contains('d-none')) return;
 		setOpen(true);
+		window.streamientTracking?.dialogOpened(palette);
 	}
 
 	function closePalette() {

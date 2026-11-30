@@ -807,6 +807,9 @@ function bindProjectSettingsModal(projectId, activeTab) {
 }
 
 
+var __settingsRequestVersion = 0;
+document.getElementById('settingsModal')?.addEventListener('hide.bs.modal', function () { __settingsRequestVersion++; });
+
 async function openSettingsModal(path) {
 	if (isStreamientDemoMode()) return navigateTo('/dashboard');
 	var route = ROUTES[path] || ROUTES['/settings/profile'];
@@ -823,7 +826,9 @@ async function openSettingsModal(path) {
 		return;
 	}
 
+	var requestVersion = ++__settingsRequestVersion;
 	var Modal = await ensureBootstrapModal();
+	if (requestVersion !== __settingsRequestVersion) return;
 
 	// Avoid stacking modals: if the project-settings modal is open (e.g. an
 	// "Upgrade to Pro" link was clicked inside it), close it first.
@@ -842,10 +847,13 @@ async function openSettingsModal(path) {
 		if (!res.ok) throw new Error('Failed to load settings');
 
 		var html = await res.text();
+		if (requestVersion !== __settingsRequestVersion) return;
 		bodyEl.innerHTML = html;
 		makeAvatar.refresh(bodyEl);
 		executeScripts(bodyEl);
+		window.streamientTracking?.settingsView(path, bodyEl);
 	} catch (err) {
+		if (requestVersion !== __settingsRequestVersion) return;
 		console.error('Settings modal error:', err);
 		bodyEl.innerHTML = '<div class="alert alert-danger mb-0">Failed to load settings.</div>';
 	}
@@ -896,6 +904,7 @@ async function navigateTo(path, opts) {
 			if (currentProjectId) qs = '?g=' + JSURL.stringify({ project_id: currentProjectId });
 			history.pushState({ spaPath: path }, '', path + qs);
 		}
+		window.streamientTracking?.pageview(path);
 	} catch (err) {
 		console.error('Navigation error:', err);
 		var pc = document.getElementById('page-content');
@@ -911,7 +920,7 @@ window.navigateTo = navigateTo;
 // Popstate for back/forward
 window.addEventListener('popstate', function (e) {
 	var state = e.state;
-	if (state && state.productNewsReturn) return;
+	if (state && state.productNewsReturn && state.spaPath === __currentRoute) return;
 	if (state && state.spaPath) {
 		// Restore project context from URL
 		var params = new URLSearchParams(window.location.search);

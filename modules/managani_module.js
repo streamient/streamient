@@ -48,7 +48,7 @@ function safeString(value) {
 }
 
 function requestPath(req) {
-	return String(req.path || req.originalUrl || req.url || '').split('?')[0];
+	return String(req.originalUrl || req.path || req.url || '').split('?')[0];
 }
 
 function requestUserId(req) {
@@ -202,13 +202,13 @@ export function createManaganiModule(options = {}) {
 		}
 	}
 
-	function shouldTrack(req) {
+	function shouldTrack(req, res) {
 		if (!isReady() || req.managaniSkip === true) return false;
 		if (!trackMethods.includes(String(req.method || '').toUpperCase())) return false;
 		if (!requestUserId(req)) return false;
 		const path = requestPath(req);
 		if (ignorePaths.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return false;
-		if (typeof options.shouldTrack === 'function' && options.shouldTrack(req) === false) return false;
+		if (typeof options.shouldTrack === 'function' && options.shouldTrack(req, res) === false) return false;
 		return true;
 	}
 
@@ -226,7 +226,7 @@ export function createManaganiModule(options = {}) {
 	async function trackingPayload(req, res, user) {
 		const customMetadata = await resolveMetadata(req, res, user) || {};
 		return {
-			page: requestPath(req).substring(0, 500),
+			page: (typeof req.route?.path === 'string' ? (req.baseUrl || '') + req.route.path : requestPath(req)).substring(0, 500),
 			app_instance: appInstance,
 			app_version: appVersion,
 			app_location: appLocation,
@@ -251,7 +251,7 @@ export function createManaganiModule(options = {}) {
 			if (continued) return;
 			continued = true;
 			res.once('finish', function() {
-				if (!req.managani?.track || !shouldTrack(req)) return;
+				if (!req.managani?.track || !shouldTrack(req, res)) return;
 				void Promise.resolve(resolveUser(req, res))
 					.then((user) => mappedUser(user, { req, res }))
 					.then(async (user) => {

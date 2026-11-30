@@ -31,7 +31,7 @@ html(lang="en")
 		link(href=`/static/v-${v}/css/app.css` rel="stylesheet")
 		link(href=`/static/v-${v}/css/streamient-tabler.css` rel="stylesheet")
 		block head
-	body.st-template1(class=(((hide_chat_sidebar || page === 'graph') ? 'st-no-chat-sidebar ' : '') + ((typeof streamient_demo_mode !== 'undefined' && streamient_demo_mode) ? 'st-demo-mode' : '')))
+	body.st-template1(data-managani-surface="in_app" class=(((hide_chat_sidebar || page === 'graph') ? 'st-no-chat-sidebar ' : '') + ((typeof streamient_demo_mode !== 'undefined' && streamient_demo_mode) ? 'st-demo-mode' : '')))
 		block body
 			include includes/avatar
 			if impersonating
@@ -41,7 +41,7 @@ html(lang="en")
 					|  — viewing as #{impersonatingName}
 					button.btn.btn-sm.btn-outline-dark.ms-3#exit-impersonation Exit
 
-			aside.navbar.navbar-vertical.navbar-expand-lg.st-app-sidebar#sidebar
+			aside.navbar.navbar-vertical.navbar-expand-lg.st-app-sidebar#sidebar(data-managani-feature="projects" data-managani-section="navigation")
 				.container-fluid
 					button.navbar-toggler(type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Toggle navigation")
 						span.navbar-toggler-icon
@@ -61,7 +61,7 @@ html(lang="en")
 								.d-flex.justify-content-between.align-items-center.mb-3
 									h6.mb-0 My Projects
 									if can_create_project
-										button.btn.btn-sm.btn-outline-primary#new-project-btn(title="New project")
+										button.btn.btn-sm.btn-outline-primary#new-project-btn(title="New project" data-managani-label="New project")
 											!= icon('add')
 								#project-list
 
@@ -74,7 +74,7 @@ html(lang="en")
 									span.ms-auto.d-none#trash-count-badge
 
 			main.page-wrapper#main-content
-				header.navbar.navbar-expand-md.d-print-none.st-topbar
+				header.navbar.navbar-expand-md.d-print-none.st-topbar(data-managani-feature="workspace" data-managani-section="navigation")
 					.container-fluid
 						.st-navbar-left.d-flex.align-items-center.gap-2.min-w-0
 							button.btn.btn-icon.btn-ghost-secondary.d-lg-none(type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Toggle navigation")
@@ -91,10 +91,10 @@ html(lang="en")
 										span.st-logo-light
 											include includes/logo_black
 							nav.st-topnav.ps-3
-								a.st-navbtn(href="/dashboard" class={active: page !== 'graph' && page !== 'news'} data-streamient-projects-nav) Projects
-								a.st-navbtn(href="/graph" class={active: page === 'graph'}) Graph
+								a.st-navbtn(href="/dashboard" class={active: page !== 'graph' && page !== 'news'} data-streamient-projects-nav data-managani-feature="projects" data-managani-label="Projects") Projects
+								a.st-navbtn(href="/graph" class={active: page === 'graph'} data-managani-feature="graph" data-managani-label="Graph") Graph
 						.st-global-search
-							button.st-global-search-trigger#st-global-search-trigger(type="button" aria-haspopup="dialog" aria-controls="st-search-palette")
+							button.st-global-search-trigger#st-global-search-trigger(type="button" aria-haspopup="dialog" aria-controls="st-search-palette" data-managani-feature="search" data-managani-label="Search")
 								!= icon('search', 'st-global-search-icon')
 								span.st-global-search-text Type
 								kbd /
@@ -103,15 +103,15 @@ html(lang="en")
 						.ms-auto.d-flex.align-items-center.st-navbar-actions
 							if user
 								if __productUpdatesEnabled
-									a.btn.btn-link.btn-sm.d-inline-flex.align-items-center.text-nowrap.position-relative.me-2.product-updates-nav-link(href="/news" title="What's new" class={active: page === 'news'} data-product-updates-nav)
+									a.btn.btn-link.btn-sm.d-inline-flex.align-items-center.text-nowrap.position-relative.me-2.product-updates-nav-link(href="/news" title="What's new" class={active: page === 'news'} data-product-updates-nav data-managani-feature="news" data-managani-label="What's new")
 										!= icon('speakerphone', 'me-1')
 										span.d-none.d-md-inline What's new
 										span.badge.rounded-pill.text-bg-danger.d-none#product-updates-badge 0
 								if !streamient_demo_mode
-									button.btn.btn-link.btn-sm.d-none.d-md-inline-flex.align-items-center.text-nowrap.st-mobile-beta-link.st-mobile-beta-header-link(type="button" data-bs-toggle="modal" data-bs-target="#mobileBetaModal" data-track="mobile_beta_open")
+									button.btn.btn-link.btn-sm.d-none.d-md-inline-flex.align-items-center.text-nowrap.st-mobile-beta-link.st-mobile-beta-header-link(type="button" data-bs-toggle="modal" data-bs-target="#mobileBetaModal" data-track="mobile_beta_open" data-managani-feature="mobile_apps" data-managani-label="Try the mobile apps")
 										span Try our mobile apps
 								if typeof managani_browser !== 'undefined' && managani_browser
-									button.me-2.btn.btn-sm.btn-link.feedback-click.st-support-button(type=`button` data-managani-widget-open="default")
+									button.me-2.btn.btn-sm.btn-link.feedback-click.st-support-button(type=`button` data-managani-widget-open="default" data-managani-feature="support" data-managani-label="Support")
 										!= icon('question', 'me-1')
 										span.fw-semibold Support
 								if is_trialing
@@ -167,7 +167,7 @@ html(lang="en")
 					.container-fluid.st-page-container
 						.st-content-grid
 							.st-content-main
-								#chat-results-panel.d-none.mb-4
+								#chat-results-panel.d-none.mb-4(data-managani-feature="chat" data-managani-section="results")
 									.d-flex.justify-content-between.align-items-center.mb-3
 										h6.mb-0
 											!= icon('search', 'me-1')
@@ -178,12 +178,12 @@ html(lang="en")
 								#page-content.px-3
 									block content
 
-							aside.st-chat-rail#chat-sidebar
+							aside.st-chat-rail#chat-sidebar(data-managani-feature="chat" data-managani-section="chat")
 								block chat
 									include includes/chat_sidebar
 
 		#st-search-backdrop.st-search-backdrop.d-none
-		#st-search-palette.st-search-palette.d-none(role="dialog" aria-modal="true" aria-labelledby="st-search-title")
+		#st-search-palette.st-search-palette.d-none(data-managani-feature="search" data-managani-section="search_palette" data-managani-dialog role="dialog" aria-modal="true" aria-labelledby="st-search-title")
 			.st-search-dialog
 				.st-search-input-row
 					!= icon('search', 'st-search-input-icon')
@@ -192,7 +192,7 @@ html(lang="en")
 					kbd Esc
 				.st-search-help.d-flex.align-items-center.justify-content-between.gap-3
 					span#st-search-help Search everything
-					button.btn.btn-link.btn-sm.py-0.text-nowrap.cursor-pointer.d-none#st-search-view-all(type="button") View all results
+					button.btn.btn-link.btn-sm.py-0.text-nowrap.cursor-pointer.d-none#st-search-view-all(type="button" data-managani-label="View all results") View all results
 				#st-search-results.st-search-results(role="listbox" aria-label="Search results")
 				template#st-search-empty-template
 					include ajax/search_palette_empty
@@ -206,7 +206,7 @@ html(lang="en")
 						span Open
 
 		//- Universal modal for viewing/editing/creating items
-		.modal.fade#chat-result-modal(tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false")
+		.modal.fade#chat-result-modal(data-managani-feature="records" data-managani-section="record_dialog" data-managani-dialog tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false")
 			.modal-dialog.modal-xl
 				.modal-content
 					.modal-header
@@ -227,10 +227,10 @@ html(lang="en")
 									input.form-control#rm-note-title(type="text")
 								ul.nav.nav-tabs.mb-3
 									li.nav-item
-										button.nav-link.active#rm-note-tab-preview(type="button") Preview
+										button.nav-link.active#rm-note-tab-preview(type="button" data-managani-label="Preview note") Preview
 									li.nav-item
 										button.nav-link#rm-note-tab-edit(type="button") Edit
-								#rm-note-preview.preview-container.border.border-top-0.rounded-bottom.p-3.mb-3(style="min-height:300px")
+								#rm-note-preview.preview-container.border.border-top-0.rounded-bottom.p-3.mb-3(data-managani-ignore style="min-height:300px")
 								#rm-note-editor.border-0.rounded.p-0.d-none.mb-3
 								#rm-note-markdown-wrap.d-none.mb-3
 									textarea.form-control.form-control-sm#rm-note-markdown(rows="18" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false")
@@ -259,10 +259,10 @@ html(lang="en")
 									input.form-control#rm-memory-title(type="text")
 								ul.nav.nav-tabs.mb-3
 									li.nav-item
-										button.nav-link.active#rm-memory-tab-preview(type="button") Preview
+										button.nav-link.active#rm-memory-tab-preview(type="button" data-managani-label="Preview memory") Preview
 									li.nav-item
 										button.nav-link#rm-memory-tab-edit(type="button") Edit
-								#rm-memory-preview.preview-container.border.border-top-0.rounded-bottom.p-3.mb-3(style="min-height:300px")
+								#rm-memory-preview.preview-container.border.border-top-0.rounded-bottom.p-3.mb-3(data-managani-ignore style="min-height:300px")
 								#rm-memory-editor.border-0.rounded.p-0.d-none.mb-3
 								#rm-memory-markdown-wrap.d-none.mb-3
 									textarea.form-control.form-control-sm#rm-memory-markdown(rows="18" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false")
@@ -288,7 +288,7 @@ html(lang="en")
 								li.nav-item
 									button.nav-link.active#rm-url-tab-details(type="button") Details
 								li.nav-item
-									button.nav-link#rm-url-tab-text(type="button") Parsed text
+									button.nav-link#rm-url-tab-text(type="button" data-managani-label="Parsed text") Parsed text
 								li.nav-item
 									button.nav-link.d-none#rm-url-tab-pages(type="button")
 										span Crawled pages
@@ -349,7 +349,7 @@ html(lang="en")
 								li.nav-item
 									button.nav-link.active#rm-email-tab-details(type="button") Details
 								li.nav-item
-									button.nav-link#rm-email-tab-body(type="button") Body
+									button.nav-link#rm-email-tab-body(type="button" data-managani-label="Email body") Body
 							#rm-email-pane-details.px-3
 								.row.g-3
 										.col-md-8#rm-email-main-col
@@ -398,16 +398,16 @@ html(lang="en")
 									pre#rm-email-text-content.mb-0.p-3(style="white-space:pre-wrap")
 
 						//- Loading placeholder
-						#result-modal-loading.text-center.py-4.d-none
+						#result-modal-loading.text-center.py-4.d-none(data-managani-ignore)
 							.spinner-border.spinner-border-sm
 							|  Loading...
 
 					.modal-footer
-						button.btn.btn-outline-danger.btn-sm.me-auto.d-none#rm-delete-btn
+						button.btn.btn-outline-danger.btn-sm.me-auto.d-none#rm-delete-btn(data-managani-label="Delete record")
 							!= icon('delete', 'me-1')
 							| Delete
 						button.btn.btn-secondary.btn-sm(type="button" data-bs-dismiss="modal") Close
-						button.btn.btn-primary.btn-sm#rm-save-btn
+						button.btn.btn-primary.btn-sm#rm-save-btn(data-managani-label="Save record")
 							!= icon('check', 'me-1')
 							| Save
 
@@ -416,7 +416,7 @@ html(lang="en")
 		include ajax/rich_editor
 
 		//- Streamient mobile apps
-		.modal.fade#mobileBetaModal(tabindex="-1" aria-labelledby="mobileBetaModalLabel" aria-hidden="true")
+		.modal.fade#mobileBetaModal(data-managani-feature="mobile_apps" data-managani-section="mobile_apps" data-managani-dialog tabindex="-1" aria-labelledby="mobileBetaModalLabel" aria-hidden="true")
 			.modal-dialog.modal-lg.modal-dialog-centered
 				.modal-content
 					.modal-header
@@ -435,13 +435,13 @@ html(lang="en")
 					.modal-header
 						h5.modal-title#settingsModalLabel Settings
 						button.btn-close(type="button" data-bs-dismiss="modal" aria-label="Close")
-					.modal-body#settings-modal-body
+					.modal-body#settings-modal-body(data-managani-feature="settings" data-managani-section="settings" data-managani-dialog)
 						.text-center.py-5.text-muted
 							.spinner-border.spinner-border-sm.me-2
 							span Loading settings...
 
 		//- Project settings modal keeps project configuration anchored in dashboard context
-		.modal.fade#projectSettingsModal(tabindex="-1" aria-labelledby="projectSettingsModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false")
+		.modal.fade#projectSettingsModal(data-managani-feature="projects" data-managani-section="project_settings" data-managani-dialog tabindex="-1" aria-labelledby="projectSettingsModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false")
 			.modal-dialog.modal-xl.modal-dialog-scrollable.st-settings-modal-dialog
 				.modal-content
 					.modal-header
@@ -452,11 +452,11 @@ html(lang="en")
 							.spinner-border.spinner-border-sm.me-2
 							span Loading project settings...
 
-		#batch-project-modal-root
+		#batch-project-modal-root(data-managani-feature="projects" data-managani-section="batch_project_picker")
 
 		if __productUpdatesEnabled
-			#product-updates-modal-root
-			#product-updates-drawer.offcanvas.offcanvas-end(tabindex="-1" aria-labelledby="productUpdatesDrawerLabel")
+			#product-updates-modal-root(data-managani-feature="news" data-managani-section="announcement")
+			#product-updates-drawer.offcanvas.offcanvas-end(data-managani-feature="news" data-managani-section="news" tabindex="-1" aria-labelledby="productUpdatesDrawerLabel")
 				.offcanvas-header
 					h2#productUpdatesDrawerLabel.offcanvas-title.h5.mb-0 What's new
 					button.btn-close.cursor-pointer(type="button" data-bs-dismiss="offcanvas" aria-label="Close")
@@ -532,7 +532,8 @@ html(lang="en")
 			!= custom_footer_code.css_snippet
 		if typeof managani_browser !== 'undefined' && managani_browser
 			- const __managaniScriptUrl = `${managani_browser.base_url}/managani.js`
-			script(async src=__managaniScriptUrl data-site-key=managani_browser.site_key data-user-token=managani_browser.user_token data-auto-button="false")
+			script(src=`/static/v-${v}/js/managani_tracking.js` data-page-context=JSON.stringify(typeof managani_pages !== "undefined" ? managani_pages : {}) data-workspace-id=host_id)
+			script(async id="streamient-managani-widget" src=__managaniScriptUrl data-site-key=managani_browser.site_key data-user-token=managani_browser.user_token data-auto-button="false" data-auto-track-interactions="false")
 		if typeof custom_footer_code !== 'undefined' && custom_footer_code && custom_footer_code.js_snippet
 			!= custom_footer_code.js_snippet
 		if impersonating

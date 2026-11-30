@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
 import { ManaganiSettingsError, createManaganiModule } from '../modules/managani_module.js';
+import { managaniPages } from '../modules/managani_pages.js';
 import { _private as streamientPrivate } from '../modules/managani.js';
 
 function createHarness(initialValue = null, overrides = {}) {
@@ -122,9 +123,12 @@ describe('reusable Managani module', () => {
 			{
 				req: { host_id: 'host-1', tenantId: 'tenant-1', memberRole: 'owner', isHosted: true },
 				billingUser: { subscription_status: 'active' },
+				res: { locals: { plan: 'pro' } },
 			},
 		);
 
+		const verified = mapped.metadata.billing_verified_at;
+		assert.equal(new Date(verified).toISOString(), verified);
 		assert.deepEqual(mapped, {
 			id: 'user-1',
 			email: 'person@example.com',
@@ -132,15 +136,48 @@ describe('reusable Managani module', () => {
 			avatar: '',
 			role: 'admin',
 			host_id: 'host-1',
+			workspace_id: 'host-1',
 			is_paid: true,
 			location: process.env.APP_LOCATION || process.env.STREAMIENT_APP_LOCATION || 'us',
 			metadata: {
 				host_id: 'host-1',
 				tenant_id: 'tenant-1',
 				account_role: 'owner',
+				account_plan: 'pro',
+				is_trial: false,
+				billing_account_id: 'host-1',
+				billing_verified_at: verified,
+				billing_context: { plan: 'pro', is_paid: true, is_trial: false, billing_account_id: 'host-1', billing_verified_at: verified },
 				is_paid: true,
 			},
 		});
+	});
+
+	it('signs billing from the active tenant and distinguishes access from payment', () => {
+		const user = { id: 'member', host_id: 'other-host' };
+		function billing(plan, status, isHosted = true, fields = {}) {
+			return streamientPrivate.mapStreamientUser(user, { req: { host_id: 'active-host', isHosted }, res: { locals: { plan } }, billingUser: { subscription_status: status, ...fields } }).metadata.billing_context;
+		}
+		assert.equal(billing('free', 'active').is_paid, false);
+		assert.equal(billing('pro', 'past_due').is_paid, true);
+		assert.equal(billing('pro', 'active').billing_account_id, 'active-host');
+		const trial = billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2100-01-01' });
+		assert.deepEqual([trial.plan, trial.is_trial, trial.is_paid], ['pro', true, false]);
+		assert.equal(billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2001-01-01' }).is_trial, false);
+		assert.equal(billing('pro', 'active', false), undefined);
+		assert.equal(billing('pro', undefined), undefined);
+		assert.equal(billing(undefined, 'active'), undefined);
+	});
+
+	it('attributes successful document loads and skips browser fetches and redirects', () => {
+		const req = { method: 'GET', host_id: 'workspace', headers: { 'sec-fetch-dest': 'document' } };
+		const res = { statusCode: 200, locals: { managani_page: managaniPages['/settings/security'] } };
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest(req, res), true);
+		const { feature, section, surface, workspace_id } = streamientPrivate.resolveStreamientMetadata(req, res);
+		assert.deepEqual([feature, section, surface, workspace_id], ['settings', 'security', 'in_app', 'workspace']);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest(req, { ...res, statusCode: 302 }), false);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest({ ...req, headers: { 'sec-fetch-dest': 'empty' } }, { statusCode: 200, locals: {} }), false);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest({ method: 'GET' }, { statusCode: 200 }), true);
 	});
 
 	it('encrypts settings, masks the secret, and returns only browser-safe context', async () => {
@@ -230,8 +267,10 @@ describe('reusable Managani module', () => {
 		await harness.module.initialize();
 		const req = {
 			method: 'POST',
-			path: '/api/v1/notes',
-			originalUrl: '/api/v1/notes',
+			path: '/notes/private-record-id',
+			baseUrl: '/api/v1',
+			route: { path: '/notes/:id' },
+			originalUrl: '/api/v1/notes/private-record-id?query=private-title',
 			userId: 'user-1',
 			host_id: 'host-1',
 			tenantId: 'tenant-1',
@@ -255,7 +294,7 @@ describe('reusable Managani module', () => {
 		await flushAsyncTracking();
 		assert.equal(harness.requestCalls.length, 1);
 		assert.equal(harness.requestCalls[0].event, 'user_action');
-		assert.equal(harness.requestCalls[0].data.page, '/api/v1/notes');
+		assert.equal(harness.requestCalls[0].data.page, '/api/v1/notes/:id');
 		assert.equal(harness.requestCalls[0].data.metadata.status_code, 201);
 		assert.equal(harness.requestCalls[0].data.metadata.source, 'server');
 		assert.equal(JSON.stringify(harness.requestCalls[0].data).includes('must-not-be-tracked'), false);

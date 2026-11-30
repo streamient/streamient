@@ -59,8 +59,8 @@ describe('backend admin settings UI', () => {
 		const appLayout = fs.readFileSync(new URL('../views/layout.pug', import.meta.url), 'utf8');
 		const styles = fs.readFileSync(new URL('../public/css/streamient-tabler.css', import.meta.url), 'utf8');
 
-		assert.match(appLayout, /if typeof managani_browser !== 'undefined' && managani_browser\s+button\.me-2\.btn\.btn-sm\.btn-link\.feedback-click\.st-support-button\(type=`button` data-managani-widget-open="default"\)/);
-		assert.match(appLayout, /script\(async src=__managaniScriptUrl data-site-key=managani_browser\.site_key data-user-token=managani_browser\.user_token data-auto-button="false"\)/);
+		assert.match(appLayout, /if typeof managani_browser !== 'undefined' && managani_browser\s+button\.me-2\.btn\.btn-sm\.btn-link\.feedback-click\.st-support-button\(type=`button` data-managani-widget-open="default" [^)]*\)/);
+		assert.match(appLayout, /script\(async id="streamient-managani-widget" src=__managaniScriptUrl data-site-key=managani_browser\.site_key data-user-token=managani_browser\.user_token data-auto-button="false" data-auto-track-interactions="false"\)/);
 		assert.match(styles, /\.st-support-button\s*\{\s*display: none;/);
 		assert.match(styles, /body\.st-template1:has\(\[data-managani-widget-instance="default"\] \[data-tab="chat"\]\) \.st-support-button\s*\{\s*display: inline-flex;/);
 		assert.match(styles, /\.st-support-button:hover\s*\{[^}]*background: var\(--st-panel-muted\);[^}]*text-decoration: none;/);
@@ -80,4 +80,11 @@ describe('backend admin settings UI', () => {
 			assert.deepEqual(swaggerSpec.paths[path].get.servers, [{ url: '/', description: 'Root application endpoint' }]);
 		}
 	});
+});
+
+it('excludes the generated token field in the settings page and dialog', () => {
+	for (const view of ['settings/tokens', 'ajax/section/settings/tokens']) {
+		const html = pug.renderFile(new URL('../views/' + view + '.pug', import.meta.url).pathname, { icon: () => '', user: { name: 'QA', email: 'qa@example.test' }, openpanel: {}, hyperdx: {}, projects: [], v: 'test' });
+		assert.match(html, /<input\b(?=[^>]*class="[^"]*new-token-value)(?=[^>]*\bdata-managani-ignore\b)[^>]*>/);
+	}
 });

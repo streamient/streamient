@@ -557,6 +557,7 @@ async function openItemModal(type, id, defaults = {}) {
 	rmCurrentId = id || null;
 	const openSeq = ++rmModalSeq;
 
+	modalEl.dataset.managaniFeature = ({ notes: 'notes', memory: 'memories', urls: 'urls' })[type] || 'records';
 	const typeLabels = { notes: 'Note', memory: 'Memory', urls: 'URL' };
 	const isCreate = !id;
 	titleEl.textContent = isCreate ? `New ${typeLabels[type] || type}` : (defaults.title || defaults.url || 'Loading...');
@@ -620,6 +621,7 @@ async function openResultModal(item) {
 	// Pages or unknown — read-only preview
 	const modalEl = document.getElementById('chat-result-modal');
 	if (!modalEl) return;
+	modalEl.dataset.managaniFeature = item._type === 'pages' ? 'urls' : 'records';
 
 	rmCleanup();
 	document.getElementById('result-modal-note').classList.add('d-none');
@@ -846,6 +848,7 @@ async function openEmailModal(item) {
 	rmCleanup();
 	const openSeq = ++rmModalSeq;
 	rmCurrentType = 'emails';
+	modalEl.dataset.managaniFeature = 'emails';
 	rmCurrentId = item.id || null;
 	document.getElementById('result-modal-note').classList.add('d-none');
 	document.getElementById('result-modal-memory').classList.add('d-none');

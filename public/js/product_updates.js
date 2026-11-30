@@ -8,10 +8,12 @@
 	let modalQueued = false;
 	let dismissInFlight = false;
 	let statusVersion = 0;
-	let archiveLoadInFlight = false;
+	let archiveLoadInFlight = null;
+	let newsNavigation = 0;
 	let archiveStale = false;
 	let newsActive = window.location.pathname === '/news';
 	let workspaceFocus = null;
+	let workspacePath = newsActive ? '/dashboard' : window.location.pathname;
 	let workspaceTitle = newsActive ? 'Dashboard — Streamient' : '';
 
 	function enabled() {
@@ -229,9 +231,9 @@
 		return `?g=${window.JSURL.stringify({ project_id: window.currentProjectId })}`;
 	}
 
-	function setNewsActive(active) {
-		const wasActive = newsActive;
-		if (active && !wasActive) workspaceTitle = document.title;
+	function setNewsActive(active, trackPageview = true) {
+		if (active === newsActive) return;
+		if (active) workspaceTitle = document.title;
 		newsActive = active;
 		document.querySelector('[data-product-updates-nav]')?.classList.toggle('active', active);
 		document.querySelector('[data-streamient-projects-nav]')?.classList.toggle('active', !active && window.location.pathname !== '/graph');
@@ -239,12 +241,13 @@
 		else if (workspaceTitle) {
 			document.title = workspaceTitle;
 		}
+		if (trackPageview) window.streamientTracking?.pageview(active ? '/news' : workspacePath);
 	}
 
 	async function loadArchive() {
-		if ((document.getElementById('product-updates-news') && !archiveStale) || archiveLoadInFlight) return;
-		archiveLoadInFlight = true;
-		try {
+		if (document.getElementById('product-updates-news') && !archiveStale) return;
+		if (archiveLoadInFlight) return archiveLoadInFlight;
+		archiveLoadInFlight = (async function () {
 			const response = await productFetch('/ajax/section/news');
 			if (!response.ok) throw new Error('Could not load product updates');
 			const template = document.createElement('template');
@@ -255,8 +258,11 @@
 			view.replaceChildren(archive);
 			archiveStale = false;
 			mountNews();
+		})();
+		try {
+			await archiveLoadInFlight;
 		} finally {
-			archiveLoadInFlight = false;
+			archiveLoadInFlight = null;
 		}
 	}
 
@@ -272,14 +278,18 @@
 		window.history.replaceState({ spaPath: '/dashboard' }, '', workspaceUrl());
 	}
 
-	async function navigateNews(active, push) {
+	async function navigateNews(active, push, trackPageview) {
+		const navigation = ++newsNavigation;
 		const drawer = document.getElementById('product-updates-drawer');
 		if (!drawer) return;
 		const Offcanvas = await offcanvasClass();
+		if (navigation !== newsNavigation) return;
 		if (active) {
 			workspaceFocus = document.activeElement;
 			await loadArchive();
+			if (navigation !== newsNavigation) return;
 			if (push && window.location.pathname !== '/news') {
+				workspacePath = window.location.pathname;
 				window.history.replaceState({ ...(window.history.state || {}), productNewsReturn: true }, '');
 				window.history.pushState({ productNews: true }, '', `/news${projectSearch()}`);
 			}
@@ -288,7 +298,7 @@
 			mountNews();
 			return;
 		}
-		setNewsActive(false);
+		setNewsActive(false, trackPageview);
 		Offcanvas.getOrCreateInstance(drawer).hide();
 		workspaceFocus?.focus?.({ preventScroll: true });
 	}
@@ -319,8 +329,10 @@
 		if (newsLink) void navigateNews(true, true).catch(function (error) { void showFailure(error.message); });
 		else void navigateNews(false, false).then(restoreWorkspaceUrl).catch(function (error) { void showFailure(error.message); });
 	}, true);
-	window.addEventListener('popstate', function () {
-		void navigateNews(window.location.pathname === '/news', false).catch(function (error) { void showFailure(error.message); });
+	window.addEventListener('popstate', function (event) {
+		const state = event.state;
+		const appWillNavigate = state?.spaPath && (!state.productNewsReturn || state.spaPath !== window.__currentRoute);
+		void navigateNews(window.location.pathname === '/news', false, !appWillNavigate).catch(function (error) { void showFailure(error.message); });
 	});
 
 	document.addEventListener('hidden.bs.modal', function () { void showQueuedModal(); });

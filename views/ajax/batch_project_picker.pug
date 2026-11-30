@@ -1,9 +1,9 @@
 - const actionLabel = action === 'copy' ? 'Copy' : 'Move'
 - const hasProjects = projects.length > 0
 
-#batchProjectModal.modal.fade(tabindex="-1" aria-labelledby="batchProjectModalLabel" aria-hidden="true")
+#batchProjectModal.modal.fade(data-managani-dialog tabindex="-1" aria-labelledby="batchProjectModalLabel" aria-hidden="true")
 	.modal-dialog.modal-dialog-centered
-		form.modal-content#batch-project-form(data-batch-action=action novalidate)
+		form.modal-content#batch-project-form(data-batch-action=action data-managani-label="Choose destination project" novalidate)
 			.modal-header
 				h6.modal-title#batchProjectModalLabel= `${actionLabel} to project`
 				button.btn-close.cursor-pointer(type="button" data-bs-dismiss="modal" aria-label="Close")
