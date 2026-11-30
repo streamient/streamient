@@ -24,6 +24,12 @@ Streamient supports multi-account membership.
 - If your login belongs to multiple accounts, use the account switcher in the navbar to change the active account
 - Projects, saved content, usage, exports, and team management all follow the active account
 
+## Managani tracking
+
+When your administrator enables Managani, Streamient reports which feature and section you use in the signed-in web app. For example, opening **Settings > Security** reports the settings feature and security section. Opening a record uses a fixed interaction label so its title stays out of that label.
+
+On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Pro trial is reported as a trial with Pro access. Self-hosted installations omit hosted billing status.
+
 ## Security
 
 Manage your account security with these options:

@@ -32,8 +32,17 @@ function mapStreamientUser(user, context = {}) {
 	const hostId = idString(req?.host_id || req?.session?.host_id || user.host_id);
 	const tenantId = idString(req?.tenantId || req?.session?.tenantId || user.tenant_id);
 	const billingUser = context.billingUser || res?.locals?.billing_user || req?.billingUser;
-	const isHosted = req?.isHosted ?? res?.locals?.is_hosted ?? true;
-	const isPaid = user.is_paid ?? (!isHosted || hasProductAccess(billingUser));
+	const isHosted = req?.isHosted ?? res?.locals?.is_hosted;
+	const plan = res?.locals?.plan;
+	const status = billingUser?.subscription_status;
+	const isTrial = status === 'trialing' && hasProductAccess(billingUser);
+	const billing = isHosted && status && plan && hostId ? {
+		plan: isTrial ? 'pro' : plan,
+		is_paid: plan === 'pro' && ['active', 'past_due'].includes(status),
+		is_trial: isTrial,
+		billing_account_id: hostId,
+		billing_verified_at: new Date().toISOString(),
+	} : null;
 	return {
 		id,
 		email: user.email || '',
@@ -41,13 +50,14 @@ function mapStreamientUser(user, context = {}) {
 		avatar: user.avatar || user.avatar_url || '',
 		role: ['owner', 'admin'].includes(memberRole) ? 'admin' : 'user',
 		host_id: hostId,
-		is_paid: isPaid,
+		workspace_id: hostId,
+		...(billing && { is_paid: billing.is_paid }),
 		location: appLocation,
 		metadata: {
 			host_id: hostId,
 			tenant_id: tenantId,
 			account_role: memberRole,
-			is_paid: isPaid,
+			...(billing && { billing_context: billing, account_plan: billing.plan, is_paid: billing.is_paid, is_trial: billing.is_trial, billing_account_id: hostId, billing_verified_at: billing.billing_verified_at }),
 		},
 	};
 }
@@ -60,8 +70,9 @@ async function resolveStreamientUser(req, res) {
 	return User.findById(userId).select('email name host_id');
 }
 
-function resolveStreamientMetadata(req) {
+function resolveStreamientMetadata(req, res) {
 	return {
+		...(res?.locals?.managani_page && { ...res.locals.managani_page, surface: 'in_app', workspace_id: req.host_id }),
 		request_host: req.hostname || '',
 		member_role: req.memberRole || req.session?.memberRole || '',
 		is_hosted: req.isHosted === true,
@@ -79,7 +90,13 @@ const managani = createManaganiModule({
 	appInstance,
 	appVersion,
 	appLocation,
-	ignorePaths: ignoredPaths,
+	ignorePaths: [...ignoredPaths, '/ajax'],
+	shouldTrack: (req, res) => {
+		if (req.method !== 'GET') return true;
+		if (res?.locals?.managani_page) return res.statusCode === 200;
+		// Browser data fetches and redirects do not represent a page the user viewed.
+		return !req.headers?.['sec-fetch-dest'] && (!res || res.statusCode < 300);
+	},
 });
 
 export const _private = {

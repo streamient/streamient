@@ -10,6 +10,7 @@ import { serializeWhiteLabelSettings } from '../services/white_label_service.js'
 import { getCustomCode } from '../services/custom_code_service.js';
 import { isTenantLimitReached, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 import managani from '../modules/managani.js';
+import { managaniPages } from '../modules/managani_pages.js';
 import config from '../config.js';
 import { createLogger } from '../modules/logger.js';
 import { createDateFormatters } from '../modules/date_format.js';
@@ -201,6 +202,8 @@ router.use(async (req, res, next) => {
 	res.locals.can_upgrade = is_hosted && plan !== 'pro' && !res.locals.is_trialing;
 	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/');
 	res.locals.custom_footer_code = customFooterCode;
+	res.locals.managani_pages = managaniPages;
+	res.locals.managani_page = managaniPages[req.path.toLowerCase().replace(/\/$/, '')];
 	res.locals.managani_browser = rendersAppLayout ? await managani.getBrowserContext(user, { req, res, billingUser }) : null;
 	res.locals.product_updates_enabled = isProductUpdatesEligible(req);
 	res.locals.streamient_demo_scene = null;
