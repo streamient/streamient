@@ -8,6 +8,6 @@ include ../../mixins/product_updates
 	if !product_updates.updates.length
 		.card.mb-5
 			.card-body.text-center.text-muted No product updates yet.
-	button.btn.btn-sm.btn-outline-secondary.product-updates-load-more(type="button" class=(!product_updates.next_cursor ? 'd-none' : '') data-product-updates-load-more)
+	button.btn.btn-sm.btn-outline-secondary.product-updates-load-more(type="button" class=(!product_updates.next_cursor ? 'd-none' : '') data-product-updates-load-more data-managani-label="Load more updates")
 		.spinner-border.spinner-border-sm.me-2.d-none(data-product-updates-spinner)
 		span Load more

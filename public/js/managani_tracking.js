@@ -1,0 +1,69 @@
+(function () {
+	const pages = JSON.parse(document.currentScript.dataset.pageContext);
+	const workspaceId = document.currentScript.dataset.workspaceId;
+	const content = document.getElementById('page-content');
+	const ignored = '[data-managani-ignore], [contenteditable], .fw-root, #feedback-widget-root, .fw-survey-card';
+	const interactiveControl = 'a[href], button, [role="button"], [role="tab"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="reset"]';
+	let currentPage = window.location.pathname.replace(/\/$/, '');
+	window.Managani ||= {};
+	window.Managani._queue ||= [];
+
+	function track(event, context, details = {}) {
+		const metadata = { page: Object.hasOwn(pages, currentPage) ? currentPage : '', ...context, surface: 'in_app', app_instance: 'streamient', ...(workspaceId ? { workspace_id: workspaceId } : {}), ...details };
+		const widget = window.Managani;
+		if (typeof widget.track === 'function') {
+			void Promise.resolve(widget.track(event, metadata)).catch(() => {});
+		} else {
+			widget._queue.push({ method: 'track', args: [event, metadata] });
+		}
+	}
+
+	function setPageContext(element, context) {
+		if (!element || !context) return;
+		element.dataset.managaniFeature = context.feature;
+		element.dataset.managaniSection = context.section;
+	}
+
+	function elementContext(element) {
+		return {
+			feature: element.closest('[data-managani-feature]')?.dataset.managaniFeature || pages[currentPage]?.feature || 'workspace',
+			section: element.closest('[data-managani-section]')?.dataset.managaniSection || pages[currentPage]?.section || 'navigation',
+		};
+	}
+
+	function dialogOpened(element) {
+		if (!element?.hasAttribute('data-managani-dialog') || element.closest(ignored)) return;
+		track('ui_dialog_open', elementContext(element), { diagnostic: true });
+	}
+
+	setPageContext(content, pages[currentPage === '/news' ? '/dashboard' : currentPage]);
+	window.streamientTracking = {
+		pageview(path) {
+			if (!Object.hasOwn(pages, path)) return;
+			currentPage = path;
+			if (path !== '/news') setPageContext(content, pages[path]);
+			track('pageview', pages[path]);
+		},
+		settingsView(path, element) {
+			const settingsPath = path === '/settings' ? '/settings/profile' : path;
+			if (!Object.hasOwn(pages, settingsPath)) return;
+			setPageContext(element, pages[settingsPath]);
+			dialogOpened(element);
+		},
+		dialogOpened,
+	};
+
+	document.addEventListener('click', (event) => {
+		if (event.target.closest?.(ignored)) return;
+		const control = event.target.closest?.(interactiveControl);
+		if (!control) return;
+		const label = control.dataset.managaniLabel || (control.tagName === 'A' ? 'Link' : 'Control');
+		track('ui_click', elementContext(control), { element_text: label, diagnostic: true });
+	}, true);
+	document.addEventListener('submit', (event) => {
+		const form = event.target;
+		if (form.tagName !== 'FORM' || form.closest(ignored)) return;
+		track('ui_submit', elementContext(form), { element_text: form.dataset.managaniLabel || 'Form', diagnostic: true });
+	}, true);
+	document.addEventListener('shown.bs.modal', (event) => dialogOpened(event.target));
+})();

@@ -4,7 +4,7 @@ template#chat-assistant-avatar-template: img.avatar-xs(src="/static/images/strea
   .d-flex.justify-content-between.align-items-center.mb-2
     h6.mb-0 Chat with your data
     .d-flex.gap-1
-      button.btn.btn-sm.btn-outline-secondary#chat-history-btn(title="Conversation history")
+      button.btn.btn-sm.btn-outline-secondary#chat-history-btn(title="Conversation history" data-managani-label="Conversation history")
         != icon('history')
       button.btn.btn-sm.btn-outline-secondary#clear-chat(title="New conversation")
         != icon('add')
@@ -15,7 +15,7 @@ template#chat-assistant-avatar-template: img.avatar-xs(src="/static/images/strea
       option(value="") All projects
       //- Populated dynamically by chat.js
 
-  #chat-messages.overflow-auto.flex-grow-1
+  #chat-messages.overflow-auto.flex-grow-1(data-managani-ignore)
     #chat-welcome
       .chat-welcome-greeting
         h5.mb-1 Hello #{user.name || 'there'}
@@ -36,5 +36,5 @@ template#chat-assistant-avatar-template: img.avatar-xs(src="/static/images/strea
   .mt-auto.pt-2
     .input-group.chat-input-group
       textarea.form-control.form-control-sm#chat-input(rows="1" aria-label="Ask, search, or give a command")
-      button.btn.btn-sm.btn-primary#chat-send(type="button" aria-label="Send")
+      button.btn.btn-sm.btn-primary#chat-send(type="button" aria-label="Send" data-managani-label="Send chat message")
         != icon('send')
