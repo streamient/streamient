@@ -156,3 +156,36 @@ test('opening the initial news document does not repeat the server pageview', as
 	await new Promise(setImmediate);
 	assert.deepEqual(queuedEvents(window), []);
 });
+
+test('field focus and changes carry only stable context and skip private fields', () => {
+	const { handlers, window } = mockApp('/notes');
+	const field = { type: 'checkbox', value: 'private-value', checked: true, matches: () => true, closest: () => null, getAttribute: () => null };
+	for (const type of ['focusin', 'change']) handlers.document[type]({ type, target: field });
+	const context = { page: '/notes', feature: 'notes', section: 'list', surface: 'in_app', app_instance: 'streamient', workspace_id: 'workspace-1', diagnostic: true };
+	for (const target of [{ ...field, type: 'password' }, { ...field, type: 'file' }, { ...field, getAttribute: () => 'api_key' }, { ...field, closest: () => ({}) }]) handlers.document.change({ type: 'change', target });
+	assert.deepEqual(queuedEvents(window), [['ui_input_focus', context], ['ui_input_change', context]]);
+});
+
+test('buffers a bounded prefix until the widget loads, then delivers directly', () => {
+	const { window } = mockApp();
+	for (let i = 0; i < 80; i++) window.streamientTracking.pageview('/notes');
+	const received = [];
+	window.Managani.track = (...args) => received.push(args);
+	for (const entry of window.Managani._queue.splice(0)) window.Managani[entry.method](...entry.args);
+	assert.equal(received.length, 50);
+	window.streamientTracking.pageview('/search');
+	assert.equal(received.length, 51);
+	assert.equal(received.at(-1)[1].page, '/search');
+});
+
+test('a blocked widget drops buffered and future tracking events', () => {
+	const { handlers, window } = mockApp();
+	const other = { method: 'open', args: [] };
+	window.Managani._queue.push(other);
+	window.streamientTracking.pageview('/notes');
+	handlers.document.error({ target: { id: 'unrelated-script' } });
+	assert.equal(window.Managani._queue.length, 2);
+	handlers.document.error({ target: { id: 'streamient-managani-widget' } });
+	window.streamientTracking.pageview('/search');
+	assert.deepEqual(Array.from(window.Managani._queue), [other]);
+});

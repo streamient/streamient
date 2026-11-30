@@ -533,7 +533,7 @@ html(lang="en")
 		if typeof managani_browser !== 'undefined' && managani_browser
 			- const __managaniScriptUrl = `${managani_browser.base_url}/managani.js`
 			script(src=`/static/v-${v}/js/managani_tracking.js` data-page-context=JSON.stringify(typeof managani_pages !== "undefined" ? managani_pages : {}) data-workspace-id=host_id)
-			script(async src=__managaniScriptUrl data-site-key=managani_browser.site_key data-user-token=managani_browser.user_token data-auto-button="false" data-auto-track-interactions="false")
+			script(async id="streamient-managani-widget" src=__managaniScriptUrl data-site-key=managani_browser.site_key data-user-token=managani_browser.user_token data-auto-button="false" data-auto-track-interactions="false")
 		if typeof custom_footer_code !== 'undefined' && custom_footer_code && custom_footer_code.js_snippet
 			!= custom_footer_code.js_snippet
 		if impersonating

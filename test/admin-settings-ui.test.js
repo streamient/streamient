@@ -60,7 +60,7 @@ describe('backend admin settings UI', () => {
 		const styles = fs.readFileSync(new URL('../public/css/streamient-tabler.css', import.meta.url), 'utf8');
 
 		assert.match(appLayout, /if typeof managani_browser !== 'undefined' && managani_browser\s+button\.me-2\.btn\.btn-sm\.btn-link\.feedback-click\.st-support-button\(type=`button` data-managani-widget-open="default" [^)]*\)/);
-		assert.match(appLayout, /script\(async src=__managaniScriptUrl data-site-key=managani_browser\.site_key data-user-token=managani_browser\.user_token data-auto-button="false" data-auto-track-interactions="false"\)/);
+		assert.match(appLayout, /script\(async id="streamient-managani-widget" src=__managaniScriptUrl data-site-key=managani_browser\.site_key data-user-token=managani_browser\.user_token data-auto-button="false" data-auto-track-interactions="false"\)/);
 		assert.match(styles, /\.st-support-button\s*\{\s*display: none;/);
 		assert.match(styles, /body\.st-template1:has\(\[data-managani-widget-instance="default"\] \[data-tab="chat"\]\) \.st-support-button\s*\{\s*display: inline-flex;/);
 		assert.match(styles, /\.st-support-button:hover\s*\{[^}]*background: var\(--st-panel-muted\);[^}]*text-decoration: none;/);

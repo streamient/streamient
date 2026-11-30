@@ -28,6 +28,8 @@ Streamient supports multi-account membership.
 
 When your administrator enables Managani, Streamient reports which feature and section you use in the signed-in web app. For example, opening **Settings > Security** reports the settings feature and security section. Opening a record uses a fixed interaction label so its title stays out of that label.
 
+Focusing or changing an eligible field reports its feature and section. The event excludes field values. Passwords, files, and credential fields are excluded from field tracking.
+
 On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Pro trial is reported as a trial with Pro access. Self-hosted installations omit hosted billing status.
 
 ## Security

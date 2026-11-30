@@ -8,13 +8,22 @@
 	window.Managani ||= {};
 	window.Managani._queue ||= [];
 
+	const maxPendingEvents = 50;
+	let widgetFailed = false;
+	document.addEventListener('error', (event) => {
+		if (event.target.id !== 'streamient-managani-widget') return;
+		widgetFailed = true;
+		const queue = window.Managani._queue;
+		if (queue) window.Managani._queue = queue.filter(entry => entry.source !== 'streamient');
+	}, true);
+
 	function track(event, context, details = {}) {
 		const metadata = { page: Object.hasOwn(pages, currentPage) ? currentPage : '', ...context, surface: 'in_app', app_instance: 'streamient', ...(workspaceId ? { workspace_id: workspaceId } : {}), ...details };
 		const widget = window.Managani;
 		if (typeof widget.track === 'function') {
 			void Promise.resolve(widget.track(event, metadata)).catch(() => {});
-		} else {
-			widget._queue.push({ method: 'track', args: [event, metadata] });
+		} else if (!widgetFailed && widget._queue.length < maxPendingEvents) {
+			widget._queue.push({ source: 'streamient', method: 'track', args: [event, metadata] });
 		}
 	}
 
@@ -60,6 +69,16 @@
 		const label = control.dataset.managaniLabel || (control.tagName === 'A' ? 'Link' : 'Control');
 		track('ui_click', elementContext(control), { element_text: label, diagnostic: true });
 	}, true);
+	function trackField(event) {
+		const field = event.target;
+		if (!field.matches?.('input, select, textarea') || field.closest(ignored)) return;
+		if (['hidden', 'password', 'file', 'button', 'submit', 'reset', 'image'].includes(field.type)) return;
+		const fieldKey = ['id', 'name', 'autocomplete', 'aria-label', 'placeholder'].map(key => field.getAttribute(key) || '').join(' ');
+		if (/password|passphrase|passcode|token|secret|api[-_ ]?key|bearer|auth|credit|card|cc-|cvc|cvv|ssn|social[-_ ]?security|one[-_ ]?time/i.test(fieldKey)) return;
+		track(event.type === 'focusin' ? 'ui_input_focus' : 'ui_input_change', elementContext(field), { diagnostic: true });
+	}
+	document.addEventListener('focusin', trackField, true);
+	document.addEventListener('change', trackField, true);
 	document.addEventListener('submit', (event) => {
 		const form = event.target;
 		if (form.tagName !== 'FORM' || form.closest(ignored)) return;
