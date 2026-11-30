@@ -37,7 +37,7 @@ function mockApp(path = '/search') {
 		console: { error() {} },
 		document,
 		history,
-		window: { __currentRoute: path, addEventListener: (name, handler) => { handlers.window[name] = handler; }, history, location },
+		window: { setTimeout(callback, delay) { handlers.startupDeadline = { callback, delay }; }, __currentRoute: path, addEventListener: (name, handler) => { handlers.window[name] = handler; }, history, location },
 	});
 	vm.runInContext(source('managani_tracking'), js);
 	return { js, handlers, document, window: js.window, history, content };
@@ -188,4 +188,21 @@ test('a blocked widget drops buffered and future tracking events', () => {
 	handlers.document.error({ target: { id: 'streamient-managani-widget' } });
 	window.streamientTracking.pageview('/search');
 	assert.deepEqual(Array.from(window.Managani._queue), [other]);
+});
+
+
+test('expires buffered events when the script loaded but configuration never made the API ready', () => {
+	const { handlers, window } = mockApp();
+	const other = { method: 'open', args: [] };
+	window.Managani._queue.push(other);
+	window.streamientTracking.pageview('/notes');
+	assert.equal(window.Managani._queue.length, 2);
+	assert.equal(handlers.startupDeadline.delay, 30_000);
+	handlers.startupDeadline.callback();
+	window.streamientTracking.pageview('/notes');
+	assert.deepEqual(Array.from(window.Managani._queue), [other]);
+	const received = [];
+	window.Managani.track = (...args) => received.push(args);
+	window.streamientTracking.pageview('/search');
+	assert.equal(received[0][1].page, '/search');
 });

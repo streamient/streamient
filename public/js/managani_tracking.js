@@ -10,11 +10,16 @@
 
 	const maxPendingEvents = 50;
 	let widgetFailed = false;
-	document.addEventListener('error', (event) => {
-		if (event.target.id !== 'streamient-managani-widget') return;
+	function stopBuffering() {
 		widgetFailed = true;
 		const queue = window.Managani._queue;
 		if (queue) window.Managani._queue = queue.filter(entry => entry.source !== 'streamient');
+	}
+	window.setTimeout(() => {
+		if (!widgetFailed && typeof window.Managani.track !== 'function') stopBuffering();
+	}, 30_000);
+	document.addEventListener('error', (event) => {
+		if (event.target.id === 'streamient-managani-widget') stopBuffering();
 	}, true);
 
 	function track(event, context, details = {}) {

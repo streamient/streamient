@@ -81,3 +81,10 @@ describe('backend admin settings UI', () => {
 		}
 	});
 });
+
+it('excludes the generated token field in the settings page and dialog', () => {
+	for (const view of ['settings/tokens', 'ajax/section/settings/tokens']) {
+		const html = pug.renderFile(new URL('../views/' + view + '.pug', import.meta.url).pathname, { icon: () => '', user: { name: 'QA', email: 'qa@example.test' }, openpanel: {}, hyperdx: {}, projects: [], v: 'test' });
+		assert.match(html, /<input\b(?=[^>]*class="[^"]*new-token-value)(?=[^>]*\bdata-managani-ignore\b)[^>]*>/);
+	}
+});
