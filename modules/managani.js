@@ -79,6 +79,13 @@ function resolveStreamientMetadata(req, res) {
 	};
 }
 
+function shouldTrackStreamientRequest(req, res) {
+	if (req.method !== 'GET') return true;
+	if (res?.locals?.managani_page) return res.statusCode === 200;
+	// Browser data fetches and redirects do not represent a page the user viewed.
+	return !req.headers?.['sec-fetch-dest'] && (!res || res.statusCode < 300);
+}
+
 const managani = createManaganiModule({
 	settingsStore: { getSetting, setSetting },
 	secretCodec: { encrypt, decrypt },
@@ -91,15 +98,11 @@ const managani = createManaganiModule({
 	appVersion,
 	appLocation,
 	ignorePaths: [...ignoredPaths, '/ajax'],
-	shouldTrack: (req, res) => {
-		if (req.method !== 'GET') return true;
-		if (res?.locals?.managani_page) return res.statusCode === 200;
-		// Browser data fetches and redirects do not represent a page the user viewed.
-		return !req.headers?.['sec-fetch-dest'] && (!res || res.statusCode < 300);
-	},
+	shouldTrack: shouldTrackStreamientRequest,
 });
 
 export const _private = {
+	shouldTrackStreamientRequest,
 	mapStreamientUser,
 	resolveStreamientMetadata,
 	resolveBackendBaseUrl,

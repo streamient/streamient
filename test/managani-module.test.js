@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
 import { ManaganiSettingsError, createManaganiModule } from '../modules/managani_module.js';
+import { managaniPages } from '../modules/managani_pages.js';
 import { _private as streamientPrivate } from '../modules/managani.js';
 
 function createHarness(initialValue = null, overrides = {}) {
@@ -168,6 +169,17 @@ describe('reusable Managani module', () => {
 		assert.equal(billing(undefined, 'active'), undefined);
 	});
 
+	it('attributes successful document loads and skips browser fetches and redirects', () => {
+		const req = { method: 'GET', host_id: 'workspace', headers: { 'sec-fetch-dest': 'document' } };
+		const res = { statusCode: 200, locals: { managani_page: managaniPages['/settings/security'] } };
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest(req, res), true);
+		const { feature, section, surface, workspace_id } = streamientPrivate.resolveStreamientMetadata(req, res);
+		assert.deepEqual([feature, section, surface, workspace_id], ['settings', 'security', 'in_app', 'workspace']);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest(req, { ...res, statusCode: 302 }), false);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest({ ...req, headers: { 'sec-fetch-dest': 'empty' } }, { statusCode: 200, locals: {} }), false);
+		assert.equal(streamientPrivate.shouldTrackStreamientRequest({ method: 'GET' }, { statusCode: 200 }), true);
+	});
+
 	it('encrypts settings, masks the secret, and returns only browser-safe context', async () => {
 		const harness = createHarness();
 		await harness.module.initialize();
@@ -255,8 +267,10 @@ describe('reusable Managani module', () => {
 		await harness.module.initialize();
 		const req = {
 			method: 'POST',
-			path: '/api/v1/notes',
-			originalUrl: '/api/v1/notes',
+			path: '/notes/private-record-id',
+			baseUrl: '/api/v1',
+			route: { path: '/notes/:id' },
+			originalUrl: '/api/v1/notes/private-record-id?query=private-title',
 			userId: 'user-1',
 			host_id: 'host-1',
 			tenantId: 'tenant-1',
@@ -280,7 +294,7 @@ describe('reusable Managani module', () => {
 		await flushAsyncTracking();
 		assert.equal(harness.requestCalls.length, 1);
 		assert.equal(harness.requestCalls[0].event, 'user_action');
-		assert.equal(harness.requestCalls[0].data.page, '/api/v1/notes');
+		assert.equal(harness.requestCalls[0].data.page, '/api/v1/notes/:id');
 		assert.equal(harness.requestCalls[0].data.metadata.status_code, 201);
 		assert.equal(harness.requestCalls[0].data.metadata.source, 'server');
 		assert.equal(JSON.stringify(harness.requestCalls[0].data).includes('must-not-be-tracked'), false);
