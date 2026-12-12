@@ -1089,7 +1089,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		try {
 			prev = await model.findOneAndUpdate(
 				{ _id: doc._id, host_id, ...version },
-				// Retain every displaced claim until cleanup and import both complete.
+				// Retain displaced claims until their chunks have been removed.
 				[{ $set: {
 					index_claim: token,
 					is_indexed: false,
@@ -1139,13 +1139,21 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	}
 
 	const importedDocs = [];
+	const rejected = [];
 	for (const claimed of claimedDocs) {
 		const { sourceId } = claimed;
 		if ((successCounts.get(sourceId) || 0) !== chunkCounts.get(sourceId) || failedIds.has(sourceId)) {
+			rejected.push({ _id: claimed.doc._id, index_claim: claimed.token });
 			results.set(sourceId, { id: sourceId, success: false, error: failedIds.get(sourceId) || 'import_failed' });
 		} else {
 			importedDocs.push(claimed);
 		}
+	}
+
+	// Cleanup already succeeded. Keep only the current claim, which may have
+	// partial chunks. A concurrent publisher owns its own cleanup list.
+	for (let i = 0; i < rejected.length; i += BATCH_LIMIT) {
+		await model.updateMany({ host_id, $or: rejected.slice(i, i + BATCH_LIMIT) }, { $unset: { index_cleanup_claims: 1 } }, { timestamps: false });
 	}
 
 	const markFilter = ({ doc, token, version }) => ({ _id: doc._id, ...version, index_claim: token, ...(type === 'urls' && !doc.in_trash ? { page_project_pending: null } : {}) });

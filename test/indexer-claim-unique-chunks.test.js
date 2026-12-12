@@ -107,7 +107,7 @@ function fakeTypesense(store, { importGate = null, exportGate = null } = {}) {
 					import: async (docs) => {
 						if (importGate && ++store.imports === 1) { importGate.arrived(); await importGate.held; }
 						for (const doc of docs) store.chunks.set(doc.id, { ...doc });
-						return docs.map(() => ({ success: true }));
+						return docs.map(() => ({ success: !store.rejectImport }));
 					},
 					export: async ({ filter_by }) => {
 						if (exportGate && ++store.exports === 1) { exportGate.arrived(); await exportGate.held; }
@@ -276,5 +276,29 @@ test('retries interrupted cleanup for both displaced claims and deterministic le
 				restore();
 			}
 		});
+	}
+});
+
+test('rejected imports only retry the most recent partial publication', async (t) => {
+	const state = baseState();
+	const store = { chunks: new Map(), deletes: [], rejectImport: true };
+	t.after(fakeTypesense(store));
+	t.after(mockTenantWork());
+	t.after(mockCache());
+	const model = makeModel(state);
+	model.updateMany = async (filter, update, options) => {
+		assert.deepEqual(filter, { host_id: state.host_id, $or: [{ _id: state._id, index_claim: state.index_claim }] });
+		assert.deepEqual(update, { $unset: { index_cleanup_claims: 1 } });
+		assert.equal(options.timestamps, false);
+		delete state.index_cleanup_claims;
+	};
+	const { publishClaimedDocuments } = await import('../modules/typesense.js?rejected-publish');
+	for (let retry = 0; retry < 4; retry++) {
+		store.rejectImport = retry < 3;
+		const [result] = await publishClaimedDocuments(state.host_id, 'notes', model, [{ ...state }]);
+		assert.equal(result.success, !store.rejectImport);
+		assert.equal(store.deletes.length, retry);
+		assert.equal(state.is_indexed, !store.rejectImport);
+		assert.deepEqual(storeChunkClaims(store), [state.index_claim]);
 	}
 });

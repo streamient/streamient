@@ -822,3 +822,17 @@ test('an edit one millisecond after legacy sync protects a note from overwrite a
 	assert.equal(notes[0].content, 'local change');
 	assert.equal(memories[0].content, 'local change');
 });
+
+test('repeated directory separators keep one canonical Git owner across syncs', async (t) => {
+	const { notes, memories, sync, local } = await syncFixture(t, { notes_path: 'nested//notes//', memories_path: 'nested//memories/' });
+	notes.push(local('Alpha', { text_content: 'First' }));
+	memories.push(local('Beta', { content: 'Second' }));
+	assert.equal((await sync()).exported_files, 2);
+	assert.equal(notes[0].git_source.file_path, 'nested/notes/Alpha.md');
+	assert.equal(memories[0].git_source.file_path, 'nested/memories/Beta.md');
+	const second = await sync();
+	assert.equal(second.conflicts, 0);
+	assert.equal(second.exported_files, 0);
+	assert.equal(notes.length, 1);
+	assert.equal(memories.length, 1);
+});

@@ -41,7 +41,7 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
     },
 
     read_note: {
-      description: 'Read a note. Preserve linked Markdown and frontmatter on edit.',
+      description: 'Read a note. Preserve linked Markdown and frontmatter on edit. If sync_warning appears, read again after export before editing Markdown.',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {

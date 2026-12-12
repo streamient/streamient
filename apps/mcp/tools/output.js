@@ -13,6 +13,8 @@ const INTERNAL_OUTPUT_FIELDS = new Set([
 	'export_pending',
 	'html',
 	'index_claim',
+	'index_cleanup_claims',
+	'synced_version',
 	'ticket',
 	'normalized_url',
 	'og_image',

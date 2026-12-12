@@ -131,8 +131,8 @@ function repoAuthUrl(gitRepo, token) {
 }
 
 function resolveType(filePath, gitRepo) {
-	const notesDir = (gitRepo.notes_path || 'notes').replace(/^\/|\/$/g, '');
-	const memoriesDir = (gitRepo.memories_path || 'memories').replace(/^\/|\/$/g, '');
+	const notesDir = cleanRepoPath(gitRepo.notes_path, 'notes');
+	const memoriesDir = cleanRepoPath(gitRepo.memories_path, 'memories');
 	const relative = filePath.replace(/\\/g, '/');
 	if (relative.startsWith(`${memoriesDir}/`)) return 'memory';
 	if (relative.startsWith(`${notesDir}/`)) return 'note';
@@ -223,7 +223,7 @@ function importVersionGuard(existing, hostId) {
 function cleanRepoPath(value, fallback = '') {
 	const candidate = value || fallback;
 	if (typeof candidate !== 'string' || candidate.includes('\\') || candidate.includes('\0') || path.posix.isAbsolute(candidate) || /^[a-z]:/i.test(candidate) || candidate.split('/').some((part) => part === '..' || part === '.')) throw new Error('Unsafe Git repository path');
-	return candidate.replace(/\/$/, '');
+	return candidate.split('/').filter(Boolean).join('/');
 }
 
 function cleanSyncBase(value) {
