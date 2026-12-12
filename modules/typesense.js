@@ -1,11 +1,12 @@
 import { acquireTenantWork } from './tenancy.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
 import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { sanitizeDeep } from './text_sanitize.js';
+import { boundSearchMetadata, cleanSearchText, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS } from '../apps/mcp/tools/search-results.js';
 import { SearchFilters } from './search_filters.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
@@ -1653,16 +1654,38 @@ function mcpWindows(results, page, perPage, budget) {
 	return windows;
 }
 
+// A token carries counts only. Rebuild all collection names, filters and
+// permissions from the current request and bind them to the signature.
+const mcpCursorSecret = config.sessionSecret === 'change-me' ? randomUUID() : config.sessionSecret;
+
+function signMcpCursor(scope, payload) {
+	return createHmac('sha256', mcpCursorSecret).update(JSON.stringify(['mcp-search-v1', scope, payload])).digest('base64url');
+}
+
+function invalidMcpCursor() {
+	return Object.assign(new Error('Invalid or expired search cursor. Restart from page 1.'), { status: 400 });
+}
+
+function readMcpCursor(scope, cursor) {
+	if (typeof cursor !== 'string' || cursor.length > MCP_CURSOR_MAX_CHARS || !/^[\w-]+\.[\w-]{43}$/.test(cursor)) throw invalidMcpCursor();
+	const [payload, signature] = cursor.split('.');
+	if (!timingSafeEqual(Buffer.from(signature), Buffer.from(signMcpCursor(scope, payload)))) throw invalidMcpCursor();
+	const [expires, page, counts] = JSON.parse(Buffer.from(payload, 'base64url'));
+	if (expires <= Date.now()) throw invalidMcpCursor();
+	return { expires, page, counts };
+}
+
 function mcpHit(hit, query) {
 	const { content, text_content, attachment_text_content, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = fields.map((field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet).find(Boolean);
-	const text = String(snippet || content || text_content || attachment_text_content || document.description || document.excerpt || '').replace(/<\/?mark>/g, '').replace(/\s+/g, ' ').trim();
+	const text = cleanSearchText(String(snippet || content || text_content || attachment_text_content || document.description || document.excerpt || ''));
+	for (const key of Object.keys(document)) document[key] = boundSearchMetadata(key, document[key]);
 	if (text) {
 		const lower = text.toLowerCase();
 		const match = lower.indexOf(query);
-		const start = Math.max(0, Math.min(match - 120, text.length - 400));
-		document.excerpt = text.slice(start, start + 400);
+		const start = Math.max(0, Math.min(match - 120, text.length - MCP_SEARCH_FIELD_CHARS));
+		document.excerpt = text.slice(start, start + MCP_SEARCH_FIELD_CHARS);
 	}
 	if (document.crawled_at) document.updated_at ??= document.crawled_at;
 	return sanitizeDeep({ document, vector_distance: hit.vector_distance, text_match_info: hit.text_match_info });
@@ -1684,20 +1707,26 @@ async function mcpMultiSearch(hostId, searches) {
 			legacy.forEach((index, i) => { response.results[index] = fallback.results[i]; });
 		}
 		validateMultiSearchResponse(response, searches.length);
-		return response.results.map((result) => {
-			const { hits, found, out_of } = normalizeGroupedSearchResult(result);
-			if (result.search_cutoff || !Number.isSafeInteger(found) || found < 0 || !Array.isArray(hits) || hits.some((hit) => !hit?.document?.id)) throw new Error('Incomplete Typesense search results');
+		return response.results.map((result, index) => {
+			const { hits = searches[index].per_page === 0 ? [] : undefined, found, out_of = 0 } = normalizeGroupedSearchResult(result);
+			if (result.search_cutoff || !Number.isSafeInteger(found) || found < 0 || !Number.isSafeInteger(out_of) || out_of < 0 || !Array.isArray(hits) || hits.some((hit) => !hit?.document?.id)) throw new Error('Incomplete Typesense search results');
 			if (result.grouped_hits && hits.length !== result.grouped_hits.length) throw new Error('Incomplete Typesense search group');
 			return { hits, found, out_of };
 		});
 	});
 }
 
-export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input), includeEmails = true } = {}) {
-	const { page = 1, per_page: perPage = input.options?.perPage ?? 5, max_results: budget, mode = 'semantic' } = input;
+export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input, { strictTypes: true }), includeEmails = true, userId, pagination } = {}) {
+	const { cursor, per_page: perPage = input.options?.perPage ?? 5, max_results: budget, mode = 'semantic' } = input;
+	let { page = 1 } = input;
 	if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(perPage) || perPage < 1 || perPage > 100 || (budget !== undefined && (!Number.isInteger(budget) || budget < 1 || budget > 100))) throw Object.assign(new Error('Use a positive page and 1–100 results.'), { status: 400 });
 	if (!['semantic', 'keyword'].includes(mode)) throw Object.assign(new Error('Invalid search mode'), { status: 400 });
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((key) => (!type || key === type) && (includeEmails || key !== 'emails') && SearchFilters.includesType(filters, key));
+	const capped = types.length > 1 && budget < perPage * types.length;
+	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage];
+	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
+	const continuation = cursor === undefined ? null : readMcpCursor(scope, cursor);
+	if (continuation) page = continuation.page;
 	if (!types.length) return type ? { found: 0, page, hits: [], has_more: false } : {};
 	const semantic = filters.query && mode === 'semantic';
 	const query = filters.query.toLowerCase();
@@ -1719,31 +1748,51 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 		};
 	});
 
-	const capped = types.length > 1 && budget < perPage * types.length;
 	const size = Math.min(perPage, budget ?? perPage);
 	for (let attempt = 0; ; attempt++) {
 		await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS });
 		try {
-			// A capped continuation needs group counts to reproduce prior slot
-			// allocation. Fetch only IDs, then request exactly the windows in use.
-			const countsOnly = capped && page > 1;
-			const results = await mcpMultiSearch(hostId, searches.map((search) => countsOnly ? { ...search, page: 1, per_page: 1, include_fields: 'id' } : { ...search, page, per_page: size }));
+			// Predict the first rotation assuming all collections have hits.
+			// Unallocated collections only need counts. If any run short,
+			// use the actual counts to fill exactly the remaining slots.
+			let results;
+			if (continuation) {
+				results = continuation.counts.map(([found, out_of]) => ({ found, out_of, hits: [] }));
+			} else if (capped) {
+				const initial = page === 1 ? mcpWindows(types.map(() => ({ found: perPage })), 1, perPage, budget) : [];
+				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })));
+			} else {
+				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })));
+			}
 			const windows = capped ? mcpWindows(results, page, perPage, budget) : results.map(() => ({ offset: (page - 1) * size, limit: size }));
-			if (countsOnly) {
-				const indexes = windows.flatMap(({ limit }, index) => limit ? [index] : []);
-				const requests = indexes.map((index) => ({ ...searches[index], offset: windows[index].offset, limit: windows[index].limit }));
+			if (capped) {
+				const indexes = windows.flatMap(({ limit }, index) => limit > results[index].hits.length ? [index] : []);
+				const requests = indexes.map((index) => {
+					const fetched = results[index].hits.length;
+					return { ...searches[index], offset: windows[index].offset + fetched, limit: windows[index].limit - fetched };
+				});
 				const slices = requests.length ? await mcpMultiSearch(hostId, requests) : [];
-				for (const result of results) result.hits = [];
-				indexes.forEach((index, i) => { results[index] = slices[i]; });
+				indexes.forEach((index, i) => {
+					if (slices[i].found !== results[index].found) {
+						if (continuation) throw invalidMcpCursor();
+						throw Object.assign(new Error('Search results changed. Retry the search.'), { status: 409 });
+					}
+					results[index].hits.push(...slices[i].hits);
+				});
 			}
 			const output = {};
 			types.forEach((key, index) => {
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
-				if (limit && !hits.length && offset < found) throw new Error('Missing Typesense search page');
+				if ((capped && hits.length < limit) || (limit && !hits.length && offset < found)) throw new Error('Missing Typesense search page');
 				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, query));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
+			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
+				const expires = continuation?.expires ?? Date.now() + 300_000;
+				const payload = Buffer.from(JSON.stringify([expires, page + 1, results.map(({ found, out_of }) => [found, out_of])])).toString('base64url');
+				pagination.next_cursor = payload + '.' + signMcpCursor(scope, payload);
+			}
 			return type ? output[type] : output;
 		} catch (err) {
 			if (err.httpStatus !== 404) throw err;

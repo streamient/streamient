@@ -190,3 +190,21 @@ describe('MCP Search Results', () => {
 		});
 	});
 });
+
+it('preserves plain angle syntax and generics alongside paired markup and highlights', () => {
+	const syntax = 'List<A> Vec<T> Map<string, Array<number>> x<y && a>b <dev@example.org> <flag>';
+	const [result] = slimSearchResults([{ text_content: `<p><strong>Test</strong> <mark>this</mark></p><div class="code">${syntax}<br />done</div>` }]);
+	assert.equal(result.excerpt, `Test this ${syntax} done`);
+});
+
+it('bounds large metadata in older search responses without truncating read identifiers', () => {
+	const long = 'a'.repeat(5000);
+	const [url] = slimSearchResults([{ id: long, description: long, title: long, tags: ['api', long] }], { type: 'urls' });
+	assert.equal(url.id, long);
+	assert.equal(url.description.length, 400);
+	assert.equal(url.title.length, 400);
+	assert.deepEqual(url.tags, ['api']);
+	const [email] = slimSearchResults([{ subject: long, to: Array(300).fill('person@example.com') }], { type: 'emails' });
+	assert.equal(email.subject.length, 400);
+	assert.ok(email.to.length <= 20);
+});

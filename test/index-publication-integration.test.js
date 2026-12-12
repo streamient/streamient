@@ -119,8 +119,14 @@ test('real MCP search groups chunks before semantic, keyword, tag-only and budge
 	assert.equal(result.found, 1);
 	assert.match(result.hits[0].document.excerpt, /zebracode/);
 	const seen = [];
+	const input = { ...filters, query: 'Deploy', max_results: 1 };
+	let cursor;
 	for (const page of [1, 2, 3]) {
-		const results = await searchMcp(hostId, { ...filters, page, query: 'Deploy', max_results: 1 });
+		const pagination = {};
+		const results = await searchMcp(hostId, { ...input, page }, { userId: owner, pagination });
+		if (page > 1) assert.deepEqual(await searchMcp(hostId, { ...input, cursor }, { userId: owner }), results);
+		cursor = pagination.next_cursor;
+		assert.equal(Boolean(cursor), page < 3);
 		const hits = Object.values(results).flatMap((group) => group.hits);
 		assert.equal(hits.length, 1);
 		seen.push(hits[0].document.id);
