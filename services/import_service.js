@@ -6,6 +6,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('import');
 const MAX_EXTRACTED_CHARACTERS = 1_500_000;
+const TRUNCATION_WARNING = '[Imported content truncated after bounded extraction.]';
 
 const PDF_TYPES = ['application/pdf'];
 const WORD_TYPES = [
@@ -28,7 +29,7 @@ const BINARY_TYPES = new Set([
 
 /**
  * Dispatch to the right extractor based on detected mime type.
- * Returns { text, html } — html may be same as text for plain files.
+ * Returns { text, html, truncated }.
  */
 export async function extractText(filePath, mimeType, originalName, { signal } = {}) {
     signal?.throwIfAborted();
@@ -62,7 +63,6 @@ async function extractPdfContent(filePath, signal) {
 		let truncated = false;
 		process.stdout.setEncoding('utf8');
 		process.stdout.on('data', (chunk) => {
-			if (text.length >= MAX_EXTRACTED_CHARACTERS) return;
 			const remaining = MAX_EXTRACTED_CHARACTERS - text.length;
 			text += chunk.slice(0, remaining);
 			if (chunk.length > remaining) truncated = true;
@@ -97,7 +97,9 @@ async function extractWordContent(filePath, signal) {
 	});
 	const html = result.html.trim();
 	const text = collapseWhitespace(striptags(html, [], ' '));
-	return { text, html: html || `<p>${escapeHtml(text)}</p>` };
+	const warningText = result.truncated ? [text, TRUNCATION_WARNING].filter(Boolean).join('\n\n') : text;
+	const warningHtml = result.truncated ? `<p>${TRUNCATION_WARNING}</p>` : '';
+	return { text: warningText, html: (html || `<p>${escapeHtml(text)}</p>`) + warningHtml, truncated: result.truncated };
 }
 
 /**
@@ -124,7 +126,7 @@ async function extractTextContent(filePath, signal) {
 }
 
 function extractedResult(value, truncated = false) {
-	const suffix = truncated ? '\n\n[Imported content truncated after bounded extraction.]' : '';
+	const suffix = truncated ? `\n\n${TRUNCATION_WARNING}` : '';
 	const raw = `${String(value || '').trim()}${suffix}`;
 	let text = striptags(raw, [], ' ');
 	text = collapseWhitespace(text);

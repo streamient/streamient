@@ -8,12 +8,16 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import fs, { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 
 import { Note } from '../model/note.js';
 import { NoteImportUpload } from '../model/note_import_upload.js';
 import { Project } from '../model/project.js';
-import { NOTE_IMPORT_ACTIVE_LIMIT, NOTE_IMPORT_CHUNK_SIZE, NoteImportError, appendChunk, cancelUpload, completeUpload, createUpload, ensureStorageAvailable, getUpload, processUpload } from '../services/note_import_service.js';
+import { AuditLog } from '../model/audit_log.js';
+import { ObsidianConnection } from '../model/obsidian_connection.js';
+import { projectWork } from '../services/project_service.js';
+import { NOTE_IMPORT_ACTIVE_LIMIT, NOTE_IMPORT_CHUNK_SIZE, NoteImportError, appendChunk, cancelUpload, cleanupOrphanedImportFiles, completeUpload, createUpload, ensureStorageAvailable, getUpload, processUpload } from '../services/note_import_service.js';
 
 function queryResult(value) {
 	return { select() { return this; }, read() { return this; }, lean: async () => structuredClone(value) };
@@ -42,7 +46,7 @@ describe('mobile resumable note imports', () => {
 		upload = { _id: uploadId, host_id: hostId, user: userId, project: projectId, original_name: 'large.txt', title: '', tags: [], mime_type: 'text/plain', total_bytes: 12, received_bytes: 0, state: 'uploading', chunks: [], note: null, error: '', createdAt: new Date(), updatedAt: new Date(), expires_at: new Date(Date.now() + 60_000) };
 		originals.findOne = NoteImportUpload.findOne;
 		originals.findOneAndUpdate = NoteImportUpload.findOneAndUpdate;
-		originals.countDocuments = NoteImportUpload.countDocuments;
+		originals.countDocuments = NoteImportUpload.collection.countDocuments;
 		originals.create = NoteImportUpload.create;
 		originals.updateOne = NoteImportUpload.updateOne;
 		originals.projectFindOne = Project.findOneAndUpdate;
@@ -58,14 +62,14 @@ describe('mobile resumable note imports', () => {
 			upload.updatedAt = new Date();
 			return structuredClone(upload);
 		} });
-		NoteImportUpload.countDocuments = async () => 0;
+		NoteImportUpload.collection.countDocuments = async () => 0;
 		Project.findOneAndUpdate = () => queryResult({ _id: projectId });
 	});
 
 	afterEach(async () => {
 		NoteImportUpload.findOne = originals.findOne;
 		NoteImportUpload.findOneAndUpdate = originals.findOneAndUpdate;
-		NoteImportUpload.countDocuments = originals.countDocuments;
+		NoteImportUpload.collection.countDocuments = originals.countDocuments;
 		NoteImportUpload.create = originals.create;
 		NoteImportUpload.updateOne = originals.updateOne;
 		Project.findOneAndUpdate = originals.projectFindOne;
@@ -75,14 +79,15 @@ describe('mobile resumable note imports', () => {
 
 	it('accepts multi-gigabyte session lengths without an application ceiling', async () => {
 		const totalBytes = 3 * 1024 * 1024 * 1024;
-		NoteImportUpload.create = async (data) => ({ ...upload, ...data, _id: uploadId, received_bytes: 0, state: 'uploading', chunks: [], createdAt: new Date(), updatedAt: new Date() });
+		NoteImportUpload.create = async ([data]) => [{ ...upload, ...data, _id: uploadId, received_bytes: 0, state: 'uploading', chunks: [], createdAt: new Date(), updatedAt: new Date() }];
 		const created = await createUpload(userId, hostId, { project_id: projectId, file_name: 'huge.txt', mime_type: 'text/plain', upload_length: totalBytes });
 		assert.equal(created.upload_length, totalBytes);
 		assert.equal(created.chunk_size, 20_000_000);
 	});
 
 	it('limits concurrent sessions rather than total document bytes', async () => {
-		NoteImportUpload.countDocuments = async () => NOTE_IMPORT_ACTIVE_LIMIT;
+		NoteImportUpload.create = async ([data]) => [{ ...upload, ...data }];
+		NoteImportUpload.collection.countDocuments = async () => NOTE_IMPORT_ACTIVE_LIMIT + 1;
 		await assert.rejects(createUpload(userId, hostId, { project_id: projectId, file_name: 'huge.txt', upload_length: 5_000_000_000 }), (err) => err instanceof NoteImportError && err.status === 429 && err.code === 'active_upload_limit');
 	});
 
@@ -203,6 +208,69 @@ describe('mobile resumable note imports', () => {
 			Project.updateOne = projectUpdateOne;
 		}
 	});
+
+	it('checks space for the assembled file before writing it and keeps the automatic retry active', async () => {
+		const size = Number.MAX_SAFE_INTEGER;
+		Object.assign(upload, { state: 'processing', total_bytes: size, received_bytes: size, chunks: [{ offset: 0, size }] });
+		NoteImportUpload.findOneAndUpdate = (_filter, update) => ({ lean: async () => { Object.assign(upload, update.$set); return structuredClone(upload); } });
+		await assert.rejects(processUpload(uploadId, { attempts: 1, maxAttempts: 3 }), { code: 'insufficient_storage' });
+		assert.equal(upload.state, 'processing');
+		await assert.rejects(stat(path.resolve('assets', 'import', 'mobile', uploadId, 'source.txt')), { code: 'ENOENT' });
+		await assert.rejects(processUpload(uploadId, { attempts: 3, maxAttempts: 3 }), { code: 'insufficient_storage' });
+		assert.equal(upload.state, 'failed');
+	});
+
+	it('removes a short assembled file after a size mismatch', async () => {
+		Object.assign(upload, { state: 'processing', total_bytes: 2, received_bytes: 2, chunks: [{ offset: 0, size: 2 }] });
+		const directory = path.resolve('assets', 'import', 'mobile', uploadId);
+		await mkdir(path.join(directory, 'chunks'), { recursive: true });
+		await writeFile(path.join(directory, 'chunks', '0.part'), 'a');
+		NoteImportUpload.findOneAndUpdate = (_filter, update) => ({ lean: async () => { Object.assign(upload, update.$set); return structuredClone(upload); } });
+		await assert.rejects(processUpload(uploadId), /Assembled file size mismatch/);
+		await assert.rejects(stat(path.join(directory, 'source.txt')), { code: 'ENOENT' });
+		assert.equal((await stat(path.join(directory, 'chunks', '0.part'))).size, 1);
+	});
+
+	for (const alreadyPublished of [false, true]) {
+		it(`keeps a completed ${alreadyPublished ? 'resumed' : 'new'} import when temporary file cleanup fails`, async (t) => {
+			const note = { _id: uploadId, project: projectId, title: 'Imported note' };
+			const body = Buffer.from('Text ready to publish');
+			Object.assign(upload, { state: 'processing', total_bytes: body.length, received_bytes: body.length, chunks: [{ offset: 0, size: body.length }] });
+			const directory = path.resolve('assets', 'import', 'mobile', uploadId);
+			await mkdir(path.join(directory, 'chunks'), { recursive: true });
+			await writeFile(path.join(directory, 'chunks', '0.part'), body);
+			t.mock.method(projectWork, 'acquire', async () => ({ projectId, release: async () => {}, publish: (persist) => persist() }));
+			t.mock.method(AuditLog, 'create', async () => ({}));
+			t.mock.method(ObsidianConnection, 'findOne', () => queryResult(null));
+			t.mock.method(Note, 'findOne', () => queryResult(alreadyPublished ? note : null));
+			t.mock.method(Note, 'findOneAndUpdate', () => queryResult(note));
+			NoteImportUpload.findOneAndUpdate = (filter, update) => {
+				if (filter._id !== uploadId) return queryResult({ _id: filter._id, state: 'uploading' });
+				Object.assign(upload, update.$set);
+				return queryResult(upload);
+			};
+			const originalRm = fs.rm;
+			let blocked = true;
+			fs.rm = async (file, ...args) => {
+				if (file === directory && blocked) throw Object.assign(new Error('Cleanup denied'), { code: 'EACCES' });
+				return originalRm(file, ...args);
+			};
+			syncBuiltinESMExports();
+			try {
+				await processUpload(uploadId);
+				assert.equal(upload.state, 'complete');
+				assert.equal(upload.note, uploadId);
+				assert.equal(upload.error, '');
+				assert.ok((await stat(directory)).isDirectory());
+				blocked = false;
+				assert.equal(await cleanupOrphanedImportFiles(), 1);
+				await assert.rejects(stat(directory), { code: 'ENOENT' });
+			} finally {
+				fs.rm = originalRm;
+				syncBuiltinESMExports();
+			}
+		});
+	}
 
 	it('repeated cancellation returns the canceled session and retries cleanup', async () => {
 		assert.equal((await cancelUpload(userId, hostId, uploadId)).state, 'canceled');
