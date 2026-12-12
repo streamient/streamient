@@ -31,6 +31,7 @@ const urlSchema = new mongoose.Schema(
 		in_trash: { type: Boolean, default: false },
 		trashed_at: { type: Date, default: null },
 		obsidian_source: {
+			export_pending: { type: String, select: false },
 			connection_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianConnection' },
 			file_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianFile' },
 		},

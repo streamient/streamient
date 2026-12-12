@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Memory } from '../model/memory.js';
@@ -7,7 +8,7 @@ import { emitToTenant } from '../modules/socket.js';
 import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
-import { syncStreamientItem } from './obsidian_sync_service.js';
+import { syncStreamientItem, validateMarkdownUpdate } from './obsidian_sync_service.js';
 import { mcpIdempotencyKey, normalizeMcpWriteTags, publishMcpCreate } from './mcp_write_service.js';
 
 const log = createLogger('memory');
@@ -91,6 +92,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
+		validateMarkdownUpdate(data);
 		const record = await syncStreamientItem('memory', memoryId, host_id, { markdown: String(data.markdown_content), returnRecord: true, expectedUpdatedAt: ctx.expected_updated_at });
 		if (!record) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
 		if (ctx.channel === 'mcp') return { ...(record.toObject?.() ?? record), markdown_content: String(data.markdown_content) };
@@ -104,6 +106,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (data.project !== undefined) update.project = data.project;
 	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one memory field to update.'), { status: 400, code: 'empty_memory_update' });
 	update.is_indexed = false;
+	if (linked.obsidian_source?.file_id) update['obsidian_source.export_pending'] = randomUUID();
 	if (ctx.expected_updated_at) update.updatedAt = new Date(Math.max(Date.now(), Date.parse(ctx.expected_updated_at) + 1));
 
 	const before = ctx.user_id ? await Memory.findOne({ _id: memoryId, host_id }).lean() : null;
@@ -143,7 +146,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 export async function deleteMemory(host_id, memoryId, ctx = {}) {
 	const mem = await Memory.findOneAndUpdate(
 		{ _id: memoryId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false } },
+		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
 		{ returnDocument: 'after' },
 	);
 	let syncWarning;

@@ -76,7 +76,7 @@ describe('browser CSRF protection', () => {
 		assert.match(first.res.locals.csrf_token, /^[a-f0-9]{64}$/);
 		session.userId = 'user';
 		assert.equal(check({ method: 'GET', session }).res.locals.csrf_token, first.res.locals.csrf_token);
-		for (const path of ['/oauth/token', '/oauth/register', '/billing/webhook']) assert.equal(check({ path, headers: {} }).accepted, true);
+		for (const path of ['/oauth/token', '/oauth/register']) assert.equal(check({ path, headers: {} }).accepted, true);
 		assert.equal(check({ path: '/logout', headers: {} }).accepted, false);
 	});
 	it('adds same-origin fetch headers without leaking to other origins or damaging Request bodies', async () => {

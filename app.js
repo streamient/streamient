@@ -33,7 +33,7 @@ import oauthRoutes from './routes/oauth.js';
 import apiRoutes from './routes/api.js';
 import webRoutes from './routes/web.js';
 import adminRoutes from './routes/admin.js';
-import billingRoutes from './routes/billing.js';
+import billingRoutes, { billingWebhook } from './routes/billing.js';
 import healthRoutes from './routes/health.js';
 import importRoutes from './routes/import.js';
 import { backfillGitSyncMode } from './services/git_sync_service.js';
@@ -135,15 +135,10 @@ app.use((req, res, next) => {
 	next();
 });
 
-// Stripe webhook needs raw body — skip express.json() for that path
-app.use((req, res, next) => {
-    if (req.originalUrl === '/billing/webhook') return next();
-    express.json({ limit: '25mb' })(req, res, next);
-});
-app.use((req, res, next) => {
-    if (req.originalUrl === '/billing/webhook') return next();
-    express.urlencoded({ extended: true, limit: '25mb' })(req, res, next);
-});
+// Stripe verifies the exact request bytes. Let Express match the endpoint before parsing JSON.
+app.use(billingWebhook);
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 app.use(cookieParser());
 

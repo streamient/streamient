@@ -356,6 +356,12 @@ async function removeOtherMarkdownProjections(file, retainedType, session) {
 	}
 }
 
+export function validateMarkdownUpdate(data) {
+	if (['title', 'tags', 'project', 'content', 'text_content', 'source'].some((key) => data[key] !== undefined)) {
+		throw new ObsidianSyncError('Send markdown_content alone. Edit the title and tags in its frontmatter.', 400, 'mixed_markdown_update');
+	}
+}
+
 function staleRecord() {
 	return new ObsidianSyncError('Record changed. Read it again before editing.', 409, 'stale_record');
 }
@@ -395,6 +401,7 @@ async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedA
 		// file and host, so a stale secondary null can never mint a duplicate projection.
 		record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session });
 		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
+		if (parsed.type === 'url' && new URL(record.url).href !== new URL(parsed.url).href) throw new ObsidianSyncError('Save the new address as a separate URL.', 409, 'url_address_change');
 		if (expectedUpdatedAt && (record.in_trash || record.updatedAt.getTime() !== Date.parse(expectedUpdatedAt))) throw staleRecord();
 		record = await projection.Model.findOneAndUpdate({ _id: record._id, host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, updatedAt: record.updatedAt }, { $set: data }, { returnDocument: 'after', timestamps: false, session });
 		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
@@ -443,7 +450,7 @@ async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 		file.extraction_error = '';
 		for (const projection of MARKDOWN_PROJECTIONS) {
 			if (!file[projection.field]) continue;
-			const record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $set: { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false } }, session ? { session } : undefined);
+			const record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $set: { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false }, $unset: { 'obsidian_source.export_pending': '' } }, session ? { session } : undefined);
 			if (record) bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
 		}
 		file.is_indexed = file.kind === 'markdown';
@@ -553,6 +560,17 @@ async function commitFile(connection, file, operation, options, { session } = {}
 		file.is_indexed = true;
 	} else record = await updateProjection(file, connection.owner, session, options.expectedUpdatedAt);
 	if (options.returnRecord && !record) throw staleRecord();
+
+	// Acknowledge this exact export in the file transaction. A newer edit owns its own token.
+	if (options.exportToken) {
+		const { Model } = markdownProjection(options.itemType);
+		const acknowledged = await Model.updateOne(
+			{ _id: options.itemId, host_id: connection.host_id, project: connection.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': options.exportToken },
+			{ $unset: { 'obsidian_source.export_pending': '' } },
+			{ timestamps: false, session },
+		);
+		if (!acknowledged.matchedCount) throw staleRecord();
+	}
 
 	// Atomic conditional file publication: the observed revision is the fence. A concurrent
 	// writer that already advanced the revision loses here and its whole transaction rolls back.
@@ -850,17 +868,15 @@ async function exportProjectItem(connection, type, item, options = {}, publish =
 	}
 }
 
-function pendingProjectQuery(connection) {
-	return {
-		host_id: connection.host_id,
-		project: connection.project,
-		in_trash: { $ne: true },
-		'obsidian_source.connection_id': { $ne: connection._id },
-	};
+function pendingProjectQuery(connection, preview = false) {
+	const unlinked = { project: connection.project, in_trash: { $ne: true }, 'obsidian_source.connection_id': { $ne: connection._id } };
+	if (preview) return { host_id: connection.host_id, ...unlinked };
+	const pending = { 'obsidian_source.connection_id': connection._id, 'obsidian_source.export_pending': { $exists: true } };
+	return { host_id: connection.host_id, $or: [unlinked, pending] };
 }
 
 async function pendingProjectItems(connection) {
-	const query = pendingProjectQuery(connection);
+	const query = pendingProjectQuery(connection, true);
 	return Promise.all([
 		Note.find(query).lean(),
 		Memory.find(query).lean(),
@@ -1235,7 +1251,7 @@ export async function materializeProjectExports(hostId, connectionId, data = {})
 	try {
 		const exported = await exportProjectBatch(connection);
 		if (data.device_id) await registerDeviceOnConnection(connection, data);
-		const actions = exported.files.map((file) => ({ action: 'download', ...publicFile(file) }));
+		const actions = exported.files.map((file) => ({ action: file.in_trash ? 'trash' : 'download', ...publicFile(file) }));
 		return { actions, summary: summarizeActions(actions), cursor: connection.sequence || 0, has_more: exported.hasMore };
 	} finally {
 		await releaseManifestLock(lock);
@@ -1326,7 +1342,7 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 	if (!config.obsidian.enabled) return null;
 	const Model = markdownProjection(type)?.Model;
 	if (!Model) return null;
-	const item = await Model.findOneAndUpdate({ _id: itemId, host_id: hostId, ...(options.item ? { project: options.item.project, updatedAt: options.item.updatedAt } : {}) }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
+	const item = await Model.findOneAndUpdate({ _id: itemId, host_id: hostId, ...(options.item ? { project: options.item.project, updatedAt: options.item.updatedAt } : {}) }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).select('+obsidian_source.export_pending').lean();
 	if (!item || String(item._id) !== String(itemId) || item.host_id !== hostId) return null;
 	if (options.returnRecord && (item.in_trash || !item.obsidian_source?.file_id || (options.expectedUpdatedAt && item.updatedAt.getTime() !== Date.parse(options.expectedUpdatedAt)))) throw staleRecord();
 	await requireActiveProject(hostId, item.project);
@@ -1348,11 +1364,15 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 	}
 	if (!connection) return null;
 	if (!file) return item.in_trash ? null : withProjectGate(connection, (publish) => exportProjectItem(connection, type, item, { ...options, existingRaw }, publish));
-	if (new Date(file.modified_at).getTime() > new Date(item.updatedAt).getTime() && typeof options.markdown !== 'string') return file;
+	const exportToken = typeof options.markdown === 'string' ? undefined : item.obsidian_source?.export_pending;
+	if (!exportToken && new Date(file.modified_at).getTime() > new Date(item.updatedAt).getTime() && typeof options.markdown !== 'string') return file;
 	if (item.in_trash) {
 		const changeTime = item.trashed_at || new Date();
 		await withProjectGate(connection, (publish) => commitFileAtomic(connection, file, 'trash', {
 			modifiedAt: changeTime,
+			itemType: type,
+			itemId,
+			exportToken,
 			source: 'streamient',
 			updateRecord: false,
 			operationId: `streamient:${type}:${item._id}:${file._id}:trash:${file.revision + 1}`,
@@ -1368,6 +1388,7 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 		returnRecord: options.returnRecord,
 		itemType: type,
 		itemId,
+		exportToken,
 		modifiedAt: changeTime,
 		source: 'streamient',
 		updateRecord: typeof options.markdown === 'string',
@@ -1433,4 +1454,4 @@ export async function deleteObsidianHostDirectory(hostId) {
 	for (const area of ['blobs', 'uploads', 'server', 'extract']) await rm(path.resolve(config.obsidian.vaultsDir, area, String(hostId)), { recursive: true, force: true });
 }
 
-export const __test = { normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };
+export const __test = { pendingProjectQuery, normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };

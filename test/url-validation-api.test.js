@@ -32,5 +32,8 @@ test('URL create and update reject unsafe or malformed URLs with safe JSON and n
 			assert.doesNotMatch(JSON.stringify(body), /Error:|\/services\/|stack|file:\/\//);
 		}
 	}
+	const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/urls/url`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://example.org/different-page', title: 'Replacement' }) });
+	assert.equal(response.status, 409);
+	assert.equal((await response.json()).code, 'url_address_change');
 	assert.equal(writes, 0);
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import mongoose from '../model/mongoose.js';
 import { acquireProjectWrite, resolveRestoreProject } from './project_service.js';
 import { Note } from '../model/note.js';
@@ -143,7 +144,7 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 			try {
 				doc = await publish(async (session) => model.findOneAndUpdate(
 					{ _id: id, host_id, in_trash: true },
-					{ $set: { in_trash: false, is_indexed: false, ...(String(destination) !== String(existing.project) ? { project: destination } : {}) }, $unset: { trashed_at: '' } },
+					{ $set: { in_trash: false, is_indexed: false, ...(existing.obsidian_source?.file_id ? { 'obsidian_source.export_pending': randomUUID() } : {}), ...(String(destination) !== String(existing.project) ? { project: destination } : {}) }, $unset: { trashed_at: '' } },
 					{ returnDocument: 'after', ...(session ? { session } : {}) },
 				));
 			} catch (err) {

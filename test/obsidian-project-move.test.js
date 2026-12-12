@@ -57,7 +57,7 @@ describe('Obsidian record projection ownership', () => {
 		await assert.rejects(syncTest.projectMarkdownFile({ _id: 'old-file', host_id: 'tenant', project: 'source', path: 'Old.md', note: 'record' }, '---\nstreamient_type: memory\n---\nOld content', 'owner'), { code: 'projection_changed' });
 	});
 	it('publishes the updated record after genuine Markdown edits while retaining URL crawl fields', async () => {
-		const original = { _id: 'record', project: 'project', updatedAt: new Date(), title: 'Old', text_content: 'Crawler text', crawl_enabled: true };
+		const original = { _id: 'record', project: 'project', updatedAt: new Date(), title: 'Old', url: 'https://example.com/new', text_content: 'Crawler text', crawl_enabled: true };
 		mock.method(Url, 'findOneAndUpdate', async (filter, update, options) => {
 			if (update.$inc) return original;
 			assert.equal(options.returnDocument, 'after');
@@ -72,4 +72,38 @@ describe('Obsidian record projection ownership', () => {
 		assert.equal(record.text_content, 'Crawler text');
 		assert.equal(record.crawl_enabled, true);
 	});
+});
+
+it('rejects conflicting linked Markdown fields before writing a note or memory', async () => {
+	const { updateNote } = await import('../services/note_service.js');
+	const { updateMemory } = await import('../services/memory_service.js');
+	for (const [Model, update] of [[Note, updateNote], [Memory, updateMemory]]) {
+		mock.method(Model, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: 'project', obsidian_source: { file_id: 'file' } }) }));
+		for (const fields of [{ tags: [] }, { title: '' }, { content: 'other' }, { project: 'project' }, { text_content: '' }]) {
+			await assert.rejects(update('tenant', 'record', { markdown_content: '# Title', ...fields }), { status: 400, code: 'mixed_markdown_update' });
+		}
+	}
+});
+
+it('refuses to relabel previously crawled content through linked Markdown', async () => {
+	mock.method(Url, 'findOneAndUpdate', async () => ({ url: 'https://example.com/original' }));
+	const file = { _id: 'file', url: 'record', host_id: 'tenant', project: 'project', connection: 'connection', path: 'URL.md' };
+	await assert.rejects(syncTest.projectMarkdownFile(file, '---\nstreamient_type: url\nurl: https://example.com/new\n---\nNew page', 'owner'), { status: 409, code: 'url_address_change' });
+});
+
+it('finds pending linked exports including trash and rejects superseded acknowledgments in the file transaction', async () => {
+	const connection = { _id: 'connection', host_id: 'tenant', project: 'project' };
+	const pending = syncTest.pendingProjectQuery(connection);
+	assert.equal(pending.host_id, 'tenant');
+	assert.deepEqual(pending.$or[1], { 'obsidian_source.connection_id': 'connection', 'obsidian_source.export_pending': { $exists: true } });
+	const session = {};
+	const file = { _id: 'file', path: 'Note.md', note: 'record', revision: 0, size: 0 };
+	mock.method(Note, 'updateOne', async (filter, update, options) => {
+		assert.equal(options.session, session);
+		assert.equal(options.timestamps, false);
+		assert.deepEqual(filter, { _id: 'record', host_id: 'tenant', project: 'project', 'obsidian_source.file_id': 'file', 'obsidian_source.export_pending': 'older' });
+		assert.deepEqual(update, { $unset: { 'obsidian_source.export_pending': '' } });
+		return { matchedCount: 0 };
+	});
+	await assert.rejects(syncTest.commitFile(connection, file, 'trash', { itemType: 'note', itemId: 'record', exportToken: 'older', updateRecord: false }, { session }), { code: 'stale_record' });
 });

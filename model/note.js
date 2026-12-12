@@ -22,6 +22,7 @@ const noteSchema = new mongoose.Schema(
 			origin: { type: String, enum: ['import', 'push'] },
 		},
 		obsidian_source: {
+			export_pending: { type: String, select: false },
 			connection_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianConnection' },
 			file_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianFile' },
 		},

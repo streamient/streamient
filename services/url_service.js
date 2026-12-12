@@ -188,14 +188,14 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 
 export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	const tags = normalizeMcpWriteTags(data.tags, ctx);
-	const current = await Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('project').lean();
+	const current = await Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('project url obsidian_source').lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);
 	const update = {};
 	if (data.url !== undefined) {
-		update.url = String(data.url || '').trim();
-		validatePublicUrl(update.url);
-		update.normalized_url = normalizeUrl(update.url);
+		const address = String(data.url || '').trim();
+		validatePublicUrl(address);
+		if (new URL(address).href !== new URL(current.url).href) throw Object.assign(new Error('Save the new address as a separate URL.'), { status: 409, code: 'url_address_change' });
 	}
 	if (data.title !== undefined) update.title = data.title;
 	if (data.description !== undefined) update.description = data.description;
@@ -211,6 +211,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
 	if (!changesSearchFields && data.crawl_enabled === undefined) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
+	if (current.obsidian_source?.file_id) update['obsidian_source.export_pending'] = randomUUID();
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
 
@@ -251,7 +252,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 export async function deleteUrl(host_id, urlId, ctx = {}) {
 	const urlDoc = await Url.findOneAndUpdate(
 		{ _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false } },
+		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
 		{ returnDocument: 'after' },
 	);
 	let syncWarning;

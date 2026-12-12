@@ -86,10 +86,11 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	assert.equal(parsedUrlMarkdown.url, 'https://example.com/reference');
 	assert.doesNotMatch(exportedUrlMarkdown, /Crawler-owned page text/);
 	urlFile.modified_at = new Date();
-	await syncTest.projectMarkdownFile(urlFile, '---\ntitle: Edited reference\nstreamient_type: url\nurl: https://example.org/edited\ntags: [obsidian]\n---\nEdited description', accounts[0].user._id);
+	await assert.rejects(syncTest.projectMarkdownFile(urlFile, '---\nstreamient_type: url\nurl: https://example.org/edited\n---\nChanged address', accounts[0].user._id), { code: 'url_address_change' });
+	await syncTest.projectMarkdownFile(urlFile, '---\ntitle: Edited reference\nstreamient_type: url\nurl: https://example.com/reference\ntags: [obsidian]\n---\nEdited description', accounts[0].user._id);
 	const editedUrl = await Url.findById(urlFile.url).lean();
 	assert.equal(editedUrl.title, 'Edited reference');
-	assert.equal(editedUrl.url, 'https://example.org/edited');
+	assert.equal(editedUrl.url, 'https://example.com/reference');
 	assert.equal(editedUrl.description, 'Edited description');
 	assert.deepEqual(editedUrl.tags, ['obsidian']);
 	assert.equal(editedUrl.text_content, 'Crawler-owned page text');

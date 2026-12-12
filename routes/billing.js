@@ -36,7 +36,8 @@ export function requireBillingOwner(req, res, next) {
 
 // ---- Webhook (raw body, no auth — Stripe verifies via signature) ----
 
-router.post(
+export const billingWebhook = Router();
+billingWebhook.post(
     '/billing/webhook',
     express.raw({ type: 'application/json' }),
     async (req, res) => {

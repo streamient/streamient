@@ -21,7 +21,7 @@ import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { Tenant } from '../modules/tenancy.js';
 import { SearchResults } from '../modules/search_results.js';
 import { buildCollectionName, getTypesenseClient } from '../modules/typesense.js';
-import { updateNote } from '../services/note_service.js';
+import { updateNote, deleteNote } from '../services/note_service.js';
 import apiRouter from '../routes/api.js';
 import { noteTools } from '../apps/mcp/tools/notes.js';
 import { updateMemory } from '../services/memory_service.js';
@@ -225,5 +225,21 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 		assert.equal(String(restored.obsidian_source.connection_id), String(fixture.destination._id));
 		assert.equal(await ObsidianFile.countDocuments({ host_id: fixture.hostId, note: record.id, in_trash: false }), 1);
 		assert.equal(await Note.countDocuments({ host_id: fixture.hostId }), 1);
+	});
+
+	await t.test('retries linked updates and trash after a failed vault publication', async () => {
+		const { id } = fixture.records[0];
+		for (const operation of ['update', 'trash']) {
+			const failure = mock.method(ObsidianChange, 'create', async () => { throw new Error('Temporary change-log failure'); });
+			try {
+				const result = operation === 'update' ? await updateNote(fixture.hostId, id, { title: 'Pending export' }, { compact: true }) : await deleteNote(fixture.hostId, id, { compact: true });
+				assert.match(result.sync_warning, /pending/);
+			} finally { failure.mock.restore(); }
+			const result = await materializeProjectExports(fixture.hostId, fixture.destination._id);
+			assert.equal(result.actions.length, 1);
+			assert.equal(result.actions[0].action, operation === 'trash' ? 'trash' : 'download');
+			if (operation === 'update') assert.match(await getMarkdownContent(fixture.hostId, result.actions[0].id), /Pending export/);
+			assert.equal((await materializeProjectExports(fixture.hostId, fixture.destination._id)).actions.length, 0);
+		}
 	});
 });

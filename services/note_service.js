@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { plainTextFromHtml } from '../modules/html_text.js';
 import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
@@ -8,7 +9,7 @@ import { emitToTenant } from '../modules/socket.js';
 import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
-import { syncStreamientItem } from './obsidian_sync_service.js';
+import { syncStreamientItem, validateMarkdownUpdate } from './obsidian_sync_service.js';
 import { mcpIdempotencyKey, normalizeMcpWriteTags, publishMcpCreate } from './mcp_write_service.js';
 
 const log = createLogger('note');
@@ -99,6 +100,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		throw err;
 	}
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
+		validateMarkdownUpdate(data);
 		const record = await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content), returnRecord: true, expectedUpdatedAt: ctx.expected_updated_at });
 		if (!record) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
 		if (ctx.channel === 'mcp') return { ...(record.toObject?.() ?? record), markdown_content: String(data.markdown_content) };
@@ -113,6 +115,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	if (data.project !== undefined) update.project = data.project;
 	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one note field to update.'), { status: 400, code: 'empty_note_update' });
 	update.is_indexed = false;
+	if (linked.obsidian_source?.file_id) update['obsidian_source.export_pending'] = randomUUID();
 	const expectedUpdatedAt = ctx.expected_updated_at ? new Date(ctx.expected_updated_at) : null;
 	// Advance the version even when two guarded requests land in the same millisecond.
 	if (expectedUpdatedAt) update.updatedAt = new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
@@ -154,7 +157,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 export async function deleteNote(host_id, noteId, ctx = {}) {
 	const note = await Note.findOneAndUpdate(
 		{ _id: noteId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false } },
+		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
 		{ returnDocument: 'after' },
 	);
 	let syncWarning;
