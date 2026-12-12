@@ -82,7 +82,7 @@ test('formatted notes reject text-only changes and ordinary text edits cannot ra
 
 test('URL duplicate responses omit the body and windowed URL reads select only requested Unicode characters', async (t) => {
 	t.after(mockActiveProject());
-	const url = 'https://example.com/path';
+	const url = 'https://example.com/path?q=' + 'v'.repeat(3000);
 	const existing = { _id: id, url, normalized_url: url, project: id, title: 'Saved', tags: Array(1000).fill('tag'), is_indexed: false, text_content: 'x'.repeat(250000) };
 	t.mock.method(Url, 'findOne', (filter) => {
 		assert.deepEqual(filter.in_trash, { $ne: true });
@@ -96,6 +96,7 @@ test('URL duplicate responses omit the body and windowed URL reads select only r
 	assert.equal(saved.body.duplicate, true);
 	assert.equal(saved.body.url.title, 'Saved');
 	assert.equal(saved.body.url.metadata_truncated, true);
+	assert.equal(saved.body.url.url, undefined);
 	assert.equal(saved.body.url.tags.length, 20);
 	assert.equal(saved.body.url.is_indexed, false);
 	assert.ok(JSON.stringify(saved.body).length < 500);

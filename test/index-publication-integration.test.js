@@ -141,6 +141,13 @@ test('real MCP search groups chunks before semantic, keyword, tag-only and budge
 		seen.push(hits[0].document.id);
 	}
 	assert.deepEqual(seen.sort(), [...expected, String(memory._id)].sort());
+	const pagination = {};
+	await searchMcp(hostId, input, { userId: owner, pagination });
+	assert.ok(pagination.next_cursor);
+	const before = await Tenant.findOne({ host_id: hostId }).select('index_revision').lean();
+	assert.ok(before.index_revision);
+	assert.ok((await bulkIndexDocuments(hostId, 'memory', [memory.toObject()]))[0].success);
+	await assert.rejects(searchMcp(hostId, { ...input, cursor: pagination.next_cursor }, { userId: owner }), { code: 'invalid_cursor' });
 });
 
 test('populated pre-chunk pages stay searchable and keep their parent on read', integration, async (t) => {

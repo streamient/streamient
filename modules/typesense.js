@@ -1,9 +1,9 @@
-import { acquireTenantWork } from './tenancy.js';
+import { acquireTenantWork, Tenant } from './tenancy.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
-import { cacheDelete, cacheGet, cacheSet, getCache, getMongoCoordinator } from './cache.js';
+import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
@@ -922,27 +922,10 @@ export async function indexDocument(host_id, type, doc, options = {}) {
 	return bulkIndexDocuments(host_id, type, [doc], options).then((results) => results[0] || null);
 }
 
-// Any successful index mutation may reorder hits without changing the count.
-// The shared generation must outlive a cursor and be visible across workers.
-async function invalidateMcpCursors(hostId) {
-	const key = `mcp-search-generation:${hostId}`;
-	try {
-		if (await cacheSet(key, randomUUID(), 86400)) return;
-		// A failed set can leave an old value readable after the cache recovers.
-		if (!await cacheDelete(key)) log.warn({ hostId }, 'Unable to invalidate MCP cursors');
-	} catch (err) {
-		log.warn({ err, hostId }, 'Unable to invalidate MCP cursors');
-	}
-}
-
-async function mcpSearchGeneration(hostId) {
-	const key = `mcp-search-generation:${hostId}`;
-	const current = await cacheGet(key, { l1: false });
-	if (current) return current;
-	const initial = randomUUID();
-	// Never overwrite a concurrent publication when seeding an idle tenant.
-	if (await getCache().add(key, initial, { ttlMs: 86400000 })) return initial;
-	return cacheGet(key, { l1: false });
+// Persist revisions with the account so a cache outage cannot revive an old
+// cursor. Imports piggyback the update on the existing tenant lease release.
+function invalidateMcpCursors(hostId) {
+	return Tenant.updateOne({ host_id: hostId }, { $set: { index_revision: randomUUID() } }, { timestamps: false });
 }
 
 /**
@@ -952,6 +935,7 @@ async function mcpSearchGeneration(hostId) {
  */
 export async function importDocuments(host_id, type, docs, action = 'upsert') {
 	const releaseAccountWork = await acquireTenantWork(host_id);
+	let indexChanged = false;
 	try {
 		const ts = getTypesenseClient();
 		const collectionName = buildCollectionName(type, host_id);
@@ -971,9 +955,9 @@ export async function importDocuments(host_id, type, docs, action = 'upsert') {
 			const failedCount = results.filter((result) => !result?.success).length;
 			log.error({ errorInfo: summarizeImportError(err), docCount: docs.length, importResultCount: results.length, failedCount, errorSummary: summarizeImportResultErrors(results), collection: collectionName }, 'Streamient indexer: import returned partial failures');
 		}
-		if (results?.some((result) => result?.success)) await invalidateMcpCursors(host_id);
+		indexChanged = results?.some((result) => result?.success);
 		return results;
-	} finally { await releaseAccountWork(); }
+	} finally { await releaseAccountWork({ indexChanged }); }
 }
 
 /**
@@ -1752,7 +1736,7 @@ function mcpWindows(results, page, perPage, budget) {
 }
 
 // A shared generation catches index changes across workers. Also check the
-// previous boundary, or all consumed IDs when the shared cache is offline.
+// previous boundary, or all consumed IDs for indexes created before revision tracking.
 const mcpCursorSecret = config.sessionSecret === 'change-me' ? randomUUID() : config.sessionSecret;
 
 function signMcpCursor(scope, payload) {
@@ -1841,7 +1825,8 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((key) => (!type || key === type) && (includeEmails || key !== 'emails') && SearchFilters.includesType(filters, key));
 	const capped = types.length > 1 && budget < perPage * types.length;
 	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
-	const generation = capped && (pagination || cursor !== undefined) ? await mcpSearchGeneration(hostId) : null;
+	const checkRevision = capped && (pagination || cursor !== undefined);
+	const generation = checkRevision ? (await Tenant.findOne({ host_id: hostId }).select('index_revision').lean())?.index_revision : null;
 	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage, generation];
 	const continuation = cursor === undefined ? null : readMcpCursor(scope, cursor);
 	if (continuation) page = continuation.page;

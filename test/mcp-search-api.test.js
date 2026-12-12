@@ -11,17 +11,17 @@ const project = '507f1f77bcf86cd799439011';
 
 function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 	const ts = getTypesenseClient();
-	const cache = new Map();
-	const get = t.mock.method(getCache(), 'get', async (key, options) => {
-		assert.equal(options.l1, false);
-		return cache.get(key) ?? null;
+	let revision;
+	const get = t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ index_revision: revision }) }) }));
+	t.mock.method(Tenant, 'updateOne', async ({ host_id }, { $set }) => {
+		assert.equal(host_id, host);
+		revision = $set.index_revision;
 	});
-	const set = t.mock.method(getCache(), 'set', async (key, value) => cache.set(key, value));
-	t.mock.method(getCache(), 'add', async () => false);
-	t.mock.method(getCache(), 'delete', async (key) => cache.delete(key));
 	const calls = [];
 	const names = types.map((key) => buildCollectionName(key, host));
-	t.mock.method(accountWork, 'acquire', async () => async () => {});
+	t.mock.method(accountWork, 'acquire', async () => async ({ indexChanged } = {}) => {
+		if (indexChanged) revision = 'published';
+	});
 	const setup = t.mock.method(ts, 'collections', (name) => ({
 		retrieve: async () => name ? { fields: [] } : names.map((name) => ({ name })),
 		update: async () => {},
@@ -53,7 +53,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 		const res = { status(code) { this.statusCode = code; return this; }, json(data) { return data; } };
 		return handler({ host_id: host, body: { options: { mcp: true }, ...body }, ...context }, res);
 	}
-	return { calls, names, setup, perform, request, get, set };
+	return { calls, names, setup, perform, request, get };
 }
 
 test('MCP API keeps filtered and unfiltered pages semantic and grouped without web tickets or hydration', async (t) => {
@@ -384,9 +384,9 @@ test('a cursor without a shared generation rechecks earlier pages even when its 
 	await assert.rejects(searchMcp(host, { ...input, cursor: pagination.next_cursor }), { status: 400, code: 'invalid_cursor' });
 });
 
-test('successful index changes expire signed cursors across workers and a cached continuation overlaps only one hit', async (t) => {
+test('successful index changes expire signed cursors across workers and a revision-backed continuation overlaps only one hit', async (t) => {
 	const host = 'generation';
-	const { get, calls, set } = fixture(t, host, [200, 200]);
+	const { get, calls } = fixture(t, host, [200, 200]);
 	const input = { query: '*', types: ['notes', 'memory'], max_results: 100, per_page: 100 };
 	const pagination = {};
 	await searchMcp(host, { ...input, types: ['notes'] }, { pagination });
@@ -399,12 +399,15 @@ test('successful index changes expire signed cursors across workers and a cached
 	await searchMcp(host, input, { pagination });
 	await resume();
 	assert.deepEqual(calls.at(-1).map(({ offset, limit }) => [offset, limit]), [[49, 51], [49, 51]]);
-	set.mock.mockImplementationOnce(async () => false);
+	// An old cache value, including one surviving an outage, has no authority.
+	t.mock.method(getCache(), 'get', async () => 'published');
+	t.mock.method(getCache(), 'set', async () => false);
+	t.mock.method(getCache(), 'delete', async () => false);
 	await removeDocumentsByIds(host, 'notes', ['moved']);
 	await assert.rejects(resume(), { code: 'invalid_cursor' });
 });
 
-test('uncached cursor checks stay bounded and leave numbered paging available', async (t) => {
+test('legacy cursor checks stay bounded and leave numbered paging available', async (t) => {
 	const host = 'uncached';
 	const { calls } = fixture(t, host, [500, 0]);
 	const input = { query: '*', types: ['notes', 'memory'], max_results: 100, per_page: 100 };

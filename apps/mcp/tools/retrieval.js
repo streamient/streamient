@@ -49,7 +49,12 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 			const { results, next_cursor, mcp_retrieval_version } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
 			// Bare stateless calls skip discovery. A current knowledge response
 			// can still identify which follow-up tools its API supports.
-			const version = retrievalVersion || mcp_retrieval_version || 0;
+			let version = retrievalVersion || mcp_retrieval_version || 0;
+			if (!version && knowledge && (results?.pages?.hits?.length || results?.vault_files?.hits?.length)) {
+				// Older APIs omit the version. Only look it up for relevant hits.
+				const features = await api.get('/features').catch(() => null);
+				version = features?.mcp_retrieval_version || 0;
+			}
 			const data = slimSearchResults(results, { type, perPage: per_page, retrievalVersion: version });
 			if (knowledge && retrievalVersion >= 2 && next_cursor) data.next_cursor = next_cursor;
 			return mcpJson(data);

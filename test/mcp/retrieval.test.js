@@ -223,3 +223,17 @@ test('follow-up hints only advertise tools and arguments supported by the connec
 		assert.equal(Boolean(data.emails.hits[0].read_args), retrievalVersion >= 2);
 	}
 });
+
+test('bare stateless searches recover read hints from older v1 and v2 APIs only when relevant', async () => {
+	for (const version of [1, 2]) {
+		const api = createMockApi({
+			get: async () => ({ mcp_retrieval_version: version }),
+			post: async (_path, body) => ({ results: { pages: { hits: body.query === 'match' ? [{ document: { id: 'page', parent_url_id: 'url' } }] : [] } } }),
+		});
+		const { search_knowledge } = createMcpToolCatalog(api, { retrievalVersion: 0 });
+		await search_knowledge.handler({ query: 'absent' });
+		const match = await search_knowledge.handler({ query: 'match' });
+		assert.equal(match.structuredContent.data.pages.hits[0].read_tool, 'read_page');
+		assert.deepEqual(api.calls.map(({ path }) => path), ['/search/knowledge', '/search/knowledge', '/features']);
+	}
+});

@@ -582,6 +582,10 @@ router.get('/urls', async (req, res) => {
 
 function compactMetadata(record) {
 	const result = { ...record };
+	if (result.url?.length > 2048) {
+		delete result.url;
+		result.metadata_truncated = true;
+	}
 	for (const key of ['title', 'description', 'tags', 'subject', 'from', 'to', 'labels']) {
 		const value = record[key];
 		if (value === undefined) continue;
