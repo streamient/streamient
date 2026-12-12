@@ -1,3 +1,4 @@
+import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -316,7 +317,8 @@ describe('no-card trial scheduler lifecycle', () => {
 });
 
 describe('email retention scheduler cleanup', () => {
-	it('permanently deletes spam and trash emails older than 30 days', async () => {
+	it('permanently deletes spam and trash emails older than 30 days', async (t) => {
+		mockTrashCleanup(t);
 		const now = new Date('2026-01-31T02:30:00.000Z');
 		const trashEmail = { _id: 'trash-email', host_id: 'host-1' };
 		const secondTrashEmail = { _id: 'trash-email-2', host_id: 'host-1' };

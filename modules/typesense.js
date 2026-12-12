@@ -722,7 +722,14 @@ export async function ensureCollections(host_id) {
 	const generation = collectionSetupGenerations.get(host_id);
 	let setup = collectionSetupPromises.get(host_id);
 	if (!setup) {
-	setup = (async () => {
+		setup = setupCollections(host_id, generation);
+		collectionSetupPromises.set(host_id, setup);
+	}
+	try { await setup; } finally { if (collectionSetupPromises.get(host_id) === setup) collectionSetupPromises.delete(host_id); }
+	if (collectionSetupGenerations.get(host_id) !== generation) return ensureCollections(host_id);
+}
+
+async function setupCollections(host_id, generation) {
 	if (ensuredCollectionHosts.has(host_id)) {
 		const collections = await getTypesenseClient().collections().retrieve();
 		if (collectionSetupGenerations.get(host_id) !== generation) return;
@@ -731,42 +738,37 @@ export async function ensureCollections(host_id) {
 	}
 	const releaseAccountWork = await acquireTenantWork(host_id);
 	try {
-	if (ensuredCollectionHosts.has(host_id)) return;
-	const ts = getTypesenseClient();
-	for (const [type, schemaFn] of Object.entries(schemas)) {
-		const schema = schemaFn(host_id);
-		try {
-			const existing = await ts.collections(schema.name).retrieve();
-			const existingFields = new Set((existing.fields || []).map((field) => field.name));
-			const missingFields = schema.fields.filter((field) => !existingFields.has(field.name));
-			if (missingFields.length) {
-				await ts.collections(schema.name).update({ fields: missingFields });
-				log.info({ collection: schema.name }, 'Updated Typesense collection fields');
-			}
-		} catch (err) {
-			if (err.httpStatus === 404) {
-				try {
-					await ts.collections().create(schema);
-					log.info({ collection: schema.name }, 'Created Typesense collection');
-				} catch (createErr) {
-					if (createErr.httpStatus === 409) {
-						// Another instance created it first — safe to ignore
-					} else {
-						throw createErr;
-					}
+		if (ensuredCollectionHosts.has(host_id)) return;
+		const ts = getTypesenseClient();
+		for (const schemaFn of Object.values(schemas)) {
+			const schema = schemaFn(host_id);
+			try {
+				const existing = await ts.collections(schema.name).retrieve();
+				const existingFields = new Set((existing.fields || []).map((field) => field.name));
+				const missingFields = schema.fields.filter((field) => !existingFields.has(field.name));
+				if (missingFields.length) {
+					await ts.collections(schema.name).update({ fields: missingFields });
+					log.info({ collection: schema.name }, 'Updated Typesense collection fields');
 				}
-			} else {
-				throw err;
+			} catch (err) {
+				if (err.httpStatus === 404) {
+					try {
+						await ts.collections().create(schema);
+						log.info({ collection: schema.name }, 'Created Typesense collection');
+					} catch (createErr) {
+						if (createErr.httpStatus === 409) {
+							// Another instance created it first — safe to ignore
+						} else {
+							throw createErr;
+						}
+					}
+				} else {
+					throw err;
+				}
 			}
 		}
-	}
-	if (collectionSetupGenerations.get(host_id) === generation) ensuredCollectionHosts.add(host_id);
+		if (collectionSetupGenerations.get(host_id) === generation) ensuredCollectionHosts.add(host_id);
 	} finally { await releaseAccountWork(); }
-	})();
-	collectionSetupPromises.set(host_id, setup);
-	}
-	try { await setup; } finally { if (collectionSetupPromises.get(host_id) === setup) collectionSetupPromises.delete(host_id); }
-	if (collectionSetupGenerations.get(host_id) !== generation) return ensureCollections(host_id);
 }
 
 /**
@@ -1691,88 +1693,37 @@ export async function getFilteredCount(host_id, type, projectId) {
 	}
 }
 
-/**
- * Queue all documents for scheduler-based reindexing for a host.
- * Drops and recreates collections, then marks MongoDB records as unindexed
- * so runStreamientIndexer() can repopulate Typesense in batches.
- */
+// Queue the sources in place. Do not drop search collections, especially
+// pages, whose content exists only in Typesense until the next crawl.
 export async function reindexHost(host_id, models) {
 	const previous = collectionSetupPromises.get(host_id);
-	collectionSetupGenerations.set(host_id, (collectionSetupGenerations.get(host_id) || 0) + 1);
+	const generation = (collectionSetupGenerations.get(host_id) || 0) + 1;
+	collectionSetupGenerations.set(host_id, generation);
 	ensuredCollectionHosts.delete(host_id);
 	const rebuild = (async () => {
-	await previous?.catch(() => {});
-	return rebuildHostCollections(host_id, models);
+		await previous?.catch(() => {});
+		const results = {};
+		let totalQueued = 0;
+		for (const { type, model, query = {} } of getIndexedTypeModelMap(models)) {
+			// Preserve the previous claim so publication can retire its exact chunks.
+			const { matchedCount } = await model.updateMany({ host_id, ...query }, { $set: { is_indexed: false } }, { timestamps: false });
+			results[type] = { queued: matchedCount };
+			totalQueued += matchedCount;
+			log.info({ count: matchedCount, type, host_id }, 'Queued docs for scheduler reindex');
+		}
+
+		if (totalQueued > 0) {
+			await setStoredReindexStatus(host_id, { total_queued: totalQueued, started_at: new Date().toISOString() });
+		} else {
+			await clearStoredReindexStatus(host_id);
+		}
+
+		// A failed schema repair leaves the queue intact for the next scheduler run.
+		await setupCollections(host_id, generation);
+		return results;
 	})();
 	collectionSetupPromises.set(host_id, rebuild);
 	try { return await rebuild; } finally { if (collectionSetupPromises.get(host_id) === rebuild) collectionSetupPromises.delete(host_id); }
-}
-
-async function rebuildHostCollections(host_id, models) {
-	const ts = getTypesenseClient();
-	const typeModelMap = getIndexedTypeModelMap(models);
-	const results = {};
-
-	// Drop indexed content collections first. Keep conversation history intact:
-	// reindexing search data should not break chat history or existing convo models.
-	const allCollections = [...typeModelMap.map((t) => buildCollectionName(t.type, host_id)), buildCollectionName('pages', host_id)];
-	for (const collectionName of allCollections) {
-		try {
-			await ts.collections(collectionName).delete();
-			log.info({ collection: collectionName }, 'Dropped collection');
-		} catch (err) {
-			if (err.httpStatus !== 404) {
-				log.error({ err, collection: collectionName }, 'Failed to drop collection');
-			}
-		}
-	}
-
-	// Clear synced conversation model tracking
-	syncedConvoModels.clear();
-
-	for (const { type, model, query: typeQuery = {} } of typeModelMap) {
-		const schemaFn = schemas[type];
-		if (!schemaFn) continue;
-
-		// Recreate empty collection so scheduler can repopulate it
-		try {
-			await ts.collections().create(schemaFn(host_id));
-			log.info({ collection: buildCollectionName(type, host_id) }, 'Created empty collection for reindex');
-		} catch (createErr) {
-			if (createErr.httpStatus !== 409) throw createErr;
-		}
-
-		const query = { host_id, ...typeQuery };
-		const total = await model.countDocuments(query);
-		// Keep the previous index_claim so a displaced cleanup that races a
-		// reindex still knows which token's chunks to remove; the claim token is
-		// replaced atomically on the next publication, not cleared here.
-		await model.updateMany(query, { $set: { is_indexed: false } }, { timestamps: false });
-		results[type] = { queued: total };
-		log.info({ count: total, type, host_id }, 'Queued docs for scheduler reindex');
-	}
-
-	// Recreate pages collection (populated by crawling, not reindexed from DB)
-	if (schemas.pages) {
-		try {
-			await ts.collections().create(schemas.pages(host_id));
-			log.info({ collection: buildCollectionName('pages', host_id) }, 'Recreated empty pages collection');
-		} catch (createErr) {
-			if (createErr.httpStatus !== 409) throw createErr;
-		}
-	}
-
-	const totalQueued = Object.values(results).reduce((sum, entry) => sum + (entry.queued || 0), 0);
-	if (totalQueued > 0) {
-		await setStoredReindexStatus(host_id, {
-			total_queued: totalQueued,
-			started_at: new Date().toISOString(),
-		});
-	} else {
-		await clearStoredReindexStatus(host_id);
-	}
-
-	return results;
 }
 
 /**
@@ -1998,6 +1949,8 @@ export async function runStreamientIndexer(models) {
 				if (docs.length > 0) {
 					log.info({ imported: indexedCount, total: docs.length, type, host_id }, 'Streamient indexer: imported docs');
 				}
+			} catch (err) {
+				log.error({ err, type, host_id }, 'Streamient indexer: host batch failed, will retry');
 			} finally {
 				if (hostLock) await getMongoCoordinator().releaseLock(hostLock).catch(() => {});
 			}
@@ -2005,19 +1958,23 @@ export async function runStreamientIndexer(models) {
 	}
 
 	for (const [host_id, progress] of hostProgress.entries()) {
-		const reindexState = await getStoredReindexStatus(host_id);
-		if (!reindexState?.total_queued) continue;
+		try {
+			const reindexState = await getStoredReindexStatus(host_id);
+			if (!reindexState?.total_queued) continue;
 
-		const counts = await getSearchIndexCounts(host_id, typeModelMap);
-		const statusData = buildReindexStatus(reindexState, counts.not_indexed_records, counts);
+			const counts = await getSearchIndexCounts(host_id, typeModelMap);
+			const statusData = buildReindexStatus(reindexState, counts.not_indexed_records, counts);
 
-		emitToTenant(host_id, 'reindex:status', {
-			...statusData,
-			by_type: progress.by_type,
-		});
+			emitToTenant(host_id, 'reindex:status', {
+				...statusData,
+				by_type: progress.by_type,
+			});
 
-		if (statusData.status === 'complete') {
-			await clearStoredReindexStatus(host_id);
+			if (statusData.status === 'complete') {
+				await clearStoredReindexStatus(host_id);
+			}
+		} catch (err) {
+			log.error({ err, host_id }, 'Streamient indexer: failed to report host progress');
 		}
 	}
 

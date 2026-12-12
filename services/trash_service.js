@@ -286,26 +286,35 @@ export async function emptyTrash(host_id, deps = {}) {
 	const removeGraphLinks = deps.removeGraphLinks || cleanupGraphLinks;
 	let deleted = 0;
 
-	for (const [type, { model, tsType }] of Object.entries(TRASH_MODEL_MAP)) {
+	// Capture every type before deleting the first item. A restore followed by
+	// another trash operation must not make the same ID eligible a second time.
+	const startedAt = new Date();
+	const snapshots = await Promise.all(Object.entries(TRASH_MODEL_MAP).map(async ([type, { model, tsType }]) => {
+		const candidates = await model.find({ host_id, in_trash: true, $or: [{ trashed_at: { $lt: startedAt } }, { trashed_at: null }] }).select('_id trashed_at').lean();
+		return { type, model, tsType, candidates };
+	}));
+
+	for (const { type, model, tsType, candidates } of snapshots) {
 		const indexedDocs = await exportFn(host_id, tsType);
 		const indexedIds = uniqueIds(indexedDocs.map((doc) => doc.source_id || doc.id));
 		const mongoIds = [];
-		while (true) {
-			const doc = await model.findOneAndDelete({ host_id, in_trash: true });
-			if (!doc) break;
-			mongoIds.push(doc._id);
+		for (const { _id, trashed_at } of candidates) {
+			const doc = await model.findOneAndDelete({ _id, host_id, in_trash: true, trashed_at: trashed_at ?? null }, { projection: { _id: 1 } });
+			if (doc) mongoIds.push(String(doc._id));
 		}
 
+		const deletedIds = new Set(mongoIds);
 		const candidateIds = uniqueIds([...indexedIds, ...mongoIds]);
-		const remainingDocs = await findExisting(model, host_id, candidateIds);
+		const remainingDocs = await findExisting(model, host_id, indexedIds.filter((id) => !deletedIds.has(id)));
 		const remainingIds = new Set(remainingDocs.map((doc) => String(doc._id)));
 		const absentIds = candidateIds.filter((id) => !remainingIds.has(id));
 		await removeGraphLinks(host_id, absentIds).catch((err) => log.error({ err, type, host_id }, 'Trash graph cleanup failed'));
-		// Remove only IDs deleted here; items trashed while this ran keep their rows.
+		// Repair stale index entries for restored items. Leave new trash alone.
 		if (absentIds.length) await bulkRemoveFn(host_id, tsType, absentIds);
-		if (remainingDocs.length) {
-			await markIndexPending(model, host_id, remainingDocs);
-			await bulkIndexFn(host_id, tsType, remainingDocs, { removeExisting: false });
+		const restored = remainingDocs.filter((doc) => !doc.in_trash);
+		if (restored.length) {
+			await markIndexPending(model, host_id, restored);
+			await bulkIndexFn(host_id, tsType, restored, { removeExisting: false });
 		}
 		for (const id of absentIds) emitToTenant(host_id, `${eventTypeForTrashType(type)}:deleted`, { _id: id });
 		deleted += absentIds.length;
