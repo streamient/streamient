@@ -680,14 +680,29 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 	};
 }
 
-async function* scanMcpEmailDates(query, limit) {
+// Seek to the first unseen thread in the same order as compareMcpEmailDates.
+// Older messages can lack either timestamp. Keep each stream index-sortable.
+function emailDateCases(anchor) {
+	if (!anchor) return [{ createdAt: { $ne: null } }, { createdAt: null, updatedAt: { $ne: null } }, { createdAt: null, updatedAt: null }];
+	const time = new Date(emailSortTime(anchor));
+	const id = { $lte: anchor._id };
+	const created = [{ createdAt: { $lt: time } }];
+	if (anchor.createdAt) {
+		if (anchor.updatedAt) created.push({ createdAt: time, updatedAt: { $lt: anchor.updatedAt } }, { createdAt: time, updatedAt: null });
+		created.push({ createdAt: time, updatedAt: anchor.updatedAt ?? null, _id: id });
+	}
+	const legacy = [{ updatedAt: { $lt: time } }];
+	if (anchor.createdAt) legacy.push({ updatedAt: time });
+	else if (anchor.updatedAt) legacy.push({ updatedAt: time, _id: id });
+	const cases = [{ $or: created }, { createdAt: null, $or: legacy }];
+	if (time >= 0) cases.push({ createdAt: null, updatedAt: null, ...(!anchor.createdAt && !anchor.updatedAt && { _id: id }) });
+	return cases;
+}
+
+async function* scanMcpEmailDates(query, limit, anchor) {
 	// Each date case uses the same compound index sort. Merge the indexed
 	// cursors to preserve the timestamp fallback for existing emails.
-	const cases = [
-		{ createdAt: { $ne: null } },
-		{ createdAt: null, updatedAt: { $ne: null } },
-		{ createdAt: null, updatedAt: null },
-	];
+	const cases = emailDateCases(anchor);
 	const cursors = cases.map((filter) => Email.find({ ...query, ...filter }, EMAIL_THREAD_FIELDS)
 		.sort(MCP_EMAIL_DATE_SORT).lean().cursor({ batchSize: limit }));
 	try {
@@ -715,7 +730,7 @@ function mcpEmailListRow(email, fields) {
 	return row;
 }
 
-async function scanMcpThreads(query, start, limit) {
+async function scanMcpThreads(query, start, limit, anchor) {
 	const rows = [];
 	const seen = new Set();
 	const candidates = [];
@@ -725,14 +740,17 @@ async function scanMcpThreads(query, start, limit) {
 		// Include bridges older than this page before selecting the next thread.
 		const members = await collectThreadEmails(query, candidates, { projection: EMAIL_THREAD_FIELDS });
 		for (const member of members) seen.add(stringifyObjectId(member._id));
+		// A member below the boundary may belong to an already returned thread.
+		if (anchor) members.sort(compareMcpEmailDates);
 		for (const email of collapseEmailsByThread(members)) {
+			if (anchor && compareMcpEmailDates(email, anchor) < 0) continue;
 			if (threads++ < start) continue;
 			rows.push(email);
 		}
 		candidates.length = 0;
 	}
 
-	for await (const email of scanMcpEmailDates(query, limit)) {
+	for await (const email of scanMcpEmailDates(query, limit, anchor)) {
 		if (seen.has(stringifyObjectId(email._id))) continue;
 		candidates.push(email);
 		if (candidates.length < limit - rows.length) continue;
@@ -809,6 +827,15 @@ async function readEmailListSnapshot(query) {
 	return { rows: rows.map(({ row }) => row), fingerprint: hash.digest('hex') };
 }
 
+function emailBoundary(row) {
+	return crypto.createHash('sha256').update(emailSnapshotRecord(row)).digest('hex');
+}
+
+async function latestEmailVersion(query) {
+	const row = await Email.findOne(query, '_id updatedAt').sort({ updatedAt: -1, _id: -1 }).lean();
+	return JSON.stringify([row?._id, row?.updatedAt]);
+}
+
 export async function listEmailPage(host_id, projectId, { userId, cursor, page, limit = 50, mailbox, label, offset } = {}) {
 	if (cursor !== undefined && (page !== undefined || offset !== undefined)) throw invalidEmailCursor(400);
 	if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(cursor))) throw invalidEmailCursor();
@@ -823,34 +850,46 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 	const cached = cursor ? await cacheGet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + cursor).catch(() => null) : null;
 	if (cursor && (!userId || !cached || cached.scope !== scope || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
 
-	// Only small lists retain a cursor. Larger lists and cache failures can use
-	// numeric pages. Read slim rows once to validate membership, dates, and edges
-	// and to serve this page without regrouping a verified continuation.
-	const snapshot = userId && (cached || start === 0) ? await readEmailListSnapshot(query) : null;
-	if (cached && (!snapshot || cached.fingerprint !== snapshot.fingerprint || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
-
+	// Small lists validate all membership and thread edges. Large lists keep a
+	// fixed-size boundary, then re-expand threads under the original scope.
+	const snapshot = userId && !cached?.boundary && (cached || start === 0) ? await readEmailListSnapshot(query) : null;
 	const position = cached?.position ?? start;
-	let next_cursor = null;
+	let continuation;
 	let emails;
 	let has_more;
 	if (snapshot) {
+		if (cached && cached.fingerprint !== snapshot.fingerprint) throw invalidEmailCursor();
 		const orderedIds = cached?.orderedIds ?? collapseEmailsByThread(snapshot.rows.sort(compareMcpEmailDates)).map(({ _id }) => String(_id));
 		const ids = orderedIds.slice(position, position + limit);
 		const versions = new Map(snapshot.rows.map((row) => [String(row._id), row]));
 		emails = await loadMcpEmailPage(query, ids.map((id) => versions.get(id)), MCP_THREAD_FIELDS);
-		if (cached && cached.expiresAt <= Date.now()) throw invalidEmailCursor();
 		has_more = position + limit < orderedIds.length;
-		if (has_more) {
-			const expiresAt = cached?.expiresAt ?? Date.now() + EMAIL_LIST_SNAPSHOT_TTL_SECONDS * 1000;
-			const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
-			const token = crypto.randomUUID();
-			const saved = ttl > 0 && await cacheSet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + token, { scope, expiresAt, orderedIds, position: position + limit, fingerprint: snapshot.fingerprint }, ttl).catch(() => false);
-			if (saved) next_cursor = token;
-		}
+		continuation = { orderedIds, fingerprint: snapshot.fingerprint };
 	} else {
-		const rows = await scanMcpThreads(query, position, limit + 1);
+		let anchor;
+		if (cached) {
+			if (!cached.boundary) throw invalidEmailCursor();
+			anchor = await Email.findOne({ ...query, _id: cached.id }, EMAIL_THREAD_FIELDS).lean();
+			if (!anchor || emailBoundary(anchor) !== cached.boundary) throw invalidEmailCursor();
+		}
+		const rows = await scanMcpThreads(query, anchor ? 0 : position, limit + 1, anchor);
+		if (anchor && String(rows[0]?._id) !== cached.id) throw invalidEmailCursor();
 		emails = await loadMcpEmailPage(query, rows.slice(0, limit), MCP_THREAD_FIELDS);
 		has_more = rows.length > limit;
+		if (userId && (has_more || cached)) {
+			const latest = await latestEmailVersion(query);
+			if (cached && cached.latest !== latest) throw invalidEmailCursor();
+			if (has_more) continuation = { id: String(rows[limit]._id), boundary: emailBoundary(rows[limit]), latest };
+		}
+	}
+	const expiresAt = cached?.expiresAt ?? Date.now() + EMAIL_LIST_SNAPSHOT_TTL_SECONDS * 1000;
+	const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
+	if (ttl <= 0) throw invalidEmailCursor();
+	let next_cursor = null;
+	if (has_more && continuation) {
+		const token = crypto.randomUUID();
+		const saved = await cacheSet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + token, { scope, expiresAt, position: position + limit, ...continuation }, ttl).catch(() => false);
+		if (saved) next_cursor = token;
 	}
 	const next_page = has_more && !next_cursor ? position / limit + 2 : null;
 	return { emails, has_more, next_cursor, next_page };

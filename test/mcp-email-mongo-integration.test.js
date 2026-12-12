@@ -74,3 +74,70 @@ test('concurrent raw deliveries deduplicate per tenant and preserve historical d
 	assert.equal(retry.mailbox, 'inbox');
 	assert.deepEqual(retry.updatedAt, winners[0].updatedAt);
 });
+
+test('large inbox seeks across tied dates, legacy timestamps and bridges with a bounded cursor', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 60000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_mcp_seek_' + randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	await Email.init();
+	const cache = new Map();
+	t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+	t.mock.method(getCache(), 'set', async (key, value) => {
+		assert.ok(JSON.stringify(value).length < 1024);
+		cache.set(key, JSON.parse(JSON.stringify(value)));
+		return true;
+	});
+	const host_id = 'seek';
+	const project = new mongoose.Types.ObjectId();
+	const opts = { userId: 'agent', limit: 5 };
+	const docs = Array.from({ length: 513 }, (_, i) => ({
+		_id: new mongoose.Types.ObjectId(), host_id, project, in_trash: false, message_id: 'm' + i,
+		...(i < 500 && { createdAt: new Date(100) }), ...(i < 507 && { updatedAt: new Date(100) }),
+	}));
+	await Email.collection.insertMany(docs);
+	const ordered = [...docs.slice(0, 500).reverse(), ...docs.slice(500, 507).reverse(), ...docs.slice(507).reverse()];
+	const cursor = mongoose.Query.prototype.cursor;
+	let visits = 0;
+	let probes = 0;
+	t.mock.method(mongoose.Query.prototype, 'cursor', function (...args) {
+		const stream = cursor.apply(this, args);
+		if (this.options.limit) probes++;
+		else {
+			const next = stream.next.bind(stream);
+			stream.next = async () => {
+				const row = await next();
+				if (row) visits++;
+				return row;
+			};
+		}
+		return stream;
+	});
+	const all = [];
+	let token;
+	let first;
+	let pages = 0;
+	do {
+		const page = await listEmailPage(host_id, project, { ...opts, cursor: token });
+		pages++;
+		all.push(...page.emails.map((email) => String(email._id)));
+		token = page.next_cursor;
+		if (!first) first = token;
+		assert.equal(Boolean(token), page.has_more);
+	} while (token && pages < 105);
+	assert.deepEqual(all, ordered.map((doc) => String(doc._id)));
+	assert.equal(pages, 103);
+	assert.equal(probes, 1);
+	assert.ok(visits < 900);
+	t.diagnostic('513 independent emails / 103 pages, date cursor rows ' + visits + ', plus one 513-row snapshot probe');
+	const resume = { ...opts, cursor: first };
+	await assert.rejects(listEmailPage(host_id, project, { ...resume, userId: 'other' }), { code: 'invalid_email_cursor' });
+	await Email.collection.updateOne({ _id: ordered[5]._id }, { $set: { references: ['m499'] } });
+	await assert.rejects(listEmailPage(host_id, project, resume), { code: 'invalid_email_cursor' });
+	await Email.collection.updateOne({ _id: ordered.at(-1)._id }, { $set: { references: ['m499', 'm489'] } });
+	const start = await listEmailPage(host_id, project, opts);
+	const follow = await listEmailPage(host_id, project, { ...opts, cursor: start.next_cursor });
+	assert.deepEqual(follow.emails.map((row) => String(row._id)), [6, 7, 8, 9, 11].map((i) => String(ordered[i]._id)));
+	await Email.collection.updateOne({ _id: ordered[100]._id }, { $set: { updatedAt: new Date(200) } });
+	await assert.rejects(listEmailPage(host_id, project, { ...opts, cursor: start.next_cursor }), { code: 'invalid_email_cursor' });
+});

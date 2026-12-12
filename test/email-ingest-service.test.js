@@ -371,7 +371,9 @@ describe('Email ingest storage service', () => {
 		assert.deepEqual(await getEmailThread('host-1', 'trashed'), []);
 	});
 
-	it('MCP merges indexed mailbox cursors and stops at the requested page across older bridges', async () => {
+	it('MCP merges indexed mailbox cursors and stops at the requested page across older bridges', async (t) => {
+		t.mock.method(getCache(), 'set', async () => false);
+		Email.findOne = () => ({ sort() { return this; }, lean: async () => docs[0] });
 		const docs = Array.from({ length: 1000 }, (_, index) => ({ _id: `doc-${index}`, subject: `Email ${index}`, message_id: `m${index}`, createdAt: new Date(1000 - index), text_content: 'private body', attachment_text_content: 'private attachment' }));
 		docs[0].references = ['missing-root'];
 		docs[1].references = ['other-root'];
