@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { retryAfterSeconds } from '../apps/mcp/lib/errors.js';
 import { isHeavyToolName, buildToolLimitResult, getBooleanEnv, getIntegerEnv } from '../apps/mcp/lib/tool-limits.js';
 export { isHeavyToolName };
 import { getClientIp } from '../middleware/rate_limit.js';
@@ -158,7 +159,11 @@ function createRequestLimiter(product, name, limit, keyGenerator, skip, options 
 		handler: function handleRateLimit(request, response) {
 			setRateLimitHeaders(response);
 			log.warn({ product, bucket: name, method: request.method, path: getRequestPath(request) }, 'MCP rate limit exceeded');
+			const retryAfter = retryAfterSeconds(response.getHeader('Retry-After'), Math.ceil(rateLimitConfig.windowMs / 1000));
+			response.setHeader('Retry-After', String(retryAfter));
 			return response.status(429).json({
+				code: 'rate_limited',
+				retry_after_seconds: retryAfter,
 				success: false,
 				error: 'Rate limit exceeded. Please slow down and try again later.',
 			});
@@ -245,7 +250,7 @@ async function consumeCounter(product, name, key, limit, windowMs) {
 
 	const counter = getMemoryCounter(counterKey, windowMs);
 	counter.count++;
-	return { allowed: counter.count <= limit, count: counter.count };
+	return { allowed: counter.count <= limit, count: counter.count, retryMs: counter.resetAt - Date.now() };
 }
 
 async function acquireConcurrency(product, name, key, limit, coordinator) {
@@ -307,7 +312,8 @@ export async function runToolWithLimits(options) {
 		const heavyStatus = await consumeCounter(product, 'heavy-tool', rateLimitKey, rateLimitConfig.heavyToolPerMinute, rateLimitConfig.windowMs);
 		if (!heavyStatus.allowed) {
 			log.warn({ product, tool: toolName }, 'MCP heavy-tool rate limit exceeded');
-			return buildToolLimitResult(toolName, 'Rate limit exceeded. Please slow down and try again later.');
+			// Shared counters expose no expiry. A full window is a safe upper bound.
+			return buildToolLimitResult(toolName, 'rate_limited', heavyStatus.retryMs ?? rateLimitConfig.windowMs);
 		}
 	}
 
@@ -316,7 +322,7 @@ export async function runToolWithLimits(options) {
 	const lock = await acquireConcurrency(product, concurrencyName, rateLimitKey, concurrencyLimit, options.coordinator);
 	if (!lock.allowed) {
 		log.warn({ product, tool: toolName, bucket: concurrencyName }, 'MCP tool concurrency limit exceeded');
-		return buildToolLimitResult(toolName, lock.unavailable ? 'MCP concurrency service unavailable. Please try again later.' : 'Too many concurrent MCP tool calls. Please wait and try again.');
+		return buildToolLimitResult(toolName, lock.unavailable ? 'concurrency_unavailable' : 'concurrency_limited');
 	}
 
 	try {

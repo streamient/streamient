@@ -1,3 +1,5 @@
+import { ApiError } from './errors.js';
+
 /**
  * API client for MCP server to communicate with the main Streamient app.
  */
@@ -36,14 +38,8 @@ export class ApiClient {
     }
 
     const response = await fetch(url, options);
-    if (!response.ok) {
-      const err = await response.text();
-      const error = new Error(`API ${method} ${path} failed (${response.status}): ${err}`);
-      error.status = response.status;
-      error.retryAfter = response.headers.get('retry-after');
-      throw error;
-    }
-
+    this.lastStatus = response.status;
+    if (!response.ok) throw await ApiError.fromResponse(method, response);
     return response.json();
   }
 
