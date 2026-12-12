@@ -155,15 +155,30 @@ async function listGraphNodes(hostId, type, projectId, nodeLimit) {
 		include_fields: `id,title,tags,project_id,created_at${type === 'urls' ? ',url' : ''}`,
 	};
 	const first = await listDocuments(hostId, type, listOpts);
-	const hits = [...(first.hits || [])];
-	const total = first.found ?? hits.length;
-	let failed = Boolean(first.search_cutoff || first.partial);
+	const total = Number.isSafeInteger(first.found) && first.found >= 0 ? first.found : 0;
+	const hits = [];
+	const ids = new Set();
+	let failed = false;
+	function appendPage(result, offset) {
+		const pageHits = Array.isArray(result.hits) ? result.hits : [];
+		const expected = Math.min(listOpts.perPage, total - offset);
+		if (result.search_cutoff || result.partial || result.found !== total || !Array.isArray(result.hits) || pageHits.length !== expected || (result.grouped_hits && result.grouped_hits.length !== pageHits.length)) failed = true;
+		for (const hit of pageHits) {
+			const id = hit?.document?.id;
+			if (!id || ids.has(id)) {
+				failed = true;
+				continue;
+			}
+			ids.add(id);
+			hits.push(hit);
+		}
+	}
+	appendPage(first, 0);
 
 	if (hits.length === listOpts.perPage && total > hits.length && nodeLimit > hits.length) {
 		try {
 			const second = await listDocuments(hostId, type, { ...listOpts, page: 2 });
-			hits.push(...(second.hits || []));
-			failed ||= Boolean(second.search_cutoff || second.partial);
+			appendPage(second, listOpts.perPage);
 		} catch (err) {
 			failed = true;
 			log.error({ err, collection: type, page: 2 }, 'Graph node listing failed');
@@ -260,7 +275,7 @@ export async function getGraphData(hostId, options = {}) {
 		semanticTruncated = true;
 		edgesTruncated = true;
 	} else if (includeSemantic && nodes.length) {
-		const cacheKey = `graph:semantic:${hostId}:${nodeKey}:${semanticThreshold}`;
+		const cacheKey = `graph:semantic:v2:${hostId}:${nodeKey}:${semanticThreshold}`;
 		let semantic = await cacheGet(cacheKey, { scope });
 		if (!semantic) {
 			semantic = await computeSemanticEdges(hostId, nodes, nodesById, semanticThreshold);

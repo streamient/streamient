@@ -70,6 +70,8 @@ const INDEXED_TYPE_MODELS = {
 const TYPESENSE_MAX_PAGE_SIZE = 250;
 const ensuredCollectionHosts = new Map();
 const MCP_COLLECTION_TTL_MS = 30_000;
+const COLLECTION_SETUP_CONCURRENCY = 3;
+const MCP_FIRST_PAGE_PREFETCH_LIMIT = 3;
 const collectionSetupPromises = new Map();
 const collectionSetupGenerations = new Map();
 
@@ -249,6 +251,27 @@ function chunkString(text) {
 }
 
 export function mergeIndexedTextChunks(chunks = []) {
+	const { text_content, index_complete } = selectPagePublication(chunks);
+	return { text_content, index_complete };
+}
+
+function selectPagePublication(chunks) {
+	// Never fill gaps with text or metadata from a different crawl.
+	const groups = Map.groupBy(chunks, (chunk) => chunk.claim || chunk.crawled_at);
+	const pages = [...groups.values()].map(mergePagePublication);
+	pages.sort((a, b) => b.index_complete - a.index_complete || (b.anchor.chunk_index === 0) - (a.anchor.chunk_index === 0) || (b.anchor.crawled_at || 0) - (a.anchor.crawled_at || 0) || (b.anchor.claim || '').localeCompare(a.anchor.claim || ''));
+	return pages[0] || { text_content: '', index_complete: false };
+}
+
+function validPageChunk(chunk, anchor, index) {
+	if (chunk?.chunk_index !== index || chunk.chunk_count !== anchor.chunk_count || chunk.total_chars !== anchor.total_chars || chunk.claim !== anchor.claim || chunk.crawled_at !== anchor.crawled_at || typeof chunk.text_content !== 'string') return false;
+	if (!Number.isSafeInteger(anchor.total_chars)) return true;
+	const remaining = anchor.total_chars - index * _chunk_step;
+	if (index + 1 === anchor.chunk_count && remaining > _chunk_size) return false;
+	return Array.from(chunk.text_content).length === Math.min(_chunk_size, remaining);
+}
+
+function mergePagePublication(chunks) {
 	const byIndex = new Map();
 	for (const chunk of chunks) {
 		const index = Number.isInteger(chunk?.chunk_index) ? chunk.chunk_index : 0;
@@ -256,14 +279,10 @@ export function mergeIndexedTextChunks(chunks = []) {
 	}
 
 	const ordered = [...byIndex.entries()].sort(([left], [right]) => left - right);
-	if (!ordered.length) return { text_content: '', index_complete: false };
+	const anchor = ordered[0][1];
 
-	const expectedCount = Math.max(
-		...ordered.map(([index, chunk]) => Math.max(Number(chunk?.chunk_count) || 0, index + 1)),
-	);
-	const indexComplete = expectedCount > 0
-		&& ordered.length === expectedCount
-		&& ordered.every(([index], position) => index === position);
+	const legacy = anchor.chunk_index === undefined && anchor.chunk_count === undefined && !anchor.claim;
+	const indexComplete = legacy ? ordered.length === 1 && typeof anchor.text_content === 'string' : ordered.length === anchor.chunk_count && ordered.every(([, chunk], index) => validPageChunk(chunk, anchor, index));
 	let textContent = '';
 	let previousIndex = null;
 
@@ -279,7 +298,7 @@ export function mergeIndexedTextChunks(chunks = []) {
 		previousIndex = index;
 	}
 
-	return { text_content: textContent, index_complete: indexComplete };
+	return { anchor, text_content: textContent, index_complete: indexComplete };
 }
 
 function claimChunkId(sourceId, index, token) {
@@ -347,7 +366,7 @@ export function normalizeGroupedSearchResult(result) {
 	return {
 		...result,
 		hits: result.grouped_hits
-			.map((group) => group.hits?.[0])
+			.map((group) => group?.hits?.[0])
 			.filter(Boolean)
 			.map(applySourceIdToHit),
 	};
@@ -770,7 +789,7 @@ async function setupCollections(host_id, generation, types) {
 	const releaseAccountWork = await acquireTenantWork(host_id);
 	try {
 		const ts = getTypesenseClient();
-		for (const type of requested) {
+		const setup = async (type) => {
 			const schema = schemas[type](host_id);
 			try {
 				const existing = await ts.collections(schema.name).retrieve();
@@ -802,6 +821,12 @@ async function setupCollections(host_id, generation, types) {
 					throw err;
 				}
 			}
+		};
+		// Drain in-flight work before releasing the tenant lock, including after a failure.
+		for (let i = 0; i < requested.length; i += COLLECTION_SETUP_CONCURRENCY) {
+			const results = await Promise.allSettled(requested.slice(i, i + COLLECTION_SETUP_CONCURRENCY).map(setup));
+			const failure = results.find((result) => result.status === 'rejected');
+			if (failure) throw failure.reason;
 		}
 		if (collectionSetupGenerations.get(host_id) === generation) {
 			for (const type of requested) cached.set(type, Date.now());
@@ -1323,13 +1348,13 @@ export async function searchGraphSimilarity(host_id, nodes, { client } = {}) {
 			if (response?.error) throw Object.assign(new Error(response.error), { httpStatus: Number(response.code || 500) });
 			return response?.results;
 		}, { fallback: (error) => batch.map(() => ({ error })) });
-		batch.forEach((_search, index) => {
+		batch.forEach((search, index) => {
 			const result = results?.[index];
-			const normalized = normalizeGroupedSearchResult(result);
+			const normalized = result?.grouped_hits && !Array.isArray(result.grouped_hits) ? null : normalizeGroupedSearchResult(result);
 			if (result?.error) {
 				const error = result.error instanceof Error ? result.error : Object.assign(new Error(result.error), { httpStatus: Number(result.code || 500) });
 				outcomes.push({ error });
-			} else if (result?.search_cutoff || !Array.isArray(normalized?.hits) || normalized.hits.some((hit) => !hit?.document?.id)) {
+			} else if (result?.search_cutoff || result?.partial || !Number.isSafeInteger(result?.found) || !Array.isArray(normalized?.hits) || normalized.hits.length !== Math.min(search.per_page, result.found) || (result.grouped_hits && result.grouped_hits.length !== normalized.hits.length) || normalized.hits.some((hit) => !hit?.document?.id)) {
 				outcomes.push({ error: new Error('Incomplete Typesense graph search result') });
 			} else {
 				outcomes.push({ result: normalized });
@@ -1510,10 +1535,16 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 			const docs = hits.map((hit) => hit.document);
 			const anchor = docs[0];
 			// Legacy, incomplete or overlapping publications require the full reconstruction path.
-			if (!Number.isInteger(anchor?.total_chars) || docs.length !== Math.min(limit, found - first) || !docs.every((doc, i) => doc.chunk_index === first + i && doc.chunk_count === found && doc.claim === anchor.claim && doc.total_chars === anchor.total_chars)) {
+			if (!Number.isSafeInteger(anchor?.total_chars) || anchor.chunk_count !== found || docs.length !== Math.min(limit, found - first) || !docs.every((doc, i) => validPageChunk(doc, anchor, first + i))) {
 				return getIndexedPage(host_id, parentUrlId, pageId, { client: ts });
 			}
-			const text_content = Array.from(mergeIndexedTextChunks(docs).text_content).slice(start, start + range.limit).join('');
+			// A missing chunk can be masked by another publication outside this window.
+			if (docs.length < found && (anchor.claim || Number.isSafeInteger(anchor.crawled_at))) {
+				const filter_by = combineFilters(filterBy, anchor.claim ? `claim:=${exactFilterValue(anchor.claim)}` : `crawled_at:=${anchor.crawled_at}`);
+				const count = await withTypesenseResilience(`count indexed page group ${collectionName}/${pageId}`, () => ts.collections(collectionName).documents().search({ q: '*', query_by: 'title', filter_by, per_page: 0 }));
+				if (count.search_cutoff || count.found !== found) return getIndexedPage(host_id, parentUrlId, pageId, { client: ts });
+			}
+			const text_content = Array.from(mergePagePublication(docs).text_content).slice(start, start + range.limit).join('');
 			return { id: pageId, url: anchor.url || '', title: anchor.title || '', crawled_at: anchor.crawled_at || 0, text_content, total_chars: anchor.total_chars, index_complete: true };
 		}
 		if (!hits.length) break;
@@ -1532,13 +1563,14 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 		if (!doc || doc.source_id || doc.id !== pageId) return null;
 		chunks.push(doc);
 	}
-	const anchor = chunks.find((chunk) => chunk.chunk_index === 0) || chunks[0];
+	const { anchor, text_content, index_complete } = selectPagePublication(chunks);
 	return {
 		id: anchor.source_id || pageId,
 		url: anchor.url || '',
 		title: anchor.title || '',
 		crawled_at: anchor.crawled_at || 0,
-		...mergeIndexedTextChunks(chunks),
+		text_content,
+		index_complete,
 	};
 }
 
@@ -1796,19 +1828,22 @@ function readMcpCursor(scope, cursor) {
 }
 
 function mcpHit(hit, matchIndex) {
-	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, ...document } = hit.document;
+	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
 	const highlighted = fields.find(snippet);
 	const metadataOnly = !highlighted && (Object.keys(hit.highlight || {}).length > 0 || hit.highlights?.length > 0);
-	const attachment = !metadataOnly && (highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (matchIndex(attachment_text_content) >= 0 && matchIndex(text_content) < 0)));
+	const attachment = matchIndex && !metadataOnly && (highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (matchIndex(attachment_text_content) >= 0 && matchIndex(text_content) < 0)));
 	if (attachment) document.match_field = 'attachment_text_content';
-	const evidence = highlighted ? snippet(highlighted) : attachment ? attachment_text_content : content || text_content || document.description || document.excerpt || '';
+	let evidence = content || text_content || document.description || excerpt || '';
+	if (metadataOnly) evidence = [...Object.values(hit.highlight || {}), ...(hit.highlights || [])].find((entry) => typeof entry?.snippet === 'string')?.snippet || '';
+	else if (highlighted) evidence = snippet(highlighted);
+	else if (attachment) evidence = attachment_text_content;
 	const text = cleanSearchText(String(evidence));
 	// Only code-point chunks carry total_chars. Older indexes use UTF-16 units.
 	const source = attachment ? attachment_text_content : text_content;
 	const start = attachment ? attachment_offset : Number.isSafeInteger(chunk_index) ? chunk_index * _chunk_step : undefined;
-	if (!metadataOnly && source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
+	if (matchIndex && !metadataOnly && source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
 		document.match_offset = start;
 		// Sanitizing controls can shorten a chunk. Keep the safe start in that case.
 		const match = matchIndex(source);
@@ -1817,7 +1852,7 @@ function mcpHit(hit, matchIndex) {
 		}
 	}
 	if (text) {
-		const previewStart = Math.max(0, Math.min(matchIndex(text) - 120, text.length - MCP_SEARCH_FIELD_CHARS));
+		const previewStart = Math.max(0, Math.min((matchIndex?.(text) ?? 0) - 120, text.length - MCP_SEARCH_FIELD_CHARS));
 		document.excerpt = searchPreview(text, previewStart);
 	}
 	if (document.crawled_at) document.updated_at ??= document.crawled_at;
@@ -1868,7 +1903,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const query = filters.query;
 	// Match the original string. Lowercasing can change the number of code points.
 	let pattern;
-	const matchIndex = (value) => query && query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
+	const matchIndex = (value) => query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
 	const searches = types.map((key) => {
 		const fields = QUICK_SEARCH_FIELDS[key];
 		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters));
@@ -1891,20 +1926,26 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	for (let attempt = 0; ; attempt++) {
 		if (!continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types });
 		try {
-			// Predict the first rotation assuming all collections have hits.
-			// Unallocated collections only need counts. If any run short,
-			// use the actual counts to fill exactly the remaining slots.
+			// Keyword and filtered searches often have sparse collections. Fetch at most
+			// three candidates per type. For broad queries predict the first rotation.
+			const prefetch = capped && page === 1 && budget <= MCP_FIRST_PAGE_PREFETCH_LIMIT && ((query && mode === 'keyword') || filters.project_id || filters.tags.length);
 			let results;
 			if (continuation) {
 				results = continuation.counts.map(([found, out_of, overlap, boundary]) => ({ found, out_of, overlap, boundary, hits: [] }));
-			} else if (capped) {
+			} else if (capped && !prefetch) {
 				const initial = page === 1 ? mcpWindows(types.map(() => ({ found: perPage })), 1, perPage, budget) : [];
 				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })));
 			} else {
 				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })));
 			}
 			const windows = capped ? mcpWindows(results, page, perPage, budget) : results.map(() => ({ offset: (page - 1) * size, limit: size }));
-			if (capped) {
+			if (prefetch) {
+				results.forEach((result, index) => {
+					if (result.hits.length < Math.min(size, result.found)) throw changedMcpSearch();
+					// Only returned IDs may participate in the signed cursor boundary.
+					result.hits = result.hits.slice(0, windows[index].limit);
+				});
+			} else if (capped) {
 				const indexes = windows.flatMap(({ limit }, index) => limit > results[index].hits.length ? [index] : []);
 				if (continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types: indexes.map((index) => types[index]) });
 				const requests = indexes.map((index) => {
@@ -1932,7 +1973,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
 				if (hits.length < Math.min(limit, found - offset)) throw changedMcpSearch();
-				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, matchIndex));
+				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, query ? matchIndex : null));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
 			// A publication may complete while the continuation or refill is in flight.

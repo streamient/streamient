@@ -156,7 +156,7 @@ test('semantic graph reports omitted candidates even below the node sample cap',
 	const graph = loadService('graph', {
 		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
 		cacheGet: async () => undefined, cacheSet: async () => {},
-		listDocuments: async (_host, type) => ({ hits: type === 'notes' ? hits : [] }),
+		listDocuments: async (_host, type) => ({ found: type === 'notes' ? hits.length : 0, hits: type === 'notes' ? hits : [] }),
 		searchGraphSimilarity: async (_host, nodes) => nodes.map(() => ({ result: { found: hits.length, hits: hits.slice(0, 4) } })),
 	});
 	const { metadata } = await graph.getGraphData('host', { includeSemantic: true });
@@ -212,6 +212,23 @@ test('graph exposes incomplete listing pages while retaining returned nodes', as
 	const { nodes, metadata } = await graph.getGraphData('host', { includeTags: false });
 	assert.equal(nodes.length, 253);
 	assert.deepEqual(Array.from(metadata.failed_sources), ['notes', 'urls']);
+	assert.equal(metadata.partial, true);
+	assert.equal(metadata.total_nodes, null);
+});
+
+test('graph reports missing groups, short pages and invalid nodes while keeping healthy results', async () => {
+	const graph = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
+		listDocuments: async (_host, type, { page = 1 }) => {
+			const hit = { document: { id: type } };
+			if (type === 'notes') return { found: 1, hits: [hit], grouped_hits: [{ hits: [hit] }, { hits: [] }] };
+			if (type === 'memory') return { found: 3, hits: [hit, {}, hit] };
+			return { found: 252, hits: page === 1 ? Array.from({ length: 250 }, (_, i) => ({ document: { id: String(i) } })) : [hit] };
+		},
+	});
+	const { nodes, metadata } = await graph.getGraphData('host', { includeTags: false });
+	assert.equal(nodes.length, 253);
+	assert.deepEqual(Array.from(metadata.failed_sources), ['notes', 'memory', 'urls']);
 	assert.equal(metadata.partial, true);
 	assert.equal(metadata.total_nodes, null);
 });

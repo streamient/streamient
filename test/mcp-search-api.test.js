@@ -39,7 +39,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 			const grouped_hits = Array.from({ length: Math.min(found - start, size) }, (_, i) => {
 				const id = types[index] + (start + i);
 				const body = 'intro '.repeat(200) + 'specific evidence';
-				const document = { id: id + '_chunk_2', source_id: id, project_id: project, updated_at: 23, text_content: body };
+				const document = { id: id + '_chunk_2', source_id: id, project_id: project, created_at: 11, updated_at: 23, text_content: body };
 				if (types[index] === 'pages') {
 					delete document.updated_at;
 					Object.assign(document, { parent_url_id: 'url', crawled_at: 34 });
@@ -84,6 +84,10 @@ test('MCP API keeps filtered and unfiltered pages semantic and grouped without w
 		const doc = results.hits[0].document;
 		assert.equal(doc.id, types[i] + '1');
 		assert.equal(doc.updated_at, 23);
+		if (i === 3) {
+			assert.match(search.include_fields, /created_at,updated_at/);
+			assert.equal(doc.created_at, 11);
+		}
 		assert.match(doc.excerpt, /specific evidence/);
 		assert.ok(doc.excerpt.length <= 400);
 		for (const key of ['text_content', 'ticket', 'actions']) assert.equal(doc[key], undefined);
@@ -153,10 +157,13 @@ test('short numbered pages and changed refill counts require a fresh search', as
 		perform.mock.mockImplementationOnce(async () => ({ results: [{ found, hits }] }));
 		await assert.rejects(searchMcp(host, { ...input, page: 2 }), changed);
 	}
-	for (const found of [2, 3]) {
-		perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 2, hits }, { found: 0, hits: [] }] }));
+	const broad = { ...input, mode: 'keyword', per_page: 5, types: ['notes', 'urls'] };
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 2, hits }, { found: 0, hits: [] }] }));
+	await assert.rejects(searchMcp(host, { ...broad, max_results: 2 }), changed);
+	for (const found of [4, 5]) {
+		perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 4, hits: [...hits, { document: { id: 'two' } }] }, { found: 0, hits: [] }] }));
 		perform.mock.mockImplementationOnce(async () => ({ results: [{ found, hits: [] }] }), perform.mock.callCount() + 1);
-		await assert.rejects(searchMcp(host, { ...input, types: ['notes', 'urls'], max_results: 2 }), changed);
+		await assert.rejects(searchMcp(host, { ...broad, max_results: 4 }), changed);
 	}
 });
 
@@ -215,14 +222,15 @@ test('inline type filters can narrow MCP types but cannot expand them', async (t
 	assert.deepEqual(Object.keys((await request('/search/knowledge', { query: 'type:memory,url' })).results), ['memory', 'urls']);
 });
 
-test('two hits across six collections fetch two full groups then only two cursor windows', async (t) => {
+test('small dense searches return only allocated candidates and resume at the next collection', async (t) => {
 	const host = 'abundant';
 	const { calls, names, setup } = fixture(t, host, types.map(() => 100));
 	const input = { query: 'specific', project_id: project, max_results: 2 };
 	const pagination = {};
 	const results = await searchMcp(host, input, { pagination, userId: 'user' });
 	assert.equal(calls.length, 1);
-	assert.deepEqual(calls[0].map((s) => s.per_page), [1, 1, 0, 0, 0, 0]);
+	assert.deepEqual(calls[0].map((s) => s.per_page), [2, 2, 2, 2, 2, 2]);
+	assert.deepEqual(Object.values(results).map((r) => r.hits.length), [1, 1, 0, 0, 0, 0]);
 	assert.deepEqual(Object.values(results).map((r) => r.found), types.map(() => 100));
 	const cursor = pagination.next_cursor;
 	assert.ok(cursor && cursor.length <= 1024);
@@ -230,7 +238,7 @@ test('two hits across six collections fetch two full groups then only two cursor
 	t.mock.method(Date, 'now', () => now + 31_000);
 	setup.mock.resetCalls();
 	const next = await searchMcp(host, { ...input, cursor }, { userId: 'user' });
-	assert.deepEqual(setup.mock.calls.map((call) => call.arguments[0]), [names[2], names[2], names[3], names[3]]);
+	assert.deepEqual(setup.mock.calls.map((call) => call.arguments[0]), [names[2], names[3], names[2], names[3]]);
 	assert.equal(calls.length, 2);
 	assert.deepEqual(calls[1].map((s) => s.collection), names.slice(2, 4));
 	assert.ok(calls[1].every((s) => s.offset === 0 && s.limit === 1 && s.filter_by.includes(project) && s.vector_query === calls[0][0].vector_query));
@@ -238,15 +246,15 @@ test('two hits across six collections fetch two full groups then only two cursor
 	assert.deepEqual(Object.values(next).flatMap((r) => r.hits.map((hit) => hit.document.id)), ['urls0', 'emails0']);
 });
 
-test('sparse first pages fetch only missing ranks and cursor pages end without duplicates', async (t) => {
+test('small sparse first pages use a single bounded request and cursor pages end without duplicates', async (t) => {
 	const host = 'sparse';
 	const counts = [0, 5, 0, 1, 0, 0];
-	const { calls, names } = fixture(t, host, counts);
+	const { calls } = fixture(t, host, counts);
 	const input = { query: 'specific', max_results: 3, mode: 'keyword' };
 	const pagination = {};
 	const results = await searchMcp(host, input, { pagination });
-	assert.deepEqual(calls[0].map((s) => s.per_page), [1, 1, 1, 0, 0, 0]);
-	assert.deepEqual(calls[1].map((s) => [s.collection, s.offset, s.limit]), [[names[1], 1, 1], [names[3], 0, 1]]);
+	assert.equal(calls.length, 1);
+	assert.deepEqual(calls[0].map((s) => s.per_page), [3, 3, 3, 3, 3, 3]);
 	assert.deepEqual(results.memory.hits.map((h) => h.document.id), ['memory0', 'memory1']);
 	assert.equal(results.emails.hits[0].document.id, 'emails0');
 	const last = {};
@@ -254,6 +262,26 @@ test('sparse first pages fetch only missing ranks and cursor pages end without d
 	assert.deepEqual(next.memory.hits.map((h) => h.document.id), ['memory2', 'memory3', 'memory4']);
 	assert.equal(last.next_cursor, undefined);
 	assert.ok(Object.values(next).every((r) => !r.has_more));
+});
+
+test('broad semantic and wildcard searches keep the first rotation small', async (t) => {
+	const host = 'dense-unfiltered';
+	const { calls } = fixture(t, host, types.map(() => 100));
+	for (const query of ['specific', '*']) {
+		const results = await searchMcp(host, { query, max_results: 3 });
+		assert.deepEqual(calls.at(-1).map((s) => s.per_page), [1, 1, 1, 0, 0, 0]);
+		assert.equal(Object.values(results).flatMap(({ hits }) => hits).length, 3);
+	}
+	assert.equal(calls.length, 2);
+});
+
+test('larger caps keep the count and refill path without fetching a full budget per collection', async (t) => {
+	const host = 'large-sparse';
+	const { calls, names } = fixture(t, host, [0, 0, 0, 0, 0, 10]);
+	const results = await searchMcp(host, { query: 'specific', max_results: 4 });
+	assert.deepEqual(calls[0].map((s) => s.per_page), [1, 1, 1, 1, 0, 0]);
+	assert.deepEqual(calls[1].map((s) => [s.collection, s.offset, s.limit]), [[names[5], 0, 4]]);
+	assert.equal(results.vault_files.hits.length, 4);
 });
 
 test('cursor is bound to the tenant, user, eligible collections, search parameters and expiry', async (t) => {
@@ -445,6 +473,28 @@ test('metadata-only matches do not point to unrelated attachment or URL chunks',
 		const [hit] = slimSearchResults(data)[type].hits;
 		assert.equal(hit.match_offset, undefined);
 		assert.equal(hit.read_args?.attachment_only, undefined);
+		assert.equal(hit.excerpt, 'needle');
+	}
+	const document = { id: 'note', excerpt: 'stale preview', text_content: 'unrelated' };
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document, highlight: { tags: [{ snippet: 'needle' }] } }] }] }));
+	const { notes } = await searchMcp('metadata', { query: 'needle', types: ['notes'] });
+	assert.equal(notes.hits[0].document.excerpt, undefined);
+});
+
+test('wildcard and filter-only listings do not fabricate passage or attachment matches', async (t) => {
+	const { perform } = fixture(t, 'wildcards');
+	for (const type of ['urls', 'emails', 'pages', 'vault_files']) {
+		const field = type === 'emails' ? 'attachment_text_content' : 'text_content';
+		const document = toIndexDocs(type, { id: type, parent_url_id: 'parent', [field]: 'a'.repeat(4000) })[1];
+		for (const params of [{ query: '*' }, {}, ...(type === 'urls' ? [{ tags: ['docs'] }] : [])]) {
+			perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
+			const results = await searchMcp('wildcards', { ...params, types: [type] });
+			const hit = slimSearchResults(results)[type].hits[0];
+			assert.equal(hit.match_field, undefined);
+			assert.equal(hit.match_offset, undefined);
+			assert.equal(hit.read_args?.attachment_only, undefined);
+			assert.equal(hit.read_args?.offset, undefined);
+		}
 	}
 });
 
