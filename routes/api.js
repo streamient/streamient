@@ -516,10 +516,21 @@ router.post('/emails', async (req, res) => {
 	}
 });
 
-router.get('/emails/:id', async (req, res) => {
-	const email = await emailIngestService.getEmail(req.host_id, req.params.id);
+router.get('/emails/:id', requireOAuthScopes('mcp:read', 'mcp:email'), async (req, res) => {
+	const { include_attachment_text: includeText, attachment_offset: offset, attachment_limit: limit } = req.query;
+	if (includeText !== undefined && !['true', 'false'].includes(includeText)) return res.status(400).json({ code: 'invalid_attachment_window', error: 'include_attachment_text must be true or false.' });
+	if (includeText !== 'true' && (offset !== undefined || limit !== undefined)) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Set include_attachment_text to true to page attachment text.' });
+	const range = includeText === 'true' ? parseTextRange(offset, limit) : null;
+	if (includeText === 'true' && !range) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Use attachment_offset >= 0 and attachment_limit from 1 to 20000.' });
+
+	const mcp = req.query.mcp === 'true';
+	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { includeAttachmentText: !!range || !mcp });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
-	res.json({ email: decorateEmailForClient(email) });
+	if (!range) return res.json({ email: decorateEmailForClient(email) });
+
+	const { attachment_text_content, ...fields } = email;
+	const { text_content: text, ...pagination } = textRange({ text_content: attachment_text_content }, range);
+	res.json({ email: { ...decorateEmailForClient(fields), attachment_text: { text, ...pagination } } });
 });
 
 router.get('/emails/:id/thread', async (req, res) => {
@@ -611,10 +622,14 @@ router.get('/urls/:id/pages', async (req, res) => {
 	}
 });
 
+function parseTextRange(offset = '0', limit = '4000') {
+	if (![offset, limit].every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) || Number(limit) < 1 || Number(limit) > 20000) return null;
+	return { offset: Number(offset), limit: Number(limit) };
+}
+
 function validateTextRange(req, res, next) {
-	const { offset = '0', limit = '4000' } = req.query || {};
-	if (![offset, limit].every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) || Number(limit) < 1 || Number(limit) > 20000) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
-	req.textRange = { offset: Number(offset), limit: Number(limit) };
+	req.textRange = parseTextRange(req.query?.offset, req.query?.limit);
+	if (!req.textRange) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
 	next();
 }
 
@@ -973,11 +988,12 @@ router.get('/connections/:itemId', async (req, res) => {
 
 router.get('/graph', async (req, res) => {
 	try {
-		const threshold = req.query.semantic_threshold;
+		const { project_id: projectId, semantic_threshold: threshold } = req.query;
+		if (projectId !== undefined && (typeof projectId !== 'string' || !/^[a-f0-9]{24}$/i.test(projectId))) return res.status(400).json({ error: 'Invalid project ID' });
 		const semanticThreshold = threshold === undefined ? 0.7 : Number(threshold);
 		if (threshold !== undefined && (typeof threshold !== 'string' || !threshold.trim() || !Number.isFinite(semanticThreshold) || semanticThreshold < 0 || semanticThreshold > 1)) return res.status(400).json({ error: 'semantic_threshold must be between 0 and 1' });
 		const data = await graphService.getGraphData(req.host_id, {
-			projectId: req.query.project_id || null,
+			projectId: projectId?.toLowerCase(),
 			includeTags: req.query.include_tags !== 'false',
 			includeSemantic: req.query.include_semantic === 'true',
 			semanticThreshold,

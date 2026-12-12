@@ -26,6 +26,8 @@ const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
 const EMAIL_DATE_SORT = { createdAt: -1, updatedAt: -1 };
 const EMAIL_THREAD_FIELDS = '_id message_id references in_reply_to createdAt updatedAt';
 const MAX_EMAIL_LIST_LIMIT = 100;
+const THREAD_MESSAGE_ID_BATCH_SIZE = 250;
+const MCP_EMAIL_FIELDS = 'project subject from to labels mailbox';
 const VALID_MAILBOXES = new Set(['inbox', 'archived', 'sent', 'spam']);
 
 function emailIndexOptions(ctx = {}) {
@@ -333,16 +335,14 @@ export function matchesEmailFilter(filterText, fromAddresses = []) {
 }
 
 function emailThreadIdentifiers(email = {}) {
-	const ids = [];
-	const add = (value) => {
+	const ids = new Set();
+	for (const value of [email.message_id, ...(email.references || []), email.in_reply_to]) {
 		const id = canonicalMessageId(value);
-		if (id && !ids.includes(id)) ids.push(id);
-	};
-	add(email.message_id);
-	for (const ref of email.references || []) add(ref);
-	add(email.in_reply_to);
-	if (!ids.length) ids.push(String(email._id || email.id || ''));
-	return ids.filter(Boolean);
+		if (id) ids.add(id);
+	}
+	const fallback = email._id || email.id;
+	if (!ids.size && fallback) ids.add(String(fallback));
+	return [...ids];
 }
 
 function emailSortTime(email = {}) {
@@ -674,12 +674,57 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 	};
 }
 
+async function listMcpEmails(query, start, limit) {
+	// Sort by the same timestamp fallback as the thread list. The cursor only
+	// transfers a page-sized batch at a time and carries neither body field.
+	const cursor = Email.aggregate([
+		{ $match: Email.find(query).cast(Email) },
+		{ $project: Object.fromEntries(`${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`.split(' ').map((field) => [field, 1])) },
+		{ $set: { display_sort: { $ifNull: ['$createdAt', '$updatedAt', new Date(0)] } } },
+		{ $sort: { display_sort: -1, createdAt: -1, updatedAt: -1, _id: -1 } },
+	]).allowDiskUse(true).cursor({ batchSize: limit });
+
+	const rows = [];
+	const seen = new Set();
+	const candidates = [];
+	let threads = 0;
+
+	async function appendThreads() {
+		// Include bridges older than this page before selecting the next thread.
+		const members = await collectThreadEmails(query, candidates, EMAIL_THREAD_FIELDS);
+		for (const member of members) seen.add(stringifyObjectId(member._id));
+		for (const email of collapseEmailsByThread(members)) {
+			if (threads++ < start) continue;
+			const row = { _id: email._id, thread_latest_id: email._id };
+			for (const field of MCP_EMAIL_FIELDS.split(' ')) row[field] = email[field];
+			rows.push(row);
+		}
+		candidates.length = 0;
+	}
+
+	try {
+		for await (const email of cursor) {
+			if (seen.has(stringifyObjectId(email._id))) continue;
+			candidates.push(email);
+			if (candidates.length < limit - rows.length) continue;
+			await appendThreads();
+			if (rows.length === limit) break;
+		}
+		if (candidates.length) await appendThreads();
+	} finally {
+		await cursor.close();
+	}
+	return rows;
+}
+
 export async function listEmails(host_id, projectId, { page = 1, limit = 50, mailbox, label, offset, mcp = false } = {}) {
 	const safePage = Math.max(1, parseInt(page, 10) || 1);
 	const safeLimit = Math.min(MAX_EMAIL_LIST_LIMIT, Math.max(1, parseInt(limit, 10) || 50));
 	const start = offset === undefined ? (safePage - 1) * safeLimit : Number(offset);
 	if (!Number.isSafeInteger(start) || start < 0) throw Object.assign(new Error('offset must be a nonnegative integer'), { status: 400 });
-	const emails = await Email.find(buildEmailListQuery(host_id, projectId, { mailbox, label }))
+	const query = buildEmailListQuery(host_id, projectId, { mailbox, label });
+	if (mcp && !mailbox && !label) return listMcpEmails(query, start, safeLimit);
+	const emails = await Email.find(query)
 		.select(EMAIL_THREAD_FIELDS)
 		.sort(EMAIL_DATE_SORT)
 		.lean();
@@ -687,7 +732,7 @@ export async function listEmails(host_id, projectId, { page = 1, limit = 50, mai
 	const rows = (await attachLatestThreadEmails(host_id, projectId, collapsed)).slice(start, start + safeLimit);
 	// Thread grouping and ordering use slim rows; full documents are loaded only for the returned page and its latest thread emails.
 	const ids = [...new Set(rows.flatMap((email) => [stringifyObjectId(email._id), stringifyObjectId(email.thread_latest?._id)]).filter(Boolean))];
-	const projection = mcp ? 'project subject from to labels mailbox' : undefined;
+	const projection = mcp ? MCP_EMAIL_FIELDS : undefined;
 	const full = new Map((ids.length ? await Email.find({ _id: { $in: ids }, host_id }, projection).lean() : []).map((doc) => [stringifyObjectId(doc._id), doc]));
 	return rows.map((email) => {
 		const doc = full.get(stringifyObjectId(email._id)) || email;
@@ -704,8 +749,8 @@ export async function listEmailIds(host_id, projectId, { mailbox, label } = {}) 
 	return collapseEmailsByThread(emails).map((email) => stringifyObjectId(email._id)).filter(Boolean);
 }
 
-export async function getEmail(host_id, emailId) {
-	return Email.findOne({ _id: emailId, host_id });
+export async function getEmail(host_id, emailId, { includeAttachmentText = true } = {}) {
+	return Email.findOne({ _id: emailId, host_id }, includeAttachmentText ? undefined : '-attachment_text_content').lean();
 }
 
 export async function updateEmail(host_id, emailId, data, ctx = {}) {
@@ -799,61 +844,59 @@ export async function countEmails(host_id) {
 	return Email.countDocuments({ host_id, in_trash: { $ne: true } });
 }
 
-function emailThreadSortTime(email = {}) {
-	return emailSortTime(email);
-}
-
-export async function getEmailThread(host_id, emailId, { order = 'asc' } = {}) {
-	const root = await Email.findOne({ _id: emailId, host_id, in_trash: { $ne: true } }).lean();
-	if (!root) return [];
-
-	const seenIds = new Set();
+async function collectThreadEmails(query, roots, projection) {
+	const threadDocs = [...roots];
+	const seenIds = new Set(roots.map((doc) => stringifyObjectId(doc._id)));
 	const seenMessageIds = new Set();
 	const queue = [];
 
-	function enqueueMessageId(messageId) {
-		const canonical = canonicalMessageId(messageId);
-		if (!canonical || seenMessageIds.has(canonical)) return;
-		seenMessageIds.add(canonical);
-		queue.push(canonical);
-	}
-
-	enqueueMessageId(root.message_id);
-	for (const ref of root.references || []) enqueueMessageId(ref);
-	enqueueMessageId(root.in_reply_to);
-
-	const threadDocs = [];
-	if (!seenIds.has(root._id.toString())) {
-		threadDocs.push(root);
-		seenIds.add(root._id.toString());
-	}
-
-	while (queue.length > 0) {
-		const currentMessageId = queue.shift();
-		const linked = await Email.find({
-			host_id,
-			in_trash: { $ne: true },
-			$or: [
-				{ message_id: currentMessageId },
-				{ references: currentMessageId },
-				{ in_reply_to: currentMessageId },
-			],
-		}).lean();
-
-		for (const doc of linked) {
-			const docId = doc._id.toString();
-			if (!seenIds.has(docId)) {
-				seenIds.add(docId);
-				threadDocs.push(doc);
-			}
-			enqueueMessageId(doc.message_id);
-			for (const ref of doc.references || []) enqueueMessageId(ref);
-			enqueueMessageId(doc.in_reply_to);
+	function enqueueIdentifiers(doc) {
+		for (const value of [doc.message_id, ...(doc.references || []), doc.in_reply_to]) {
+			const messageId = canonicalMessageId(value);
+			if (!messageId || seenMessageIds.has(messageId)) continue;
+			seenMessageIds.add(messageId);
+			queue.push(messageId);
 		}
 	}
 
+	for (const root of roots) enqueueIdentifiers(root);
+	for (let next = 0; next < queue.length;) {
+		const batch = queue.slice(next, next + THREAD_MESSAGE_ID_BATCH_SIZE);
+		next += batch.length;
+		const linkedQuery = Email.find({
+			...query,
+			_id: { $nin: [...seenIds] },
+			$or: [
+				{ message_id: { $in: batch, $type: 'string', $gt: '' } },
+				{ references: { $in: batch } },
+				{ in_reply_to: { $in: batch } },
+			],
+		});
+		if (projection) linkedQuery.select(projection);
+		const linked = await linkedQuery.lean();
+
+		// Date ties retain the previous first-matching message ID priority.
+		const positions = new Map(batch.map((id, index) => [id, index]));
+		const firstPosition = (doc) => [doc.message_id, ...(doc.references || []), doc.in_reply_to]
+			.reduce((first, id) => Math.min(first, positions.get(id) ?? Infinity), Infinity);
+		for (const { doc } of linked.map((doc) => ({ doc, position: firstPosition(doc) })).sort((a, b) => a.position - b.position)) {
+			seenIds.add(stringifyObjectId(doc._id));
+			threadDocs.push(doc);
+			enqueueIdentifiers(doc);
+		}
+	}
+
+	return threadDocs;
+}
+
+export async function getEmailThread(host_id, emailId, { order = 'asc' } = {}) {
+	const query = { host_id, in_trash: { $ne: true } };
+	const root = await Email.findOne({ ...query, _id: emailId }).lean();
+	if (!root) return [];
+
+	const threadDocs = await collectThreadEmails(query, [root]);
 	return threadDocs.sort((a, b) => {
-		const delta = emailThreadSortTime(a) - emailThreadSortTime(b);
+		const delta = emailSortTime(a) - emailSortTime(b);
 		return order === 'desc' ? -delta : delta;
 	});
 }

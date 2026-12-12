@@ -24,7 +24,8 @@ describe('MCP Tools — Emails', () => {
 		api = createMockApi({
 			get: async (path) => {
 				if (path.endsWith('/thread')) return { thread: [EMAIL_FIXTURE] };
-				if (path.includes('?')) return { emails: [EMAIL_FIXTURE] };
+				if (path.startsWith('/emails?')) return { emails: [EMAIL_FIXTURE] };
+				if (path.includes('include_attachment_text=true')) return { email: { ...EMAIL_FIXTURE, attachment_text: { text: '😀x', offset: 0, total_chars: 3, has_more: true, next_offset: 2 } } };
 				return { email: EMAIL_FIXTURE };
 			},
 			post: async (path, body) => {
@@ -46,6 +47,15 @@ describe('MCP Tools — Emails', () => {
 		const parsed = result.structuredContent.data;
 		assert.equal(parsed.id, EMAIL_FIXTURE._id);
 		assert.equal(parsed.message_id, undefined);
+	});
+
+	it('read_email sends the attachment window only when requested and returns the page', async () => {
+		const { structuredContent: normal } = await tools.read_email.handler({ id: EMAIL_FIXTURE._id });
+		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}?mcp=true`);
+		assert.equal(normal.data.attachment_text, undefined);
+		const { structuredContent: paged } = await tools.read_email.handler({ id: EMAIL_FIXTURE._id, include_attachment_text: true, attachment_offset: 0, attachment_limit: 2 });
+		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}?mcp=true&include_attachment_text=true&attachment_offset=0&attachment_limit=2`);
+		assert.deepEqual(paged.data.attachment_text, { text: '😀x', offset: 0, total_chars: 3, has_more: true, next_offset: 2 });
 	});
 
 	it('list_emails calls GET /emails with params', async () => {

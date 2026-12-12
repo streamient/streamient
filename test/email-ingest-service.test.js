@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { GraphLink } from '../model/graph_link.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
-import { ingestEmail, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
+import { getEmailThread, ingestEmail, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
 
 describe('Email ingest storage service', () => {
 	const originalEmailFindOne = Email.findOne;
@@ -258,4 +258,82 @@ describe('Email ingest storage service', () => {
 		assert.deepEqual(second.map((email) => email._id), ['c1']);
 		assert.equal((await listEmails('host-1', 'project-1', { limit: 100000 })).length, 3);
 	});
+	it('expands cumulative references in batches without fetching the same body twice', async () => {
+		const mail = Array.from({ length: 100 }, (_, index) => ({
+			_id: `doc-${index}`,
+			message_id: `message-${index}`,
+			references: Array.from({ length: index }, (_, earlier) => `message-${earlier}`),
+			in_reply_to: index > 0 ? `message-${index - 1}` : '',
+			createdAt: new Date(index * 1000),
+		}));
+		const outside = [
+			{ ...mail[1], host_id: 'other-host', _id: 'other-host' },
+			{ ...mail[2], in_trash: true, _id: 'trashed' },
+		];
+		const persisted = [...mail.map((doc) => ({ ...doc, host_id: 'host-1' })), ...outside];
+		const queries = [];
+		let loaded = 0;
+		Email.findOne = (query) => ({ lean: async () => persisted.find((doc) => doc._id === query._id && doc.host_id === query.host_id && doc.in_trash !== true) });
+		Email.find = (query) => ({ lean: async () => {
+			queries.push(query);
+			const matches = persisted.filter((doc) => doc.host_id === query.host_id && doc.in_trash !== true && !query._id.$nin.includes(doc._id)
+				&& query.$or.some((clause) => Object.entries(clause).some(([key, filter]) => [doc[key]].flat().some((value) => filter.$in.includes(value)))));
+			loaded += matches.length;
+			return matches;
+		} });
+		const thread = await getEmailThread('host-1', 'doc-0', { order: 'desc' });
+		assert.deepEqual(thread.map((doc) => doc._id), mail.map((doc) => doc._id).reverse());
+		assert.equal(queries.length, 2);
+		assert.equal(loaded, 99);
+		assert.deepEqual(await getEmailThread('host-1', 'trashed'), []);
+	});
+
+	it('MCP consumes only the requested thread page with metadata only and respects older bridges', async (t) => {
+		const docs = Array.from({ length: 1000 }, (_, index) => ({ _id: `doc-${index}`, subject: `Email ${index}`, message_id: `m${index}`, text_content: 'private body', attachment_text_content: 'private attachment' }));
+		docs[0].references = ['missing-root'];
+		docs[1].references = ['other-root'];
+		docs[999].references = ['missing-root', 'other-root'];
+		let consumed = 0;
+		let closed = 0;
+		const scoutQueries = [];
+		t.mock.method(Email, 'aggregate', (pipeline) => {
+			assert.deepEqual(pipeline[0].$match, { host_id: 'host-1', in_trash: false, project: Email.schema.path('project').cast('507f1f77bcf86cd799439011') });
+			const fields = Object.keys(pipeline[1].$project);
+			assert.ok(!fields.includes('text_content') && !fields.includes('attachment_text_content'));
+			const aggregate = {
+				allowDiskUse: () => aggregate,
+				cursor: ({ batchSize }) => {
+					assert.equal(batchSize, 5);
+					return {
+						async close() { closed++; },
+						async *[Symbol.asyncIterator]() {
+							for (const doc of docs) {
+								consumed++;
+								yield doc;
+							}
+						},
+					};
+				},
+			};
+			return aggregate;
+		});
+		Email.find = (filter) => {
+			if (!filter._id) return originalEmailFind.call(Email, filter);
+			const matches = docs.filter((doc) => !filter._id.$nin.includes(doc._id)
+				&& filter.$or.some((clause) => Object.entries(clause).some(([key, criteria]) => [doc[key]].flat().some((value) => criteria.$in.includes(value)))));
+			const query = { select(fields) { scoutQueries.push(fields); return query; }, lean: async () => matches };
+			return query;
+		};
+		const project = '507f1f77bcf86cd799439011';
+		const first = await listEmails('host-1', project, { mcp: true, limit: 5 });
+		assert.deepEqual(first.map((email) => email._id), ['doc-0', 'doc-2', 'doc-3', 'doc-4', 'doc-5']);
+		assert.ok(first.every((email) => email.thread_latest_id === email._id && !Object.hasOwn(email, 'text_content') && !Object.hasOwn(email, 'attachment_text_content')));
+		assert.equal(consumed, 6);
+		assert.equal(closed, 1);
+		assert.equal(scoutQueries.length, 3);
+		const second = await listEmails('host-1', project, { mcp: true, limit: 5, page: 2 });
+		assert.deepEqual(second.map((email) => email._id), ['doc-6', 'doc-7', 'doc-8', 'doc-9', 'doc-10']);
+		assert.ok(scoutQueries.every((fields) => !fields.includes('text_content')));
+	});
+
 });

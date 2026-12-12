@@ -5,7 +5,7 @@ import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
-import { ingestForwardedEmail } from '../services/email_ingest_service.js';
+import { getEmailThread, ingestForwardedEmail, listEmails } from '../services/email_ingest_service.js';
 import { migrateEmailMessageIdIndex } from '../scripts/migrate-email-message-id-index.mjs';
 
 test('isolated Mongo email migration preserves rows and allows independent account copies', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
@@ -28,4 +28,30 @@ test('isolated Mongo email migration preserves rows and allows independent accou
 	const repeated = await Promise.all(Array.from({ length: 8 }, () => ingestForwardedEmail(owner, 'host-a', { ...message, project: projects[0]._id }, { skipSideEffects: true })));
 	assert.ok(repeated.every((value) => String(value._id) === String(first._id)));
 	assert.equal(await Email.countDocuments(), 2);
+});
+
+test('isolated Mongo email pages respect tenant, project, trash, transitive threads, and legacy timestamps', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	await mongoose.connect(config.mongoUri, { ...config.mongoOptions, dbName: `streamient_email_list_${crypto.randomUUID().replaceAll('-', '')}`, autoIndex: false });
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	const project = new mongoose.Types.ObjectId();
+	const owner = new mongoose.Types.ObjectId();
+	const base = { host_id: 'host-a', project, owner, in_trash: false, text_content: 'body', attachment_text_content: 'attachment' };
+	const message = (message_id, age, fields = {}) => ({ ...base, message_id, createdAt: new Date(age * 1000), updatedAt: new Date(age * 1000), ...fields });
+	const { insertedIds } = await Email.collection.insertMany([
+		message('newest', 12, { references: ['missing-a'] }),
+		message('sibling', 11, { references: ['missing-b'] }),
+		message('unrelated', 10),
+		message('other-tenant', 15, { host_id: 'host-b' }),
+		message('other-project', 14, { project: new mongoose.Types.ObjectId(), in_reply_to: 'unrelated' }),
+		message('trashed', 13, { in_trash: true }),
+		message('older-bridge', 5, { references: ['missing-b', 'missing-a'] }),
+		{ ...base, message_id: 'legacy', updatedAt: new Date(9000) },
+	]);
+	const page = await listEmails('host-a', project.toString(), { mcp: true, limit: 2 });
+	assert.deepEqual(page.map((email) => String(email._id)), [String(insertedIds[0]), String(insertedIds[2])]);
+	assert.ok(page.every((email) => email.thread_latest_id === email._id && !Object.hasOwn(email, 'text_content') && !Object.hasOwn(email, 'attachment_text_content')));
+	const second = await listEmails('host-a', project.toString(), { mcp: true, limit: 2, page: 2 });
+	assert.deepEqual(second.map((email) => String(email._id)), [String(insertedIds[7])]);
+	const thread = await getEmailThread('host-a', insertedIds[0]);
+	assert.deepEqual(thread.map((doc) => doc.message_id), ['older-bridge', 'sibling', 'newest']);
 });

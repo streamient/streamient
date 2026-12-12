@@ -1289,7 +1289,7 @@ export async function listDocuments(host_id, type, options = {}) {
 					throw err;
 				}
 			},
-			{ fallback: { hits: [], found: 0 } },
+			options.strict ? {} : { fallback: { hits: [], found: 0 } },
 		);
 	}
 
@@ -1311,7 +1311,7 @@ export async function listDocuments(host_id, type, options = {}) {
 					throw err;
 				}
 			},
-			{ fallback: { hits: [], found: 0 } },
+			options.strict ? {} : { fallback: { hits: [], found: 0 } },
 		);
 		found = res.found || 0;
 		if (!res.hits?.length) break;

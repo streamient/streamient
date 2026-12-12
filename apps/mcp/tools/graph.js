@@ -41,7 +41,7 @@ export function graphTools(api) {
         },
 
         get_graph: {
-            description: 'Get the full knowledge graph with nodes and edges. Includes manual links, tag-based connections, and optional semantic similarity edges.',
+            description: 'Get up to 500 knowledge graph nodes and their edges, with metadata about partial results and truncation. Includes manual links, tag-based connections, and optional semantic similarity edges.',
             annotations: READ_ONLY,
             outputSchema: MCP_JSON_OUTPUT_SCHEMA,
             inputSchema: {
