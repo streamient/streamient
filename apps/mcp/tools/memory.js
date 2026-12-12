@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
-import { MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -21,6 +21,7 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         ...(compact ? writeResponseSchema : {}),
+        ...(retrievalVersion >= 5 ? { idempotency_key: MCP_CREATE_KEY } : {}),
         title: z.string(),
         content: z.string(),
         tags: z.array(z.string()).optional(),
@@ -30,7 +31,7 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       handler: async (args) => {
         const { project_id, return_full, ...rest } = args;
         const receipt = compact && !return_full;
-        const { memory } = await api.post(receipt ? '/memories?mcp=compact' : '/memories', { ...rest, project: project_id || defaultProjectId });
+        const { memory } = await api.post(`/memories${rest.idempotency_key ? '/idempotent' : ''}${receipt ? '?mcp=compact' : ''}`, { ...rest, project: project_id || defaultProjectId });
         return mcpIndexedWrite(receipt ? compactWrite(memory) : memory, { versioned: true });
       },
     },
@@ -44,10 +45,11 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
+        ...(retrievalVersion >= 5 ? MCP_OPTIONAL_WINDOW : {}),
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
-        const { memory } = await api.get(`/memories/${args.id}?mcp=true`);
+        const { memory } = await api.get(`/memories/${args.id}?mcp=true${textWindow(args)}`);
         return mcpJson(memory, { versioned: true });
       },
     },
@@ -78,11 +80,9 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        ...(retrievalVersion >= 5 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
       },
-      handler: async (args) => {
-        await api.delete(`/memories/${args.id}`);
-        return mcpJson({ message: 'Memory deleted' });
-      },
+      handler: (args) => deleteRecord(api, 'memories', args, 'Memory deleted'),
     },
 
     suggest_memory_tags: {
@@ -92,7 +92,7 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       inputSchema: {
         query: z.string().optional(),
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
-        limit: z.number().optional().describe('Maximum tags to return (default 50, max 100)'),
+        limit: z.number().int().min(1).max(100).optional().describe('Maximum tags to return (default 50, max 100)'),
       },
       handler: async (args = {}) => {
         const params = new URLSearchParams();

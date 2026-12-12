@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
-import { MCP_READ_WINDOW_SCHEMA, MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
+import { MCP_READ_WINDOW_SCHEMA, MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -65,7 +65,7 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
       handler: async ({ id, offset = 0, limit = 4000 }) => {
         const window = bounded ? `&offset=${offset}&limit=${limit}` : '';
         const { url } = await api.get(`/urls/${id}?mcp=true${window}`);
-        return mcpJson(url);
+        return mcpJson(url, { versioned: retrievalVersion >= 5 });
       },
     },
 
@@ -110,11 +110,9 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        ...(retrievalVersion >= 5 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
       },
-      handler: async (args) => {
-        await api.delete(`/urls/${args.id}`);
-        return mcpJson({ message: 'URL deleted' });
-      },
+      handler: (args) => deleteRecord(api, 'urls', args, 'URL deleted'),
     },
   };
 }

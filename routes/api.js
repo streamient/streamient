@@ -84,6 +84,7 @@ router.use(async (req, res, next) => {
 });
 
 router.use((req, res, next) => {
+	if (req.headers['x-mcp-client']) res.set('X-Streamient-Retrieval-Version', String(MCP_RETRIEVAL_VERSION));
 	if (req.authMethod === 'oauth-api' && !req.path.startsWith('/mobile') && !req.path.startsWith('/obsidian')) return res.status(403).json({ error: 'OAuth tokens may access only their application routes' });
 	next();
 });
@@ -98,6 +99,7 @@ function auditCtx(req) {
 		user_id: req.userId,
 		channel: req.headers['x-mcp-client'] ? 'mcp' : (req.authMethod === 'session' ? 'web' : 'api'),
 		token_label: req.tokenLabel,
+		compact: req.query?.mcp === 'compact' || req.query?.mcp === 'true',
 		mcp_client: req.headers['x-mcp-client'],
 		ip: req.ip,
 		user_agent: req.headers['user-agent'],
@@ -182,7 +184,7 @@ async function requireUserQuota(req, res, next) {
 
 router.get('/projects', async (req, res) => {
 	const projects = await projectService.listProjects(req.host_id, { mcp: req.query.mcp === 'true' });
-	res.json({ projects });
+	res.json({ projects: req.query.mcp === 'true' ? projects.map(compactMetadata) : projects });
 });
 
 router.post('/projects', requireProjectQuota, async (req, res) => {
@@ -355,6 +357,20 @@ router.get('/git-repos/:id/status', requireProjectSettingsAccess, requireGitSync
 
 // ---- Notes ----
 
+// A keyed retry must never fall through to an older, unconditional create.
+for (const [path, field, create] of [['/notes', 'note', noteService.createNote], ['/memories', 'memory', memoryService.storeMemory]]) {
+	const save = (keyed) => async (req, res) => {
+		const ctx = auditCtx(req);
+		const { idempotency_key, ...data } = req.body;
+		if (keyed && (ctx.channel !== 'mcp' || idempotency_key === undefined)) return res.status(400).json({ code: 'invalid_idempotency_key', error: 'Supply a key and X-MCP-Client.' });
+		if (keyed) ctx.idempotency_key = idempotency_key;
+		const record = await create(req.userId, req.host_id, data, ctx);
+		res.status(record.duplicate ? 200 : 201).json({ [field]: req.query?.mcp === 'compact' ? compactWrite(record) : record });
+	};
+	router.post(path, save(false));
+	router.post(path + '/idempotent', save(true));
+}
+
 function validateVersion(req, res, next) {
 	const version = req.body?.expected_updated_at;
 	if (version !== undefined && (typeof version !== 'string' || !Number.isFinite(Date.parse(version)))) return res.status(400).json({ error: 'expected_updated_at must be a timestamp' });
@@ -368,17 +384,14 @@ router.get('/notes', async (req, res) => {
 		offset: req.query.offset,
 		mcp: req.query.mcp === 'true',
 	});
-	res.json({ notes });
-});
-
-router.post('/notes', async (req, res) => {
-	const note = await noteService.createNote(req.userId, req.host_id, req.body, auditCtx(req));
-	res.status(201).json({ note: req.query?.mcp === 'compact' ? compactWrite(note) : note });
+	res.json({ notes: req.query.mcp === 'true' ? notes.map(compactMetadata) : notes });
 });
 
 router.get('/notes/:id', async (req, res) => {
-	const note = await noteService.getNote(req.host_id, req.params.id, { mcp: req.query?.mcp === 'true' });
+	const { mcp, range } = readOptions(req.query);
+	const note = await noteService.getNote(req.host_id, req.params.id, { mcp, range });
 	if (!note) return res.status(404).json({ error: 'Note not found' });
+	if (range) return res.json({ note: compactMetadata(textRange(note, range)) });
 	if (req.query.include_markdown === 'true' && note.obsidian_source?.file_id) {
 		const markdown_content = await getMarkdownContent(req.host_id, note.obsidian_source.file_id);
 		if (req.query.mcp === 'true' && typeof markdown_content === 'string') {
@@ -403,12 +416,6 @@ router.put('/notes/:id', validateVersion, async (req, res) => {
 	}
 });
 
-router.delete('/notes/:id', async (req, res) => {
-	const note = await noteService.deleteNote(req.host_id, req.params.id, auditCtx(req));
-	if (!note) return res.status(404).json({ error: 'Note not found' });
-	res.json({ message: 'Note deleted' });
-});
-
 router.post('/notes/search', async (req, res) => {
 	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'notes' }) });
 	const filters = SearchFilters.parse(req.body);
@@ -431,17 +438,14 @@ router.get('/memories', async (req, res) => {
 		offset: req.query.offset,
 		mcp: req.query.mcp === 'true',
 	});
-	res.json({ memories });
-});
-
-router.post('/memories', async (req, res) => {
-	const memory = await memoryService.storeMemory(req.userId, req.host_id, req.body, auditCtx(req));
-	res.status(201).json({ memory: req.query?.mcp === 'compact' ? compactWrite(memory) : memory });
+	res.json({ memories: req.query.mcp === 'true' ? memories.map(compactMetadata) : memories });
 });
 
 router.get('/memories/:id', async (req, res) => {
-	const memory = await memoryService.getMemory(req.host_id, req.params.id, { mcp: req.query?.mcp === 'true' });
+	const { mcp, range } = readOptions(req.query);
+	const memory = await memoryService.getMemory(req.host_id, req.params.id, { mcp, range });
 	if (!memory) return res.status(404).json({ error: 'Memory not found' });
+	if (range) return res.json({ memory: compactMetadata(textRange(memory, range)) });
 	res.json({ memory });
 });
 
@@ -455,12 +459,6 @@ router.put('/memories/:id', validateVersion, async (req, res) => {
 		if (['obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
-});
-
-router.delete('/memories/:id', async (req, res) => {
-	const memory = await memoryService.deleteMemory(req.host_id, req.params.id, auditCtx(req));
-	if (!memory) return res.status(404).json({ error: 'Memory not found' });
-	res.json({ message: 'Memory deleted' });
 });
 
 router.post('/memories/search', async (req, res) => {
@@ -492,6 +490,11 @@ router.get('/memories/tags/suggest', async (req, res) => {
 router.use('/emails', requireOAuthScopes('mcp:read', 'mcp:email'), requireEmailFeatureAccess);
 
 router.get('/emails', async (req, res) => {
+	if (req.query.mcp === 'true' && req.query.continuation === 'true') {
+		const { project, cursor, page, limit, mailbox, label, offset } = req.query;
+		const result = await emailIngestService.listEmailPage(req.host_id, project, { userId: req.userId, cursor, mailbox, label, page: page === undefined ? undefined : Number(page), limit: limit === undefined ? undefined : Number(limit), offset: offset === undefined ? undefined : Number(offset) });
+		return res.json({ ...result, emails: result.emails.map(compactMetadata) });
+	}
 	const emails = await emailIngestService.listEmails(req.host_id, req.query.project, {
 		page: parseInt(req.query.page, 10) || 1,
 		limit: parseInt(req.query.limit, 10) || 50,
@@ -500,7 +503,7 @@ router.get('/emails', async (req, res) => {
 		label: req.query.label,
 		mcp: req.query.mcp === 'true',
 	});
-	res.json({ emails: req.query.mcp === 'true' ? emails : emails.map(decorateEmailForClient) });
+	res.json({ emails: req.query.mcp === 'true' ? emails.map(compactMetadata) : emails.map(decorateEmailForClient) });
 });
 
 router.get('/emails/ids', async (req, res) => {
@@ -514,6 +517,10 @@ router.get('/emails/ids', async (req, res) => {
 router.post('/emails', async (req, res) => {
 	try {
 		const email = await emailIngestService.ingestEmail(req.userId, req.host_id, req.body, auditCtx(req));
+		if (req.query?.mcp === 'true' && req.query.return_full === 'false') {
+			const { _id, project, subject, createdAt, updatedAt, is_indexed } = email;
+			return res.status(201).json({ email: compactMetadata({ _id, project, subject, createdAt, updatedAt, is_indexed }) });
+		}
 		res.status(201).json({ email });
 	} catch (err) {
 		if (err.code === 'email_already_exists') return res.status(409).json({ error: err.message, code: err.code });
@@ -530,14 +537,14 @@ router.get('/emails/:id', requireOAuthScopes('mcp:read', 'mcp:email'), async (re
 	const range = includeText === 'true' ? parseTextRange(offset, limit) : null;
 	if (includeText === 'true' && !range) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Use attachment_offset >= 0 and attachment_limit from 1 to 20000.' });
 
-	const mcp = req.query.mcp === 'true';
-	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range, attachmentOnly: attachmentOnly === 'true' });
+	const { mcp, range: bodyRange } = readOptions(req.query);
+	if (bodyRange && attachmentOnly === 'true') return res.status(400).json({ code: 'invalid_attachment_window', error: 'Omit body offsets for an attachment-only read.' });
+	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range, bodyRange, attachmentOnly: attachmentOnly === 'true' });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
-	if (!range) return res.json({ email: decorateEmailForClient(email) });
-
-	const { attachment_text, ...fields } = email;
-	const { text_content: text, ...pagination } = textRange(attachment_text, range);
-	res.json({ email: { ...(attachmentOnly === 'true' ? fields : decorateEmailForClient(fields)), attachment_text: { text, ...pagination } } });
+	const fields = mcp ? email : decorateEmailForClient(email);
+	if (bodyRange) fields.body_text = emailWindow(email.body_text, bodyRange);
+	if (range) fields.attachment_text = emailWindow(email.attachment_text, range);
+	res.json({ email: bodyRange || attachmentOnly === 'true' ? compactMetadata(fields) : fields });
 });
 
 router.get('/emails/:id/thread', async (req, res) => {
@@ -556,12 +563,6 @@ router.put('/emails/:id', async (req, res) => {
 	const email = await emailIngestService.updateEmail(req.host_id, req.params.id, req.body, auditCtx(req));
 	if (!email) return res.status(404).json({ error: 'Email not found' });
 	res.json({ email: await emailIngestService.buildEmailRealtimePayload(req.host_id, email) });
-});
-
-router.delete('/emails/:id', async (req, res) => {
-	const email = await emailIngestService.deleteEmail(req.host_id, req.params.id, auditCtx(req));
-	if (!email) return res.status(404).json({ error: 'Email not found' });
-	res.json({ message: 'Email deleted' });
 });
 
 router.post('/emails/search', async (req, res) => {
@@ -584,7 +585,7 @@ router.get('/urls', async (req, res) => {
 });
 
 function urlWriteResult(req, url) {
-	if (req.query?.mcp !== 'true') return urlService.attachScreenshotUrl(url);
+	if (req.query?.mcp !== 'true') return req.method === 'PUT' ? url : urlService.attachScreenshotUrl(url);
 	const { _id, title, project, tags, crawl_enabled, is_indexed, updatedAt, sync_warning } = url;
 	return compactMetadata({ _id, url: url.url, title, project, tags, crawl_enabled, is_indexed, updatedAt, sync_warning });
 }
@@ -601,10 +602,7 @@ router.post('/urls', async (req, res) => {
 });
 
 router.get('/urls/:id', async (req, res) => {
-	const mcp = req.query?.mcp === 'true';
-	const windowed = mcp && (req.query.offset !== undefined || req.query.limit !== undefined);
-	const range = windowed ? parseTextRange(req.query.offset, req.query.limit) : null;
-	if (windowed && !range) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
+	const { mcp, range } = readOptions(req.query);
 	const url = await urlService.getUrl(req.host_id, req.params.id, { mcp, range });
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 	res.json({ url: range ? compactMetadata(textRange(url, range)) : url });
@@ -649,6 +647,14 @@ function validMcpLimit(value, max) {
 	return typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number(value) <= max;
 }
 
+function readOptions(query = {}) {
+	const mcp = query.mcp === 'true';
+	if (!mcp || (query.offset === undefined && query.limit === undefined)) return { mcp, range: null };
+	const range = parseTextRange(query.offset, query.limit);
+	if (!range) throw Object.assign(new Error('Use offset >= 0 and limit from 1 to 20000.'), { status: 400 });
+	return { mcp, range };
+}
+
 function parseTextRange(offset = '0', limit = '4000') {
 	if (![offset, limit].every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) || Number(limit) < 1 || Number(limit) > 20000) return null;
 	return { offset: Number(offset), limit: Number(limit) };
@@ -658,6 +664,11 @@ function validateTextRange(req, res, next) {
 	req.textRange = parseTextRange(req.query?.offset, req.query?.limit);
 	if (!req.textRange) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
 	next();
+}
+
+function emailWindow(value, range) {
+	const { text_content: text, ...pagination } = textRange(value, range);
+	return { text, ...pagination };
 }
 
 function textRange(record, { offset, limit }) {
@@ -761,11 +772,23 @@ router.put('/urls/:id', async (req, res) => {
 	res.json({ url: urlWriteResult(req, url) });
 });
 
-router.delete('/urls/:id', async (req, res) => {
-	const url = await urlService.deleteUrl(req.host_id, req.params.id, auditCtx(req));
-	if (!url) return res.status(404).json({ error: 'URL not found' });
-	res.json({ message: 'URL deleted' });
-});
+for (const [path, label, remove] of [
+	['/notes/:id', 'Note', noteService.deleteNote],
+	['/memories/:id', 'Memory', memoryService.deleteMemory],
+	['/emails/:id', 'Email', emailIngestService.deleteEmail],
+	['/urls/:id', 'URL', urlService.deleteUrl],
+]) {
+	const removeRecord = (guarded) => async (req, res) => {
+		const version = req.query?.expected_updated_at;
+		if ((guarded || version !== undefined) && (typeof version !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(version) || !Number.isFinite(Date.parse(version)))) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
+		const record = await remove(req.host_id, req.params.id, { ...auditCtx(req), compact: true, expected_updated_at: version });
+		if (!record && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before deleting.' });
+		if (!record) return res.status(404).json({ error: label + ' not found' });
+		res.json({ message: label + ' deleted', ...(record.sync_warning ? { sync_warning: record.sync_warning } : {}) });
+	};
+	router.delete(path, removeRecord(false));
+	router.delete(path + '/guarded', removeRecord(true));
+}
 
 router.post('/urls/search', async (req, res) => {
 	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'urls' }) });

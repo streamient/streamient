@@ -18,6 +18,7 @@ async function backend(t) {
 	const app = express();
 	app.use(express.json({ limit: '25mb' }));
 	app.use('/api/v1', (req, res, next) => {
+		if (app.retrievalVersion >= 5) res.set('X-Streamient-Retrieval-Version', String(app.retrievalVersion));
 		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
 		if (app.failure && !req.url.startsWith('/features')) {
 			const { status, code, retry, message = 'sensitive-backend-message' } = app.failure;
@@ -359,6 +360,26 @@ test('locally limited HTTP calls still authenticate before returning retry guida
 	app.revoked = true;
 	assert.equal(await invoke(call('get_project_counts')), 401);
 	assert.deepEqual(requests.map(r => r.url), ['/features', '/features']);
+});
+
+test('v5 reads authenticate once and reject an API downgrade before consuming a full body', { timeout: 15000 }, async t => {
+	const { app, requests, invoke } = await startHttp(t);
+	app.retrievalVersion = 5;
+	app.email = true;
+	await invoke(init);
+	const before = requests.length;
+	for (const request of [call('read_email', { id, limit: 1 }), call('get_graph'), call('get_email_thread', { id }), call('read_url', { id })]) {
+		assert.ok((await invoke(request)).structuredContent);
+	}
+	assert.deepEqual(requests.slice(before).map(r => r.url.split('?')[0]), ['/emails/' + id, '/graph', '/emails/' + id + '/thread', '/urls/' + id]);
+	app.revoked = true;
+	assert.equal(await invoke(call('read_email', { id })), 401);
+	app.revoked = false;
+	app.retrievalVersion = 4;
+	const request = call('read_email', { id, limit: 1 });
+	assert.equal(JSON.parse((await invoke(request)).content[0].text).code, 'unsupported_retrieval_version');
+	assert.equal((await invoke(request)).isError, true);
+	assert.equal(requests.at(-1).url, '/features');
 });
 
 test('v4 validates each optimized search in one authenticated call, including after capability changes', { timeout: 15000 }, async t => {

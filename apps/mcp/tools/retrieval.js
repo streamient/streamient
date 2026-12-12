@@ -7,11 +7,28 @@ const excludedFields = Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map((ty
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 export { MCP_RETRIEVAL_VERSION } from './search-results.js';
-export const MCP_EXPECTED_UPDATED_AT = z.iso.datetime().optional().describe('Use updated_at to prevent stale edits');
+export const MCP_EXPECTED_UPDATED_AT = z.iso.datetime().optional().describe('Use updated_at to prevent stale edits or deletes');
+
+export const MCP_CREATE_KEY = z.string().trim().min(1).max(128).regex(/^[^\p{C}]+$/u).optional().describe('Reuse the same key and input when retrying a create.');
+export const MCP_OPTIONAL_WINDOW = {
+	offset: z.number().int().min(0).optional().describe('Plain text offset in code points. Omit both fields for a full read.'),
+	limit: z.number().int().min(1).max(20000).optional().describe('Maximum code points. Defaults to 4000 with offset.'),
+};
+
+export function textWindow({ offset, limit }) {
+	return offset === undefined && limit === undefined ? '' : `&offset=${offset ?? 0}&limit=${limit ?? 4000}`;
+}
+
+// Separate endpoints prevent older servers from silently ignoring a precondition.
+export async function deleteRecord(api, collection, { id, expected_updated_at }, message) {
+	const guard = expected_updated_at ? `/guarded?expected_updated_at=${encodeURIComponent(expected_updated_at)}` : '';
+	const result = await api.delete(`/${collection}/${id}${guard}`);
+	return mcpJson({ message, sync_warning: result?.sync_warning });
+}
 
 export const MCP_READ_WINDOW_SCHEMA = {
-	offset: z.number().int().min(0).default(0).describe('Code point offset. Continue with next_offset.'),
-	limit: z.number().int().min(1).max(20000).default(4000).describe('Maximum code points'),
+	offset: MCP_OPTIONAL_WINDOW.offset.unwrap().default(0).describe('Code point offset. Continue with next_offset.'),
+	limit: MCP_OPTIONAL_WINDOW.limit.unwrap().default(4000).describe('Maximum code points'),
 };
 
 export function mcpSearchTool(api, path, description, type, retrievalVersion) {
@@ -57,7 +74,7 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 			}
 			const data = slimSearchResults(results, { type, perPage: per_page, retrievalVersion: version });
 			if (knowledge && retrievalVersion >= 2 && next_cursor) data.next_cursor = next_cursor;
-			return mcpJson(data);
+			return mcpJson(data, { emailDates: version >= 5 && (knowledge || type === 'emails') });
 		},
 	};
 }

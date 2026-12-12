@@ -1,4 +1,4 @@
-export const MCP_RETRIEVAL_VERSION = 4;
+export const MCP_RETRIEVAL_VERSION = 5;
 export const MCP_SEARCH_FIELD_CHARS = 400;
 export const MCP_CURSOR_MAX_CHARS = 1024;
 
@@ -58,7 +58,7 @@ const READ_TOOLS = {
 const CONTENT_FIELDS = ['text_content', 'content', 'attachment_text_content'];
 const MAPPED_FIELDS = new Set([...CONTENT_FIELDS, 'id', 'source_id']);
 const METADATA_FIELDS = Object.fromEntries(Object.entries(MCP_SEARCH_FIELDS).map(([type, fields]) => [type, fields.split(',').filter((name) => !MAPPED_FIELDS.has(name))]));
-const ALL_METADATA_FIELDS = [...new Set([...Object.values(METADATA_FIELDS).flat(), 'label'])];
+const ALL_METADATA_FIELDS = [...new Set([...Object.values(METADATA_FIELDS).flat(), 'label', 'name'])];
 
 export function compactMetadata(record) {
 	const result = { ...record };
@@ -105,6 +105,10 @@ function slimSearchHit(hit, type, retrievalVersion) {
 	if (document.metadata_truncated === true) metadata.metadata_truncated = true;
 	for (const key of METADATA_FIELDS[collection] || ALL_METADATA_FIELDS) {
 		if (document[key] !== undefined && document[key] !== '') metadata[key] = document[key];
+	}
+	if (collection === 'emails' && retrievalVersion >= 5) {
+		metadata.created_at = document.created_at;
+		metadata.updated_at = document.updated_at;
 	}
 	const result = compactMetadata(metadata);
 	const excerpt = buildExcerpt(hit, document);

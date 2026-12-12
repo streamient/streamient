@@ -57,8 +57,8 @@ function normalizeId(value) {
 	return value;
 }
 
-export function sanitizeMcpOutput(value, { versioned = false } = {}) {
-	if (Array.isArray(value)) return value.map((item) => sanitizeMcpOutput(item, { versioned }));
+export function sanitizeMcpOutput(value, { versioned = false, emailDates = false } = {}) {
+	if (Array.isArray(value)) return value.map((item) => sanitizeMcpOutput(item, { versioned, emailDates }));
 	if (!isPlainObject(value)) return sanitizeDeep(value);
 
 	const out = {};
@@ -73,13 +73,15 @@ export function sanitizeMcpOutput(value, { versioned = false } = {}) {
 			continue;
 		}
 		if (INTERNAL_OUTPUT_FIELDS.has(key)) continue;
-		out[key] = sanitizeMcpOutput(val);
+		out[key] = sanitizeMcpOutput(val, { emailDates });
 	}
-	if (versioned) {
-		const updated = value.updatedAt ?? value.updated_at;
-		if (typeof updated === 'string' || updated instanceof Date) {
-			const date = new Date(updated);
-			if (Number.isFinite(date.getTime())) out.updated_at = date.toISOString();
+	if (emailDates || versioned) {
+		for (const key of emailDates ? ['created', 'updated'] : ['updated']) {
+			const raw = value[`${key}At`] ?? value[`${key}_at`];
+			const seconds = emailDates && typeof raw === 'number' && raw > 0;
+			if (!seconds && typeof raw !== 'string' && !(raw instanceof Date)) continue;
+			const date = new Date(seconds ? raw * 1000 : raw);
+			if (Number.isFinite(date.getTime())) out[`${key}_at`] = date.toISOString();
 		}
 	}
 	return out;
@@ -96,8 +98,8 @@ export const writeResponseSchema = {
 	return_full: z.boolean().optional().describe('Return the full saved record instead of a compact receipt'),
 };
 
-export function compactWrite({ _id, title, project, updatedAt, is_indexed, sync_warning, metadata_truncated }) {
-	return compactMetadata({ _id, title, project, updatedAt, is_indexed, sync_warning, metadata_truncated });
+export function compactWrite({ _id, title, project, updatedAt, is_indexed, duplicate, sync_warning, metadata_truncated }) {
+	return compactMetadata({ _id, title, project, updatedAt, is_indexed, duplicate, sync_warning, metadata_truncated });
 }
 
 export function mcpIndexedWrite(value, options) {
