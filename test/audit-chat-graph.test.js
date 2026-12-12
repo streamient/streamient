@@ -28,7 +28,7 @@ function chatFixture() {
 
 test('AI questions, negation and conversational classification cannot move visible records', async () => {
 	const { writes, send, chat } = chatFixture();
-	for (const query of ['Move none of these results to the Archive project', 'Move no items to project Archive', 'Move only the first of these results to project Archive', 'Do not move these results to the Archive project.', 'How do I move these results to the Archive project?', 'Move these results to the Archive project?', 'Please never move these results to project Archive']) await send(query);
+	for (const query of ['Move these results to Review, then copy them to the Archive project', 'Move none of these results to the Archive project', 'Move no items to project Archive', 'Move only the first of these results to project Archive', 'Do not move these results to the Archive project.', 'How do I move these results to the Archive project?', 'Move these results to the Archive project?', 'Please never move these results to project Archive']) await send(query);
 	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'conversation' });
 	await send('Move the results to the Archive project');
 	assert.deepEqual(writes, []);

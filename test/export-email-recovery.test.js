@@ -135,3 +135,19 @@ test('a lost database acknowledgement after SMTP acceptance still consumes the l
 	await context.processExport('id', 'host');
 	assert.equal(sent, 1);
 });
+
+test('a slow reservation cannot send an expired export', async () => {
+	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000) };
+	let reserved = false;
+	const context = load(['processExport'], {
+		ACTIVE_STATUSES: ['pending', 'processing'],
+		Export: {
+			findOneAndUpdate: () => ({ lean: async () => row }),
+			updateOne: async () => { reserved = true; row.expires_at = new Date(0); return { matchedCount: 1 }; },
+		},
+		sendExportReadyEmail: async () => assert.fail('expired export'),
+		fs: { promises: { rm: async () => {} } },
+	});
+	await context.processExport('id', 'host');
+	assert.equal(reserved, true);
+});

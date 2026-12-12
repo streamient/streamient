@@ -127,7 +127,7 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			const retryAt = new Date(now.getTime() + 60_000 * 2 ** (doc.email_attempts || 0));
 			const due = { _id: doc._id, status: 'ready', email_sent_at: null, expires_at: { $gt: now }, email_retry_at: doc.email_retry_at ?? null, email_attempts: doc.email_attempts ?? null };
 			const reserved = await withOwnership((session) => Export.updateOne(due, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
-			if (!reserved.matchedCount) return;
+			if (!reserved.matchedCount || doc.expires_at <= new Date()) return;
 			signal?.throwIfAborted();
 			await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));

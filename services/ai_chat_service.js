@@ -122,13 +122,20 @@ async function classifyIntent(hostId, query) {
 	return { intent: 'search', query, action_type: null, params: {} };
 }
 
-export function inferActionIntent(query = '') {
+function parseMoveCommand(query) {
 	const text = String(query || '').trim();
-	if (!/^(?:please\s+)?move\s+/i.test(text) || /[?\n]|\b(?:no|none|not|never|unless|if|except|only|don['’]t)\b/i.test(text)) return null;
-	const match = text.match(/\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|((?:(?!\s+(?:to|into)\s+).)+?)\s+project)[.!]?$/i);
-	const projectName = (match?.[1] || match?.[2] || '').trim();
-	if (!projectName) return null;
-	return { intent: 'action', query: text, action_type: 'move_to_project', params: { item_type: 'records', project_name: projectName } };
+	if (/[?\n]|\b(?:no|none|not|never|unless|if|except|only|don['’]t)\b/i.test(text)) return null;
+	const match = text.match(/^(?:please\s+)?move\s+(.+?)\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|(.+?)\s+project)[.!]?$/i);
+	if (!match) return null;
+	const projectName = (match[2] || match[3]).trim();
+	if (!projectName || /\s+(?:to|into)\s+/i.test(projectName)) return null;
+	return { text, subject: match[1], projectName };
+}
+
+export function inferActionIntent(query = '') {
+	const command = parseMoveCommand(query);
+	if (!command) return null;
+	return { intent: 'action', query: command.text, action_type: 'move_to_project', params: { item_type: 'records', project_name: command.projectName } };
 }
 
 export function isEmailOnlyIntent(intent = {}) {
@@ -532,7 +539,8 @@ function getMoveUpdateFn(type, includeEmails) {
 }
 
 export function resultReferenceMoveRequest(query = '') {
-	return /^(?:please\s+)?move\s+(?:all\s+(?:of\s+)?)?(?:them|(?:these|those)(?:\s+(?:results|items|records))?|the\s+(?:results|items|records))\s+(?:to|into)\s+/i.test(String(query).trim()) && Boolean(inferActionIntent(query));
+	const command = parseMoveCommand(query);
+	return Boolean(command && /^(?:all\s+(?:of\s+)?)?(?:them|(?:these|those)(?:\s+(?:results|items|records))?|the\s+(?:results|items|records))$/i.test(command.subject));
 }
 
 function getContextResultId(item = {}) {
