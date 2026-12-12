@@ -191,14 +191,16 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.title !== undefined) update.title = data.title;
 	if (data.description !== undefined) update.description = data.description;
 	if (data.tags !== undefined) update.tags = data.tags;
-	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
-	if (data.crawl_enabled === false) update.page_cleanup_pending = randomUUID();
-	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
 	if (data.project !== undefined) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();
 	}
-	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
+	// A crawl toggle leaves the saved URL searchable while page cleanup retries.
+	const changesSearchFields = Object.keys(update).length > 0;
+	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
+	if (data.crawl_enabled === false) update.page_cleanup_pending = randomUUID();
+	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
+	if (!changesSearchFields && data.crawl_enabled === undefined) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
@@ -221,7 +223,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	let syncWarning;
 	if (urlDoc) {
 		if (urlDoc.page_project_pending) await syncCrawledPageProject(urlDoc).catch((err) => log.error({ err, urlId }, 'Crawled page move deferred to indexer'));
-		removeDocument(host_id, 'urls', urlId, { claim: urlDoc.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
+		if (changesSearchFields) removeDocument(host_id, 'urls', urlId, { claim: urlDoc.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
 		emitToTenant(host_id, 'url:updated', attachScreenshotUrl(urlDoc));
 		invalidateGraphCache(host_id).catch(() => {});
 		if (ctx.user_id) {
