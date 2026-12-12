@@ -3,12 +3,15 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import mongoose from '../model/mongoose.js';
 import config from '../config.js';
+import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, reindexHost } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, reindexHost, searchMcp } from '../modules/typesense.js';
 
-test('real Mongo and Typesense preserve a fresh publication after a delayed stale import', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 }, async (t) => {
+const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
+
+async function isolatedIndex(t) {
 	assert.ok(process.env.MONGO_URI);
 	const dbName = `streamient_index_claim_test_${crypto.randomUUID().replaceAll('-', '')}`;
 	const hostId = crypto.randomBytes(12).toString('hex');
@@ -29,6 +32,11 @@ test('real Mongo and Typesense preserve a fresh publication after a delayed stal
 	const owner = new mongoose.Types.ObjectId();
 	await Tenant.create({ host_id: hostId, name: 'Isolated index test', owner });
 	const project = await Project.create({ host_id: hostId, name: 'Index', owner });
+	return { hostId, client, owner, project };
+}
+
+test('real Mongo and Typesense preserve a fresh publication after a delayed stale import', integration, async (t) => {
+	const { hostId, client, owner, project } = await isolatedIndex(t);
 	const old = await Note.create({ host_id: hostId, project: project._id, owner, title: 'Old A', text_content: 'Old content. '.repeat(600) });
 	// Existing installations can publish before the scheduler patches their schema.
 	await client.collections().create({ name: buildCollectionName('notes', hostId), fields: [{ name: 'title', type: 'string' }] });
@@ -78,4 +86,44 @@ test('real Mongo and Typesense preserve a fresh publication after a delayed stal
 		if (stale) await stale.catch(() => {});
 		documents.import = originalImport;
 	}
+});
+
+test('real MCP search groups chunks before semantic, keyword, tag-only and budget pagination', integration, async (t) => {
+	const { hostId, owner, project } = await isolatedIndex(t);
+	const base = { host_id: hostId, owner, project: project._id, tags: ['api', 'stable'] };
+	const notes = await Note.create([
+		{ ...base, title: 'Release process', text_content: 'Deploy the server. '.repeat(450) + 'zebracode' },
+		{ ...base, title: 'Second process', text_content: 'Deploy the app next.' },
+		{ ...base, title: 'Trashed', text_content: 'Deploy', in_trash: true },
+		{ ...base, title: 'Wrong tag', text_content: 'Deploy', tags: ['api', 'unstable'] },
+		{ ...base, title: 'Wrong project', text_content: 'Deploy', project: new mongoose.Types.ObjectId() },
+	]);
+	const memory = await Memory.create({ ...base, title: 'Release decisions', content: 'Deploy only after testing.' });
+	const imported = await bulkIndexDocuments(hostId, 'notes', notes.map((note) => note.toObject()));
+	assert.ok(imported.every((result) => result.success));
+	assert.ok((await bulkIndexDocuments(hostId, 'memory', [memory.toObject()]))[0].success);
+	const filters = { project_id: String(project._id), tags: base.tags, types: ['notes', 'memory'] };
+	const expected = notes.slice(0, 2).map((note) => String(note._id)).sort();
+	for (const query of ['Deploy', '']) {
+		const ids = [];
+		for (const page of [1, 2]) {
+			const { notes } = await searchMcp(hostId, { ...filters, query, page, per_page: 1 });
+			assert.equal(notes.found, 2);
+			assert.equal(notes.has_more, page === 1);
+			assert.ok(notes.hits[0].document.excerpt);
+			ids.push(notes.hits[0].document.id);
+		}
+		assert.deepEqual(ids.sort(), expected);
+	}
+	const result = await searchMcp(hostId, { ...filters, mode: 'keyword', query: 'zebracode' }, { type: 'notes' });
+	assert.equal(result.found, 1);
+	assert.match(result.hits[0].document.excerpt, /zebracode/);
+	const seen = [];
+	for (const page of [1, 2, 3]) {
+		const results = await searchMcp(hostId, { ...filters, page, query: 'Deploy', max_results: 1 });
+		const hits = Object.values(results).flatMap((group) => group.hits);
+		assert.equal(hits.length, 1);
+		seen.push(hits[0].document.id);
+	}
+	assert.deepEqual(seen.sort(), [...expected, String(memory._id)].sort());
 });

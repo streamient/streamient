@@ -22,12 +22,13 @@ import { searchKnowledge, aiChatSearch, processChat, processChatStream, friendly
 import { quickSearchKnowledge } from '../services/quick_search_service.js';
 import { SearchResults } from '../modules/search_results.js';
 import { SearchFilters } from '../modules/search_filters.js';
+import { hasRequiredScopes } from '../modules/oauth.js';
 import { renderFile } from 'pug';
 import { listConversations, getConversationMessages, deleteConversation } from '../modules/typesense.js';
 import * as trashService from '../services/trash_service.js';
 import { crawlSite } from '../modules/crawler.js';
 import { getProjectCounts } from '../services/project_service.js';
-import { reindexHost, getReindexStatus, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, removeDocumentsByFilter } from '../modules/typesense.js';
+import { reindexHost, getReindexStatus, searchMcp, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, removeDocumentsByFilter } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
@@ -395,6 +396,7 @@ router.delete('/notes/:id', async (req, res) => {
 });
 
 router.post('/notes/search', async (req, res) => {
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'notes' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['notes']);
@@ -448,6 +450,7 @@ router.delete('/memories/:id', async (req, res) => {
 });
 
 router.post('/memories/search', async (req, res) => {
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'memory' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['memory']);
@@ -529,6 +532,8 @@ router.delete('/emails/:id', async (req, res) => {
 });
 
 router.post('/emails/search', async (req, res) => {
+	if (req.authMethod === 'mcp-bridge' && !hasRequiredScopes(req.oauthScopes, ['mcp:email'])) return res.status(403).json({ error: 'Insufficient OAuth scope', code: 'insufficient_scope' });
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'emails' }) });
 	const results = await emailIngestService.searchEmails(req.host_id, req.body.query, req.body.options);
 	res.json({ results });
 });
@@ -705,6 +710,7 @@ router.delete('/urls/:id', async (req, res) => {
 });
 
 router.post('/urls/search', async (req, res) => {
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'urls' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['urls']);
@@ -1226,7 +1232,10 @@ router.post('/search/quick', async (req, res) => {
 
 router.post('/search/knowledge', async (req, res) => {
 	const filters = SearchFilters.parse(req.body);
-	const emailEnabled = await getEmailFeatureAccess(req.host_id, req.billingUser, req.isHosted);
+	const mcp = req.body.options?.mcp === true;
+	const canSearchEmail = (!mcp || SearchFilters.includesType(filters, 'emails')) && (req.authMethod !== 'mcp-bridge' || hasRequiredScopes(req.oauthScopes, ['mcp:email']));
+	const emailEnabled = canSearchEmail && await getEmailFeatureAccess(req.host_id, req.billingUser, req.isHosted);
+	if (mcp) return res.json({ results: await searchMcp(req.host_id, req.body, { filters, includeEmails: emailEnabled }) });
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });
 		return res.json({ results: data.results, total: data.total, page: data.page, pages: data.pages });
