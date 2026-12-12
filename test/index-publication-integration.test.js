@@ -7,7 +7,7 @@ import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, getIndexedPage, reindexHost, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchMcp } from '../modules/typesense.js';
 
 const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
 
@@ -210,7 +210,7 @@ test('MCP API guards edits and reads only active vault text for this account', i
 });
 
 test('page windows follow project moves without recrawling or reassigning other parents', integration, async (t) => {
-	const { hostId, owner, project } = await isolatedIndex(t);
+	const { hostId, client, owner, project } = await isolatedIndex(t);
 	const { Url } = await import('../model/url.js');
 	const { updateUrl } = await import('../services/url_service.js');
 	const destination = await Project.create({ host_id: hostId, owner, name: 'Destination' });
@@ -223,14 +223,25 @@ test('page windows follow project moves without recrawling or reassigning other 
 	assert.ok(result.every((item) => item.success));
 	const lookup = async (project_id) => (await searchMcp(hostId, { query: 'Zebrachapter', mode: 'keyword', project_id: String(project_id), types: ['pages'] })).pages.hits.map((hit) => hit.document.id).sort();
 	assert.deepEqual(await lookup(project._id), ['page-a', 'page-b']);
-	await updateUrl(hostId, parentId, { project: destination._id });
+	const moved = await updateUrl(hostId, parentId, { project: destination._id });
 	assert.deepEqual(await lookup(project._id), ['page-b']);
 	assert.deepEqual(await lookup(destination._id), ['page-a']);
 	const window = await getIndexedPage(hostId, parentId, page.id, { range: { offset: 2800, limit: 7 } });
 	assert.equal(window.text_content, 'oundary');
 	assert.equal(window.total_chars, Array.from(text).length);
 	assert.equal((await getIndexedPage(hostId, parentId, page.id)).text_content, text);
-	const retry = await Url.findOneAndUpdate({ _id: parent._id, host_id: hostId }, { $set: { page_project_pending: true, project: project._id, is_indexed: false } }, { returnDocument: 'after' }).lean();
-	assert.ok((await bulkIndexDocuments(hostId, 'urls', [retry]))[0].success);
+	const retry = await Url.findOneAndUpdate({ _id: parent._id, host_id: hostId }, { $set: { page_project_pending: crypto.randomUUID(), project: project._id, is_indexed: false } }, { returnDocument: 'after' }).lean();
+	// Replay an older move after the repair ran but before the publisher marks completion.
+	const documents = client.collections(buildCollectionName('urls', hostId)).documents();
+	const original = documents.import;
+	const delayed = t.mock.method(documents, 'import', async function (...args) {
+		await syncCrawledPageProject(moved);
+		return original.apply(this, args);
+	});
+	assert.equal((await bulkIndexDocuments(hostId, 'urls', [retry]))[0].success, false);
+	delayed.mock.restore();
+	const queued = await Url.findOneAndUpdate({ _id: parent._id, host_id: hostId, is_indexed: false }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean();
+	assert.ok(queued.page_project_pending);
+	assert.ok((await bulkIndexDocuments(hostId, 'urls', [queued]))[0].success);
 	assert.deepEqual(await lookup(project._id), ['page-a', 'page-b']);
 });

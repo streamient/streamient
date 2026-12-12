@@ -5,7 +5,7 @@ import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
-import { getEmailThread, ingestForwardedEmail, listEmails } from '../services/email_ingest_service.js';
+import { getEmail, getEmailThread, ingestForwardedEmail, listEmails } from '../services/email_ingest_service.js';
 import { migrateEmailMessageIdIndex } from '../scripts/migrate-email-message-id-index.mjs';
 
 test('isolated Mongo email migration preserves rows and allows independent account copies', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
@@ -35,7 +35,7 @@ test('isolated Mongo email pages respect tenant, project, trash, transitive thre
 	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
 	const project = new mongoose.Types.ObjectId();
 	const owner = new mongoose.Types.ObjectId();
-	const base = { host_id: 'host-a', project, owner, in_trash: false, text_content: 'body', attachment_text_content: 'attachment' };
+	const base = { host_id: 'host-a', project, owner, in_trash: false, text_content: 'body', attachment_text_content: 'a🎉b' };
 	const message = (message_id, age, fields = {}) => ({ ...base, message_id, createdAt: new Date(age * 1000), updatedAt: new Date(age * 1000), ...fields });
 	const { insertedIds } = await Email.collection.insertMany([
 		message('newest', 12, { references: ['missing-a'] }),
@@ -52,6 +52,14 @@ test('isolated Mongo email pages respect tenant, project, trash, transitive thre
 	assert.ok(page.every((email) => email.thread_latest_id === email._id && !Object.hasOwn(email, 'text_content') && !Object.hasOwn(email, 'attachment_text_content')));
 	const second = await listEmails('host-a', project.toString(), { mcp: true, limit: 2, page: 2 });
 	assert.deepEqual(second.map((email) => String(email._id)), [String(insertedIds[7])]);
+	const options = { mcp: true, range: { offset: 1, limit: 1 } };
+	const bounded = await getEmail('host-a', String(insertedIds[0]), options);
+	assert.deepEqual(bounded.attachment_text, { text_content: '🎉', total_chars: 3 });
+	assert.equal(bounded.text_content, 'body');
+	assert.equal(bounded.attachment_text_content, undefined);
+	assert.equal(await getEmail('host-a', insertedIds[3], options), undefined);
+	assert.equal(await getEmail('host-a', insertedIds[5], options), undefined);
+	assert.equal((await getEmail('host-a', insertedIds[0])).attachment_text_content, 'a🎉b');
 	const thread = await getEmailThread('host-a', insertedIds[0]);
 	assert.deepEqual(thread.map((doc) => doc.message_id), ['older-bridge', 'sibling', 'newest']);
 });

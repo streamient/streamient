@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import striptags from 'striptags';
 import { simpleParser } from 'mailparser';
 
+import { textWindowProjection } from '../model/mongoose.js';
 import { Email } from '../model/email.js';
 import { GraphLink } from '../model/graph_link.js';
 import { Project } from '../model/project.js';
@@ -749,8 +750,15 @@ export async function listEmailIds(host_id, projectId, { mailbox, label } = {}) 
 	return collapseEmailsByThread(emails).map((email) => stringifyObjectId(email._id)).filter(Boolean);
 }
 
-export async function getEmail(host_id, emailId, { includeAttachmentText = true } = {}) {
-	return Email.findOne({ _id: emailId, host_id }, includeAttachmentText ? undefined : '-attachment_text_content').lean();
+export async function getEmail(host_id, emailId, { mcp = false, range } = {}) {
+	const query = { _id: emailId, host_id, ...(mcp ? { in_trash: { $ne: true } } : {}) };
+	if (!range) return Email.findOne(query, mcp ? '-attachment_text_content' : undefined).lean();
+	const [email] = await Email.aggregate([
+		{ $match: Email.findOne(query).cast(Email) },
+		{ $set: { attachment_text: textWindowProjection('$attachment_text_content', range) } },
+		{ $unset: 'attachment_text_content' },
+	]);
+	return email;
 }
 
 export async function updateEmail(host_id, emailId, data, ctx = {}) {

@@ -13,7 +13,7 @@ const urlSchema = new mongoose.Schema(
 		text_content: { type: String, default: '' },
 		crawl_claim: { type: String, default: null },
 		crawl_claim_expires_at: { type: Date, default: null },
-		page_project_pending: Boolean,
+		page_project_pending: String,
 		crawl_enabled: { type: Boolean, default: false },
 		last_crawled: { type: Date },
 		crawl_frontier: { type: [String], default: [] },

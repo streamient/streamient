@@ -151,3 +151,21 @@ test('graph preserves healthy sources through partial failure and scopes inferre
 	assert.equal(repaired.metadata.total_nodes, 5);
 	assert.ok(repaired.edges.some(edge => edge.edge_type === 'tag' && (edge.source === 'u1' || edge.target === 'u1')));
 });
+
+test('semantic graph reports omitted candidates even below the node sample cap', async () => {
+	const hits = Array.from({ length: 10 }, (_, i) => ({ document: { id: String(i), project_id: 'p1', title: 'Topic' }, vector_distance: 0.01 }));
+	const graph = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
+		cacheGet: async () => undefined, cacheSet: async () => {},
+		listDocuments: async (_host, type) => ({ hits: type === 'notes' ? hits : [] }),
+		searchCollection: async (_host, _type, _name, { perPage, paginate }) => {
+			assert.equal(paginate, true);
+			return { found: hits.length, hits: hits.slice(0, perPage) };
+		},
+	});
+	const { metadata } = await graph.getGraphData('host', { includeSemantic: true });
+	assert.equal(metadata.nodes_truncated, false);
+	assert.equal(metadata.semantic_truncated, true);
+	assert.equal(metadata.truncated, true);
+	assert.equal(metadata.partial, false);
+});

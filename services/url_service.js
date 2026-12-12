@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { validatePublicUrl } from '../modules/public_url.js';
 import { Url } from '../model/url.js';
@@ -186,7 +187,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
 	if (data.project !== undefined) {
 		update.project = data.project;
-		update.page_project_pending = true;
+		update.page_project_pending = randomUUID();
 	}
 	update.is_indexed = false;
 

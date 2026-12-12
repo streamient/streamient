@@ -1102,7 +1102,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 			continue;
 		}
 		const marked = await model.findOneAndUpdate(
-			{ _id: doc._id, host_id, ...version, index_claim: token },
+			{ _id: doc._id, host_id, ...version, index_claim: token, ...(type === 'urls' && !doc.in_trash ? { page_project_pending: null } : {}) },
 			{ $set: { is_indexed: true } },
 			{ timestamps: false, returnDocument: 'after' },
 		).select('_id').lean();
@@ -1205,8 +1205,8 @@ export async function syncCrawledPageProject(url) {
 	});
 	// A second move can finish while the remote update is in flight. Queue its
 	// current project again if our write could have overwritten that move.
-	const result = await Url.updateOne({ _id, host_id, project }, { $unset: { page_project_pending: 1 } }, { timestamps: false });
-	if (!result.matchedCount) await Url.updateOne({ _id, host_id }, { $set: { page_project_pending: true, is_indexed: false } }, { timestamps: false });
+	const result = await Url.updateOne({ _id, host_id, project, page_project_pending: url.page_project_pending }, { $unset: { page_project_pending: 1 } }, { timestamps: false });
+	if (!result.matchedCount) await Url.updateOne({ _id, host_id, project: { $ne: project } }, { $set: { page_project_pending: randomUUID(), is_indexed: false } }, { timestamps: false });
 }
 
 export async function captureCrawledPageIds(host_id, parentId, sourceIds) {

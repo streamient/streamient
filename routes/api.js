@@ -30,7 +30,7 @@ import { crawlSite } from '../modules/crawler.js';
 import { getProjectCounts } from '../services/project_service.js';
 import { reindexHost, getReindexStatus, searchMcp, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, removeDocumentsByFilter } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
-import mongoose, { queryForSave } from '../model/mongoose.js';
+import mongoose, { queryForSave, textWindowProjection } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Memory } from '../model/memory.js';
@@ -525,12 +525,12 @@ router.get('/emails/:id', requireOAuthScopes('mcp:read', 'mcp:email'), async (re
 	if (includeText === 'true' && !range) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Use attachment_offset >= 0 and attachment_limit from 1 to 20000.' });
 
 	const mcp = req.query.mcp === 'true';
-	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { includeAttachmentText: !!range || !mcp });
+	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
 	if (!range) return res.json({ email: decorateEmailForClient(email) });
 
-	const { attachment_text_content, ...fields } = email;
-	const { text_content: text, ...pagination } = textRange({ text_content: attachment_text_content }, range);
+	const { attachment_text, ...fields } = email;
+	const { text_content: text, ...pagination } = textRange(attachment_text, range);
 	res.json({ email: { ...decorateEmailForClient(fields), attachment_text: { text, ...pagination } } });
 });
 
@@ -654,12 +654,9 @@ function textRange(record, { offset, limit }) {
 
 router.get('/vault-files/:id', requireOAuthScopes('mcp:read'), validateTextRange, async (req, res) => {
 	if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid vault file ID' });
-	const { offset, limit } = req.textRange;
-	const text = { $ifNull: ['$text_content', ''] };
 	const file = await ObsidianFile.findOne({ _id: req.params.id, host_id: req.host_id, kind: { $ne: 'markdown' }, projection_detached: { $ne: true }, in_trash: false }).select({
 		project: 1, path: 1, kind: 1, modified_at: 1, extraction_status: 1,
-		text_content: { $substrCP: [text, Math.min(offset, 2147483647), limit] },
-		total_chars: { $strLenCP: text },
+		...textWindowProjection('$text_content', req.textRange),
 	}).lean();
 	if (!file) return res.status(404).json({ error: 'Vault file not found' });
 	const { _id, project, ...fields } = file;

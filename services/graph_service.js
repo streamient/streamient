@@ -298,16 +298,19 @@ async function computeSemanticEdges(hostId, nodes, nodesById, threshold) {
 
 	// A search returns at most four candidates. Limit the number of searches.
 	const eligible = nodes.filter((node) => node.project_id);
+	let truncated = eligible.length > SEMANTIC_SAMPLE_SIZE;
 	for (const node of eligible.slice(0, SEMANTIC_SAMPLE_SIZE)) {
 		try {
 			const results = await searchCollection(hostId, node.type, node.name, {
 				queryBy: 'embedding',
 				perPage: 4,
+				paginate: true,
 				include_fields: 'id',
 				filter_by: `project_id:=${SearchFilters.exact(node.project_id)}`,
 				strict: true,
 			});
 
+			if (results.found > results.hits?.length) truncated = true;
 			for (const hit of (results.hits || [])) {
 				const targetId = hit.document.id;
 				const target = nodesById.get(targetId);
@@ -331,7 +334,7 @@ async function computeSemanticEdges(hostId, nodes, nodesById, threshold) {
 		}
 	}
 
-	return { edges, failures: [...failures], truncated: eligible.length > SEMANTIC_SAMPLE_SIZE };
+	return { edges, failures: [...failures], truncated };
 }
 
 // ---- Cache invalidation ----

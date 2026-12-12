@@ -32,10 +32,13 @@ async function setup(t) {
 		requireOAuthScopes,
 		decorateEmailForClient: (email) => email,
 		emailIngestService: {
-			getEmail: async (hostId, emailId, { includeAttachmentText }) => {
-				reads.push([hostId, emailId, includeAttachmentText]);
+			getEmail: async (hostId, emailId, { mcp, range }) => {
+				reads.push([hostId, emailId, mcp, range]);
 				if (hostId !== host || emailId !== id) return null;
-				return { _id: id, text_content: 'email body', ...(includeAttachmentText ? { attachment_text_content: attachmentText } : {}) };
+				const chars = Array.from(attachmentText);
+				const email = { _id: id, text_content: 'email body' };
+				if (range) email.attachment_text = { text_content: chars.slice(range.offset, range.offset + range.limit).join(''), total_chars: chars.length };
+				return email;
 			},
 		},
 	});
@@ -54,7 +57,7 @@ test('email attachment text opt-in uses Unicode code point offsets and keeps the
 	const { get, reads } = await setup(t);
 	const normal = await (await get()).json();
 	assert.deepEqual(normal.email, { _id: id, text_content: 'email body' });
-	assert.deepEqual(reads[0], [host, id, false]);
+	assert.deepEqual(reads[0], [host, id, true, null]);
 	const include = 'include_attachment_text=true';
 	const first = await (await get(`${include}&attachment_limit=2`)).json();
 	assert.deepEqual(first.email.attachment_text, { text: 'A😀', offset: 0, total_chars: 5, has_more: true, next_offset: 2 });
