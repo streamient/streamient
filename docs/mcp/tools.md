@@ -7,6 +7,8 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 The full profile lists 46 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
 
+Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 3 adds limits for saved URL text, email threads and graphs. Reconnect after a server upgrade to refresh the tool list.
+
 ## Search and follow-up reads
 
 Start with `search_knowledge` and a specific query. Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.
@@ -25,13 +27,17 @@ All search tools accept the following options. Omit `project_id` to search acros
 | `per_page` | Results per collection, from 1 to 100. The default is 5. |
 | `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
 
-Use semantic search for decisions and concepts. Limit `types` to the collections you need. Inline `type:` filters cannot expand that selection. Use `max_results` to cap hits across collections.
+Use semantic search for decisions and concepts. Choose `types` first to reduce the number of collections searched. For example, to find a command in vault files, use `{"query":"pnpm build","types":["vault_files"],"mode":"keyword","per_page":2}` with your project ID. Use `max_results` to cap the combined response. Each selected collection can still require a search.
 
-For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor`. When there is no cursor, check `has_more` and increment `page`.
+Use `type:note` for an inline filter. In keyword mode, code such as `type: "draft"` keeps the space after the colon and stays part of the query. Inline filters must agree with the tool and the selected types. Supply a query, a type or a nonblank tag. Use `*` to request all matching records explicitly.
 
-Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Semantic search considers up to 1,000 candidate chunks per collection. Use the indicated `read_tool` for the full source. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
+
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page and vault hits can include a character offset for the matching passage. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
 
 Read up to three independent records at once. Run heavy searches one at a time. If the server returns a rate limit, wait for `retry_after_seconds` before retrying. Check `isError` and read the JSON in `content[0].text` for the error code and recovery instructions.
+
+After a write, `search_pending: true` means the record is saved and indexing is still in progress. Keep the returned ID. Use the saved result or read by ID if you need to verify it immediately. Avoid repeating the write when search has no match yet.
 
 When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
@@ -61,7 +67,7 @@ Read a note by ID. Original Markdown and frontmatter are included as `markdown_c
 | `include_markdown` | boolean | no (default: true) |
 
 ### `update_note`
-Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. They reject `markdown_content`. Include at least one field to change.
+Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. If the note already contains HTML, updating only `text_content` fails. You can still edit a plain-text note with `text_content`. They reject `markdown_content`. Include at least one field to change.
 
 | Parameter      | Type   | Required |
 | -------------- | ------ | -------- |
@@ -191,7 +197,7 @@ The `/mcp/app` app profile hides this broad chat tool. Public app submissions ex
 ## URLs
 
 ### `save_url`
-Save a URL with auto-extracted content. Set `crawl_enabled` for URL path crawling.
+Save a URL with auto-extracted content. Set `crawl_enabled` for URL path crawling. If `duplicate` is true, Streamient returned the existing record in that project. Use `update_url` to change its title or tags. Use `read_url` for the extracted text.
 
 | Parameter       | Type    | Required | Description                     |
 | --------------- | ------- | -------- | ------------------------------- |
@@ -218,11 +224,13 @@ Search saved URLs using semantic/text search.
 | `query`   | string | yes      |
 
 ### `read_url`
-Read a saved URL by ID.
+Read a saved URL by ID. Version 3 returns up to 4,000 characters by default. Continue with `next_offset` while `has_more` is true.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `offset`  | number | no (default 0) |
+| `limit`   | number | no (1 to 20,000) |
 
 ### `update_url`
 Update a saved URL.
@@ -281,11 +289,13 @@ Returns lean hits with metadata and a bounded `excerpt`; use `read_email` for fu
 | `per_page` | number | no       |
 
 ### `get_email_thread`
-Get the message thread linked by message IDs and references.
+Version 3 returns a page of message summaries. Increase `page` while `has_more` is true. Use `read_email` with a message ID for its body.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `page`    | number | no (default 1) |
+| `limit`   | number | no (default 20, maximum 50) |
 
 ### `delete_email`
 Delete an email by ID.
@@ -356,7 +366,7 @@ Get all links for a specific item.
 | `item_id` | string | yes      |
 
 ### `get_graph`
-Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph.
+Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph. In version 3, check `metadata.edges_truncated` before treating the returned connections as complete. Use `get_links` for one item.
 
 | Parameter            | Type    | Required | Description                        |
 | -------------------- | ------- | -------- | ---------------------------------- |
@@ -364,6 +374,8 @@ Get nodes and edges across notes, memories and URLs. Check `metadata.partial` an
 | `include_tags`       | boolean | no       | Include tag-based edges            |
 | `include_semantic`   | boolean | no       | Include semantic similarity edges  |
 | `semantic_threshold` | number  | no       | Similarity threshold (0-1)         |
+| `node_limit` | number | no | Maximum records (default and maximum 100) |
+| `edge_limit` | number | no | Maximum connections (default and maximum 200) |
 
 ### `traverse_graph`
 Get item and all its direct connections in the knowledge graph.

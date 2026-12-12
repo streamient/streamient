@@ -43,6 +43,8 @@ GET /api/v1/urls/:id
 
 The response includes `text_content`, the plain text parsed from the saved page, and `is_indexed`, which reports whether the URL document was indexed successfully.
 
+To read a section, request `GET /api/v1/urls/:id?mcp=true&offset=0&limit=4000`. The offset counts Unicode code points. Set a limit from 1 to 20,000. Use `next_offset` while `has_more` is true. With `mcp=true`, save and update requests return compact metadata.
+
 ## Update URL
 
 ```

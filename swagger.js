@@ -3,6 +3,7 @@ const textRangeParameters = [
     { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Unicode code point offset.' },
     { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 } },
 ];
+const compactWrite = { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return saved URL metadata without extracted text or rendered HTML.' };
 const swaggerSpec = {
     openapi: '3.0.3',
     info: {
@@ -1496,15 +1497,22 @@ const swaggerSpec = {
             get: {
                 tags: ['Emails'],
                 summary: 'Get thread by message references',
-	                parameters: [
-	                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
-	                    { name: 'order', in: 'query', required: false, schema: { type: 'string', enum: ['asc', 'desc'], default: 'asc' } },
-	                ],
-	                responses: {
-	                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { thread: { type: 'array', items: { $ref: '#/components/schemas/Email' } } } } } } },
-	                },
-	            },
-	        },
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'order', in: 'query', schema: { type: 'string', enum: ['asc', 'desc'], default: 'asc' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return one page of message summaries.' },
+                    { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
+                    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+                ],
+                responses: {
+                    200: { description: 'Full conversation or a page of summaries with mcp=true', content: { 'application/json': { schema: { type: 'object', properties: { thread: { oneOf: [
+                        { type: 'array', items: { $ref: '#/components/schemas/Email' } },
+                        { type: 'object', properties: { emails: { type: 'array', items: { type: 'object' } }, page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer' }, has_more: { type: 'boolean' } } },
+                    ] } } } } } },
+                    400: { description: 'Invalid page or limit' },
+                },
+            },
+        },
         '/emails/search': {
             post: {
                 tags: ['Emails'],
@@ -1537,12 +1545,13 @@ const swaggerSpec = {
             post: {
                 tags: ['URLs'],
                 summary: 'Save a URL',
+                parameters: [compactWrite],
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' }, screenshot_data_url: { type: 'string', description: 'Optional browser-captured screenshot data URL for authenticated or paywalled pages.' } }, required: ['url'] } } },
                 },
                 responses: {
-                    201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' } } } } } },
+                    201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { duplicate: { type: 'boolean' }, url: { $ref: '#/components/schemas/Url' } } } } } },
                     200: { description: 'URL already saved', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, duplicate: { type: 'boolean' } } } } } },
                 },
             },
@@ -1551,7 +1560,7 @@ const swaggerSpec = {
             get: {
                 tags: ['URLs'],
                 summary: 'Get a URL',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Supply offset or limit for a section of text with has_more, total_chars and next_offset.' }, ...textRangeParameters],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1561,7 +1570,7 @@ const swaggerSpec = {
                 tags: ['URLs'],
                 summary: 'Update a URL',
                 description: 'Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
@@ -2461,13 +2470,16 @@ const swaggerSpec = {
                 tags: ['Graph'],
                 summary: 'Get the knowledge graph data (nodes and edges)',
                 parameters: [
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Apply node and edge limits.' },
+                    { name: 'node_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 100 } },
+                    { name: 'edge_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 200 } },
                     { name: 'project_id', in: 'query', schema: { type: 'string' }, description: 'Filter by project' },
                     { name: 'include_tags', in: 'query', schema: { type: 'string', default: 'true' }, description: 'Include tag-based edges' },
                     { name: 'include_semantic', in: 'query', schema: { type: 'string', default: 'false' }, description: 'Include semantic similarity edges' },
                     { name: 'semantic_threshold', in: 'query', schema: { type: 'number', default: 0.7 }, description: 'Semantic similarity threshold' },
                 ],
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } }, metadata: { type: 'object', properties: { partial: { type: 'boolean' }, failed_sources: { type: 'array', items: { type: 'string' } }, truncated: { type: 'boolean' }, node_limit: { type: 'integer' }, total_nodes: { type: 'integer', nullable: true }, nodes_truncated: { type: 'boolean' }, tags_truncated: { type: 'boolean' }, semantic_truncated: { type: 'boolean' } } } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } }, metadata: { type: 'object', properties: { partial: { type: 'boolean' }, failed_sources: { type: 'array', items: { type: 'string' } }, truncated: { type: 'boolean' }, node_limit: { type: 'integer' }, total_nodes: { type: 'integer', nullable: true }, nodes_truncated: { type: 'boolean' }, edge_limit: { type: 'integer' }, edges_truncated: { type: 'boolean' }, tags_truncated: { type: 'boolean' }, semantic_truncated: { type: 'boolean' } } } } } } } },
                 },
             },
         },

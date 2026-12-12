@@ -60,7 +60,8 @@ export async function getNote(host_id, noteId, { mcp = false } = {}) {
 }
 
 export async function updateNote(host_id, noteId, data, ctx = {}) {
-	const linked = await Note.findOne({ _id: noteId, host_id }).select('obsidian_source project').lean();
+	const textOnly = data.text_content !== undefined && data.content === undefined && data.markdown_content === undefined;
+	const linked = await Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).select(textOnly ? 'obsidian_source project content' : 'obsidian_source project').lean();
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (!linked.obsidian_source?.file_id && data.markdown_content !== undefined) throw Object.assign(new Error('Use content for an ordinary note. Only linked notes accept markdown_content.'), { status: 400, code: 'markdown_requires_linked_note' });
@@ -76,6 +77,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		if (ctx.channel === 'mcp') return { ...(record.toObject?.() ?? record), markdown_content: String(data.markdown_content) };
 		return attachItemHtml('note', record);
 	}
+	if (textOnly && linked.content) throw Object.assign(new Error('Update content to change a formatted note.'), { status: 400, code: 'note_content_required' });
 	const update = {};
 	if (data.title !== undefined) update.title = data.title;
 	if (data.content !== undefined) update.content = data.content;
@@ -96,7 +98,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	let note;
 	try {
 		const apply = (session) => Note.findOneAndUpdate(
-			{ _id: noteId, host_id, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt, in_trash: { $ne: true } } : {}), ...(ctx.channel === 'mobile' ? { 'obsidian_source.file_id': null } : {}) },
+			{ _id: noteId, host_id, in_trash: { $ne: true }, ...(textOnly ? { content: { $in: ['', null] } } : {}), ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}), ...(ctx.channel === 'mobile' ? { 'obsidian_source.file_id': null } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(expectedUpdatedAt ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);

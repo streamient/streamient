@@ -81,7 +81,7 @@ export async function getMemory(host_id, memoryId, { mcp = false } = {}) {
 }
 
 export async function updateMemory(host_id, memoryId, data, ctx = {}) {
-	const linked = await Memory.findOne({ _id: memoryId, host_id }).select('obsidian_source project').lean();
+	const linked = await Memory.findOne({ _id: memoryId, host_id, in_trash: { $ne: true } }).select('obsidian_source project').lean();
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
@@ -96,6 +96,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (data.tags !== undefined) update.tags = data.tags;
 	if (data.source !== undefined) update.source = data.source;
 	if (data.project !== undefined) update.project = data.project;
+	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one memory field to update.'), { status: 400, code: 'empty_memory_update' });
 	update.is_indexed = false;
 	if (ctx.expected_updated_at) update.updatedAt = new Date(Math.max(Date.now(), Date.parse(ctx.expected_updated_at) + 1));
 
@@ -107,7 +108,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	let mem;
 	try {
 		const apply = (session) => Memory.findOneAndUpdate(
-			{ _id: memoryId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
+			{ _id: memoryId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(ctx.expected_updated_at ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);

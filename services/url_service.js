@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { validatePublicUrl } from '../modules/public_url.js';
 import { Url } from '../model/url.js';
-import { queryForSave } from '../model/mongoose.js';
+import { queryForSave, textWindowProjection } from '../model/mongoose.js';
 import { searchCollection, indexDocument, removeDocument, syncCrawledPageProject } from '../modules/typesense.js';
 import { extractUrlContent } from '../modules/url_content_extractor.js';
 import { emitToTenant } from '../modules/socket.js';
@@ -165,14 +165,18 @@ export async function listUrls(host_id, projectId, { page = 1, limit = 50, offse
 	return mcp ? docs : attachScreenshotUrls(docs);
 }
 
-export async function getUrl(host_id, urlId, { mcp = false } = {}) {
+export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
+	if (mcp && range) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select({
+		title: 1, url: 1, description: 1, tags: 1, project: 1, crawl_enabled: 1, last_crawled: 1,
+		...textWindowProjection('$text_content', range),
+	}).lean();
 	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_frontier -crawl_visited -screenshot -og_image').lean();
 	const doc = await Url.findOne({ _id: urlId, host_id }).lean();
 	return attachScreenshotUrl(doc);
 }
 
 export async function updateUrl(host_id, urlId, data, ctx = {}) {
-	const current = await Url.findOne({ _id: urlId, host_id }).select('project').lean();
+	const current = await Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('project').lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);
 	const update = {};
@@ -189,6 +193,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();
 	}
+	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one url field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
@@ -199,7 +204,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	let urlDoc;
 	try {
 		const apply = (session) => Url.findOneAndUpdate(
-			{ _id: urlId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
+			{ _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(session ? { session } : {}) },
 		);
