@@ -178,6 +178,25 @@ describe('Email forwarding import route', () => {
 		}
 	});
 
+	it('acknowledges a saved email with a warning when both thread link attempts fail', async () => {
+		let attempts = 0;
+		Email.find = () => ({ select: () => ({ lean: async () => [{ _id: 'parent' }] }) });
+		GraphLink.updateOne = async () => { attempts++; throw new Error('internal error'); };
+		const server = createServer();
+		try {
+			const response = await request(server, JSON.stringify({ message_id: 'reply', references: ['parent'], from: 'sender@example.com', to: `${projectId}@email.streamient.com`, text: 'Body' }));
+			const json = await response.json();
+			assert.equal(response.status, 200);
+			assert.equal(json.accepted, true);
+			assert.equal(json.email_id, '507f1f77bcf86cd799439101');
+			assert.match(json.link_warning, /Email saved/);
+			assert.doesNotMatch(json.link_warning, /internal error/);
+			assert.equal(attempts, 2);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
 	it('moves filtered imported email to trash', async () => {
 		Project.findOneAndUpdate = () => ({
 			select() { return this; },

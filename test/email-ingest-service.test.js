@@ -11,11 +11,14 @@ afterAccountWork(() => { restoreAccountWork(); });
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import config from '../config.js';
+import { AuditLog } from '../model/audit_log.js';
+import { emailTools } from '../apps/mcp/tools/emails.js';
 import { GraphLink } from '../model/graph_link.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
 import { getCache } from '../modules/cache.js';
-import { getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
+import { applyProjectEmailFilterToInbox, getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
 
 describe('Email ingest storage service', () => {
 	const originalEmailFindOne = Email.findOne;
@@ -23,8 +26,10 @@ describe('Email ingest storage service', () => {
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
 	const originalGraphLinkUpdateOne = GraphLink.updateOne;
+	const originalAdapter = config.socketIO.adapter;
 
 	beforeEach(() => {
+		config.socketIO.adapter = 'memory';
 		Email.findOne = () => ({ lean: async () => null });
 		Email.findOneAndUpdate = async (_filter, update) => ({ value: await Email.create({ ...update.$set, ...update.$setOnInsert }), lastErrorObject: { updatedExisting: false } });
 		Email.find = () => ({
@@ -36,6 +41,7 @@ describe('Email ingest storage service', () => {
 	});
 
 	afterEach(() => {
+		config.socketIO.adapter = originalAdapter;
 		Email.findOne = originalEmailFindOne;
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
@@ -132,28 +138,31 @@ describe('Email ingest storage service', () => {
 		assert.notEqual(results[0]._id, results[1]._id);
 	});
 
-	it('re-ingesting an existing Message-ID keeps trash state, labels, project and owner', async () => {
-		let update;
-		let filter;
-		Email.findOneAndUpdate = async (appliedFilter, applied) => {
-			filter = appliedFilter;
-			update = applied;
-			return { value: { _id: 'email-1', project: appliedFilter.project, in_trash: true }, lastErrorObject: { updatedExisting: true } };
-		};
-		const email = await ingestEmail('507f1f77bcf86cd799439012', 'host-1', { project: '507f1f77bcf86cd799439011', labels: ['Fresh'], parsed_email: { message_id: '<retry@example.com>', text: 'Retry' } }, { skipSideEffects: true });
-		for (const field of ['in_trash', 'trashed_at', 'labels', 'project', 'owner']) {
-			assert.equal(field in update.$set, false, `${field} must not be in $set`);
-			assert.equal(field in update.$setOnInsert, true, `${field} must be in $setOnInsert`);
-		}
-		assert.equal(update.$set.is_indexed, false);
-		assert.equal(update.$set.text_content, 'Retry');
-		assert.equal(String(filter.project), '507f1f77bcf86cd799439011', 'updates are limited to the leased project');
-		assert.equal(email.in_trash, true);
+	it('keeps the entire original message and version when a partial retry arrives', async (t) => {
+		const project = '507f1f77bcf86cd799439011';
+		const saved = { _id: 'email-1', project, mailbox: 'archived', in_trash: false, labels: ['keep'], owner: 'original', is_indexed: true, text_content: 'Saved', updatedAt: new Date(100) };
+		Email.findOneAndUpdate = originalEmailUpsert;
+		t.mock.method(Email.collection, 'findOneAndUpdate', async (filter, update, options) => {
+			assert.equal(String(filter.project), project);
+			assert.deepEqual(Object.keys(update), ['$setOnInsert']);
+			assert.equal(update.$setOnInsert.createdAt.getTime(), update.$setOnInsert.updatedAt.getTime());
+			assert.equal(update.$setOnInsert.text_content, '');
+			assert.equal(options.upsert, true);
+			return { value: { ...saved }, lastErrorObject: { updatedExisting: true } };
+		});
+		const index = t.mock.fn();
+		const email = await ingestEmail('507f1f77bcf86cd799439012', 'host-1', { project, labels: ['Fresh'], parsed_email: { message_id: '<retry@example.com>', subject: 'Retry' } }, { indexEmailFn: index });
+		assert.deepEqual(email, saved);
+		assert.equal(index.mock.callCount(), 0);
 	});
 
-	it('reports a content-hash duplicate stored in another project instead of creating a copy', async () => {
-		Email.findOne = () => ({ lean: async () => ({ _id: 'email-other', project: '507f1f77bcf86cd7994390ff' }) });
-		Email.findOneAndUpdate = async () => assert.fail('must not update another project');
+	it('reports a content-hash duplicate stored in another project without changing it', async (t) => {
+		t.mock.method(Email, 'init', async () => {});
+		Email.findOneAndUpdate = async (query, update) => {
+			assert.deepEqual(query, { host_id: 'host-1', raw_hash: 'hash' });
+			assert.deepEqual(Object.keys(update), ['$setOnInsert']);
+			return { value: { _id: 'email-other', project: '507f1f77bcf86cd7994390ff' }, lastErrorObject: { updatedExisting: true } };
+		};
 		Email.create = async () => assert.fail('must not create a duplicate');
 		await assert.rejects(ingestEmail('507f1f77bcf86cd799439012', 'host-1', { project: '507f1f77bcf86cd799439011', parsed_email: { raw_hash: 'hash', subject: 'Dup', text: 'Body' } }, { skipSideEffects: true }), (err) => err.code === 'email_already_exists' && err.status === 409);
 	});
@@ -172,13 +181,86 @@ describe('Email ingest storage service', () => {
 		await assert.rejects(ingestEmail('507f1f77bcf86cd799439012', 'host-1', data, { skipSideEffects: true }), /unrelated index/);
 	});
 
-	it('creates a replacement when the hash-deduplicated row was deleted before persistence', async () => {
-		Email.findOne = () => ({ lean: async () => ({ _id: 'deleted-email', project: '507f1f77bcf86cd799439011' }) });
-		Email.findOneAndUpdate = async () => null;
-		Email.create = async (payload) => Array.isArray(payload) ? [{ _id: 'replacement-email', ...payload[0] }] : { _id: 'replacement-email', ...payload };
-		const email = await ingestEmail('507f1f77bcf86cd799439012', 'host-1', { project: '507f1f77bcf86cd799439011', parsed_email: { raw_hash: 'hash', subject: 'Replacement', text: 'Body' } }, { skipSideEffects: true });
-		assert.equal(email._id, 'replacement-email');
-		assert.equal(email.subject, 'Replacement');
+	it('atomically inserts raw email without a Message-ID by tenant and hash', async (t) => {
+		t.mock.method(Email, 'init', async () => {});
+		const project = '507f1f77bcf86cd799439011';
+		const raw_email = 'From: a@example.com\r\nSubject: Hello\r\n\r\nBody';
+		const docs = new Map();
+		Email.findOne = () => assert.fail('no pre-read');
+		Email.findOneAndUpdate = async (query, update, options) => {
+			assert.deepEqual(Object.keys(query).sort(), ['host_id', 'raw_hash']);
+			assert.match(query.raw_hash, /^[a-f0-9]{64}$/);
+			assert.equal(update.$setOnInsert.raw_hash_guard, true);
+			assert.equal(options.timestamps, false);
+			assert.equal(options.upsert, true);
+			const key = JSON.stringify(query);
+			const existing = docs.get(key);
+			const value = existing || { _id: String(docs.size), ...update.$setOnInsert };
+			docs.set(key, value);
+			return { value, lastErrorObject: { updatedExisting: !!existing } };
+		};
+		const ingest = (host) => ingestEmail('507f1f77bcf86cd799439012', host, { project, raw_email }, { skipSideEffects: true });
+		const rows = await Promise.all(['host-1', 'host-1', 'host-2'].map(ingest));
+		assert.equal(rows[0]._id, rows[1]._id);
+		assert.notEqual(rows[0]._id, rows[2]._id);
+		Email.findOneAndUpdate = async () => { throw Object.assign(new Error('duplicate'), { code: 11000, keyPattern: { host_id: 1, raw_hash: 1 } }); };
+		await assert.rejects(ingest('host-1'), { code: 'email_already_exists', status: 409 });
+	});
+
+	it('retries thread linking after save and preserves the actual index outcome in compact receipts', async (t) => {
+		t.mock.method(AuditLog, 'create', async () => {});
+		t.mock.method(getCache(), 'invalidateScope', async () => {});
+		const project = '507f1f77bcf86cd799439011';
+		const owner = '507f1f77bcf86cd799439012';
+		Email.find = () => ({ select: () => ({ lean: async () => [{ _id: 'parent' }] }) });
+		Email.create = async (payload) => ({ ...payload, _id: '507f1f77bcf86cd799439013' });
+		for (const persistent of [true, false]) {
+			let links = 0;
+			let indexed = 0;
+			GraphLink.updateOne = async () => {
+				if (++links === 1 || persistent) throw new Error('private link failure');
+				return { upsertedCount: 1 };
+			};
+			const indexEmailFn = async () => { indexed++; if (!persistent) throw new Error('index unavailable'); };
+			const api = { post: async (_url, data) => ({ email: await ingestEmail(owner, 'host-1', data, { indexEmailFn }) }) };
+			const result = await emailTools(api, project, 5).ingest_email.handler({ parsed_email: { message_id: 'reply', references: ['parent'], text: 'Reply' } });
+			const receipt = result.structuredContent.data;
+			assert.equal(links, 2);
+			assert.equal(indexed, 1);
+			assert.equal(receipt.search_pending, !persistent);
+			if (persistent) assert.match(receipt.link_warning, /Email saved/);
+			else assert.equal(receipt.link_warning, undefined);
+			assert.doesNotMatch(JSON.stringify(receipt), /private link failure/);
+		}
+	});
+
+	it('only trashes and indexes unchanged, still-matching inbox rows', async (t) => {
+		t.mock.method(getCache(), 'invalidateScope', async () => {});
+		const project = '507f1f77bcf86cd799439011';
+		const saved = ['unchanged', 'archived', 'edited', 'relabeled', 'new-version'].map((_id) => ({ _id, from: ['sender@example.com'], subject: 'Noise', labels: ['keep'], updatedAt: new Date(100) }));
+		const inbox = { host_id: 'host-1', project, mailbox: 'inbox', in_trash: { $ne: true } };
+		Project.findOne = () => ({ select: () => ({ lean: async () => ({ _id: project, email_filter: 'subject:noise' }) }) });
+		Email.find = (query) => {
+			assert.deepEqual(query, inbox);
+			return { select: () => ({ lean: async () => saved }) };
+		};
+		const current = saved.map((doc) => ({ ...inbox, ...doc }));
+		current[1].mailbox = 'archived';
+		current[2].subject = 'Important';
+		current[3].labels = ['new'];
+		current[4].updatedAt = new Date(101);
+		Email.findOneAndUpdate = (query, update, options) => ({ lean: async () => {
+			assert.equal(options.returnDocument, 'after');
+			const row = current.find((row) => row._id === query._id);
+			assert.deepEqual(query, { ...inbox, ...saved.find((doc) => doc._id === row._id) });
+			if (Object.keys(query).some((key) => row[key] !== query[key] && key !== 'in_trash')) return null;
+			return Object.assign(row, update.$set);
+		} });
+		const indexed = [];
+		const result = await applyProjectEmailFilterToInbox('host-1', project, { indexEmailsFn: async (_host, _type, docs) => { indexed.push(...docs); } });
+		assert.deepEqual(result, { project, filter_configured: true, processed: 5, matched: 5, moved: 1, email_ids: ['unchanged'] });
+		assert.deepEqual(indexed, [current[0]]);
+		assert.deepEqual(current.map((row) => row.labels), [[], ['keep'], ['keep'], ['new'], ['keep']]);
 	});
 
 	it('fences publication so a deactivated destination project inserts nothing', async () => {
@@ -360,7 +442,7 @@ describe('Email ingest storage service', () => {
 		assert.equal(snapshotReads, 513, 'a large list stops the snapshot probe at the row cap');
 		assert.deepEqual(v5.emails.map(({ _id }) => _id), first.map(({ _id }) => _id));
 		assert.equal(v5.emails[2].updatedAt.getTime(), docs[3].updatedAt.getTime());
-		docs[0].subject = 'x'.repeat(256 * 1024);
+		docs[0].references.push('x'.repeat(256 * 1024));
 		await listEmailPage('host-1', project, { userId: 'reader', limit: 5 });
 		assert.equal(snapshotReads, 514);
 		assert.equal(snapshotClosed, 2);
@@ -388,9 +470,16 @@ describe('Email ingest storage service', () => {
 			{ ...active, in_trash: true, _id: 'trash', references: ['c'], createdAt: at(6) },
 		];
 		Email.find = (query, projection) => {
-			assert.deepEqual(query, { host_id: host, project, in_trash: false });
+			const { _id, ...scope } = query;
+			assert.deepEqual(scope, { host_id: host, project, in_trash: false });
 			assert.doesNotMatch(projection, /text_content|html_content/);
-			const matching = inbox.filter((row) => Object.entries(query).every(([field, value]) => row[field] === value));
+			const matching = inbox.filter((row) => Object.entries(scope).every(([field, value]) => row[field] === value));
+			if (_id) {
+				assert.equal(_id.$in.length, 1);
+				assert.match(projection, /subject/);
+				return { lean: async () => matching.filter((row) => _id.$in.includes(row._id)) };
+			}
+			assert.doesNotMatch(projection, /subject|from|\bto\b|labels|mailbox/);
 			return { limit(n) {
 				assert.equal(n, 513);
 				return { lean: () => ({ cursor: () => ({
@@ -435,6 +524,44 @@ describe('Email ingest storage service', () => {
 		await assert.rejects(listEmailPage(host, project, resume), invalid);
 	});
 
+	it('hydrates five display rows per cursor page and rejects a changed row during hydration', async (t) => {
+		const cache = new Map();
+		t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+		t.mock.method(getCache(), 'set', async (key, value) => { cache.set(key, value); return true; });
+		const opts = { userId: 'reader', limit: 5 };
+		const docs = Array.from({ length: 512 }, (_, n) => ({
+			_id: String(n).padStart(24, '0'), message_id: `mail-${n}`, createdAt: new Date(1000 - n), updatedAt: new Date(1000 - n),
+			subject: 'x'.repeat(200), from: ['sender@example.org'], to: ['recipient@example.org'], labels: ['inbox'], mailbox: 'inbox',
+		}));
+		let hydrated = 0;
+		let bytes = 0;
+		let stale = false;
+		Email.find = (query, projection) => {
+			const fields = projection.split(' ');
+			const selected = query._id ? docs.filter((doc) => query._id.$in.includes(doc._id)) : docs;
+			const rows = selected.map((row) => Object.fromEntries(fields.map((field) => [field, row[field]])));
+			bytes += Buffer.byteLength(JSON.stringify(rows));
+			if (fields.includes('subject')) hydrated += rows.length;
+			if (query._id) {
+				if (stale) rows[0].references = ['new-bridge'];
+				return { lean: async () => rows.reverse() };
+			}
+			return { limit() { return this; }, lean() { return this; }, cursor: () => ({ async *[Symbol.asyncIterator]() { yield* rows; } }) };
+		};
+		const first = await listEmailPage('host-1', undefined, opts);
+		assert.equal(hydrated, 5);
+		bytes = 0;
+		const resume = { ...opts, cursor: first.next_cursor };
+		const second = await listEmailPage('host-1', undefined, resume);
+		assert.equal(hydrated, 10);
+		assert.deepEqual(second.emails.map((row) => row._id), docs.slice(5, 10).map((row) => row._id));
+		const fullBytes = Buffer.byteLength(JSON.stringify(docs));
+		t.diagnostic(`512-row cursor with limit 5: ${bytes} projected JSON bytes vs ${fullBytes} with all display fields`);
+		assert.ok(bytes < fullBytes / 2);
+		stale = true;
+		await assert.rejects(listEmailPage('host-1', undefined, resume), { code: 'invalid_email_cursor', status: 409 });
+	});
+
 	it('MCP email lists expose the next numeric page when the cache cannot retain a cursor', async (t) => {
 		t.mock.method(getCache(), 'set', async () => false);
 		const docs = [
@@ -443,6 +570,7 @@ describe('Email ingest storage service', () => {
 			{ _id: 'c', message_id: 'c', updatedAt: new Date(1000) },
 		];
 		Email.find = filter => {
+			if (filter._id?.$in) return { lean: async () => docs.filter((row) => filter._id.$in.includes(row._id)) };
 			if (filter._id) return { select() { return this; }, lean: async () => [] };
 			if ('createdAt' in filter) {
 				const rows = filter.updatedAt?.$ne === null ? [...docs] : [];
@@ -467,8 +595,7 @@ describe('Email ingest storage service', () => {
 			});
 			assert.deepEqual(pipeline, [
 				{ $match: match },
-				{ $set: { attachment_text: projection('$attachment_text_content', 0, 2), body_text: projection('$text_content', 1, 1) } },
-				{ $unset: ['attachment_text_content', 'text_content', 'html_content', 'html_content_has_remote_images'] },
+				{ $project: { _id: 1, project: 1, subject: 1, mailbox: 1, labels: 1, from: 1, to: 1, cc: 1, bcc: 1, source: 1, in_trash: 1, createdAt: 1, updatedAt: 1, attachment_text: projection('$attachment_text_content', 0, 2), body_text: projection('$text_content', 1, 1) } },
 			]);
 			return [{ _id: 'email-1', body_text: window, attachment_text: window }];
 		});

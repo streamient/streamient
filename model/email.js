@@ -20,6 +20,7 @@ const emailSchema = new mongoose.Schema(
 
 		source: { type: String, enum: ['api', 'emailforwarding'], default: 'api' },
 		raw_hash: { type: String, default: '' },
+		raw_hash_guard: { type: Boolean, select: false },
 		mailbox: { type: String, enum: ['inbox', 'archived', 'sent', 'spam'], default: 'inbox' },
 		labels: [{ type: String, trim: true }],
 
@@ -43,6 +44,8 @@ emailSchema.index({ host_id: 1, in_trash: 1, labels: 1 });
 emailSchema.index({ is_indexed: 1, in_trash: 1 });
 emailSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });
 emailSchema.index({ host_id: 1, message_id: 1 }, { unique: true, name: 'host_message_id_unique', partialFilterExpression: { message_id: { $type: 'string', $gt: '' } } });
+// Only new hash-only deliveries opt in. Existing duplicate hashes must not block index creation.
+emailSchema.index({ host_id: 1, raw_hash: 1 }, { unique: true, name: 'host_raw_hash_unique', partialFilterExpression: { raw_hash_guard: true } });
 emailSchema.index({ host_id: 1, references: 1 });
 emailSchema.index({ host_id: 1, in_reply_to: 1 });
 

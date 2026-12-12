@@ -102,8 +102,8 @@ export function compactWrite({ _id, title, project, updatedAt, is_indexed, dupli
 	return compactMetadata({ _id, title, project, updatedAt, is_indexed, duplicate, sync_warning, metadata_truncated });
 }
 
-export function compactEmailWrite({ _id, project, subject, createdAt, updatedAt, is_indexed, metadata_truncated }) {
-	return compactMetadata({ _id, project, subject, createdAt, updatedAt, is_indexed, metadata_truncated });
+export function compactEmailWrite({ _id, project, subject, createdAt, updatedAt, is_indexed, link_warning, metadata_truncated }) {
+	return compactMetadata({ _id, project, subject, createdAt, updatedAt, is_indexed, link_warning, metadata_truncated });
 }
 
 export function mcpIndexedWrite(value, options) {

@@ -17,6 +17,7 @@ import { searchCollection } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
 import * as audit from './audit_service.js';
+import { sanitizeText } from '../modules/text_sanitize.js';
 import { sanitizeEmailHtml } from '../modules/email_html_sanitizer.js';
 import { indexEmailNow, indexEmailsNow } from './email_index_service.js';
 import { cacheGet, cacheSet } from '../modules/cache.js';
@@ -36,8 +37,7 @@ const MAX_THREAD_SNAPSHOT_BYTES = 64 * 1024;
 const THREAD_SNAPSHOT_TTL_SECONDS = 120;
 const MCP_EMAIL_FIELDS = 'project subject from to labels mailbox';
 const MCP_THREAD_FIELDS = `${MCP_EMAIL_FIELDS} createdAt updatedAt`;
-const MCP_EMAIL_SNAPSHOT_FIELDS = `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`;
-const MCP_EMAIL_SNAPSHOT_COLUMNS = MCP_EMAIL_SNAPSHOT_FIELDS.split(' ');
+const MCP_EMAIL_SNAPSHOT_COLUMNS = EMAIL_THREAD_FIELDS.split(' ');
 const MAX_EMAIL_LIST_SNAPSHOT_ROWS = 512;
 const MAX_EMAIL_LIST_SNAPSHOT_BYTES = 256 * 1024;
 const EMAIL_LIST_SNAPSHOT_TTL_SECONDS = 120;
@@ -263,7 +263,7 @@ export async function parseEmailInput(data) {
 		text_content: normalizeBodyText(parsed),
 		...normalizeHtmlContent(parsed.html || parsed.html_content || parsed.body_html),
 		attachment_text_content: [String(parsed.attachment_text_content || ''), await extractAttachmentTextContent(parsed.attachments || [])].filter(Boolean).join('\n'),
-		raw_hash: parsed.raw_hash || '',
+		raw_hash: typeof parsed.raw_hash === 'string' ? sanitizeText(parsed.raw_hash).trim() : '',
 	};
 }
 
@@ -285,7 +285,7 @@ export function parseForwardedEmailInput(data) {
 		text_content: normalizeBodyText(parsed),
 		...normalizeHtmlContent(parsed.html || parsed.html_content || parsed.body_html),
 		attachment_text_content: '',
-		raw_hash: parsed.raw_hash || '',
+		raw_hash: typeof parsed.raw_hash === 'string' ? sanitizeText(parsed.raw_hash).trim() : '',
 	};
 }
 
@@ -463,6 +463,7 @@ async function createEmailThreadLinks(email, userId, host_id, options = {}) {
 
 	let created = false;
 	for (const linkedEmail of linkedEmails) {
+		const now = new Date();
 		const result = await GraphLink.updateOne(
 			{
 				host_id,
@@ -478,16 +479,31 @@ async function createEmailThreadLinks(email, userId, host_id, options = {}) {
 					target_id: email._id,
 					target_type: 'emails',
 					label: 'thread',
+					createdAt: now,
+					updatedAt: now,
 					owner: userId,
 					host_id,
 				},
 			},
-			{ upsert: true },
+			{ upsert: true, timestamps: false },
 		);
 		if (result.upsertedCount > 0) created = true;
 	}
 
 	if (created && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
+}
+
+async function linkSavedEmail(email, host_id, ctx) {
+	if (email.in_trash) return;
+	for (let attempt = 1; attempt <= 2; attempt++) {
+		try {
+			await createEmailThreadLinks(email, email.owner, host_id, ctx);
+			return;
+		} catch (err) {
+			log.warn({ err, host_id, email_id: email._id, attempt }, 'Saved email thread link failed');
+		}
+	}
+	return 'Email saved. Some thread links could not be created.';
 }
 
 function emailPayloadObject(email) {
@@ -535,77 +551,58 @@ async function persistEmail(userId, host_id, normalized, data, ctx = {}) {
 	}
 
 	const inTrash = Boolean(data.in_trash);
-
-	// Content-hash dedup is a best-effort read; keep it out of the project-write transaction.
-	const existingByHash = !normalized.message_id && normalized.raw_hash
-		? await Email.findOne({ raw_hash: normalized.raw_hash, host_id }).lean()
-		: null;
-
+	const byHash = !normalized.message_id && Boolean(normalized.raw_hash);
+	if (byHash) await Email.init();
 	const { projectId: project, release, publish } = await acquireProjectWrite(host_id, data.project, ctx);
-	// Updates only touch an email in the leased project; one stored in another project hits the Message-ID unique index (409) instead of bypassing that project's fence.
-	const projectGuard = { project };
 	let email;
-	let created = false;
+	let created;
 	try {
-		const persist = async (session) => {
+		({ email, created } = await publish(async (session) => {
 			const payload = {
 				...normalized,
 				source: data.source === 'emailforwarding' ? 'emailforwarding' : 'api',
 				mailbox: normalizeMailbox(data.mailbox),
 				host_id,
 				is_indexed: false,
-			};
-			// User-controlled state: a re-ingest (e.g. forwarder retry) must not restore, relabel or move an existing email.
-			const insertOnly = {
 				labels: inTrash ? [] : normalizeLabels(data.labels),
 				project,
 				owner: userId,
 				in_trash: inTrash,
 				trashed_at: inTrash ? (data.trashed_at || new Date()) : null,
 			};
-
-			if (normalized.message_id) {
-				// Atomic tenant-scoped Message-ID upsert shares the project fence
-				// session. A 11000 aborts the transaction; no in-session
-				// read-after-upsert fallback is possible, so it propagates.
-				const result = await Email.findOneAndUpdate(
-					{ host_id, message_id: normalized.message_id, ...projectGuard },
-					{ $set: payload, $setOnInsert: insertOnly },
-					{ upsert: true, returnDocument: 'after', includeResultMetadata: true, session },
-				);
-				return { email: result.value, created: !result.lastErrorObject.updatedExisting };
+			if (!normalized.message_id && !byHash) {
+				const doc = session ? (await Email.create([payload], { session }))[0] : await Email.create(payload);
+				return { email: doc, created: true };
 			}
 
-			if (existingByHash) {
-				// Same content already stored in another project: report the duplicate instead of creating a second copy.
-				if (String(existingByHash.project) !== String(project)) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
-				const result = await Email.findOneAndUpdate({ _id: existingByHash._id, host_id, ...projectGuard }, { $set: payload }, { returnDocument: 'after', session });
-				if (result) return { email: result, created: false };
-			}
-
-			const createdDoc = session ? (await Email.create([{ ...payload, ...insertOnly }], { session }))[0] : await Email.create({ ...payload, ...insertOnly });
-			return { email: createdDoc, created: true };
-		};
-		const outcome = await publish(persist);
-		email = outcome.email;
-		created = outcome.created;
+			// Match historical hashes too. The partial unique index protects concurrent
+			// inserts across projects without changing or removing any historical row.
+			const filter = byHash ? { host_id, raw_hash: normalized.raw_hash } : { host_id, project, message_id: normalized.message_id };
+			if (byHash) payload.raw_hash_guard = true;
+			const now = new Date();
+			const result = await Email.findOneAndUpdate(
+				filter,
+				{ $setOnInsert: { ...payload, createdAt: now, updatedAt: now } },
+				{ upsert: true, timestamps: false, returnDocument: 'after', includeResultMetadata: true, session },
+			);
+			if (byHash && String(result.value.project) !== String(project)) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
+			return { email: result.value, created: !result.lastErrorObject.updatedExisting };
+		}));
 	} catch (err) {
-		if (err?.code === 11000 && err.keyPattern?.host_id && err.keyPattern?.message_id) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
+		if (err?.code === 11000 && err.keyPattern?.host_id && (err.keyPattern.message_id || err.keyPattern.raw_hash)) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
 		throw err;
 	} finally {
 		await release();
 	}
 
-	await createEmailThreadLinks(email, userId, host_id, { skipSideEffects: ctx.skipSideEffects });
-
-	if (!ctx.skipSideEffects) {
-		await indexEmailNow(host_id, email, emailIndexOptions(ctx));
-		await emitEmailCreatedOrUpdated(host_id, created ? 'email:created' : 'email:updated', email);
+	const link_warning = await linkSavedEmail(email, host_id, ctx);
+	if (created && !ctx.skipSideEffects) {
+		email.is_indexed = await indexEmailNow(host_id, email, emailIndexOptions(ctx));
+		await emitEmailCreatedOrUpdated(host_id, 'email:created', email);
 		invalidateGraphCache(host_id).catch(() => {});
-		audit.log({ action: created ? 'create' : 'update', resource: 'email', resource_id: email._id.toString(), user_id: userId, host_id, ...ctx });
+		audit.log({ action: 'create', resource: 'email', resource_id: email._id.toString(), user_id: userId, host_id, ...ctx });
 	}
-
-	return email;
+	return link_warning ? { ...emailPayloadObject(email), link_warning } : email;
 }
 
 export async function ingestEmail(userId, host_id, data, ctx = {}) {
@@ -636,37 +633,24 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 		};
 	}
 
-	const candidates = await Email.find({
-		host_id,
-		project: project._id,
-		mailbox: 'inbox',
-		in_trash: { $ne: true },
-	}).select('_id from subject').lean();
-	const matched = candidates.filter((email) => matchesEmailFilter(filterText, {
-		from: email.from || [],
-		subject: email.subject || '',
-	}));
-	const ids = matched.map((email) => stringifyObjectId(email._id)).filter(Boolean);
-
-	if (!ids.length) {
-		return {
-			project: stringifyObjectId(project._id),
-			filter_configured: true,
-			processed: candidates.length,
-			matched: 0,
-			moved: 0,
-			email_ids: [],
-		};
+	const inbox = { host_id, project: project._id, mailbox: 'inbox', in_trash: { $ne: true } };
+	const candidates = await Email.find(inbox).select('_id from subject labels updatedAt').lean();
+	const matched = candidates.filter((email) => matchesEmailFilter(filterText, email));
+	const updatedEmails = [];
+	const trashed_at = new Date();
+	// Use each conditional write result for indexing, notifications and the
+	// response. A concurrent edit, move or archive drops that row from the batch.
+	for (let i = 0; i < matched.length; i += 20) {
+		const batch = await Promise.all(matched.slice(i, i + 20).map(({ _id, subject, from, labels, updatedAt }) => Email.findOneAndUpdate(
+			{ ...inbox, _id, subject: subject ?? null, from: from ?? null, labels: labels ?? null, updatedAt: updatedAt ?? null },
+			{ $set: { in_trash: true, labels: [], trashed_at, is_indexed: false } },
+			{ returnDocument: 'after' },
+		).lean()));
+		updatedEmails.push(...batch.filter(Boolean));
 	}
+	const moved = updatedEmails.length;
 
-	const result = await Email.updateMany(
-		{ _id: { $in: ids }, host_id, project: project._id },
-		{ $set: { in_trash: true, labels: [], trashed_at: new Date(), is_indexed: false } },
-	);
-	const moved = result?.modifiedCount ?? result?.nModified ?? ids.length;
-
-	if (!ctx.skipSideEffects) {
-		const updatedEmails = await Email.find({ _id: { $in: ids }, host_id, project: project._id }).lean();
+	if (moved && !ctx.skipSideEffects) {
 		await indexEmailsNow(host_id, updatedEmails, emailIndexOptions(ctx));
 		for (const email of updatedEmails) {
 			await emitEmailCreatedOrUpdated(host_id, 'email:updated', email, { emitCounts: false, thread: [email] });
@@ -679,7 +663,7 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 				resource: 'email',
 				resource_id: 'project-email-filter',
 				host_id,
-				details: { project: stringifyObjectId(project._id), processed: candidates.length, matched: ids.length, moved },
+				details: { project: stringifyObjectId(project._id), processed: candidates.length, matched: matched.length, moved },
 				...ctx,
 			});
 		}
@@ -689,9 +673,9 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 		project: stringifyObjectId(project._id),
 		filter_configured: true,
 		processed: candidates.length,
-		matched: ids.length,
+		matched: matched.length,
 		moved,
-		email_ids: ids,
+		email_ids: updatedEmails.map((email) => stringifyObjectId(email._id)),
 	};
 }
 
@@ -786,13 +770,17 @@ function invalidEmailCursor(status = 409) {
 	return Object.assign(new Error('The email cursor is invalid or the list changed. Restart at page 1.'), { code: 'invalid_email_cursor', status });
 }
 
+function emailSnapshotRecord(row) {
+	return JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
+}
+
 async function readEmailListSnapshot(query) {
 	const rows = [];
 	let bytes = 0;
-	const cursor = Email.find(query, MCP_EMAIL_SNAPSHOT_FIELDS).limit(MAX_EMAIL_LIST_SNAPSHOT_ROWS + 1).lean().cursor({ batchSize: 50 });
+	const cursor = Email.find(query, EMAIL_THREAD_FIELDS).limit(MAX_EMAIL_LIST_SNAPSHOT_ROWS + 1).lean().cursor({ batchSize: 50 });
 	try {
 		for await (const row of cursor) {
-			const record = JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
+			const record = emailSnapshotRecord(row);
 			bytes += Buffer.byteLength(record);
 			if (rows.length === MAX_EMAIL_LIST_SNAPSHOT_ROWS || bytes > MAX_EMAIL_LIST_SNAPSHOT_BYTES) return null;
 			rows.push({ row, record });
@@ -832,8 +820,18 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 	let has_more;
 	if (snapshot) {
 		const orderedIds = cached?.orderedIds ?? collapseEmailsByThread(snapshot.rows.sort(compareMcpEmailDates)).map(({ _id }) => String(_id));
-		const docs = new Map(snapshot.rows.map((row) => [String(row._id), row]));
-		emails = orderedIds.slice(position, position + limit).map((id) => mcpEmailListRow(docs.get(id), MCP_THREAD_FIELDS));
+		const ids = orderedIds.slice(position, position + limit);
+		const versions = new Map(snapshot.rows.map((row) => [String(row._id), row]));
+		const pageDocs = ids.length ? await Email.find({ ...query, _id: { $in: ids } }, `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`).lean() : [];
+		const docs = new Map(pageDocs.map((row) => [String(row._id), row]));
+		// A move, deletion, edit or new thread edge between the two reads must
+		// invalidate the page instead of mixing versions or skipping a message.
+		emails = ids.map((id) => {
+			const doc = docs.get(id);
+			if (!doc || emailSnapshotRecord(doc) !== emailSnapshotRecord(versions.get(id))) throw invalidEmailCursor();
+			return mcpEmailListRow(doc, MCP_THREAD_FIELDS);
+		});
+		if (cached && cached.expiresAt <= Date.now()) throw invalidEmailCursor();
 		has_more = position + limit < orderedIds.length;
 		if (has_more) {
 			const expiresAt = cached?.expiresAt ?? Date.now() + EMAIL_LIST_SNAPSHOT_TTL_SECONDS * 1000;
@@ -866,10 +864,10 @@ export async function getEmail(host_id, emailId, { mcp = false, range, bodyRange
 		...(range ? { attachment_text: textWindowProjection('$attachment_text_content', range) } : {}),
 		...(bodyRange ? { body_text: textWindowProjection('$text_content', bodyRange) } : {}),
 	};
-	const exclude = bodyRange ? ['attachment_text_content', 'text_content', 'html_content', 'html_content_has_remote_images'] : 'attachment_text_content';
+	const metadata = bodyRange && !attachmentOnly ? { subject: 1, mailbox: 1, labels: 1, from: 1, to: 1, cc: 1, bcc: 1, source: 1, in_trash: 1, createdAt: 1, updatedAt: 1 } : {};
 	const [email] = await Email.aggregate([
 		{ $match: Email.findOne(query).cast(Email) },
-		...(attachmentOnly ? [{ $project: { _id: 1, project: 1, ...windows } }] : [{ $set: windows }, { $unset: exclude }]),
+		...(attachmentOnly || bodyRange ? [{ $project: { _id: 1, project: 1, ...metadata, ...windows } }] : [{ $set: windows }, { $unset: ['attachment_text_content', 'raw_hash_guard'] }]),
 	]);
 	return email;
 }
@@ -922,9 +920,9 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 	}
 
 	if (email) {
-		await createEmailThreadLinks(email, email.owner, host_id, { skipSideEffects: ctx.skipSideEffects });
+		const link_warning = await linkSavedEmail(email, host_id, ctx);
 		if (!ctx.skipSideEffects) {
-			await indexEmailNow(host_id, email, emailIndexOptions(ctx));
+			email.is_indexed = await indexEmailNow(host_id, email, emailIndexOptions(ctx));
 			await emitEmailCreatedOrUpdated(host_id, 'email:updated', email);
 			invalidateGraphCache(host_id).catch(() => {});
 		}
@@ -932,6 +930,7 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 			const details = audit.diffSnapshot(before, email);
 			audit.log({ action: 'update', resource: 'email', resource_id: emailId, host_id, details, ...ctx });
 		}
+		if (link_warning) return { ...emailPayloadObject(email), link_warning };
 	}
 
 	return email;
