@@ -1707,6 +1707,59 @@ export async function getFilteredCount(host_id, type, projectId) {
 	}
 }
 
+// Compare only the exported chunk IDs, never a whole source. A concurrent
+// publication has a new claim and therefore different immutable chunk IDs.
+async function pruneReindexChunks(host_id, { type, model, query = {} }, chunks) {
+	const ids = [...new Set(chunks.map((chunk) => chunk.source_id))];
+	const sources = await model.find({ host_id, ...query, _id: { $in: ids } }).select('_id index_claim').lean();
+	const claims = new Map(sources.map((source) => [String(source._id), source.index_claim || null]));
+	const confirmed = new Map();
+	const obsolete = [];
+	for (const { id, source_id, claim } of chunks) {
+		if (claims.get(source_id) === (claim || null)) continue;
+		if (!confirmed.has(source_id)) {
+			// Requeue suspect sources and use the atomic result to protect any
+			// publication that became current while the export was in flight.
+			const current = await model.findOneAndUpdate({ host_id, ...query, _id: source_id }, { $set: { is_indexed: false } }, { timestamps: false, returnDocument: 'after' }).select('index_claim').lean();
+			confirmed.set(source_id, current);
+		}
+		const current = confirmed.get(source_id);
+		if (!current || (current.index_claim || null) !== (claim || null)) obsolete.push(id);
+	}
+	if (obsolete.length) await removeDocumentsByIds(host_id, type, obsolete);
+}
+
+// Keep the exact ID filter below the request URL size limit.
+const REINDEX_PRUNE_BATCH_SIZE = 75;
+
+function parseReindexChunk(line) {
+	const { id, source_id, claim } = JSON.parse(line);
+	if (typeof id !== 'string' || !id || (source_id != null && typeof source_id !== 'string') || (claim != null && typeof claim !== 'string')) throw new Error('Invalid reindex chunk metadata');
+	// Pre-claim chunks used the source ID or source_id_chunk_N as their ID.
+	return { id, source_id: source_id || id.split('_')[0], claim };
+}
+
+async function reconcileReindexCollection(host_id, entry) {
+	const collection = getTypesenseClient().collections(buildCollectionName(entry.type, host_id));
+	const stream = await collection.documents().exportStream({ include_fields: 'id,source_id,claim' });
+	let partial = '';
+	let batch = [];
+	for await (const data of stream.setEncoding('utf8')) {
+		const lines = (partial + data).split('\n');
+		partial = lines.pop();
+		for (const line of lines) {
+			if (!line.trim()) continue;
+			batch.push(parseReindexChunk(line));
+			if (batch.length === REINDEX_PRUNE_BATCH_SIZE) {
+				await pruneReindexChunks(host_id, entry, batch);
+				batch = [];
+			}
+		}
+	}
+	if (partial.trim()) batch.push(parseReindexChunk(partial));
+	if (batch.length) await pruneReindexChunks(host_id, entry, batch);
+}
+
 // Queue the sources in place. Do not drop search collections, especially
 // pages, whose content exists only in Typesense until the next crawl.
 export async function reindexHost(host_id, models) {
@@ -1714,11 +1767,12 @@ export async function reindexHost(host_id, models) {
 	const generation = (collectionSetupGenerations.get(host_id) || 0) + 1;
 	collectionSetupGenerations.set(host_id, generation);
 	ensuredCollectionHosts.delete(host_id);
+	const entries = getIndexedTypeModelMap(models);
 	const rebuild = (async () => {
 		await previous?.catch(() => {});
 		const results = {};
 		let totalQueued = 0;
-		for (const { type, model, query = {} } of getIndexedTypeModelMap(models)) {
+		for (const { type, model, query = {} } of entries) {
 			// Preserve the previous claim so publication can retire its exact chunks.
 			const { matchedCount } = await model.updateMany({ host_id, ...query }, { $set: { is_indexed: false } }, { timestamps: false });
 			results[type] = { queued: matchedCount };
@@ -1737,7 +1791,15 @@ export async function reindexHost(host_id, models) {
 		return results;
 	})();
 	collectionSetupPromises.set(host_id, rebuild);
-	try { return await rebuild; } finally { if (collectionSetupPromises.get(host_id) === rebuild) collectionSetupPromises.delete(host_id); }
+	let results;
+	try { results = await rebuild; } finally { if (collectionSetupPromises.get(host_id) === rebuild) collectionSetupPromises.delete(host_id); }
+
+	// Search and indexing can proceed while cleanup streams only ID metadata.
+	const releaseAccountWork = await acquireTenantWork(host_id);
+	try {
+		for (const entry of entries) await reconcileReindexCollection(host_id, entry);
+		return results;
+	} finally { await releaseAccountWork(); }
 }
 
 /**
