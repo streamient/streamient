@@ -119,6 +119,7 @@ it('saves an omitted-project URL into the resolved default project', async (t) =
 	const { AuditLog } = await import('../model/audit_log.js');
 	const restore = mockTenantWork(); t.after(restore);
 	t.mock.method(Url, 'findOne', async () => null);
+	t.mock.method(Url, 'findOneAndUpdate', () => ({ session(value) { assert.equal(value, 'unit-session'); return this; }, lean: async () => null }));
 	t.mock.method(AuditLog, 'create', async () => ({}));
 	t.mock.method(axios, 'get', async () => ({ data: '<html><title>Default URL</title><body>Content</body></html>' }));
 	let payload;
@@ -126,4 +127,18 @@ it('saves an omitted-project URL into the resolved default project', async (t) =
 	const result = await saveUrl('user', 'host', { url: 'https://example.com' });
 	assert.equal(payload.project, 'project-1');
 	assert.equal(result.project, 'project-1');
+});
+
+it('sets a durable cleanup marker only for explicit crawl changes', async (t) => {
+	const { updateUrl } = await import('../services/url_service.js');
+	t.mock.method(Url, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: 'project-1' }) }));
+	const write = t.mock.method(Url, 'findOneAndUpdate', async () => null);
+
+	await updateUrl('host', 'url', { crawl_enabled: false });
+	await updateUrl('host', 'url', { crawl_enabled: true });
+	await updateUrl('host', 'url', { title: 'Renamed' });
+	const [disable, enable, rename] = write.mock.calls.map(({ arguments: [, { $set }] }) => $set);
+	assert.match(disable.page_cleanup_pending, /^[a-f0-9-]{36}$/);
+	assert.equal(enable.page_cleanup_pending, null);
+	assert.equal(Object.hasOwn(rename, 'page_cleanup_pending'), false);
 });

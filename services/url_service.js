@@ -49,20 +49,8 @@ export async function saveUrl(userId, host_id, data, ctx = {}) {
 	const existingUrl = await queryForSave(Url.findOne(duplicateQuery));
 
 	if (existingUrl) {
-		let shouldSaveExisting = false;
-		if (!existingUrl.normalized_url) {
-			existingUrl.normalized_url = normalizedUrl;
-			shouldSaveExisting = true;
-		}
-		if (await attachClientScreenshot(existingUrl, rawUrl, data.screenshot_data_url, host_id)) {
-			shouldSaveExisting = true;
-		}
-		if (shouldSaveExisting && typeof existingUrl.save === 'function') {
-			await existingUrl.save().catch((err) => log.error({ err }, 'URL duplicate update error'));
-		}
-		existingUrl.$locals = existingUrl.$locals || {};
-		existingUrl.$locals.wasDuplicate = true;
-		return existingUrl;
+		const screenshot = await saveClientScreenshot(rawUrl, data.screenshot_data_url, host_id);
+		return updateDuplicateUrl(existingUrl, normalizedUrl, screenshot);
 	}
 
 	let extracted = {};
@@ -77,29 +65,37 @@ export async function saveUrl(userId, host_id, data, ctx = {}) {
 	const { release, publish } = await acquireProjectWrite(host_id, project, ctx);
 	let urlDoc;
 	try {
-		urlDoc = await publish(async (session) => persistUrl(userId, host_id, {
-			url: rawUrl,
-			normalized_url: normalizedUrl,
-			title: data.title || extracted.title || rawUrl,
-			description: data.description || extracted.description || '',
-			tags: data.tags || [],
-			og_image: extracted.og_image || '',
-			screenshot: screenshot || '',
-			text_content: extracted.text_content || '',
-			crawl_enabled: data.crawl_enabled || false,
-			project,
-			owner: userId,
-			host_id,
-		}, ctx, session));
+		urlDoc = await publish(async (session) => {
+			// The project fence serializes competing saves before checking for a duplicate.
+			const existing = await queryForSave(Url.findOneAndUpdate(duplicateQuery, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).session(session));
+			if (existing) return updateDuplicateUrl(existing, normalizedUrl, screenshot, session);
+			return persistUrl({
+				url: rawUrl,
+				normalized_url: normalizedUrl,
+				title: data.title || extracted.title || rawUrl,
+				description: data.description || extracted.description || '',
+				tags: data.tags || [],
+				og_image: extracted.og_image || '',
+				screenshot: screenshot || '',
+				text_content: extracted.text_content || '',
+				crawl_enabled: data.crawl_enabled || false,
+				project,
+				owner: userId,
+				host_id,
+			}, session);
+		});
 	} finally {
 		await release();
 	}
+
+	if (urlDoc.$locals?.wasDuplicate) return urlDoc;
+	await publishUrlCreated(userId, host_id, urlDoc, ctx);
 
 	if (!screenshot) {
 		// Fire-and-forget: capture screenshot in background
 		saveScreenshot(rawUrl).then((filename) => {
 			if (filename) {
-				Url.updateOne({ _id: urlDoc._id }, { $set: { screenshot: filename } }).catch(() => {});
+				Url.updateOne({ _id: urlDoc._id, screenshot: '' }, { $set: { screenshot: filename } }).catch(() => {});
 			}
 		}).catch((err) => log.error({ err }, 'Screenshot capture error'));
 	}
@@ -107,34 +103,41 @@ export async function saveUrl(userId, host_id, data, ctx = {}) {
 	return urlDoc;
 }
 
-async function persistUrl(userId, host_id, payload, ctx, session) {
-	const urlDoc = session ? (await Url.create([payload], { session }))[0] : await Url.create(payload);
+async function persistUrl(payload, session) {
+	return session ? (await Url.create([payload], { session }))[0] : Url.create(payload);
+}
 
+async function publishUrlCreated(userId, host_id, urlDoc, ctx) {
 	emitToTenant(host_id, 'url:created', attachScreenshotUrl(urlDoc));
 	invalidateGraphCache(host_id).catch(() => {});
 	audit.log({ action: 'create', resource: 'url', resource_id: urlDoc._id.toString(), user_id: userId, host_id, ...ctx });
 	await syncStreamientItem('url', urlDoc._id, host_id, { item: urlDoc }).catch((err) => log.error({ err, url_id: urlDoc._id }, 'Obsidian URL export deferred'));
-
-	return urlDoc;
 }
 
 export async function copyUrl(userId, host_id, source, project, ctx = {}) {
 	const { release, publish } = await acquireProjectWrite(host_id, project, ctx);
+	let urlDoc;
 	try {
 		validatePublicUrl(source.url);
-		return await publish(async (session) => persistUrl(userId, host_id, { url: source.url, normalized_url: normalizeUrl(source.url), title: source.title, description: source.description, tags: source.tags || [], og_image: source.og_image || '', screenshot: source.screenshot || '', text_content: source.text_content || '', crawl_enabled: false, project, owner: userId, host_id, is_indexed: false }, ctx, session));
+		urlDoc = await publish((session) => persistUrl({ url: source.url, normalized_url: normalizeUrl(source.url), title: source.title, description: source.description, tags: source.tags || [], og_image: source.og_image || '', screenshot: source.screenshot || '', text_content: source.text_content || '', crawl_enabled: false, project, owner: userId, host_id, is_indexed: false }, session));
 	} finally {
 		await release();
 	}
+	await publishUrlCreated(userId, host_id, urlDoc, ctx);
+	return urlDoc;
 }
 
-async function attachClientScreenshot(urlDoc, rawUrl, dataUrl, host_id) {
-	const screenshot = await saveClientScreenshot(rawUrl, dataUrl, host_id);
-	if (screenshot) {
-		urlDoc.screenshot = screenshot;
-		return true;
+async function updateDuplicateUrl(urlDoc, normalizedUrl, screenshot, session) {
+	const changed = !urlDoc.normalized_url || screenshot;
+	if (!urlDoc.normalized_url) urlDoc.normalized_url = normalizedUrl;
+	if (screenshot) urlDoc.screenshot = screenshot;
+	if (changed && typeof urlDoc.save === 'function') {
+		if (session) await urlDoc.save({ session });
+		else await urlDoc.save().catch((err) => log.error({ err }, 'URL duplicate update error'));
 	}
-	return false;
+	urlDoc.$locals = urlDoc.$locals || {};
+	urlDoc.$locals.wasDuplicate = true;
+	return urlDoc;
 }
 
 async function saveClientScreenshot(rawUrl, dataUrl, host_id) {
@@ -189,6 +192,8 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.description !== undefined) update.description = data.description;
 	if (data.tags !== undefined) update.tags = data.tags;
 	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
+	if (data.crawl_enabled === false) update.page_cleanup_pending = randomUUID();
+	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
 	if (data.project !== undefined) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();

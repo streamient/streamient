@@ -181,7 +181,7 @@ async function requireUserQuota(req, res, next) {
 // ---- Projects ----
 
 router.get('/projects', async (req, res) => {
-	const projects = await projectService.listProjects(req.host_id);
+	const projects = await projectService.listProjects(req.host_id, { mcp: req.query.mcp === 'true' });
 	res.json({ projects });
 });
 
@@ -191,7 +191,7 @@ router.post('/projects', requireProjectQuota, async (req, res) => {
 });
 
 router.get('/projects/:id', async (req, res) => {
-	const project = await projectService.getProject(req.host_id, req.params.id);
+	const project = await projectService.getProject(req.host_id, req.params.id, { mcp: req.query.mcp === 'true' });
 	if (!project) return res.status(404).json({ error: 'Project not found' });
 	res.json({ project });
 });
@@ -1009,6 +1009,12 @@ router.delete('/links/:id', async (req, res) => {
 });
 
 router.get('/links/:itemId', async (req, res) => {
+	if (req.query.mcp === 'true') {
+		const { page = '1', limit = String(graphService.DEFAULT_LINK_LIMIT) } = req.query;
+		if (!validMcpLimit(limit, graphService.MAX_LINK_LIMIT) || !validMcpLimit(page, Math.floor(Number.MAX_SAFE_INTEGER / Number(limit)))) return res.status(400).json({ error: 'Use a positive page and a limit from 1 to 100.' });
+		const data = await graphService.getLinksForItem(req.host_id, req.params.itemId, { page: Number(page), limit: Number(limit) });
+		return res.json(data);
+	}
 	const links = await graphService.getLinksForItem(req.host_id, req.params.itemId);
 	res.json({ links });
 });

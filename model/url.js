@@ -14,6 +14,7 @@ const urlSchema = new mongoose.Schema(
 		crawl_claim: { type: String, default: null },
 		crawl_claim_expires_at: { type: Date, default: null },
 		page_project_pending: String,
+		page_cleanup_pending: String,
 		crawl_enabled: { type: Boolean, default: false },
 		last_crawled: { type: Date },
 		crawl_frontier: { type: [String], default: [] },

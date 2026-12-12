@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
+import { MCP_RETRIEVAL_VERSION } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -8,15 +9,16 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
 /**
  * MCP tool definitions: Projects
  */
-export function projectTools(api) {
+export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const filter = retrievalVersion >= 4 ? '?mcp=true' : '';
   return {
     list_projects: {
-      description: 'List all projects',
+      description: 'List active projects',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {},
       handler: async () => {
-        const { projects } = await api.get('/projects');
+        const { projects } = await api.get(`/projects${filter}`);
         return mcpJson(projects);
       },
     },
@@ -29,7 +31,7 @@ export function projectTools(api) {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
-        const { project } = await api.get(`/projects/${args.id}`);
+        const { project } = await api.get(`/projects/${args.id}${filter}`);
         return mcpJson(project);
       },
     },
