@@ -26,7 +26,6 @@ const _ts_exlude_default = 'embedding';
 const _chunk_size = 3000;
 const _chunk_overlap = 200;
 const _chunk_step = _chunk_size - _chunk_overlap;
-const rangedTextTypes = new Set(['pages', 'vault_files', 'urls']);
 
 // Single shared collection for all tenants' conversation history.
 // Isolation is enforced via the conversation model_id, which encodes host + user.
@@ -320,11 +319,10 @@ function chunkTypesenseDoc(type, doc, token) {
 		// Pages read the sanitized index. Other range reads use the original Mongo text.
 		const text = type === 'pages' ? sanitizeText(value) : value;
 		const attachment = field === 'attachment_text_content';
-		const ranged = rangedTextTypes.has(type) || attachment;
-		const characters = ranged && /[\uD800-\uDBFF]/.test(text) ? Array.from(text) : text;
+		const characters = /[\uD800-\uDBFF]/.test(text) ? Array.from(text) : text;
 		for (const [index, chunk] of chunkString(characters).entries()) {
 			// Email chunk_index includes body chunks. Attachment offsets must start at zero.
-			chunkSpecs.push({ field, chunk, ...(ranged ? { total_chars: characters.length } : {}), ...(attachment ? { attachment_offset: index * _chunk_step } : {}) });
+			chunkSpecs.push({ field, chunk, total_chars: characters.length, ...(attachment ? { attachment_offset: index * _chunk_step } : {}) });
 		}
 	}
 
@@ -557,6 +555,7 @@ const schemas = {
 		fields: [
 			{ name: 'title', type: 'string' },
 			{ name: 'text_content', type: 'string' },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
 			{ name: 'project_id', type: 'string', facet: true },
 			{ name: 'tags', type: 'string[]', facet: true, optional: true },
 			{ name: 'in_trash', type: 'bool', facet: true, optional: true },
@@ -586,6 +585,7 @@ const schemas = {
 		fields: [
 			{ name: 'title', type: 'string' },
 			{ name: 'content', type: 'string' },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
 			{ name: 'project_id', type: 'string', facet: true },
 			{ name: 'tags', type: 'string[]', facet: true, optional: true },
 			{ name: 'source', type: 'string', optional: true },
@@ -1841,7 +1841,7 @@ function mcpHit(hit, matchIndex) {
 	else if (attachment) evidence = attachment_text_content;
 	const text = cleanSearchText(String(evidence));
 	// Only code-point chunks carry total_chars. Older indexes use UTF-16 units.
-	const source = attachment ? attachment_text_content : text_content;
+	const source = attachment ? attachment_text_content : content || text_content;
 	const start = attachment ? attachment_offset : Number.isSafeInteger(chunk_index) ? chunk_index * _chunk_step : undefined;
 	if (matchIndex && !metadataOnly && source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
 		document.match_offset = start;
@@ -1915,7 +1915,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			group_by: 'source_id',
 			group_limit: 1,
 			group_missing_values: false,
-			include_fields: fields.include_fields + (rangedTextTypes.has(key) ? ',chunk_index,total_chars' : key === 'emails' ? ',attachment_offset,total_chars' : ''),
+			include_fields: fields.include_fields + ',chunk_index,total_chars' + (key === 'emails' ? ',attachment_offset' : ''),
 			...(filterBy ? { filter_by: filterBy } : {}),
 			// A fixed candidate set prevents page size from changing vector ranks.
 			...(semantic ? { vector_query: 'embedding:([], k:1000)' } : { highlight_fields: fields.highlight_fields }),

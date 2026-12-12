@@ -438,7 +438,8 @@ test('v4 URL and attachment hints reach the exact code point in deep chunks inde
 		const document = chunks.find((chunk) => chunk[field].includes('Needle'));
 		const search = async (query) => {
 			perform.mock.mockImplementationOnce(async ({ searches }) => {
-				assert.match(searches[0].include_fields, attachment ? /attachment_offset,total_chars/ : /chunk_index,total_chars/);
+				assert.match(searches[0].include_fields, /chunk_index,total_chars/);
+				if (attachment) assert.match(searches[0].include_fields, /attachment_offset/);
 				return { results: [{ found: 1, hits: [{ document }] }] };
 			});
 			const data = await searchMcp(host, { query, types: [type] });
@@ -463,10 +464,58 @@ test('v4 URL and attachment hints reach the exact code point in deep chunks inde
 	}
 });
 
-test('metadata-only matches do not point to unrelated attachment or URL chunks', async t => {
+test('v5 note, memory, and email body hints seek to deep Unicode matches', async (t) => {
+	const host = 'v5-deep-body-match';
+	const { perform } = fixture(t, host);
+	const prefix = '😀'.repeat(12451) + ' İ 🎉';
+	const source = prefix + 'Needle🚀' + '🌞'.repeat(570);
+	const offset = Array.from(prefix).length;
+	for (const type of ['notes', 'memory', 'emails']) {
+		const field = type === 'memory' ? 'content' : 'text_content';
+		const document = toIndexDocs(type, { id: type, [field]: source, ...(type === 'emails' ? { attachment_text_content: 'Needle in attachment' } : {}) }).find((chunk) => chunk[field].includes('Needle'));
+		assert.ok(document.chunk_index > 1);
+		assert.ok(document[field].isWellFormed());
+		const search = async (mode) => {
+			perform.mock.mockImplementationOnce(async ({ searches }) => {
+				assert.match(searches[0].include_fields, /chunk_index,total_chars/);
+				const highlight = mode === 'keyword' ? { [field]: { snippet: '🎉<mark>Needle</mark>🚀' } } : undefined;
+				return { results: [{ found: 1, hits: [{ document, highlight }] }] };
+			});
+			return searchMcp(host, { query: 'needle', mode, types: [type] });
+		};
+		for (const mode of ['keyword', 'semantic']) {
+			const data = await search(mode);
+			const [hit] = slimSearchResults(data)[type].hits;
+			assert.equal(hit.match_offset, offset);
+			assert.equal(Array.from(source).slice(hit.match_offset, offset + 7).join(''), 'Needle🚀');
+			assert.deepEqual(hit.read_args, { id: type, offset });
+			assert.match(hit.excerpt, /🎉Needle🚀/);
+			assert.ok(hit.excerpt.isWellFormed());
+			assert.equal(data[type].hits[0].document.total_chars, undefined);
+			assert.equal(slimSearchResults(data, { retrievalVersion: 4 })[type].hits[0].read_args, undefined);
+		}
+		delete document.total_chars;
+		const [legacy] = slimSearchResults(await search('semantic'))[type].hits;
+		assert.equal(legacy.match_offset, undefined);
+		assert.equal(legacy.read_args, undefined);
+	}
+});
+
+test('a sanitized body chunk falls back to its original code-point start', async (t) => {
+	const host = 'sanitized-body-match';
+	const { perform } = fixture(t, host);
+	const source = '😀'.repeat(3010) + '\u0000' + 'needle';
+	const document = toIndexDocs('notes', { id: 'note', text_content: source })[1];
+	assert.match(document.text_content, /needle/);
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
+	const data = await searchMcp(host, { query: 'needle', types: ['notes'] });
+	assert.deepEqual(slimSearchResults(data).notes.hits[0].read_args, { id: 'note', offset: 2800 });
+});
+
+test('metadata-only matches do not point to unrelated chunks', async t => {
 	const { perform } = fixture(t, 'metadata');
-	for (const type of ['urls', 'emails']) {
-		const document = { id: type, chunk_index: 2, total_chars: 4000, attachment_offset: 2800, ...(type === 'emails' ? { attachment_text_content: 'unrelated' } : { text_content: 'unrelated' }) };
+	for (const type of ['notes', 'memory', 'urls', 'emails']) {
+		const document = { id: type, chunk_index: 2, total_chars: 4000, attachment_offset: 2800, ...(type === 'emails' ? { attachment_text_content: 'unrelated' } : type === 'memory' ? { content: 'unrelated' } : { text_content: 'unrelated' }) };
 		const match = type === 'emails' ? { highlight: { subject: { snippet: 'needle' } } } : { highlights: [{ field: 'title', snippet: 'needle' }] };
 		perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document, ...match }] }] }));
 		const data = await searchMcp('metadata', { query: 'needle', types: [type] });
@@ -483,8 +532,8 @@ test('metadata-only matches do not point to unrelated attachment or URL chunks',
 
 test('wildcard and filter-only listings do not fabricate passage or attachment matches', async (t) => {
 	const { perform } = fixture(t, 'wildcards');
-	for (const type of ['urls', 'emails', 'pages', 'vault_files']) {
-		const field = type === 'emails' ? 'attachment_text_content' : 'text_content';
+	for (const type of types) {
+		const field = type === 'emails' ? 'attachment_text_content' : type === 'memory' ? 'content' : 'text_content';
 		const document = toIndexDocs(type, { id: type, parent_url_id: 'parent', [field]: 'a'.repeat(4000) })[1];
 		for (const params of [{ query: '*' }, {}, ...(type === 'urls' ? [{ tags: ['docs'] }] : [])]) {
 			perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
@@ -498,15 +547,15 @@ test('wildcard and filter-only listings do not fabricate passage or attachment m
 	}
 });
 
-test('empty attachments do not turn body matches into attachment reads', async (t) => {
+test('empty attachments use the body window for body matches', async (t) => {
 	const { perform } = fixture(t, 'empty-attachment');
 	const [document] = toIndexDocs('emails', { id: 'message', text_content: 'needle', attachment_text_content: '' });
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
 	const data = await searchMcp('empty-attachment', { query: 'needle', types: ['emails'] });
 	const [hit] = slimSearchResults(data).emails.hits;
 	assert.equal(hit.match_field, undefined);
-	assert.equal(hit.match_offset, undefined);
-	assert.equal(hit.read_args, undefined);
+	assert.equal(hit.match_offset, 0);
+	assert.deepEqual(hit.read_args, { id: 'message', offset: 0 });
 });
 
 test('an attachment-only semantic chunk points to attachment text without exposing the raw field', async (t) => {

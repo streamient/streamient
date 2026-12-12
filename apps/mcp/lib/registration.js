@@ -16,6 +16,7 @@ Object.defineProperty(scopedApi, 'directSearch', { get: () => currentApi.getStor
 const definitions = new Map();
 const defaultProjectTools = new Set(['create_note', 'store_memory', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
 const directReads = new Set(['read_note', 'read_memory', 'read_email', 'read_url', 'read_page', 'read_vault_file', 'list_emails', 'list_projects', 'get_project', 'get_graph', 'get_links', 'traverse_graph', 'get_email_thread']);
+const compactWrites = new Set(['create_note', 'update_note', 'store_memory', 'update_memory']);
 const versionedRequests = new Set(['read_url', 'save_url', 'update_url', 'get_graph', 'get_email_thread', 'get_links', 'traverse_graph', 'get_project', 'list_projects']);
 
 export function needsDefaultProject(request) {
@@ -41,7 +42,7 @@ const baseline = { emailFeatureEnabled: false, gitSyncFeatureEnabled: false, ret
 // A single tool with no flags, default lookup or version negotiation can
 // authenticate at its own API endpoint. Never reuse a previous grant.
 // Bare searches use the legacy projection when the API version is unknown.
-export function directToolOptions(body, toolProfile, version = 0) {
+export function directToolOptions(body, toolProfile, version) {
 	if (body?.method !== 'tools/call' || body.id == null || needsDefaultProject(body)) return;
 	const name = body.params?.name;
 	const search = typeof name === 'string' && (name.startsWith('search_') || name === 'recall_memory');
@@ -50,7 +51,7 @@ export function directToolOptions(body, toolProfile, version = 0) {
 		if (getDefinitions({ ...direct, toolProfile }).entries.some(entry => entry.name === name)) return direct;
 	}
 	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;
-	if (versionedRequests.has(name)) return;
+	if (versionedRequests.has(name) || (version === undefined && compactWrites.has(name))) return;
 	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return version >= 4 ? { ...baseline, retrievalVersion: version } : baseline;
 }
 

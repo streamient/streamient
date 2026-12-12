@@ -57,7 +57,7 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
     },
 
     update_note: {
-      description: 'Change at least one field. Change HTML-backed notes with content. Use text_content alone for text-only notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone.',
+      description: 'Change at least one field. Change HTML-backed notes with content. Use text_content alone for text-only notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone. When sending markdown_content, omit the other update fields. expected_updated_at and return_full are allowed.',
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {

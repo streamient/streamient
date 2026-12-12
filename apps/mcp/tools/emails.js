@@ -116,11 +116,7 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
 				...(v5 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
 			},
-			handler: async (args) => {
-				if (v5) return deleteRecord(api, 'emails', args, 'Email deleted');
-				await api.delete(`/emails/${args.id}`);
-				return mcpJson({ message: 'Email deleted' });
-			},
+			handler: (args) => deleteRecord(api, 'emails', args, 'Email deleted'),
 		},
 	};
 }

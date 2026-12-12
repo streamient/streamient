@@ -46,6 +46,8 @@ export const MCP_SEARCH_FIELDS = {
 	vault_files: 'id,source_id,title,path,kind,mime_type,size,text_content,project_id',
 };
 
+const V5_TEXT_READS = new Set(['notes', 'memory', 'emails']);
+
 const READ_TOOLS = {
 	notes: 'read_note',
 	memory: 'read_memory',
@@ -117,11 +119,13 @@ function slimSearchHit(hit, type, retrievalVersion) {
 	if (READ_TOOLS[collection] && (!rangeRead || retrievalVersion >= 1)) result.read_tool = READ_TOOLS[collection];
 	const matchOffset = document.match_offset;
 	const validOffset = Number.isSafeInteger(matchOffset) && matchOffset >= 0;
-	if (rangeRead && retrievalVersion >= 1 && id !== undefined && (collection !== 'pages' || result.parent_url_id)) {
+	const attachmentRead = collection === 'emails' && document.match_field === 'attachment_text_content';
+	const bodyRangeRead = retrievalVersion >= 5 && V5_TEXT_READS.has(collection) && validOffset && !attachmentRead;
+	if ((bodyRangeRead || (rangeRead && retrievalVersion >= 1)) && id !== undefined && (collection !== 'pages' || result.parent_url_id)) {
 		if (validOffset) result.match_offset = matchOffset;
 		result.read_args = { id, ...(collection === 'pages' ? { parent_url_id: result.parent_url_id } : {}), ...(validOffset ? { offset: matchOffset } : {}) };
 	}
-	if (retrievalVersion >= 2 && collection === 'emails' && id !== undefined && document.match_field === 'attachment_text_content') {
+	if (retrievalVersion >= 2 && attachmentRead && id !== undefined) {
 		result.match_field = document.match_field;
 		if (validOffset) result.match_offset = matchOffset;
 		result.read_args = { id, include_attachment_text: true, ...(retrievalVersion >= 4 ? { attachment_only: true } : {}), ...(validOffset ? { attachment_offset: matchOffset } : {}) };

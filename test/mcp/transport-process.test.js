@@ -45,6 +45,8 @@ async function backend(t) {
 	app.get('/api/v1/graph', (_req, res) => res.json({ nodes: [], edges: [], metadata: { truncated: true, edges_truncated: true } }));
 	app.put('/api/v1/notes/:id', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.post('/api/v1/notes', (req, res) => res.json({ note: { _id: id, ...req.body } }));
+	app.put('/api/v1/memories/:id', (req, res) => res.json({ memory: { _id: id, ...req.body } }));
+	app.post('/api/v1/memories', (req, res) => res.json({ memory: { _id: id, ...req.body } }));
 	app.delete('/api/v1/notes/:id', (_req, res) => res.json({ ok: true }));
 	app.get('/api/v1/counts', (_req, res) => res.json({ notes: 1 }));
 	app.get('/api/v1/notes/:id', (_req, res) => res.status(404).send('sensitive-backend-message'));
@@ -370,6 +372,29 @@ test('locally limited HTTP calls still authenticate before returning retry guida
 	app.revoked = true;
 	assert.equal(await invoke(call('get_project_counts')), 401);
 	assert.deepEqual(requests.map(r => r.url), ['/features', '/features']);
+});
+
+test('cold note and memory writes discover compact support before sending the write', { timeout: 15000 }, async t => {
+	const content = 'Full body';
+	const create = { title: 'Title', content, project_id: otherId };
+	const writes = [
+		['create_note', create, '/notes'],
+		['update_note', { id, content }, '/notes/' + id],
+		['store_memory', create, '/memories'],
+		['update_memory', { id, content }, '/memories/' + id],
+	];
+	for (const [name, args, path] of writes) {
+		await t.test(name, async t => {
+			const { app, requests, invoke } = await startHttp(t);
+			app.retrievalVersion = 5;
+			for (let i = 0; i < 2; i++) {
+				const receipt = await invoke(call(name, args));
+				assert.equal(receipt.structuredContent.data.id, id);
+				assert.equal(receipt.structuredContent.data.content, undefined);
+			}
+			assert.deepEqual(requests.map(r => r.url), ['/features', path + '?mcp=compact', path + '?mcp=compact']);
+		});
+	}
 });
 
 test('cold v5 discovery rejects a legacy read response on a mixed deployment', { timeout: 15000 }, async t => {

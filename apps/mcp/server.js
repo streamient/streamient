@@ -25,7 +25,7 @@ const MCP_PRODUCT = 'streamient';
 const log = createLogger('mcp');
 const resolveBootstrap = createBootstrap();
 // This process has one upstream API. Only remember the protocol, never a grant.
-let knownRetrievalVersion = 0;
+let knownRetrievalVersion;
 
 function estimateTokens(value) {
   return Math.ceil(String(value || '').length / 4);
@@ -283,7 +283,7 @@ if (stdio) {
         await server.connect(transport);
         const request = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
         const response = await transport.handleRequest(request, { parsedBody: req.body });
-        if ((direct.directSearch && api.lastStatus === 404) || api.retrievalChanged) knownRetrievalVersion = 0;
+        if ((direct.directSearch && api.lastStatus === 404) || api.retrievalChanged) knownRetrievalVersion = undefined;
         if (!api.lastStatus) await api.get('/features');
         if ([401, 403].includes(api.lastStatus)) return sendRequestError(res, { status: api.lastStatus });
         return res.status(response.status).set(Object.fromEntries(response.headers)).send(Buffer.from(await response.arrayBuffer()));

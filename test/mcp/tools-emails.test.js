@@ -33,7 +33,7 @@ describe('MCP Tools — Emails', () => {
 				if (path === '/emails/search') return { results: [EMAIL_FIXTURE] };
 				return { email: { ...EMAIL_FIXTURE, ...body } };
 			},
-			delete: async () => ({}),
+			delete: async () => ({ sync_warning: 'Sync pending' }),
 		});
 		tools = emailTools(api, '507f1f77bcf86cd799439011', 3);
 	});
@@ -161,9 +161,7 @@ describe('MCP Tools — Emails', () => {
 		const result = await tools.delete_email.handler({ id: EMAIL_FIXTURE._id });
 		assert.equal(api.lastCall.method, 'DELETE');
 		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}`);
-		const parsed = result.structuredContent.data;
-		assert.equal(parsed.message, 'Email deleted');
-		assert.equal(result.structuredContent.data.message, 'Email deleted');
+		assert.deepEqual(result.structuredContent.data, { message: 'Email deleted', sync_warning: 'Sync pending' });
 	});
 
 	it('v5 delete_email uses the guarded endpoint when given updated_at', async () => {
