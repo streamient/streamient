@@ -124,7 +124,7 @@ async function classifyIntent(hostId, query) {
 
 export function inferActionIntent(query = '') {
 	const text = String(query || '').trim();
-	if (!/^(?:please\s+)?move\s+/i.test(text) || /[?\n]|\b(?:not|never|unless|if|except|don['’]t)\b/i.test(text)) return null;
+	if (!/^(?:please\s+)?move\s+/i.test(text) || /[?\n]|\b(?:no|none|not|never|unless|if|except|only|don['’]t)\b/i.test(text)) return null;
 	const match = text.match(/\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|((?:(?!\s+(?:to|into)\s+).)+?)\s+project)[.!]?$/i);
 	const projectName = (match?.[1] || match?.[2] || '').trim();
 	if (!projectName) return null;
@@ -490,7 +490,7 @@ export function normalizeActionItemType(type) {
 }
 
 function normalizeProjectName(name = '') {
-	return String(name || '').trim().replace(/\s+project$/i, '').toLowerCase();
+	return String(name || '').trim().toLowerCase();
 }
 
 function findProjectByName(projects, name) {
@@ -532,9 +532,7 @@ function getMoveUpdateFn(type, includeEmails) {
 }
 
 export function resultReferenceMoveRequest(query = '') {
-	const text = String(query || '');
-	return /\bmove\b/i.test(text)
-		&& /\b(results?|items?|these|those|them)\b/i.test(text);
+	return /^(?:please\s+)?move\s+(?:all\s+(?:of\s+)?)?(?:them|(?:these|those)(?:\s+(?:results|items|records))?|the\s+(?:results|items|records))\s+(?:to|into)\s+/i.test(String(query).trim()) && Boolean(inferActionIntent(query));
 }
 
 function getContextResultId(item = {}) {
@@ -702,58 +700,42 @@ async function handleAction({ hostId, userId, query, conversationId, projectId, 
 						displayIn: 'chat',
 					};
 				}
-				const itemType = normalizeActionItemType(params.item_type);
-				if (!params.item_ids?.length || resultReferenceMoveRequest(query)) {
-					if (resultReferenceMoveRequest(query) && contextResults?.length) {
-						const result = await moveContextResultsToProject({
-							hostId,
-							finalProjectId,
-							resolvedProject,
-							contextResults,
-							itemType,
-							includeEmails,
-							ctx,
-						});
-						return { ...result, conversationId };
-					}
-					const searchProjectId = projectId && String(projectId) !== String(finalProjectId) ? projectId : null;
-					const candidates = await findMoveCandidates({
+				if (resultReferenceMoveRequest(query)) {
+					const result = await moveContextResultsToProject({
 						hostId,
-						query: intent.query || query,
-						searchProjectId,
-						excludeProjectId: finalProjectId,
+						finalProjectId,
+						resolvedProject,
+						contextResults,
 						includeEmails,
-						itemType,
+						ctx,
 					});
-					if (!candidates.length) {
-						return {
-							answer: 'No matching movable records found.',
-							results: [],
-							action: null,
-							conversationId,
-							displayIn: 'chat',
-						};
-					}
-					return {
-						answer: `Found ${candidates.length} matching item${candidates.length === 1 ? '' : 's'}. Review the results, then ask me to move these results to ${resolvedProject.project?.name || 'that project'}.`,
-						results: candidates,
-						action: null,
-						conversationId,
-						displayIn: 'panel',
-					};
+					return { ...result, conversationId };
 				}
-				if (!itemType) {
+				const searchProjectId = projectId && String(projectId) !== String(finalProjectId) ? projectId : null;
+				const candidates = await findMoveCandidates({
+					hostId,
+					query: intent.query || query,
+					searchProjectId,
+					excludeProjectId: finalProjectId,
+					includeEmails,
+					itemType: normalizeActionItemType(params.item_type),
+				});
+				if (!candidates.length) {
 					return {
-						answer: 'Which item type should I move: notes, memories, URLs, or emails?',
+						answer: 'No matching movable records found.',
 						results: [],
 						action: null,
 						conversationId,
 						displayIn: 'chat',
 					};
 				}
-				const items = params.item_ids.map((id) => ({ id, type: itemType }));
-				const result = await moveContextResultsToProject({ hostId, finalProjectId, resolvedProject, contextResults: items, itemType, includeEmails, ctx });
-				return { ...result, conversationId };
+				return {
+					answer: `Found ${candidates.length} matching item${candidates.length === 1 ? '' : 's'}. Review the results before sending this command. Move these results to project ${resolvedProject.project.name}.`,
+					results: candidates,
+					action: null,
+					conversationId,
+					displayIn: 'panel',
+				};
 			}
 
 			case 'delete': {

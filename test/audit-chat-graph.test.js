@@ -28,7 +28,7 @@ function chatFixture() {
 
 test('AI questions, negation and conversational classification cannot move visible records', async () => {
 	const { writes, send, chat } = chatFixture();
-	for (const query of ['Do not move these results to the Archive project.', 'How do I move these results to the Archive project?', 'Move these results to the Archive project?', 'Please never move these results to project Archive']) await send(query);
+	for (const query of ['Move none of these results to the Archive project', 'Move no items to project Archive', 'Move only the first of these results to project Archive', 'Do not move these results to the Archive project.', 'How do I move these results to the Archive project?', 'Move these results to the Archive project?', 'Please never move these results to project Archive']) await send(query);
 	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'conversation' });
 	await send('Move the results to the Archive project');
 	assert.deepEqual(writes, []);
@@ -37,9 +37,20 @@ test('AI questions, negation and conversational classification cannot move visib
 test('a missing or ambiguous destination cannot fall back to the current project or model suggestion', async () => {
 	const { writes, projects, send } = chatFixture();
 	await send('Move the results to the Archvie project');
+	await send('Move the results to project Archive Project');
 	projects.push({ _id: 'p4', name: 'ARCHIVE' });
 	await send('Move the results to project Archive');
 	assert.deepEqual(writes, []);
+});
+
+test('chat previews filtered moves and accepts the exact suggested follow-up', async () => {
+	const { writes, send, chat } = chatFixture();
+	chat.searchAll = async () => ({ notes: { hits: [{ document: { id: 'a', project_id: 'p3' } }] } });
+	const preview = await send('Move all notes about onboarding to the Archive project');
+	assert.deepEqual(writes, []);
+	const command = preview.answer.match(/Move these results .+$/)[0];
+	await chat.processChatStream({ query: command, conversationId: 'conversation', contextResults: preview.metadata.results });
+	assert.deepEqual(writes, [['a', 'p2']]);
 });
 
 test('partial moves count actual writes and keep failed references for retry', async () => {

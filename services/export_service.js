@@ -121,14 +121,15 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			const user = doc.user_email ? null : await User.findById(doc.owner).select('email name').lean();
 			signal?.throwIfAborted();
 			await assertOwnership?.();
-			if (!doc.expires_at || doc.expires_at <= new Date()) return;
-			try {
-				await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
-			} catch (err) {
-				const retryAt = new Date(Date.now() + 60_000 * 2 ** (doc.email_attempts || 0));
-				await withOwnership((session) => Export.updateOne({ _id: doc._id, email_sent_at: null }, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
-				throw err;
-			}
+			const now = new Date();
+			if (!doc.expires_at || doc.expires_at <= now) return;
+			// Reserve before SMTP so a lost acknowledgement still consumes this attempt.
+			const retryAt = new Date(now.getTime() + 60_000 * 2 ** (doc.email_attempts || 0));
+			const due = { _id: doc._id, status: 'ready', email_sent_at: null, expires_at: { $gt: now }, email_retry_at: doc.email_retry_at ?? null, email_attempts: doc.email_attempts ?? null };
+			const reserved = await withOwnership((session) => Export.updateOne(due, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
+			if (!reserved.matchedCount) return;
+			signal?.throwIfAborted();
+			await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));
 		}
 	} catch (err) {

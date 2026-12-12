@@ -110,3 +110,28 @@ test('expired and exhausted exports cannot send even when a job was already queu
 	await context.processExport('id', 'host');
 	assert.equal(sent, 0);
 });
+
+test('a lost database acknowledgement after SMTP acceptance still consumes the last attempt', async () => {
+	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000), email_attempts: 7 };
+	let sent = 0;
+	const context = load(['processExport'], {
+		ACTIVE_STATUSES: ['pending', 'processing'],
+		Export: {
+			findOneAndUpdate: () => query(row),
+			updateOne: async (filter, update) => {
+				if (update.$set.email_sent_at) throw Error('ack lost');
+				if (!update.$inc) return { matchedCount: 0 };
+				assert.equal(filter.email_attempts, row.email_attempts);
+				row.email_attempts += update.$inc.email_attempts;
+				row.email_retry_at = update.$set.email_retry_at;
+				return { matchedCount: 1 };
+			},
+		},
+		sendExportReadyEmail: async () => { assert.equal(row.email_attempts, 8); assert.ok(row.email_retry_at > new Date()); sent++; },
+		fs: { promises: { rm: async () => {} } },
+	});
+	await assert.rejects(context.processExport('id', 'host'), /ack lost/);
+	row.email_retry_at = new Date(0);
+	await context.processExport('id', 'host');
+	assert.equal(sent, 1);
+});

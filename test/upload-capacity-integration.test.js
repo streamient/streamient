@@ -12,7 +12,7 @@ import { cancelUpload as cancelImport, completeUpload as completeImport, createU
 import { cancelUpload as cancelObsidian, createUpload as createObsidian } from '../services/obsidian_blob_service.js';
 
 test('admission transactions limit concurrent creations and failed import retries', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
-	const dbName = 'streamient_upload_capacity_test_' + crypto.randomUUID().replaceAll('-', '');
+	const dbName = 'st_upload_test_' + crypto.randomUUID().replaceAll('-', '');
 	await mongoose.connect(config.mongoUri, { ...config.mongoOptions, dbName });
 	const oldAdapter = config.socketIO.adapter;
 	config.socketIO.adapter = 'memory';
