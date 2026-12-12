@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
+import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_OPTIONAL_WINDOW, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -12,15 +12,18 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
 export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
 	const boundedThread = retrievalVersion >= 3;
 	const attachmentOnly = retrievalVersion >= 4;
+	const v5 = retrievalVersion >= 5;
+	const emailOutput = v5 ? { emailDates: true } : undefined;
 	return {
 		ingest_email: {
-			description: 'Ingest an email into the knowledge base (raw RFC822 or parsed payload)',
+			description: v5 ? 'Ingest a raw RFC822 email or parsed payload and return a compact receipt.' : 'Ingest an email into the knowledge base (raw RFC822 or parsed payload)',
 			annotations: WRITE_INTERNAL,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
 				raw_email: z.string().optional().describe('Raw RFC822 email content'),
 				parsed_email: z.any().optional().describe('Pre-parsed mailparser-like JSON payload'),
+				...(v5 ? writeResponseSchema : {}),
 			},
 			handler: async (args) => {
 				const payload = {
@@ -28,13 +31,14 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 				};
 				if (args.raw_email) payload.raw_email = args.raw_email;
 				if (args.parsed_email) payload.parsed_email = args.parsed_email;
-				const { email } = await api.post('/emails', payload);
-				return mcpJson(email);
+				const compact = v5 && args.return_full !== true;
+				const { email } = await api.post(compact ? '/emails?mcp=true&return_full=false' : '/emails', payload);
+				return compact ? mcpIndexedWrite(email, emailOutput) : mcpJson(email, emailOutput);
 			},
 		},
 
 		read_email: {
-			description: retrievalVersion >= 2 ? 'Read an email and optional attachment text.' : 'Read an email by ID.',
+			description: v5 ? 'Read an email. Supply offset or limit for a body text window. Attachment text has its own window.' : (retrievalVersion >= 2 ? 'Read an email and optional attachment text.' : 'Read an email by ID.'),
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
@@ -45,6 +49,7 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 					attachment_limit: z.number().int().min(1).max(20000).optional().describe('Code points, default 4000'),
 				} : {}),
 				...(attachmentOnly ? { attachment_only: z.boolean().optional().describe('Return only the attachment text window and IDs. Requires include_attachment_text: true.') } : {}),
+				...(v5 ? MCP_OPTIONAL_WINDOW : {}),
 			},
 			handler: async (args) => {
 				const params = new URLSearchParams({ mcp: 'true' });
@@ -52,27 +57,34 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 				if (args.attachment_offset !== undefined) params.set('attachment_offset', args.attachment_offset);
 				if (args.attachment_limit !== undefined) params.set('attachment_limit', args.attachment_limit);
 				if (attachmentOnly && args.attachment_only !== undefined) params.set('attachment_only', args.attachment_only);
+				if (v5 && args.offset !== undefined) params.set('offset', args.offset);
+				if (v5 && args.limit !== undefined) params.set('limit', args.limit);
 				const { email } = await api.get(`/emails/${args.id}?${params}`);
-				return mcpJson(email);
+				return mcpJson(email, emailOutput);
 			},
 		},
 
 		list_emails: {
-			description: 'List emails, optionally filtered by project',
+			description: v5 ? 'List the latest message for each email thread. Follow next_cursor or next_page with the same project and limit.' : 'List emails, optionally filtered by project',
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
 				page: z.number().int().min(1).optional(),
 				limit: z.number().int().min(1).max(100).optional(),
+				...(v5 ? { cursor: z.uuid().optional().describe('Pass next_cursor instead of page. Keep project_id and limit.') } : {}),
 			},
 			handler: async (args) => {
 				const params = new URLSearchParams({ mcp: 'true' });
+				if (v5) {
+					params.set('continuation', 'true');
+					if (args.cursor) params.set('cursor', args.cursor);
+				}
 				if (args.project_id) params.set('project', args.project_id);
 				if (args.page) params.set('page', args.page);
 				if (args.limit) params.set('limit', args.limit);
-				const { emails } = await api.get(`/emails?${params}`);
-				return mcpJson(emails);
+				const result = await api.get(`/emails?${params}`);
+				return mcpJson(v5 ? result : result.emails, emailOutput);
 			},
 		},
 
@@ -92,7 +104,7 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 			handler: async ({ id, page = 1, limit = 20 }) => {
 				const query = boundedThread ? `?mcp=true&page=${page}&limit=${limit}${retrievalVersion >= 4 ? '&thread_snapshot=true' : ''}` : '';
 				const { thread } = await api.get(`/emails/${id}/thread${query}`);
-				return mcpJson(thread);
+				return mcpJson(thread, emailOutput);
 			},
 		},
 
@@ -102,8 +114,10 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+				...(v5 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
 			},
 			handler: async (args) => {
+				if (v5) return deleteRecord(api, 'emails', args, 'Email deleted');
 				await api.delete(`/emails/${args.id}`);
 				return mcpJson({ message: 'Email deleted' });
 			},
