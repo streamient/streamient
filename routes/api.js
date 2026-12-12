@@ -31,6 +31,7 @@ import { reindexHost, getReindexStatus, searchCollection, getFilteredCount, getI
 import { emitToTenant } from '../modules/socket.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
+import { Project } from '../model/project.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
@@ -216,10 +217,14 @@ router.get('/projects/:id/settings', requireProjectSettingsAccess, async (req, r
 });
 
 router.get('/features', async (req, res) => {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
+	const includeDefault = req.query.default_project === '1';
+	const [tenant, project] = await Promise.all([
+		Tenant.findOne({ host_id: req.host_id }).select('plan').lean(),
+		includeDefault ? Project.findOne({ host_id: req.host_id, is_active: true, is_default: true }).select('_id').lean() : null,
+	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	res.json({ default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {

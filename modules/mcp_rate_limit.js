@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { isHeavyToolName, buildToolLimitResult } from '../apps/mcp/lib/tool-limits.js';
+export { isHeavyToolName };
 import { getClientIp } from '../middleware/rate_limit.js';
 export { getClientIp } from '../middleware/rate_limit.js';
 import rateLimit from 'express-rate-limit';
@@ -8,32 +10,6 @@ import { createLogger } from './logger.js';
 const log = createLogger('mcp-rate-limit');
 
 const CONCURRENCY_TTL_MS = 5 * 60 * 1000;
-
-const READ_ONLY_RETRIEVAL_TOOL_NAMES = new Set([
-	'search_knowledge',
-	'search_notes',
-	'recall_memory',
-	'search_memory',
-	'search_urls',
-	'search_emails',
-]);
-
-const HEAVY_TOOL_NAMES = new Set([
-	'chat',
-	'ingest_email',
-	'trigger_git_sync',
-]);
-
-const HEAVY_TOOL_PATTERNS = [
-	/^search_/,
-	/_search$/,
-	/^bulk_/,
-	/^delete_/,
-	/_delete_/,
-	/^remove_/,
-	/_remove_/,
-	/trash/,
-];
 
 let memoryFallbackLogged = false;
 const requestLimiters = new Map();
@@ -343,21 +319,6 @@ async function releaseConcurrency(lock, coordinator) {
 	} catch (err) {
 		log.warn({ err }, 'MCP MongoDB concurrency release failed');
 	}
-}
-
-export function isHeavyToolName(toolName) {
-	if (READ_ONLY_RETRIEVAL_TOOL_NAMES.has(toolName)) return false;
-	return HEAVY_TOOL_NAMES.has(toolName) || HEAVY_TOOL_PATTERNS.some((pattern) => pattern.test(toolName));
-}
-
-function buildToolLimitResult(toolName, error) {
-	return {
-		content: [{
-			type: 'text',
-			text: JSON.stringify({ success: false, error, tool: toolName }, null, 2),
-		}],
-		isError: true,
-	};
 }
 
 export async function runToolWithLimits(options) {

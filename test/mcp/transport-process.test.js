@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import express from 'express';
+import { getMcpAppEndpointUrl, signMcpAccessToken } from '../../modules/oauth.js';
+
+const id = '507f1f77bcf86cd799439011';
+const otherId = '507f1f77bcf86cd799439012';
+const init = { method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'local-client', version: '1.0' } } };
+const call = (name, args = {}) => ({ method: 'tools/call', params: { name, arguments: args } });
+
+async function backend(t) {
+	const requests = [];
+	const app = express();
+	app.use(express.json());
+	app.use('/api/v1', (req, res, next) => {
+		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
+		next();
+	});
+	app.get('/api/v1/features', (req, res) => {
+		if (app.revoked) return res.status(401).send('sensitive-backend-message');
+		const projectId = req.headers.authorization === 'Token second-token' ? otherId : id;
+		res.json({ features: { email_ingest: false, git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
+	});
+	app.post('/api/v1/notes', (req, res) => res.json({ note: { _id: id, ...req.body } }));
+	app.delete('/api/v1/notes/:id', (_req, res) => res.json({ ok: true }));
+	app.get('/api/v1/counts', (_req, res) => res.json({ notes: 1 }));
+	app.get('/api/v1/notes/:id', (_req, res) => res.status(404).send('sensitive-backend-message'));
+	const server = app.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	t.after(() => server.close());
+	return { app, requests, url: `http://127.0.0.1:${server.address().port}` };
+}
+
+function start(t, args, env, execArgv = []) {
+	const server = fileURLToPath(new URL('../../apps/mcp/server.js', import.meta.url));
+	const stdio = args.includes('--http') ? ['pipe', 'pipe', 'pipe', 'ipc'] : 'pipe';
+	const child = spawn(process.execPath, [...execArgv, server, ...args], { stdio, env });
+	t.after(() => child.kill());
+	let logs = '';
+	child.stderr.on('data', chunk => { logs += chunk; });
+	return { child, logs: () => logs };
+}
+
+test('stdio launch needs only a token and API URL, including heavy calls, and reserves stdout for JSON-RPC', { timeout: 15000 }, async t => {
+	const { url, requests } = await backend(t);
+	const { child, logs } = start(t, [], { 'ACCESS-TOKEN': 'local-token', API_BASE_URL: url });
+	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	let counter = 0;
+	async function invoke(request) {
+		child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++counter, ...request }) + '\n');
+		const { value } = await lines.next();
+		assert.ok(value, logs());
+		const reply = JSON.parse(value);
+		assert.equal(reply.jsonrpc, '2.0');
+		assert.equal(reply.id, counter);
+		return reply.result;
+	}
+	const { instructions } = await invoke(init);
+	assert.match(instructions, /Reuse the notes/);
+	assert.doesNotMatch(instructions, /email|git sync/i);
+	child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+	const { tools } = await invoke({ method: 'tools/list' });
+	assert.ok(!tools.some(tool => /email|git_repo/.test(tool.name)));
+	assert.equal((await invoke(call('create_note', { title: 'sensitive-title' }))).structuredContent.data.project_id, id);
+	assert.equal((await invoke(call('delete_note', { id }))).isError, undefined);
+	assert.equal((await invoke(call('read_note', { id }))).isError, true);
+	const closed = once(child, 'close');
+	child.stdin.end();
+	assert.equal((await lines.next()).done, true);
+	assert.deepEqual(await closed, [0, null]);
+	assert.deepEqual(requests.map(item => item.url.split('?')[0]), ['/features', '/notes', '/notes/' + id, '/notes/' + id]);
+	assert.ok(requests.every(item => item.auth === 'Token local-token'));
+	assert.equal(requests[1].client, 'local-client/1.0');
+	assert.match(logs(), /mcp_tool_call/);
+	assert.doesNotMatch(logs(), /local-token|sensitive-|MongoDB|Memcached/);
+});
+
+test('HTTP validates warm calls and grants, isolates clients, and logs only bounded attribution and timings', { timeout: 20000 }, async t => {
+	const { app, requests, url } = await backend(t);
+	const env = {
+		API_BASE_URL: url, USE_PINO_LOGGER: 'true', LOG_STDERR: 'true', MCP_RATE_LIMIT_ENABLED: 'false',
+		MCP_RATE_LIMIT_WINDOW_MS: '60000', MCP_IP_FLOOD_PER_MINUTE: '300', MCP_UNAUTH_PER_MINUTE: '30', MCP_AUTH_PER_MINUTE: '120',
+		MCP_HEAVY_TOOL_PER_MINUTE: '30', MCP_SSE_OPEN_PER_MINUTE: '20', MCP_TOOL_CONCURRENCY: '3', MCP_HEAVY_TOOL_CONCURRENCY: '1',
+	};
+	for (const key of ['APP_URL', 'MCP_BASE_URL', 'JWT_SECRET']) if (process.env[key]) env[key] = process.env[key];
+	const { child, logs } = start(t, ['--http'], env, ['--import', new URL('./helpers/http-preload.js', import.meta.url).href]);
+	const [port] = await once(child, 'message');
+	const invoke = async (request, authorization = 'Token shared-token', path = '/mcp') => {
+		const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+			method: 'POST',
+			headers: { authorization, accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'x-mcp-client': 'spoof', 'user-agent': 'codex_cli_rs/1.0 sensitive-string' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...request }),
+		});
+		const text = await response.text();
+		if (!response.ok) return response.status;
+		return JSON.parse(text.split('data: ')[1]).result;
+	};
+	const auth = 'Bearer ' + signMcpAccessToken({ userId: 'user', tenantId: 'tenant', host_id: 'host', clientId: 'registered', scopes: ['mcp:read'], audience: getMcpAppEndpointUrl() });
+	for (const result of [await invoke(init, auth), await invoke(init, undefined, '/mcp/app')]) {
+		assert.match(result.instructions, /search_notes/);
+		assert.doesNotMatch(result.instructions, /search_knowledge|create_link|email|git|URL/);
+	}
+	assert.ok(!(await invoke({ method: 'tools/list' }, auth)).tools.some(tool => tool.name === 'search_knowledge'));
+	assert.equal(await invoke(call('create_note', { title: 'denied' }), auth), 403);
+	assert.deepEqual(requests.map(item => item.url), ['/features', '/features', '/features']);
+	await invoke(call('get_project_counts'), auth);
+	assert.equal(requests.at(-1).client, 'registered');
+	await invoke(init);
+	await invoke(call('get_project_counts'));
+	assert.equal(requests.at(-1).client, 'unknown');
+	const create = call('create_note', { title: 'sensitive-title' });
+	for (const expected of ['/features?default_project=1', '/features']) {
+		assert.equal((await invoke(create)).structuredContent.data.project_id, id);
+		assert.equal(requests.at(-2).url, expected);
+	}
+	const overlapping = await Promise.all([invoke(create), invoke(create, 'Token second-token')]);
+	assert.deepEqual(overlapping.map(result => result.structuredContent.data.project_id), [id, otherId]);
+	for (const req of requests.filter(req => req.url === '/notes')) {
+		assert.equal(req.auth, req.body.project === id ? 'Token shared-token' : 'Token second-token');
+	}
+	assert.equal((await invoke(call('create_note', { title: 'override', project_id: otherId }))).structuredContent.data.project_id, otherId);
+	assert.equal(requests.at(-2).url, '/features');
+	const sse = await fetch(`http://127.0.0.1:${port}/sse`, { headers: { authorization: 'Token shared-token' } });
+	assert.equal(sse.status, 200);
+	const stream = sse.body.pipeThrough(new TextDecoderStream()).getReader();
+	let endpoint = '';
+	while (!endpoint.includes('\n\n')) {
+		const chunk = await stream.read();
+		assert.equal(chunk.done, false);
+		endpoint += chunk.value;
+	}
+	const post = () => fetch(new URL(endpoint.match(/data: (\S+)/)[1], sse.url), {
+		method: 'POST', headers: { authorization: 'Token shared-token', 'content-type': 'application/json' },
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...init }),
+	});
+	assert.equal((await post()).status, 202);
+	app.revoked = true;
+	assert.equal((await post()).status, 401);
+	await stream.cancel();
+	assert.equal(await invoke(create), 401);
+	assert.equal(requests.at(-1).url, '/features');
+	const closed = once(child, 'close');
+	child.kill();
+	await closed;
+	const events = logs().trim().split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+	assert.ok(events.some(event => event.event === 'mcp_request' && event.bootstrap_cache_hit && event.registration_ms >= 0 && event.bootstrap_ms >= 0));
+	assert.ok(events.some(event => event.event === 'mcp_tool_call' && event.transport === 'streamable-http' && event.client_source === 'oauth' && event.client === 'registered'));
+	assert.ok(events.some(event => event.method === 'initialize' && event.client_source === 'reported' && event.client === 'local-client/1.0'));
+	assert.ok(events.some(event => event.client_hint === 'codex_cli_rs' && event.client === 'unknown'));
+	assert.doesNotMatch(logs(), /shared-token|second-token|spoof|sensitive-/);
+});
