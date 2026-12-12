@@ -45,7 +45,7 @@ export async function listNotes(host_id, projectId, { page = 1, limit = 50, offs
 	if (projectId) query.project = projectId;
 
 	const docs = await Note.find(query)
-		.select('-content')
+		.select(mcp ? 'title project tags updatedAt' : '-content')
 		.sort({ updatedAt: -1, _id: -1 })
 		.skip(start)
 		.limit(limit)
@@ -83,8 +83,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	update.is_indexed = false;
 	const expectedUpdatedAt = ctx.expected_updated_at ? new Date(ctx.expected_updated_at) : null;
 	// Advance the version even when two guarded requests land in the same millisecond.
-	const advanceVersion = expectedUpdatedAt;
-	if (advanceVersion) update.updatedAt = new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
+	if (expectedUpdatedAt) update.updatedAt = new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
 
 	const before = ctx.user_id ? await Note.findOne({ _id: noteId, host_id }).lean() : null;
 
@@ -96,7 +95,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		const apply = (session) => Note.findOneAndUpdate(
 			{ _id: noteId, host_id, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt, in_trash: { $ne: true } } : {}), ...(ctx.channel === 'mobile' ? { 'obsidian_source.file_id': null } : {}) },
 			{ $set: update },
-			{ returnDocument: 'after', ...(advanceVersion ? { timestamps: false } : {}), ...(session ? { session } : {}) },
+			{ returnDocument: 'after', ...(expectedUpdatedAt ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
 		note = write ? await write.publish(apply) : await apply();
 	} finally {

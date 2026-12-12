@@ -1,4 +1,8 @@
 import { avatarStyleValues } from './modules/avatar.js';
+const textRangeParameters = [
+    { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Unicode code point offset.' },
+    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 } },
+];
 const swaggerSpec = {
     openapi: '3.0.3',
     info: {
@@ -1264,11 +1268,11 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
-                    409: { description: 'Obsidian-synced content requires markdown_content; returns code markdown_required.', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, code: { type: 'string' } } } } } },
+                    409: { description: 'The record changed (stale_record) or synced content requires Markdown (markdown_required).', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, code: { type: 'string' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1339,10 +1343,11 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { memory: { $ref: '#/components/schemas/Memory' } } } } } },
+                    409: { description: 'The record changed. Read it again before editing.' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1588,12 +1593,27 @@ const swaggerSpec = {
                 },
             },
         },
+        '/vault-files/{id}': {
+            get: {
+                tags: ['Obsidian Sync'],
+                summary: 'Read extracted text from a vault file',
+                description: 'Use the ID from a vault_files search hit. Follow next_offset while has_more is true. Markdown sources use their own record endpoints.',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, ...textRangeParameters],
+                responses: {
+                    200: { description: 'File metadata, text_content, offset, total_chars, next_offset and has_more.' },
+                    400: { description: 'Invalid ID or text range.' },
+                    404: { description: 'Vault file not found.' },
+                },
+            },
+        },
         '/urls/{id}/pages/{pageId}': {
             get: {
                 tags: ['URLs'],
                 summary: 'Get indexed crawled-page text',
                 description: 'Returns one crawled page with its full indexed text reconstructed from ordered, overlapping Typesense chunks.',
                 parameters: [
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Use offset and limit to return a section with next_offset and has_more.' },
+                    ...textRangeParameters,
                     { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
                     { name: 'pageId', in: 'path', required: true, schema: { type: 'string' } },
                 ],

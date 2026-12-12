@@ -752,6 +752,12 @@ async function setupCollections(host_id, generation) {
 				const existing = await ts.collections(schema.name).retrieve();
 				const existingFields = new Set((existing.fields || []).map((field) => field.name));
 				const missingFields = schema.fields.filter((field) => !existingFields.has(field.name));
+				// Older, populated collections have one document per source and no source_id.
+				if (existing.num_documents) {
+					for (const field of missingFields) {
+						if (field.name === 'source_id' || field.name === 'embedding') field.optional = true;
+					}
+				}
 				if (missingFields.length) {
 					await ts.collections(schema.name).update({ fields: missingFields });
 					log.info({ collection: schema.name }, 'Updated Typesense collection fields');
@@ -1390,6 +1396,7 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 				}),
 			);
 		} catch (err) {
+			if ([400, 404].includes(err?.httpStatus) && /source_id|chunk_index/.test(err.message)) break;
 			if (err?.httpStatus === 404) return null;
 			throw err;
 		}
@@ -1401,7 +1408,17 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 		page++;
 	} while (chunks.length < found);
 
-	if (!chunks.length) return null;
+	if (!chunks.length) {
+		// Pre-chunk pages use the document ID. Keep the parent filter on both paths.
+		const legacy = await ts.collections(collectionName).documents().search({
+			q: '*', query_by: 'title', per_page: 1,
+			filter_by: combineFilters(`parent_url_id:=${exactFilterValue(parentUrlId)}`, `id:=${exactFilterValue(pageId)}`),
+			include_fields: 'id,source_id,url,title,text_content,crawled_at',
+		});
+		const doc = legacy.hits?.[0]?.document;
+		if (!doc || doc.source_id || doc.id !== pageId) return null;
+		chunks.push(doc);
+	}
 	const anchor = chunks.find((chunk) => chunk.chunk_index === 0) || chunks[0];
 	return {
 		id: anchor.source_id || pageId,

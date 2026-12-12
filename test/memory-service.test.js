@@ -24,7 +24,7 @@ test('listMemories sorts commit memories by committed date', async () => {
 	assert.equal(pipeline[0].$match.host_id, 'host-1');
 	assert.equal(pipeline[0].$match.project.toString(), projectId);
 	assert.deepEqual(pipeline[1], { $addFields: { list_date: { $ifNull: ['$git_commit.committed_at', '$updatedAt'] } } });
-	assert.deepEqual(pipeline[2], { $sort: { list_date: -1, updatedAt: -1 } });
+	assert.deepEqual(pipeline[2], { $sort: { list_date: -1, updatedAt: -1, _id: -1 } });
 	assert.deepEqual(pipeline[3], { $skip: 25 });
 	assert.deepEqual(pipeline[4], { $limit: 25 });
 	assert.deepEqual(pipeline[5], { $project: { list_date: 0 } });

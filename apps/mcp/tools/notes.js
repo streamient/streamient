@@ -9,7 +9,8 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
 function preferredNote(note) {
   const { content, text_content, markdown_content, ...metadata } = note;
   if (typeof markdown_content === 'string') return { ...metadata, markdown_content };
-  return content === undefined && text_content === undefined ? metadata : { ...metadata, content: content ?? text_content };
+  if (!content && text_content) return { ...metadata, text_content };
+  return content === undefined ? metadata : { ...metadata, content };
 }
 
 /**
@@ -88,8 +89,8 @@ export function noteTools(api, defaultProjectId) {
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
-        page: z.number().optional(),
-        limit: z.number().optional(),
+        page: z.number().int().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
       },
       handler: async (args) => {
         const params = new URLSearchParams({ mcp: 'true' });
@@ -101,6 +102,6 @@ export function noteTools(api, defaultProjectId) {
       },
     },
 
-    search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specifications, decisions, documentation, and other structured write-ups. per_page defaults to 5. Read relevant records and refine weak results.', 'notes'),
+    search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specs and documentation. per_page defaults to 5.', 'notes'),
   };
 }

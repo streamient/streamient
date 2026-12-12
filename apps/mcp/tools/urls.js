@@ -37,8 +37,8 @@ export function urlTools(api, defaultProjectId) {
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
-        page: z.number().optional(),
-        limit: z.number().optional(),
+        page: z.number().int().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
       },
       handler: async (args) => {
         const params = new URLSearchParams({ mcp: 'true' });
@@ -50,7 +50,7 @@ export function urlTools(api, defaultProjectId) {
       },
     },
 
-    search_urls: mcpSearchTool(api, '/urls/search', 'Search saved URLs. per_page defaults to 5. Read relevant records and refine weak results.', 'urls'),
+    search_urls: mcpSearchTool(api, '/urls/search', 'Search saved URLs. per_page defaults to 5.', 'urls'),
 
     read_url: {
       description: 'Read a saved URL by ID',

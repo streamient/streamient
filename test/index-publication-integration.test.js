@@ -7,7 +7,7 @@ import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, reindexHost, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, getIndexedPage, reindexHost, searchMcp } from '../modules/typesense.js';
 
 const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
 
@@ -126,4 +126,64 @@ test('real MCP search groups chunks before semantic, keyword, tag-only and budge
 		seen.push(hits[0].document.id);
 	}
 	assert.deepEqual(seen.sort(), [...expected, String(memory._id)].sort());
+});
+
+test('populated pre-chunk pages stay searchable and keep their parent on read', integration, async (t) => {
+	const { hostId, project, client } = await isolatedIndex(t);
+	const name = buildCollectionName('pages', hostId);
+	const fields = ['url', 'parent_url_id', 'title', 'text_content', 'project_id', 'crawled_at'].map((field) => ({ name: field, type: field === 'crawled_at' ? 'int64' : 'string', facet: field.endsWith('_id') }));
+	await client.collections().create({ name, fields, default_sorting_field: 'crawled_at' });
+	const parent = String(new mongoose.Types.ObjectId());
+	for (const id of ['page-a', 'page-b']) await client.collections(name).documents().create({ id, title: 'Legacy', text_content: 'Body ' + id, project_id: String(project._id), parent_url_id: parent, url: 'https://example.org/' + id, crawled_at: Date.now() });
+	const { pages } = await searchMcp(hostId, { query: 'Legacy', mode: 'keyword', types: ['pages'] });
+	assert.equal(pages.hits.length, 2);
+	const { id, parent_url_id } = pages.hits[0].document;
+	assert.equal(parent_url_id, parent);
+	assert.equal((await getIndexedPage(hostId, parent, id)).text_content, 'Body ' + id);
+	assert.equal(await getIndexedPage(hostId, 'different-parent', id), null);
+});
+
+test('MCP API guards edits and reads only active vault text for this account', integration, async (t) => {
+	const { hostId, project, owner } = await isolatedIndex(t);
+	const { default: api } = await import('../routes/api.js');
+	const { ObsidianFile } = await import('../model/obsidian_file.js');
+	const request = async (method, path, id, options = {}) => {
+		const route = api.stack.find((layer) => layer.route?.path === path && layer.route.methods[method]).route;
+		const req = { host_id: hostId, method: method.toUpperCase(), params: { id: String(id) }, body: {}, headers: { 'x-mcp-client': 'integration' }, query: { mcp: 'true' }, ...options };
+		const res = { statusCode: 200, set() {}, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+		for (const { handle } of route.stack) {
+			let next = false;
+			await handle(req, res, () => { next = true; });
+			if (!next) break;
+		}
+		return res;
+	};
+	const base = { host_id: hostId, project: project._id, owner, title: 'Initial' };
+	for (const [Model, resource, path] of [[Note, 'note', '/notes/:id'], [Memory, 'memory', '/memories/:id']]) {
+		const item = await Model.create(base);
+		const read = (await request('get', path, item._id)).body[resource];
+		assert.equal(read.html, undefined);
+		const expected_updated_at = read.updatedAt.toISOString();
+		const edit = (title) => request('put', path, item._id, { body: { title, expected_updated_at } });
+		const edits = await Promise.all([edit('Left'), edit('Right')]);
+		assert.deepEqual(edits.map((res) => res.statusCode).sort(), [200, 409]);
+		assert.equal(edits.find((res) => res.statusCode === 409).body.code, 'stale_record');
+		assert.ok(edits.find((res) => res.statusCode === 200).body[resource].updatedAt > read.updatedAt);
+		assert.equal((await request('put', path, item._id, { body: { expected_updated_at: 'invalid' } })).statusCode, 400);
+	}
+	const file = await ObsidianFile.create({ ...base, path: 'folder/test.pdf', modified_at: new Date(), connection: new mongoose.Types.ObjectId(), kind: 'document', extraction_status: 'complete', text_content: 'A🎉BC' });
+	const read = (options) => request('get', '/vault-files/:id', file._id, options);
+	const first = (await read({ query: { limit: '2' } })).body.file;
+	assert.equal(first.text_content, 'A🎉');
+	assert.equal(first.next_offset, 2);
+	assert.equal(first.total_chars, 4);
+	assert.equal(first.has_more, true);
+	const last = (await read({ query: { offset: '2' } })).body.file;
+	assert.equal(last.text_content, 'BC');
+	assert.equal(last.next_offset, null);
+	assert.equal((await read({ host_id: 'other' })).statusCode, 404);
+	assert.equal((await read({ authMethod: 'mcp-bridge', oauthScopes: '' })).statusCode, 403);
+	for (const query of [{ limit: '20001' }, { limit: '0' }, { offset: '-1' }, { offset: ['1', '2'] }]) assert.equal((await read({ query })).statusCode, 400);
+	await ObsidianFile.updateOne({ _id: file._id }, { $set: { in_trash: true } });
+	assert.equal((await read()).statusCode, 404);
 });

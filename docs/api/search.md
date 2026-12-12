@@ -64,7 +64,7 @@ Use the exact item references returned by results or selection. Send `filters`, 
 
 Tickets bind the account, record version, and filters, including normalized types. Changing the type scope invalidates old selection tickets. Records changed since selection fail individually and remain selected for review; successful records update immediately. Unsupported actions also fail individually. Trash is reversible; this API never permanently deletes records.
 
-MCP `search_knowledge`, `search_notes`, `recall_memory`/`search_memory`, and `search_urls` accept `tags` and `page`. URL search also accepts `project_id`. Pass an empty query for tag-only retrieval. The CLI exposes the same fields through MCP schemas.
+MCP and CLI searches accept `project_id`, `mode`, `page` and `per_page`. Use `tags` for notes, memories and URLs. An empty query with tags finds records that match every tag. With `search_knowledge` you can restrict `types` and set a combined `max_results`. See the [search and follow-up reads guide](/mcp/tools#search-and-follow-up-reads).
 
 ## Type-Specific Search
 
@@ -72,9 +72,9 @@ For searching within a single type:
 
 | Type     | Endpoint                          |
 | -------- | --------------------------------- |
-| Notes    | `POST /api/v1/files/notes/search` |
+| Notes    | `POST /api/v1/notes/search` |
 | Memories | `POST /api/v1/memories/search`    |
-| URLs     | via `search_urls` MCP tool        |
+| URLs     | `POST /api/v1/urls/search`        |
 | Emails   | `POST /api/v1/emails/search`      |
 
 ## AI Chat

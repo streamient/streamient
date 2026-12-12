@@ -21,11 +21,11 @@ export function mcpSearchTool(api, path, description, type) {
 		outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 		inputSchema: {
 			query: z.string().describe('Search query'),
-			project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Filter to a specific project; omit to search across projects'),
-			tags: z.array(z.string()).optional().describe('Exact required tags; a record may have additional tags. Multiple tags require all. Use query "" for tag-only retrieval.'),
-			page: z.number().int().min(1).optional().describe('Page number; use has_more in the results to decide whether to continue'),
-			per_page: z.number().int().min(1).max(100).default(DEFAULT_PER_PAGE).describe('Results per collection (default 5)'),
-			mode: z.enum(['semantic', 'keyword']).optional().describe('Keyword mode uses text matching without embeddings'),
+			project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit to search all projects'),
+			tags: z.array(z.string()).optional().describe('Require all tags. Use query "" for tags only.'),
+			page: z.number().int().min(1).optional().describe('Start at 1. Continue if has_more.'),
+			per_page: z.number().int().min(1).max(100).default(DEFAULT_PER_PAGE).describe('Results per collection'),
+			mode: z.enum(['semantic', 'keyword']).optional().describe('keyword skips embeddings'),
 			...(knowledge ? {
 				types: z.array(z.enum(Object.keys(MCP_SEARCH_FIELDS))).min(1).optional().describe('Limit search to these collections'),
 				max_results: z.number().int().min(1).max(100).optional().describe('Maximum total hits across collections for this page'),

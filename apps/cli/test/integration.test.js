@@ -24,9 +24,11 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	before(async () => {
 		api = createMockApi({
 			get: async (path) => {
-				if (path === '/notes/507f1f77bcf86cd799439022') return { note: FIXTURES.note };
-				if (path === '/notes/507f1f77bcf86cd799439022?include_markdown=true') return { note: { ...FIXTURES.note, markdown_content: '---\ntitle: Original\n---\nBody' } };
+				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true') return { note: FIXTURES.note };
+				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true&include_markdown=true') return { note: { ...FIXTURES.note, markdown_content: '---\ntitle: Original\n---\nBody' } };
 				if (path === '/git-repos/507f1f77bcf86cd799439066/status') return { status: 'idle', id: '507f1f77bcf86cd799439066' };
+				if (path === '/urls/507f1f77bcf86cd799439022/pages/page-1?offset=2&limit=5&mcp=true') return { page: { text_content: 'Hello' } };
+				if (path === '/vault-files/507f1f77bcf86cd799439022?offset=0&limit=4000') return { file: { text_content: 'Vault' } };
 				if (path.startsWith('/graph?')) return { nodes: [], edges: [] };
 				return {};
 			},
@@ -97,6 +99,15 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 		const confirmedGit = await run(['git', 'add', '--repo-url', 'https://example.com/repo.git', '--yes']);
 		assert.equal(confirmedGit.code, EXIT_CODES.SUCCESS);
 		assert.equal(JSON.parse(confirmedGit.stdout).repo_url, 'https://example.com/repo.git');
+	});
+
+	it('maps both text readers and passes range arguments', async () => {
+		const page = await run(['urls', 'read-page', '507f1f77bcf86cd799439022', 'page-1', '--offset', '2', '--limit', '5']);
+		assert.equal(page.code, EXIT_CODES.SUCCESS, page.stderr);
+		assert.equal(JSON.parse(page.stdout).text_content, 'Hello');
+		const file = await run(['knowledge', 'read-vault-file', '507f1f77bcf86cd799439022']);
+		assert.equal(file.code, EXIT_CODES.SUCCESS, file.stderr);
+		assert.equal(JSON.parse(file.stdout).text_content, 'Vault');
 	});
 
 	it('reports rejected tokens without exposing them', async () => {

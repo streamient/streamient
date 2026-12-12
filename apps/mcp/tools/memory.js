@@ -11,7 +11,7 @@ const BROAD_CHAT_ACTION = { readOnlyHint: false, destructiveHint: true, openWorl
  * MCP tool definitions: Memory
  */
 export function memoryTools(api, defaultProjectId) {
-  const recallMemory = mcpSearchTool(api, '/memories/search', 'Search memories for prior decisions, debugging history, user preferences, and task outcomes. per_page defaults to 5. Read relevant records and refine weak results.', 'memory');
+  const recallMemory = mcpSearchTool(api, '/memories/search', 'Search memories for decisions, history and preferences. per_page defaults to 5.', 'memory');
 
   return {
     store_memory: {
@@ -103,7 +103,7 @@ export function memoryTools(api, defaultProjectId) {
       },
     },
 
-    search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search notes, memories, URLs, emails, crawled pages, and vault files. Use this first for retrieval. per_page defaults to 5 per collection. Read relevant records and refine weak results.'),
+    search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search notes, memories, URLs, emails, crawled pages, and vault files. Use this first for retrieval. per_page defaults to 5 per collection.'),
 
     chat: {
       description: 'AI chat with intent classification — search, create items, or get analysis. Maintains conversation context across calls.',

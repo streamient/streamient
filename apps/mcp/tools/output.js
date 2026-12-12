@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { sanitizeDeep } from '../../../modules/text_sanitize.js';
 
 export const MCP_JSON_OUTPUT_SCHEMA = {
-	data: z.any().describe('Sanitized tool result data'),
+	data: z.any(),
 };
 
 const INTERNAL_OUTPUT_FIELDS = new Set([

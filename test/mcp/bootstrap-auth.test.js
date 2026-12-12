@@ -90,3 +90,29 @@ test('stdio enforces local concurrency, releases on failure and resets heavy cal
     t.mock.timers.tick(60000);
     assert.equal(await invoke(), 'ok');
 });
+
+test('older APIs resolve the default separately but an explicit null stays authoritative', async () => {
+    const resolve = createBootstrap();
+    const lookup = await resolve({ get: async path => path === '/projects' ? { projects: [{ _id: 'old', is_default: true }] } : { features: {} } });
+    assert.equal(lookup.defaultProjectId, 'old');
+    assert.equal(lookup.supportsRetrieval, false);
+    await assert.rejects(resolve({ get: async path => {
+        assert.equal(path, '/features?default_project=1');
+        return { default_project_id: null };
+    } }), /No default project/);
+    assert.equal((await resolve({ get: async () => ({ mcp_retrieval_version: 1 }) }, { needsProject: false })).supportsRetrieval, true);
+});
+
+test('stdio honors explicit local limit settings', t => {
+    const original = process.env;
+    process.env = { ...original, MCP_RATE_LIMIT_ENABLED: 'true', MCP_TOOL_CONCURRENCY: '0' };
+    t.after(() => { process.env = original; });
+    const request = { toolName: 'read_note', run: () => 'ok' };
+    const limited = createStdioLimiter();
+    process.env.MCP_RATE_LIMIT_ENABLED = 'off';
+    const unlimited = createStdioLimiter();
+    return Promise.all([limited(request), unlimited(request)]).then(([blocked, allowed]) => {
+        assert.equal(blocked.isError, true);
+        assert.equal(allowed, 'ok');
+    });
+});

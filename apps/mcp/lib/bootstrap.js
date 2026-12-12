@@ -9,8 +9,12 @@ export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_B
 		const cached = key && cache.get(key);
 		const cacheHit = Boolean(cached && cached.expires > Date.now());
 		const lookup = needsDefault && !cacheHit;
-		const { features, default_project_id } = await api.get(lookup ? '/features?default_project=1' : '/features');
-		const defaultProjectId = projectId || (cacheHit ? cached.id : default_project_id);
+		const { features, default_project_id, mcp_retrieval_version } = await api.get(lookup ? '/features?default_project=1' : '/features');
+		let defaultProjectId = projectId || (cacheHit ? cached.id : default_project_id);
+		if (lookup && default_project_id === undefined) {
+			const { projects } = await api.get('/projects');
+			defaultProjectId = projects?.find((project) => project.is_default)?._id;
+		}
 		if (needsDefault && !defaultProjectId) throw new Error('No default project found. Specify a project ID.');
 		if (lookup && key) {
 			const now = Date.now();
@@ -21,7 +25,7 @@ export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_B
 			}
 			cache.set(key, { id: defaultProjectId, expires: now + ttlMs });
 		}
-		return { defaultProjectId, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
+		return { defaultProjectId, supportsRetrieval: mcp_retrieval_version >= 1, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
 	};
 }
 

@@ -209,6 +209,12 @@ When using the HTTP or SSE transport, pass your credentials as headers instead o
 - `X-Project-Id: <project-id>` — optional, overrides the default project
 :::
 
+## API compatibility
+
+Upgrade the API and MCP server together. Reconnect Codex or Claude to reload the available tools. Older APIs can still supply a default project through `GET /projects`. The adapter rejects version checks, advanced search options and bounded reads when the API cannot honor them.
+
+Local stdio uses process-local limits. The defaults allow three regular calls and one heavy call at a time, with up to 30 heavy calls per minute. The existing `MCP_RATE_LIMIT_ENABLED`, `MCP_RATE_LIMIT_WINDOW_MS`, `MCP_TOOL_CONCURRENCY`, `MCP_HEAVY_TOOL_CONCURRENCY` and `MCP_HEAVY_TOOL_PER_MINUTE` settings override these defaults.
+
 ## Default Project
 
 When you omit `project_id` on a create call, the tool uses your default project. Stdio and SSE resolve it during startup through `GET /features?default_project=1`. HTTP requests skip project lookup when the tool does not need a default.

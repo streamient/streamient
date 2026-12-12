@@ -91,6 +91,11 @@ async function createServer(apiAuth, { projectId, claims, userAgent, transport, 
         requested_per_page: params?.per_page ?? params?.limit ?? null,
       };
       try {
+        if (!bootstrap.supportsRetrieval) {
+          const search = name.startsWith('search_') || name === 'recall_memory';
+          const advanced = params?.mode || params?.page || params?.tags || params?.types || params?.max_results || (params?.project_id && name !== 'search_knowledge');
+          if (params?.expected_updated_at || name === 'read_page' || name === 'read_vault_file' || (search && advanced)) throw new Error('This operation requires an updated Streamient API. Upgrade the server and reconnect.');
+        }
         const result = await McpRateLimit.runToolWithLimits({ product: MCP_PRODUCT, rateLimitKey, toolName: name, run: () => run(params, extra) });
         logToolTelemetry({
           ...metrics,

@@ -674,7 +674,7 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 	};
 }
 
-export async function listEmails(host_id, projectId, { page = 1, limit = 50, mailbox, label, offset } = {}) {
+export async function listEmails(host_id, projectId, { page = 1, limit = 50, mailbox, label, offset, mcp = false } = {}) {
 	const safePage = Math.max(1, parseInt(page, 10) || 1);
 	const safeLimit = Math.min(MAX_EMAIL_LIST_LIMIT, Math.max(1, parseInt(limit, 10) || 50));
 	const start = offset === undefined ? (safePage - 1) * safeLimit : Number(offset);
@@ -687,9 +687,11 @@ export async function listEmails(host_id, projectId, { page = 1, limit = 50, mai
 	const rows = (await attachLatestThreadEmails(host_id, projectId, collapsed)).slice(start, start + safeLimit);
 	// Thread grouping and ordering use slim rows; full documents are loaded only for the returned page and its latest thread emails.
 	const ids = [...new Set(rows.flatMap((email) => [stringifyObjectId(email._id), stringifyObjectId(email.thread_latest?._id)]).filter(Boolean))];
-	const full = new Map((ids.length ? await Email.find({ _id: { $in: ids }, host_id }).lean() : []).map((doc) => [stringifyObjectId(doc._id), doc]));
+	const projection = mcp ? 'project subject from to labels mailbox' : undefined;
+	const full = new Map((ids.length ? await Email.find({ _id: { $in: ids }, host_id }, projection).lean() : []).map((doc) => [stringifyObjectId(doc._id), doc]));
 	return rows.map((email) => {
 		const doc = full.get(stringifyObjectId(email._id)) || email;
+		if (mcp) return { ...doc, thread_latest_id: email.thread_latest?._id || doc._id };
 		return { ...doc, thread_latest: full.get(stringifyObjectId(email.thread_latest?._id)) || doc };
 	});
 }

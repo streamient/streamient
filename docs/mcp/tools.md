@@ -20,7 +20,7 @@ All search tools accept the following options. Omit `project_id` to search acros
 | Option | Meaning |
 | --- | --- |
 | `project_id` | Project ID |
-| `tags` | Array of exact tags. Each result must have all listed tags. |
+| `tags` | Notes, memories and URLs must have all listed tags. Other collections have no tags and drop out of tagged searches. |
 | `mode` | Use `semantic` for related concepts or `keyword` to skip embeddings. |
 | `per_page` | Results per collection, from 1 to 100. The default is 5. |
 | `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
@@ -28,6 +28,8 @@ All search tools accept the following options. Omit `project_id` to search acros
 Use `has_more` to decide whether to continue. Semantic search considers up to 1,000 candidate chunks per collection. Use the indicated `read_tool` for the full source. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
 
 When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
+
+Lists return metadata. Use a read tool for the body. List pages start at 1 and accept a limit from 1 to 100.
 
 ## Notes
 

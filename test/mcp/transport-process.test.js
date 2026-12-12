@@ -68,6 +68,13 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	assert.equal((await invoke(call('create_note', { title: 'sensitive-title' }))).structuredContent.data.project_id, id);
 	assert.equal((await invoke(call('delete_note', { id }))).isError, undefined);
 	assert.equal((await invoke(call('read_note', { id }))).isError, true);
+	// The mock API predates guarded edits and scoped retrieval. Neither
+	// operation may be sent to a server that silently ignores the option.
+	for (const request of [call('update_note', { id, expected_updated_at: new Date().toISOString() }), call('search_urls', { query: 'example', project_id: id })]) {
+		const result = await invoke(request);
+		assert.equal(result.isError, true);
+		assert.match(result.content[0].text, /updated Streamient API/);
+	}
 	const closed = once(child, 'close');
 	child.stdin.end();
 	assert.equal((await lines.next()).done, true);

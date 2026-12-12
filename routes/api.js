@@ -225,7 +225,7 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	res.json({ mcp_retrieval_version: 1, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {
@@ -377,6 +377,10 @@ router.get('/notes/:id', async (req, res) => {
 	if (!note) return res.status(404).json({ error: 'Note not found' });
 	if (req.query.include_markdown === 'true' && note.obsidian_source?.file_id) {
 		const markdown_content = await getMarkdownContent(req.host_id, note.obsidian_source.file_id);
+		if (req.query.mcp === 'true' && typeof markdown_content === 'string') {
+			const { content, text_content, ...metadata } = note;
+			return res.json({ note: { ...metadata, markdown_content } });
+		}
 		return res.json({ note: { ...note, markdown_content } });
 	}
 	res.json({ note });
@@ -489,9 +493,9 @@ router.get('/emails', async (req, res) => {
 		offset: req.query.offset,
 		mailbox: req.query.mailbox,
 		label: req.query.label,
-		useTypesense: true,
+		mcp: req.query.mcp === 'true',
 	});
-	res.json({ emails: emails.map(decorateEmailForClient) });
+	res.json({ emails: req.query.mcp === 'true' ? emails : emails.map(decorateEmailForClient) });
 });
 
 router.get('/emails/ids', async (req, res) => {

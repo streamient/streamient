@@ -50,11 +50,11 @@ export function emailTools(api, defaultProjectId) {
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
-				page: z.number().optional(),
-				limit: z.number().optional(),
+				page: z.number().int().min(1).optional(),
+				limit: z.number().int().min(1).max(100).optional(),
 			},
 			handler: async (args) => {
-				const params = new URLSearchParams();
+				const params = new URLSearchParams({ mcp: 'true' });
 				if (args.project_id) params.set('project', args.project_id);
 				if (args.page) params.set('page', args.page);
 				if (args.limit) params.set('limit', args.limit);
@@ -63,7 +63,7 @@ export function emailTools(api, defaultProjectId) {
 			},
 		},
 
-		search_emails: mcpSearchTool(api, '/emails/search', 'Search emails. per_page defaults to 5. Read relevant records and refine weak results.', 'emails'),
+		search_emails: mcpSearchTool(api, '/emails/search', 'Search emails. per_page defaults to 5.', 'emails'),
 
 		get_email_thread: {
 			description: 'Get the message thread linked by message_id/references',

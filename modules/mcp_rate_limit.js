@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { isHeavyToolName, buildToolLimitResult } from '../apps/mcp/lib/tool-limits.js';
+import { isHeavyToolName, buildToolLimitResult, getBooleanEnv, getIntegerEnv } from '../apps/mcp/lib/tool-limits.js';
 export { isHeavyToolName };
 import { getClientIp } from '../middleware/rate_limit.js';
 export { getClientIp } from '../middleware/rate_limit.js';
@@ -18,33 +18,6 @@ const memoryConcurrency = new Map();
 
 function hashValue(value) {
 	return crypto.createHash('sha256').update(String(value)).digest('hex');
-}
-
-function getBooleanEnv(name) {
-	const value = process.env[name];
-	if (value === undefined || value === null || value === '') {
-		throw new Error(`McpRateLimit.getConfig(), missing required env '${name}'`);
-	}
-	return !['false', '0', 'no', 'off'].includes(String(value).trim().toLowerCase());
-}
-
-function getIntegerEnv(name, options = {}) {
-	const value = process.env[name];
-	if (value === undefined || value === null || value === '') {
-		throw new Error(`McpRateLimit.getConfig(), missing required env '${name}'`);
-	}
-
-	const normalizedValue = String(value).trim();
-	const min = typeof options.min === 'number' ? options.min : 0;
-	if (!/^\d+$/.test(normalizedValue)) {
-		throw new Error(`McpRateLimit.getConfig(), env '${name}' must be an integer >= ${min}`);
-	}
-
-	const parsed = Number(normalizedValue);
-	if (!Number.isSafeInteger(parsed) || parsed < min) {
-		throw new Error(`McpRateLimit.getConfig(), env '${name}' must be an integer >= ${min}`);
-	}
-	return parsed;
 }
 
 export function getConfig() {

@@ -156,7 +156,7 @@ export async function listUrls(host_id, projectId, { page = 1, limit = 50, offse
 	if (projectId) query.project = projectId;
 
 	const docs = await Url.find(query)
-		.select('-text_content')
+		.select(mcp ? 'title url project tags description crawl_enabled' : '-text_content')
 		.sort({ createdAt: -1, _id: -1 })
 		.skip(start)
 		.limit(limit)
@@ -165,7 +165,7 @@ export async function listUrls(host_id, projectId, { page = 1, limit = 50, offse
 }
 
 export async function getUrl(host_id, urlId, { mcp = false } = {}) {
-	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).lean();
+	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_frontier -crawl_visited -screenshot -og_image').lean();
 	const doc = await Url.findOne({ _id: urlId, host_id }).lean();
 	return attachScreenshotUrl(doc);
 }

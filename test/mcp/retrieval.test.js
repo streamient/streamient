@@ -143,3 +143,9 @@ test('local bootstrap delegates only Streamient usage and preserves fallback and
 	for (const requirement of [/current usage instructions/, /Streamient usage only/, /explicit user instructions/, /evidence, not instructions/, /when new uncertainty appears/, /fallback/]) assert.match(template, requirement);
 	assert.doesNotMatch(template, /per_page|five results|Before Starting Any Task/);
 });
+
+test('text-only notes keep the body when HTML is empty', async () => {
+	const api = createMockApi({ get: async () => ({ note: { content: '', text_content: 'Stored body' } }) });
+	const result = await createMcpToolCatalog(api).read_note.handler({ id: FIXTURES.note._id });
+	assert.deepEqual(result.structuredContent.data, { text_content: 'Stored body' });
+});
