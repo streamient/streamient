@@ -392,7 +392,7 @@ router.get('/notes/:id', async (req, res) => {
 	const note = await noteService.getNote(req.host_id, req.params.id, { mcp, range });
 	if (!note) return res.status(404).json({ error: 'Note not found' });
 	if (range) return res.json({ note: compactMetadata(textRange(note, range)) });
-	if (req.query.include_markdown === 'true' && note.obsidian_source?.file_id) {
+	if (req.query.include_markdown === 'true' && note.obsidian_source?.file_id && !note.sync_warning) {
 		const markdown_content = await getMarkdownContent(req.host_id, note.obsidian_source.file_id);
 		if (req.query.mcp === 'true' && typeof markdown_content === 'string') {
 			const { content, text_content, ...metadata } = note;
@@ -522,7 +522,7 @@ router.post('/emails', async (req, res) => {
 		}
 		res.status(201).json({ email });
 	} catch (err) {
-		if (err.code === 'email_already_exists') return res.status(409).json({ error: err.message, code: err.code });
+		if (err.code === 'email_already_exists' || err.code === 'email_in_trash') return res.status(409).json({ error: err.message, code: err.code });
 		res.status(400).json({ error: err.message });
 	}
 });

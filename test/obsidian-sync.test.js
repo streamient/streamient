@@ -399,3 +399,8 @@ test('applies newest-wins conflicts and keeps repeated operations idempotent', a
 	assert.equal(file.revision, 3);
 	assert.equal(createdChanges.length, 2);
 });
+
+test('new vault files preserve text-only note bodies', () => {
+	const raw = syncTest.itemMarkdown('note', { title: 'Plain', content: '', text_content: 'One\nTwo' });
+	assert.match(raw, /One\nTwo/);
+});

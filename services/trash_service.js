@@ -9,7 +9,8 @@ import { bulkIndexDocuments, bulkRemoveDocuments, exportTrashDocuments, listTras
 import { emitToTenant } from '../modules/socket.js';
 import { removeLinksForItems } from './graph_service.js';
 import { createLogger } from '../modules/logger.js';
-import { syncStreamientItem } from './obsidian_sync_service.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
+import { purgeVaultFile, syncStreamientItem } from './obsidian_sync_service.js';
 
 const log = createLogger('trash');
 
@@ -185,6 +186,30 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 	return { docs, currentIds: currentDocs.map((doc) => String(doc._id)), missingIds };
 }
 
+// A purged record can no longer carry its pending vault export. Keep the
+// original binding in the same transaction until the file change is durable.
+export async function deleteWithCleanup(type, model, filter, { manual = false } = {}) {
+	const receipt = await mongoose.connection.transaction(async (session) => {
+		const projection = { _id: 1, host_id: 1, trashed_at: 1, 'obsidian_source.file_id': 1, 'obsidian_source.connection_id': 1 };
+		const doc = await model.findOneAndDelete(filter, { session, projection, lean: true });
+		if (!doc) return null;
+		const row = { type, host_id: doc.host_id, source_id: doc._id };
+		if (doc.obsidian_source?.file_id) Object.assign(row, { file_id: doc.obsidian_source.file_id, connection_id: doc.obsidian_source.connection_id, trashed_at: doc.trashed_at });
+		else if (manual) return row;
+		const [saved] = await TrashCleanup.create([row], { session });
+		return saved;
+	});
+	if (manual && receipt?.file_id) {
+		try {
+			await purgeVaultFile(receipt);
+			await TrashCleanup.deleteOne({ _id: receipt._id, host_id: receipt.host_id });
+		} catch (err) {
+			log.error({ err, type, source_id: receipt.source_id }, 'Vault purge queued for retention cleanup');
+		}
+	}
+	return receipt;
+}
+
 async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
 	const { model, tsType } = getModelEntry(type);
 	const bulkRemoveFn = deps.bulkRemoveDocuments || bulkRemoveDocuments;
@@ -198,7 +223,7 @@ async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
 	for (const id of requestedIds) {
 		let doc;
 		try {
-			doc = await model.findOneAndDelete({ _id: id, host_id, in_trash: true });
+			doc = await deleteWithCleanup(type, model, { _id: id, host_id, in_trash: true }, { manual: true });
 		} catch (err) {
 			if (err?.name !== 'CastError') throw err;
 			doc = null;
@@ -212,7 +237,7 @@ async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
 		else missingIds.push(id);
 	}
 
-	const deletedIds = docs.map((doc) => doc._id?.toString?.() || String(doc._id || ''));
+	const deletedIds = docs.map((doc) => String(doc.source_id));
 	await removeGraphLinks(host_id, [...deletedIds, ...missingIds]).catch((err) => log.error({ err, type, host_id }, 'Trash graph cleanup failed'));
 	const absentIds = [...deletedIds, ...missingIds];
 	if (absentIds.length) await bulkRemoveFn(host_id, tsType, absentIds);
@@ -300,8 +325,8 @@ export async function emptyTrash(host_id, deps = {}) {
 		const indexedIds = uniqueIds(indexedDocs.map((doc) => doc.source_id || doc.id));
 		const mongoIds = [];
 		for (const { _id, trashed_at } of candidates) {
-			const doc = await model.findOneAndDelete({ _id, host_id, in_trash: true, trashed_at: trashed_at ?? null }, { projection: { _id: 1 } });
-			if (doc) mongoIds.push(String(doc._id));
+			const receipt = await deleteWithCleanup(type, model, { _id, host_id, in_trash: true, trashed_at: trashed_at ?? null }, { manual: true });
+			if (receipt) mongoIds.push(String(receipt.source_id));
 		}
 
 		const deletedIds = new Set(mongoIds);

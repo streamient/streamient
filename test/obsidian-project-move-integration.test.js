@@ -21,7 +21,10 @@ import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { Tenant } from '../modules/tenancy.js';
 import { SearchResults } from '../modules/search_results.js';
 import { buildCollectionName, getTypesenseClient } from '../modules/typesense.js';
-import { updateNote, deleteNote } from '../services/note_service.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
+import { permanentDelete, emptyTrash } from '../services/trash_service.js';
+import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
+import { getNote, updateNote, deleteNote } from '../services/note_service.js';
 import apiRouter from '../routes/api.js';
 import { noteTools } from '../apps/mcp/tools/notes.js';
 import { updateMemory } from '../services/memory_service.js';
@@ -235,6 +238,11 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 				const result = operation === 'update' ? await updateNote(fixture.hostId, id, { title: 'Pending export' }, { compact: true }) : await deleteNote(fixture.hostId, id, { compact: true });
 				assert.match(result.sync_warning, /pending/);
 			} finally { failure.mock.restore(); }
+			if (operation === 'update') {
+				const read = await getNote(fixture.hostId, id, { mcp: true });
+				assert.match(read.sync_warning, /pending/);
+				assert.equal(read.obsidian_source.export_pending, undefined);
+			}
 			const pendingFile = await ObsidianFile.findOne({ host_id: fixture.hostId, note: id, connection: fixture.destination._id, projection_detached: { $ne: true } }).lean();
 			const upload = await fixture.upload(fixture.destination, pendingFile, '# Stale edit');
 			const mutation = { operation: 'update', file_id: pendingFile._id, operation_id: 'pending-' + operation, path: pendingFile.path, upload_id: upload._id, base_revision: pendingFile.revision, modified_at: new Date() };
@@ -244,6 +252,28 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 			assert.equal(result.actions[0].action, operation === 'trash' ? 'trash' : 'download');
 			if (operation === 'update') assert.match(await getMarkdownContent(fixture.hostId, result.actions[0].id), /Pending export/);
 			assert.equal((await materializeProjectExports(fixture.hostId, fixture.destination._id)).actions.length, 0);
+		}
+	});
+
+	await t.test('manual, empty and retention purges replay a failed vault delete after source removal', async () => {
+		const host_id = fixture.hostId;
+		const noop = async () => {};
+		const deps = { removeGraphLinks: noop, bulkRemoveDocuments: noop, exportTrashDocuments: async () => [], removeSearchDocuments: noop };
+		for (const [index, mode] of ['manual', 'empty', 'retention'].entries()) {
+			const { Model, id, type } = fixture.records[index];
+			const item = await Model.findOneAndUpdate({ host_id, _id: id }, { $set: { in_trash: true, trashed_at: new Date(1), 'obsidian_source.export_pending': 'pending' } }, { returnDocument: 'after' }).lean();
+			const file = await ObsidianFile.findOneAndUpdate({ host_id, _id: item.obsidian_source.file_id }, { $set: { in_trash: false } }, { returnDocument: 'after' }).lean();
+			const failure = mock.method(ObsidianChange, 'create', async () => { throw new Error('Temporary outage'); });
+			try {
+				if (mode === 'manual') await permanentDelete(host_id, 'notes', id, deps);
+				if (mode === 'empty') await emptyTrash(host_id, deps);
+				if (mode === 'retention') assert.equal((await runTrashRetentionCleanup(deps)).errors[0].operation, 'vault_cleanup');
+			} finally { failure.mock.restore(); }
+			assert.equal(await Model.countDocuments({ host_id, _id: id }), 0, type);
+			assert.equal(await TrashCleanup.countDocuments({ host_id, source_id: id, file_id: file._id }), 1);
+			assert.deepEqual((await runTrashRetentionCleanup(deps)).errors, []);
+			assert.equal(await TrashCleanup.countDocuments({ host_id }), 0);
+			assert.equal(await ObsidianFile.countDocuments({ host_id, _id: file._id, in_trash: true, projection_detached: true, revision: file.revision + 1 }), 1);
 		}
 	});
 });

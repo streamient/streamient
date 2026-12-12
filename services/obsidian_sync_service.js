@@ -5,7 +5,7 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import { marked } from 'marked';
 import striptags from 'striptags';
-import TurndownService from 'turndown';
+import { noteMarkdownBody } from '../modules/markdown.js';
 import sanitizeHtml from 'sanitize-html';
 
 import config from '../config.js';
@@ -33,7 +33,6 @@ import { createLogger } from '../modules/logger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const log = createLogger('obsidian-sync');
-const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
 
 // Socket events produced inside a commit transaction are buffered per attempt and flushed
 // only after the transaction commits, so an aborted/retried attempt can never emit a
@@ -269,7 +268,7 @@ function itemMarkdown(type, item, existingRaw = '') {
 		const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : parsed.content;
 		return matter.stringify({ content: body, data: {} }, parsed.data);
 	}
-	const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : turndown.turndown(item.content || '');
+	const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : noteMarkdownBody(item);
 	const frontmatter = { title: item.title, streamient_type: type };
 	if (type === 'url') frontmatter.url = item.url;
 	if (item.tags?.length) frontmatter.tags = item.tags;
@@ -610,6 +609,21 @@ const plainTransaction = (callback) => mongoose.connection.transaction(callback)
 // Acquire the destination project's write lease outside any transaction, then run `persist`
 // in a single write-only transaction that re-verifies the lease (active, no pending deletion,
 // unexpired) before the record write. One lease per publication/item; never nest.
+export async function purgeVaultFile({ type, host_id, source_id, file_id, connection_id, trashed_at }) {
+	const field = type === 'memories' ? 'memory' : type.slice(0, -1);
+	const filter = { _id: file_id, host_id, [field]: source_id, in_trash: { $ne: true }, projection_detached: { $ne: true } };
+	if (connection_id) filter.connection = connection_id;
+	const file = await queryForSave(ObsidianFile.findOneAndUpdate(filter, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' }));
+	if (!file) return;
+	const connection = await ObsidianConnection.findOne({ _id: file.connection, host_id, project: file.project }).lean();
+	if (!connection) throw new ObsidianSyncError('The original vault connection is unavailable', 409, 'connection_not_found');
+	file.projection_detached = true;
+	await withProjectGate(connection, (publish) => commitFileAtomic(connection, file, 'trash', {
+		purge: true, modifiedAt: trashed_at || new Date(), source: 'streamient', updateRecord: false,
+		operationId: `streamient:${field}:${source_id}:${file_id}:purge:${file.revision + 1}`,
+	}, publish));
+}
+
 async function withProjectGate(connection, persist) {
 	const gate = await acquireProjectWrite(connection.host_id, connection.project, { withOwnership: plainTransaction });
 	try {
@@ -643,7 +657,8 @@ async function commitFileAtomic(connection, file, operation, options, publish = 
 			});
 			return result;
 		} catch (err) {
-			if (!(err instanceof ObsidianFileRevisionLostError)) throw err;
+			// A purge must recheck the binding on retry, never follow a replacement projection.
+			if (options.purge || !(err instanceof ObsidianFileRevisionLostError)) throw err;
 			const reloaded = await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' });
 			if (!reloaded) throw new ObsidianSyncError('Synchronized file not found', 404, 'file_not_found');
 			Object.assign(file, reloaded.toObject ? reloaded.toObject() : reloaded);

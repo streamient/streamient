@@ -1,4 +1,5 @@
-import { describe, it } from 'node:test';
+import { beforeEach, describe, it } from 'node:test';
+import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import assert from 'node:assert/strict';
 
 import { Note } from '../model/note.js';
@@ -8,6 +9,8 @@ import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
 import { batchRestore, emptyTrash, getTrashCount, listTrash, permanentDelete, restoreItem } from '../services/trash_service.js';
 import { mockTenantWork } from './helpers/tenant-work.js';
+
+beforeEach((t) => { mockTrashCleanup(t); });
 
 function cloneDoc(doc) {
 	return { ...doc };

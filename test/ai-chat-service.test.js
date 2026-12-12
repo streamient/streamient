@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { Project } from '../model/project.js';
 import {
+	handleAction,
 	getLlmScopeForIntent,
 	inferActionIntent,
 	normalizeActionItemType,
@@ -128,4 +130,16 @@ describe('AI Chat follow-up intent normalization', () => {
 			{ id: 'm1', type: 'memory' },
 		]);
 	});
+});
+
+it('asks for a valid project when the selected chat project has retired', async (t) => {
+	const find = t.mock.method(Project, 'find', () => ({ sort: async () => [{ _id: 'default', is_default: true }] }));
+	for (const action_type of ['create_note', 'create_memory', 'save_url']) {
+		const params = {};
+		const result = await handleAction({ hostId: 'host', projectId: 'retired', intent: { action_type, params } });
+		assert.equal(result.action, null);
+		assert.match(result.answer, /exact project/);
+		assert.equal(params.project_id, undefined);
+	}
+	assert.equal(find.mock.callCount(), 3);
 });

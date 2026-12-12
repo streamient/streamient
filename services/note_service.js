@@ -75,7 +75,14 @@ export async function listNotes(host_id, projectId, { page = 1, limit = 50, offs
 export async function getNote(host_id, noteId, { mcp = false, range } = {}) {
 	if (mcp) {
 		const query = Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } });
-		if (!range) return query.lean();
+		if (!range) {
+			const note = await query.select('+obsidian_source.export_pending').lean();
+			if (note?.obsidian_source) {
+				if (note.obsidian_source.export_pending) note.sync_warning = 'Vault export pending. Read this note again before editing Markdown.';
+				delete note.obsidian_source.export_pending;
+			}
+			return note;
+		}
 		// Only legacy HTML-only notes need a local conversion before pagination.
 		const legacy_html = { $cond: [{ $eq: [{ $ifNull: ['$text_content', ''] }, ''] }, '$content', '$$REMOVE'] };
 		const note = await query.select({ title: 1, project: 1, tags: 1, updatedAt: 1, createdAt: 1, 'obsidian_source.connection_id': 1, 'obsidian_source.file_id': 1, legacy_html, ...textWindowProjection('$text_content', range) }).lean();

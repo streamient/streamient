@@ -350,10 +350,10 @@ describe('email retention scheduler cleanup', () => {
 				};
 				return chain;
 			},
-			findOneAndDelete: (query) => ({ lean: async () => {
+			findOneAndDelete: async (query) => {
 				deleteQueries.push(query);
 				return [trashEmail, secondTrashEmail, spamEmail].find((doc) => doc._id === query.$and[1]._id);
-			} }),
+			},
 		};
 
 		const summary = await runEmailRetentionCleanup({

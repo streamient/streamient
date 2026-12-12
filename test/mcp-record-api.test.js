@@ -9,6 +9,7 @@ import { updateNote } from '../services/note_service.js';
 import { updateMemory } from '../services/memory_service.js';
 import { updateUrl } from '../services/url_service.js';
 import { SearchResults } from '../modules/search_results.js';
+import { mockTenantWork } from './helpers/tenant-work.js';
 import { mockActiveProject } from './helpers/active-project.js';
 
 const host = 'mcp-record-api';
@@ -150,5 +151,30 @@ test('MCP note and memory reads and lists bound metadata and preserve pagination
 		assert.equal(list.body[name][0].title.length, 400);
 		assert.equal(list.body[name][0].tags.length, 20);
 		assert.equal(list.body[name][0].metadata_truncated, true);
+	}
+});
+
+test('pending note exports return current text without stale Markdown or internal tokens', async (t) => {
+	t.mock.method(Note, 'findOne', () => ({
+		select(fields) {
+			assert.equal(fields, '+obsidian_source.export_pending');
+			return { lean: async () => ({ _id: id, text_content: 'Current', obsidian_source: { file_id: id, export_pending: 'private' } }) };
+		},
+	}));
+	const { body: { note } } = await request('get', '/notes/:id', { query: { mcp: 'true', include_markdown: 'true' } });
+	assert.equal(note.text_content, 'Current');
+	assert.match(note.sync_warning, /pending/);
+	assert.equal(note.markdown_content, undefined);
+	assert.deepEqual(note.obsidian_source, { file_id: id });
+});
+
+test('MCP retries of a trashed email report a conflict for both receipt formats', async (t) => {
+	t.after(mockActiveProject());
+	t.after(mockTenantWork());
+	t.mock.method(Email, 'findOneAndUpdate', async () => ({ value: { project: id, in_trash: true }, lastErrorObject: { updatedExisting: true } }));
+	for (const return_full of ['true', 'false']) {
+		const result = await request('post', '/emails', { query: { mcp: 'true', return_full }, body: { project: id, parsed_email: { message_id: '<retry@example.com>', subject: 'Retry' } } });
+		assert.equal(result.statusCode, 409);
+		assert.equal(result.body.code, 'email_in_trash');
 	}
 });

@@ -1,8 +1,8 @@
-import mongoose from '../model/mongoose.js';
+import { purgeVaultFile } from './obsidian_sync_service.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
 import { removeDocumentsBySourceIds } from '../modules/typesense.js';
 import { removeLinksForItems } from './graph_service.js';
-import { TRASH_MODEL_MAP } from './trash_service.js';
+import { deleteWithCleanup, TRASH_MODEL_MAP } from './trash_service.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('trash-retention');
@@ -34,13 +34,21 @@ async function cleanupReferences(type, tsType, receipts, options, errors) {
 			errors.push({ type, operation, host_id: hostId, count: ids.length, message: err?.message || String(err) });
 			log.error({ err, type, operation, host_id: hostId, count: ids.length }, 'Trash retention cleanup error');
 		};
-		// Both operations are idempotent. Always try search even if graph failed.
+		// A failed operation leaves its receipt for the next run.
 		const before = errors.length;
 		try { await options.removeGraphLinks(hostId, ids); } catch (err) { recordError('graph_cleanup', err); }
 		try { await options.removeSearchDocuments(hostId, tsType, ids); } catch (err) { recordError('typesense_cleanup', err); }
-		if (errors.length !== before) continue;
+		const referencesClean = errors.length === before;
+		const completed = [];
+		for (const row of rows) {
+			try {
+				if (row.file_id) await purgeVaultFile(row);
+				completed.push(row._id);
+			} catch (err) { recordError('vault_cleanup', err); }
+		}
+		if (!referencesClean || !completed.length) continue;
 		try {
-			await TrashCleanup.deleteMany({ host_id: hostId, type, _id: { $in: rows.map((row) => row._id) } });
+			await TrashCleanup.deleteMany({ host_id: hostId, type, _id: { $in: completed } });
 		} catch (err) {
 			recordError('cleanup_ack', err);
 		}
@@ -68,12 +76,7 @@ async function runTypeRetention(type, { model, tsType }, options, summary) {
 		summary.batches++;
 		try {
 			for (const doc of docs) {
-				const receipt = await mongoose.connection.transaction(async (session) => {
-					const deleted = await model.findOneAndDelete({ $and: [query, { _id: doc._id, host_id: doc.host_id }] }, { session, projection: { _id: 1, host_id: 1 } }).lean();
-					if (!deleted) return null;
-					const [row] = await TrashCleanup.create([{ type, host_id: deleted.host_id, source_id: deleted._id }], { session });
-					return row;
-				});
+				const receipt = await deleteWithCleanup(type, model, { $and: [query, { _id: doc._id, host_id: doc.host_id }] });
 				if (receipt) receipts.push(receipt);
 			}
 		} finally {

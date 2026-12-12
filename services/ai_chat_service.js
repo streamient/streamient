@@ -610,13 +610,14 @@ async function findMoveCandidates({ hostId, query, searchProjectId, excludeProje
 		.filter((item) => !excludeProjectId || String(item.project_id || item.project || '') !== String(excludeProjectId));
 }
 
-async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, ctx = {} }) {
+export async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, ctx = {} }) {
 	const actionType = intent.action_type;
 	const params = intent.params || {};
 
 	// Resolve project — use explicit param, or chat projectId, or ask user
-	const resolvedProject = await resolveActionProject(hostId, params, actionType === 'move_to_project' ? null : projectId);
-	if (!resolvedProject.projectId && (params.project_id || params.project_name)) {
+	const selected = actionType === 'move_to_project' ? null : projectId;
+	const resolvedProject = await resolveActionProject(hostId, params, selected);
+	if (!resolvedProject.projectId && (selected || params.project_id || params.project_name)) {
 		return { answer: 'I could not identify a single matching project. Please specify the exact project name.', results: [], action: null, conversationId, displayIn: 'chat' };
 	}
 	if (resolvedProject.projectId) params.project_id = resolvedProject.projectId;

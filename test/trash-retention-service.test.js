@@ -32,7 +32,7 @@ function fakeRetentionModel(type, doc, observations) {
 			};
 			return chain;
 		},
-		findOneAndDelete: (query) => ({ lean: async () => { observations.deletes.push({ type, query }); return doc; } }),
+		findOneAndDelete: async (query) => { observations.deletes.push({ type, query }); return doc; },
 	};
 }
 
@@ -104,14 +104,14 @@ it('finishes a partial batch and retries failed cleanup on the next run without 
 			served = true;
 			return docs;
 		} }),
-		findOneAndDelete: (query, { session }) => ({ lean: async () => {
+		findOneAndDelete: async (query, { session }) => {
 			assert.equal(session, 'retention-session');
 			const id = query.$and[1]._id;
 			deletes.push(id);
 			if (id === 'c') return null;
 			if (id === 'd') throw new Error('batch interrupted');
 			return docs.find((doc) => doc._id === id);
-		} }),
+		},
 	};
 	const graph = [];
 	const search = [];

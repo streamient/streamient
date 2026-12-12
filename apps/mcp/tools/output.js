@@ -9,6 +9,8 @@ export const MCP_JSON_OUTPUT_SCHEMA = {
 const INTERNAL_OUTPUT_FIELDS = new Set([
 	'__v',
 	'actions',
+	'auth_token',
+	'export_pending',
 	'html',
 	'index_claim',
 	'ticket',

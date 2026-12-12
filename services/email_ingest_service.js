@@ -586,6 +586,7 @@ async function persistEmail(userId, host_id, normalized, data, ctx = {}) {
 				{ upsert: true, timestamps: false, returnDocument: 'after', includeResultMetadata: true, session },
 			);
 			if (byHash && String(result.value.project) !== String(project)) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
+			if ((ctx.channel === 'mcp' || ctx.compact) && result.lastErrorObject.updatedExisting && result.value.in_trash) throw Object.assign(new Error('Email already in Trash'), { code: 'email_in_trash', status: 409 });
 			return { email: result.value, created: !result.lastErrorObject.updatedExisting };
 		}));
 	} catch (err) {

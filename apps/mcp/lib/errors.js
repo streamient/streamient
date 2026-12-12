@@ -4,6 +4,7 @@ const knownCodes = new Map([
 	['invalid_cursor', 'The search cursor is invalid or expired. Restart from page 1.'],
 	['invalid_attachment_window', 'Enable include_attachment_text and check attachment_offset and attachment_limit.'],
 	['stale_record', 'Record changed. Read it again and check its latest updated_at before editing or deleting.'],
+	['email_in_trash', 'Email already in Trash. Restore it in Streamient before retrying.'],
 	['email_already_exists', 'Email already stored. Use search_emails or list_emails to find the existing message.'],
 	['invalid_email_cursor', 'Restart list_emails from page 1 with the same filters.'],
 	['invalid_tags', 'Check tag lengths and remove invalid tags.'],
