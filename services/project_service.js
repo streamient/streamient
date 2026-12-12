@@ -145,8 +145,11 @@ export async function createProject(userId, host_id, data, ctx = {}, { isHosted 
 	return project;
 }
 
-export async function listProjects(host_id) {
-	return Project.find({ host_id, is_active: true }).sort({ is_default: -1, name: 1 });
+const MCP_PROJECT_FIELDS = '_id name color is_default';
+
+export async function listProjects(host_id, { mcp = false } = {}) {
+	const query = Project.find({ host_id, is_active: true }).sort({ is_default: -1, name: 1 });
+	return mcp ? query.select(MCP_PROJECT_FIELDS).lean() : query;
 }
 
 export async function getProjectNames(host_id, projectIds) {
@@ -160,8 +163,9 @@ export async function countActiveProjects(host_id) {
 	return Project.countDocuments({ host_id, is_active: true });
 }
 
-export async function getProject(host_id, projectId) {
-	return Project.findOne({ _id: projectId, host_id });
+export async function getProject(host_id, projectId, { mcp = false } = {}) {
+	const query = Project.findOne({ _id: projectId, host_id, ...(mcp ? { is_active: true } : {}) });
+	return mcp ? query.select(MCP_PROJECT_FIELDS).lean() : query;
 }
 
 export async function getProjectDeleteState(host_id, projectId) {

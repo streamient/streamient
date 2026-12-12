@@ -22,6 +22,8 @@ const MODEL_MAP = {
 const MAX_NODES = 500;
 const MAX_MCP_NODES = 100;
 const MAX_MCP_EDGES = 200;
+export const DEFAULT_LINK_LIMIT = 50;
+export const MAX_LINK_LIMIT = 100;
 const GRAPH_NODE_TYPES = ['notes', 'memory', 'urls'];
 const SEMANTIC_SAMPLE_SIZE = 50;
 const SEMANTIC_THRESHOLD = 0.7;
@@ -36,8 +38,8 @@ export async function createLink(userId, hostId, data, ctx = {}) {
 	if (!sourceModel || !targetModel) throw new Error('Invalid item type');
 
 	const [source, target] = await Promise.all([
-		sourceModel.findOne({ _id: data.source_id, host_id: hostId }).select('_id').lean(),
-		targetModel.findOne({ _id: data.target_id, host_id: hostId }).select('_id').lean(),
+		sourceModel.findOne({ _id: data.source_id, host_id: hostId, in_trash: { $ne: true } }).select('_id').lean(),
+		targetModel.findOne({ _id: data.target_id, host_id: hostId, in_trash: { $ne: true } }).select('_id').lean(),
 	]);
 
 	if (!source) throw new Error('Source item not found');
@@ -67,11 +69,16 @@ export async function deleteLink(hostId, linkId, ctx = {}) {
 	return link;
 }
 
-export async function getLinksForItem(hostId, itemId) {
-	return GraphLink.find({
+export async function getLinksForItem(hostId, itemId, pagination) {
+	const query = GraphLink.find({
 		host_id: hostId,
 		$or: [{ source_id: itemId }, { target_id: itemId }],
-	}).lean();
+	});
+	if (!pagination) return query.lean();
+
+	const { page = 1, limit = DEFAULT_LINK_LIMIT } = pagination;
+	const links = await query.sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit + 1).lean();
+	return { links: links.slice(0, limit), page, limit, has_more: links.length > limit };
 }
 
 export async function getConnectionsForItem(hostId, itemId) {
@@ -151,12 +158,13 @@ async function listGraphNodes(hostId, type, projectId, nodeLimit) {
 	const first = await listDocuments(hostId, type, listOpts);
 	const hits = [...(first.hits || [])];
 	const total = first.found ?? hits.length;
-	let failed = false;
+	let failed = Boolean(first.search_cutoff || first.partial);
 
 	if (hits.length === listOpts.perPage && total > hits.length && nodeLimit > hits.length) {
 		try {
 			const second = await listDocuments(hostId, type, { ...listOpts, page: 2 });
 			hits.push(...(second.hits || []));
+			failed ||= Boolean(second.search_cutoff || second.partial);
 		} catch (err) {
 			failed = true;
 			log.error({ err, collection: type, page: 2 }, 'Graph node listing failed');
@@ -238,7 +246,7 @@ export async function getGraphData(hostId, options = {}) {
 	const scope = `graph:${hostId}`;
 	const nodeKey = createHash('sha256').update(JSON.stringify(nodes)).digest('hex');
 	if (includeTags && nodes.length) {
-		const cacheKey = `graph:tags:${hostId}:${nodeKey}${mcp ? ':' + edgeLimit : ''}`;
+		const cacheKey = `graph:tags:v2:${hostId}:${nodeKey}${mcp ? ':' + edgeLimit : ''}`;
 		let tags = await cacheGet(cacheKey, { scope });
 		if (!tags) {
 			tags = computeTagEdges(nodes, edgeLimit);
@@ -287,7 +295,7 @@ function computeTagEdges(nodes, edgeLimit) {
 	const tagMap = new Map();
 	for (const node of nodes) {
 		if (!node.project_id) continue;
-		for (const tag of node.tags) {
+		for (const tag of new Set(node.tags)) {
 			if (!tag) continue;
 			const key = JSON.stringify([node.project_id, tag]);
 			if (!tagMap.has(key)) tagMap.set(key, { tag, ids: [] });

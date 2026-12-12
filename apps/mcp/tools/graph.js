@@ -11,6 +11,12 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
  */
 export function graphTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
     const bounded = retrievalVersion >= 3;
+    const paginated = retrievalVersion >= 4;
+    const pagingSchema = paginated ? {
+        page: z.number().int().min(1).default(1).describe('Page number'),
+        limit: z.number().int().min(1).max(100).default(50).describe('Links per page'),
+    } : {};
+    const fetchLinks = ({ item_id, page = 1, limit = 50 }) => api.get(`/links/${item_id}${paginated ? `?mcp=true&page=${page}&limit=${limit}` : ''}`);
     return {
         create_link: {
             description: 'Create a link between two items (notes, memories, URLs, or emails)',
@@ -30,15 +36,16 @@ export function graphTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
         },
 
         get_links: {
-            description: 'Get all links for a specific item',
+            description: paginated ? 'Get one page of links for an item' : 'Get all links for a specific item',
             annotations: READ_ONLY,
             outputSchema: MCP_JSON_OUTPUT_SCHEMA,
             inputSchema: {
                 item_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Item ID to get links for'),
+                ...pagingSchema,
             },
             handler: async (args) => {
-                const { links } = await api.get(`/links/${args.item_id}`);
-                return mcpJson(links);
+                const result = await fetchLinks(args);
+                return mcpJson(paginated ? result : result.links);
             },
         },
 
@@ -73,25 +80,26 @@ export function graphTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
         },
 
         traverse_graph: {
-            description: 'Get an item and all its direct connections in the knowledge graph',
+            description: paginated ? 'Get one page of direct links for an item, with optional IDs of the connected items on that page' : 'Get an item and all its direct connections in the knowledge graph',
             annotations: READ_ONLY,
             outputSchema: MCP_JSON_OUTPUT_SCHEMA,
             inputSchema: {
                 item_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Starting item ID'),
+                ...pagingSchema,
+                ...(paginated ? { include_connected_ids: z.boolean().default(false) } : {}),
             },
             handler: async (args) => {
-                const { links } = await api.get(`/links/${args.item_id}`);
+                const { links, page, limit, has_more } = await fetchLinks(args);
+                const result = { item_id: args.item_id, links, ...(paginated ? { page, limit, has_more } : {}) };
+                if (paginated && !args.include_connected_ids) return mcpJson(result);
+
                 const connectedIds = new Set();
                 for (const link of links) {
                     connectedIds.add(link.source_id.toString());
                     connectedIds.add(link.target_id.toString());
                 }
                 connectedIds.delete(args.item_id);
-                return mcpJson({
-                    item_id: args.item_id,
-                    links,
-                    connected_item_ids: [...connectedIds],
-                });
+                return mcpJson({ ...result, connected_item_ids: [...connectedIds] });
             },
         },
 

@@ -199,3 +199,34 @@ test('MCP graph bounds node queries and edges and keeps manual links first', asy
 	assert.equal(metadata.semantic_truncated, true);
 	assert.equal(metadata.partial, false);
 });
+
+test('graph exposes incomplete listing pages while retaining returned nodes', async () => {
+	const graph = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
+		listDocuments: async (_host, type, { page = 1 }) => {
+			const count = type === 'notes' ? (page === 1 ? 250 : 1) : 1;
+			const hits = Array.from({ length: count }, (_, i) => ({ document: { id: `${type}-${page}-${i}`, project_id: 'p1' } }));
+			return { found: type === 'notes' ? 252 : 1, hits, search_cutoff: type === 'notes' && page === 2, partial: type === 'urls' };
+		},
+	});
+	const { nodes, metadata } = await graph.getGraphData('host', { includeTags: false });
+	assert.equal(nodes.length, 253);
+	assert.deepEqual(Array.from(metadata.failed_sources), ['notes', 'urls']);
+	assert.equal(metadata.partial, true);
+	assert.equal(metadata.total_nodes, null);
+});
+
+test('duplicate tags do not create self-links or consume the per-tag node limit', async () => {
+	const notes = [
+		{ id: 'n1', tags: Array(40).fill('tag'), project_id: 'p1' },
+		{ id: 'n2', tags: ['tag'], project_id: 'p1' },
+	];
+	const graph = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
+		cacheGet: async () => undefined, cacheSet: async () => {},
+		listDocuments: async (_host, type) => ({ hits: type === 'notes' ? notes.map(document => ({ document })) : [] }),
+	});
+	const { edges, metadata } = await graph.getGraphData('host');
+	assert.deepEqual(structuredClone(edges), [{ source: 'n1', target: 'n2', label: 'tag', edge_type: 'tag' }]);
+	assert.equal(metadata.tags_truncated, false);
+});
