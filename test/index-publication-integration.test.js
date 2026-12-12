@@ -281,12 +281,18 @@ test('a failed disable cleanup leaves the saved URL queued until indexing safely
 	const failure = t.mock.method(documents, 'export', async () => { throw new Error('temporary failure'); });
 	const handler = api.stack.find(({ route }) => route?.path === '/urls/:id' && route.methods.put).route.stack.at(-1).handle;
 	const result = await handler({ host_id: hostId, params: { id: parent }, query: { mcp: 'true' }, headers: { 'x-mcp-client': 'test' }, body: { crawl_enabled: false } }, { json: data => data });
-	failure.mock.restore();
 	assert.equal(result.url.cleanup_pending, true);
 	assert.equal(result.url.crawl_enabled, false);
 	assert.match(result.url.cleanup_warning, /retry/);
 	const pending = await Url.findOneAndUpdate({ _id: active._id, host_id: hostId, is_indexed: false }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean();
 	assert.ok(pending.page_cleanup_pending);
+	const other = await Url.create({ host_id: hostId, project: project._id, owner, url: 'https://example.org/other' });
+	const batch = await bulkIndexDocuments(hostId, 'urls', [other.toObject(), pending]);
+	assert.equal(batch[0].success, true);
+	assert.equal(batch[1].error, 'page_cleanup_failed');
+	const indexed = await client.collections(buildCollectionName('urls', hostId)).documents().search({ q: '*', query_by: 'url', include_fields: 'source_id' });
+	assert.deepEqual(new Set(indexed.hits.map(hit => hit.document.source_id)), new Set([parent, String(other._id)]));
+	failure.mock.restore();
 	assert.ok((await bulkIndexDocuments(hostId, 'urls', [pending]))[0].success);
 	assert.equal(await getIndexedPage(hostId, parent, page.id), null);
 	const enabled = await Url.findOneAndUpdate({ _id: active._id, host_id: hostId, page_cleanup_pending: null }, { $set: { crawl_enabled: true } }, { returnDocument: 'after' }).lean();
@@ -294,4 +300,40 @@ test('a failed disable cleanup leaves the saved URL queued until indexing safely
 	assert.ok((await bulkIndexDocuments(hostId, 'pages', [page]))[0].success);
 	assert.equal(await cleanupDisabledPages(pending), 0);
 	assert.equal((await getIndexedPage(hostId, parent, page.id)).text_content, 'Text');
+});
+
+test('v4 search hints open matching Unicode passages and graph writes fence both endpoints', integration, async t => {
+	const { hostId, owner, project } = await isolatedIndex(t);
+	const { Url } = await import('../model/url.js');
+	const { Email } = await import('../model/email.js');
+	const { GraphLink } = await import('../model/graph_link.js');
+	const { createLink } = await import('../services/graph_service.js');
+	const { getEmail } = await import('../services/email_ingest_service.js');
+	const { getUrl } = await import('../services/url_service.js');
+	const { slimSearchResults } = await import('../apps/mcp/tools/search-results.js');
+	await GraphLink.init();
+	const base = { host_id: hostId, project: project._id, owner };
+	const query = 'zebraunicode';
+	const prefix = '😀 '.repeat(6100);
+	const body = prefix + query + ' evidence';
+	const url = await Url.create({ ...base, url: 'https://example.org/long', text_content: body });
+	const email = await Email.create({ ...base, subject: 'Test', text_content: 'Body', attachment_text_content: body });
+	for (const [type, doc] of [['urls', url], ['emails', email]]) {
+		assert.ok((await bulkIndexDocuments(hostId, type, [doc.toObject()]))[0].success);
+		const result = await searchMcp(hostId, { query, mode: 'keyword', types: [type], project_id: String(project._id) });
+		const [hit] = slimSearchResults(result)[type].hits;
+		assert.equal(hit.match_offset, Array.from(prefix).length);
+		const { id, attachment_only, attachment_offset, offset } = hit.read_args;
+		const range = { offset: attachment_offset ?? offset, limit: query.length };
+		const section = type === 'urls' ? await getUrl(hostId, id, { mcp: true, range }) : (await getEmail(hostId, id, { mcp: true, range, attachmentOnly: attachment_only })).attachment_text;
+		assert.equal(section.text_content, query);
+	}
+	const edge = { source_type: 'urls', source_id: url._id, target_type: 'emails', target_id: email._id };
+	const link = await createLink(owner, hostId, edge);
+	assert.equal(String(link.source_id), String(url._id));
+	await Email.updateOne({ _id: email._id }, { $set: { in_trash: true } });
+	await assert.rejects(createLink(owner, hostId, edge), /Target item not found/);
+	const fenced = await Url.findOneAndUpdate({ _id: url._id }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
+	assert.equal(fenced.__v, url.__v + 1);
+	assert.deepEqual(fenced.updatedAt, url.updatedAt);
 });

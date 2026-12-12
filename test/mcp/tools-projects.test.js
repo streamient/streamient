@@ -46,6 +46,16 @@ describe('MCP Tools — Projects', () => {
         assert.equal(api.lastCall.path, `/projects/${FIXTURES.project._id}?mcp=true`);
     });
 
+    it('project writes return only public fields', async () => {
+        const save = async () => ({ project: { ...FIXTURES.project, active_work: { lease: true }, deletion: { token: 'private' } } });
+        const v4 = projectTools({ post: save, put: save }, 4);
+        const { _id, name, color, is_default } = FIXTURES.project;
+        for (const tool of [v4.create_project, v4.update_project]) {
+            const result = await tool.handler({ id: _id, name });
+            assert.deepEqual(result.structuredContent.data, { id: _id, name, color, is_default });
+        }
+    });
+
     it('delete_project — calls DELETE /projects/:id', async () => {
         const result = await tools.delete_project.handler({ id: FIXTURES.project._id });
         assert.equal(api.lastCall.method, 'DELETE');

@@ -58,7 +58,7 @@ const READ_TOOLS = {
 const CONTENT_FIELDS = ['text_content', 'content', 'attachment_text_content'];
 const MAPPED_FIELDS = new Set([...CONTENT_FIELDS, 'id', 'source_id']);
 const METADATA_FIELDS = Object.fromEntries(Object.entries(MCP_SEARCH_FIELDS).map(([type, fields]) => [type, fields.split(',').filter((name) => !MAPPED_FIELDS.has(name))]));
-const ALL_METADATA_FIELDS = [...new Set(Object.values(METADATA_FIELDS).flat())];
+const ALL_METADATA_FIELDS = [...new Set([...Object.values(METADATA_FIELDS).flat(), 'label'])];
 
 export function compactMetadata(record) {
 	const result = { ...record };

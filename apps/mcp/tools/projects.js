@@ -10,6 +10,7 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
  * MCP tool definitions: Projects
  */
 export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const publicProject = ({ _id, id, name, color, is_default }) => ({ _id: _id || id, name, color, is_default });
   const filter = retrievalVersion >= 4 ? '?mcp=true' : '';
   return {
     list_projects: {
@@ -19,7 +20,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       inputSchema: {},
       handler: async () => {
         const { projects } = await api.get(`/projects${filter}`);
-        return mcpJson(projects);
+        return mcpJson(projects.map(publicProject));
       },
     },
 
@@ -32,7 +33,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       },
       handler: async (args) => {
         const { project } = await api.get(`/projects/${args.id}${filter}`);
-        return mcpJson(project);
+        return mcpJson(publicProject(project));
       },
     },
 
@@ -46,7 +47,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       },
       handler: async (args) => {
         const { project } = await api.post('/projects', args);
-        return mcpJson(project);
+        return mcpJson(publicProject(project));
       },
     },
 
@@ -62,7 +63,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       handler: async (args) => {
         const { id, ...data } = args;
         const { project } = await api.put(`/projects/${id}`, data);
-        return mcpJson(project);
+        return mcpJson(publicProject(project));
       },
     },
 

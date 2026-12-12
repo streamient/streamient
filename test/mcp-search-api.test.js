@@ -435,6 +435,19 @@ test('v4 URL and attachment hints reach the exact code point in deep chunks inde
 	}
 });
 
+test('metadata-only matches do not point to unrelated attachment or URL chunks', async t => {
+	const { perform } = fixture(t, 'metadata');
+	for (const type of ['urls', 'emails']) {
+		const document = { id: type, chunk_index: 2, total_chars: 4000, attachment_offset: 2800, ...(type === 'emails' ? { attachment_text_content: 'unrelated' } : { text_content: 'unrelated' }) };
+		const match = type === 'emails' ? { highlight: { subject: { snippet: 'needle' } } } : { highlights: [{ field: 'title', snippet: 'needle' }] };
+		perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document, ...match }] }] }));
+		const data = await searchMcp('metadata', { query: 'needle', types: [type] });
+		const [hit] = slimSearchResults(data)[type].hits;
+		assert.equal(hit.match_offset, undefined);
+		assert.equal(hit.read_args?.attachment_only, undefined);
+	}
+});
+
 test('empty attachments do not turn body matches into attachment reads', async (t) => {
 	const { perform } = fixture(t, 'empty-attachment');
 	const [document] = toIndexDocs('emails', { id: 'message', text_content: 'needle', attachment_text_content: '' });

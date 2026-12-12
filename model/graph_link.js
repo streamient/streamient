@@ -16,7 +16,7 @@ const graphLinkSchema = new mongoose.Schema(
 );
 
 graphLinkSchema.index({ host_id: 1, source_id: 1, target_id: 1 }, { unique: true });
-graphLinkSchema.index({ host_id: 1, source_id: 1 });
-graphLinkSchema.index({ host_id: 1, target_id: 1 });
+graphLinkSchema.index({ host_id: 1, source_id: 1, createdAt: -1, _id: -1 });
+graphLinkSchema.index({ host_id: 1, target_id: 1, createdAt: -1, _id: -1 });
 
 export const GraphLink = mongoose.model('GraphLink', graphLinkSchema);

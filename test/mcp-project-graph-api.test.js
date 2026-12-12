@@ -5,6 +5,7 @@ import { GraphLink } from '../model/graph_link.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Url } from '../model/url.js';
+import { updateProject } from '../services/project_service.js';
 import { createLink } from '../services/graph_service.js';
 
 const host = 'mcp-project-graph-api';
@@ -65,15 +66,33 @@ test('MCP link pagination bounds the MongoDB query and detects more results', as
 	assert.equal((await request('/links/:itemId', { mcp: 'true', limit: '101' })).statusCode, 400);
 	assert.equal((await request('/links/:itemId', { mcp: 'true', page: '0' })).statusCode, 400);
 	assert.equal(find.mock.callCount(), 3);
+	links[0].label = 'x'.repeat(1000);
+	const [first] = (await request('/links/:itemId', { mcp: 'true' })).body.links;
+	assert.equal(first.label.length, 400);
+	assert.equal(first.metadata_truncated, true);
+	assert.equal(links[0].label.length, 1000);
+});
+
+test('MCP cannot edit inactive projects', async t => {
+	t.mock.method(Project, 'findOneAndUpdate', async filter => {
+		assert.deepEqual(filter, { _id: id, host_id: host, is_active: true });
+		return null;
+	});
+	assert.equal(await updateProject(host, id, { name: 'Edited' }, { channel: 'mcp' }), null);
 });
 
 test('link creation rejects either trashed endpoint', async (t) => {
 	let trashedType = 'notes';
+	const session = {};
+	t.mock.method(GraphLink.db, 'transaction', fn => fn(session));
 	const endpoints = { notes: id, urls: '507f1f77bcf86cd799439022' };
 	for (const [type, Model] of [['notes', Note], ['urls', Url]]) {
-		t.mock.method(Model, 'findOne', (filter) => {
+		t.mock.method(Model, 'updateOne', (filter, update, options) => {
+			assert.deepEqual(update, { $inc: { __v: 1 } });
+			assert.equal(options.session, session);
+			assert.equal(options.timestamps, false);
 			assert.deepEqual(filter, { _id: endpoints[type], host_id: host, in_trash: { $ne: true } });
-			return { select() { return this; }, lean: async () => type === trashedType ? null : { _id: endpoints[type] } };
+			return { matchedCount: type === trashedType ? 0 : 1 };
 		});
 	}
 	const write = t.mock.method(GraphLink, 'create', async () => ({}));

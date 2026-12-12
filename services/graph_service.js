@@ -37,22 +37,21 @@ export async function createLink(userId, hostId, data, ctx = {}) {
 	const targetModel = MODEL_MAP[data.target_type];
 	if (!sourceModel || !targetModel) throw new Error('Invalid item type');
 
-	const [source, target] = await Promise.all([
-		sourceModel.findOne({ _id: data.source_id, host_id: hostId, in_trash: { $ne: true } }).select('_id').lean(),
-		targetModel.findOne({ _id: data.target_id, host_id: hostId, in_trash: { $ne: true } }).select('_id').lean(),
-	]);
-
-	if (!source) throw new Error('Source item not found');
-	if (!target) throw new Error('Target item not found');
-
-	const link = await GraphLink.create({
-		source_id: data.source_id,
-		source_type: data.source_type,
-		target_id: data.target_id,
-		target_type: data.target_type,
-		label: data.label || '',
-		owner: userId,
-		host_id: hostId,
+	// Serialize with trash and deletion without changing either item's edit timestamp.
+	const [link] = await GraphLink.db.transaction(async (session) => {
+		for (const [model, id, role] of [[sourceModel, data.source_id, 'Source'], [targetModel, data.target_id, 'Target']]) {
+			const result = await model.updateOne({ _id: id, host_id: hostId, in_trash: { $ne: true } }, { $inc: { __v: 1 } }, { session, timestamps: false });
+			if (!result.matchedCount) throw new Error(`${role} item not found`);
+		}
+		return GraphLink.create([{
+			source_id: data.source_id,
+			source_type: data.source_type,
+			target_id: data.target_id,
+			target_type: data.target_type,
+			label: data.label || '',
+			owner: userId,
+			host_id: hostId,
+		}], { session });
 	});
 
 	invalidateGraphCache(hostId).catch(() => {});

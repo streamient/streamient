@@ -81,6 +81,7 @@ export function buildMcpServer(api, options = {}) {
 			try {
 				return await invoke(params, extra);
 			} catch (err) {
+				if (err instanceof ApiError && err.status === 404 && api.directSearch && (name.startsWith('search_') || name === 'recall_memory')) return toolError(name, 'unsupported_retrieval_version', 'The v4 search endpoint is unavailable. Check the API version and reconnect.');
 				if (err instanceof ApiError) return toolError(name, err.code, err.message, err);
 				return toolError(name, 'tool_failed', 'Streamient could not complete this operation.');
 			}

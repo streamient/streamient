@@ -56,7 +56,7 @@ async function acquireProjectWorkImpl(hostId, projectId, ctx = {}) {
 		try {
 			ok = await Project.findOneAndUpdate(
 				{ _id: resolvedId, host_id: hostId, is_active: true, 'deletion.requested_at': null, [key]: { $gt: new Date() } },
-				{ $set: { [key]: expiry() } },
+				{ $set: { [key]: expiry() }, $inc: { __v: 1 } },
 				{ timestamps: false, returnDocument: 'after', session },
 			).select('_id').lean();
 		} catch (err) {
@@ -193,7 +193,8 @@ export async function getProjectDeleteState(host_id, projectId) {
 }
 
 export async function updateProject(host_id, projectId, data, ctx = {}) {
-	const before = ctx.user_id ? await Project.findOne({ _id: projectId, host_id }).lean() : null;
+	const filter = { _id: projectId, host_id, ...(ctx.channel === 'mcp' ? { is_active: true } : {}) };
+	const before = ctx.user_id ? await Project.findOne(filter).lean() : null;
 
 	const set = {};
 	if (data.name !== undefined) set.name = data.name;
@@ -201,7 +202,7 @@ export async function updateProject(host_id, projectId, data, ctx = {}) {
 	if (data.email_filter !== undefined) set.email_filter = String(data.email_filter || '');
 
 	const project = await Project.findOneAndUpdate(
-		{ _id: projectId, host_id },
+		filter,
 		{ $set: set },
 		{ returnDocument: 'after' },
 	);

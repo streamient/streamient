@@ -1015,7 +1015,7 @@ router.get('/links/:itemId', async (req, res) => {
 		const { page = '1', limit = String(graphService.DEFAULT_LINK_LIMIT) } = req.query;
 		if (!validMcpLimit(limit, graphService.MAX_LINK_LIMIT) || !validMcpLimit(page, Math.floor(Number.MAX_SAFE_INTEGER / Number(limit)))) return res.status(400).json({ error: 'Use a positive page and a limit from 1 to 100.' });
 		const data = await graphService.getLinksForItem(req.host_id, req.params.itemId, { page: Number(page), limit: Number(limit) });
-		return res.json(data);
+		return res.json({ ...data, links: data.links.map(compactMetadata) });
 	}
 	const links = await graphService.getLinksForItem(req.host_id, req.params.itemId);
 	res.json({ links });
@@ -1042,7 +1042,7 @@ router.get('/graph', async (req, res) => {
 			includeSemantic: req.query.include_semantic === 'true',
 			semanticThreshold,
 		});
-		res.json(data);
+		res.json(mcp ? { ...data, nodes: data.nodes.map(compactMetadata), edges: data.edges.map(compactMetadata) } : data);
 	} catch (err) {
 		log.error({ err }, 'Graph data error');
 		res.status(500).json({ error: 'Failed to load graph data' });

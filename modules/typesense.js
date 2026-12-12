@@ -1059,6 +1059,15 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		if (!sourceId) continue;
 		const token = randomUUID();
 		const version = doc.updatedAt ? { updatedAt: doc.updatedAt } : { updatedAt: { $exists: false } };
+		// A failed cleanup must leave the previous index claim and its chunks intact.
+		if (type === 'urls' && doc.page_cleanup_pending && !doc.crawl_enabled && !doc.in_trash) {
+			try {
+				await cleanupDisabledPages(doc);
+			} catch {
+				results.set(sourceId, { id: sourceId, success: false, error: 'page_cleanup_failed' });
+				continue;
+			}
+		}
 		const capturedPages = type === 'urls' && doc.in_trash ? await captureCrawledPageIds(host_id, sourceId) : [];
 		let prev;
 		try {
@@ -1081,7 +1090,6 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		} else {
 			await removeLegacyClaimlessChunks(host_id, type, sourceId);
 		}
-		if (type === 'urls' && doc.page_cleanup_pending && !doc.crawl_enabled && !doc.in_trash) await cleanupDisabledPages(doc);
 		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
@@ -1792,14 +1800,15 @@ function mcpHit(hit, matchIndex) {
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
 	const highlighted = fields.find(snippet);
-	const attachment = highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (matchIndex(attachment_text_content) >= 0 && matchIndex(text_content) < 0));
+	const metadataOnly = !highlighted && (Object.keys(hit.highlight || {}).length > 0 || hit.highlights?.length > 0);
+	const attachment = !metadataOnly && (highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (matchIndex(attachment_text_content) >= 0 && matchIndex(text_content) < 0)));
 	if (attachment) document.match_field = 'attachment_text_content';
 	const evidence = highlighted ? snippet(highlighted) : attachment ? attachment_text_content : content || text_content || document.description || document.excerpt || '';
 	const text = cleanSearchText(String(evidence));
 	// Only code-point chunks carry total_chars. Older indexes use UTF-16 units.
 	const source = attachment ? attachment_text_content : text_content;
 	const start = attachment ? attachment_offset : Number.isSafeInteger(chunk_index) ? chunk_index * _chunk_step : undefined;
-	if (source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
+	if (!metadataOnly && source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
 		document.match_offset = start;
 		// Sanitizing controls can shorten a chunk. Keep the safe start in that case.
 		const match = matchIndex(source);

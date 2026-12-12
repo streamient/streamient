@@ -109,6 +109,26 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	assert.doesNotMatch(logs(), /local-token|sensitive-|MongoDB|Memcached/);
 });
 
+test('persistent v4 stdio searches keep scoped filters and fail closed on downgrade', { timeout: 15000 }, async t => {
+	const { app, requests, url } = await backend(t);
+	app.retrievalVersion = 4;
+	const { child } = start(t, [], { 'ACCESS-TOKEN': 'local-token', API_BASE_URL: url });
+	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	const invoke = async (id, request) => {
+		child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, ...request }) + '\n');
+		return JSON.parse((await lines.next()).value).result;
+	};
+	await invoke(1, init);
+	child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+	const search = call('search_notes', { query: 'symbol', project_id: id, mode: 'keyword' });
+	assert.equal((await invoke(2, search)).structuredContent.data.found, 0);
+	assert.equal(requests.at(-1).body.project_id, id);
+	app.retrievalVersion = 0;
+	assert.match((await invoke(3, search)).content[0].text, /unsupported_retrieval_version/);
+	assert.deepEqual(requests.slice(-2).map(r => r.url), ['/search/mcp', '/search/mcp']);
+	child.stdin.end();
+});
+
 async function startHttp(t, settings = {}) {
 	const { app, requests, url } = await backend(t);
 	const env = {
