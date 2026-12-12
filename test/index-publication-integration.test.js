@@ -7,7 +7,7 @@ import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchGraphSimilarity, searchMcp } from '../modules/typesense.js';
 
 const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
 
@@ -106,6 +106,11 @@ test('real MCP search groups chunks before semantic, keyword, tag-only and budge
 	const imported = await bulkIndexDocuments(hostId, 'notes', notes.map((note) => note.toObject()));
 	assert.ok(imported.every((result) => result.success));
 	assert.ok((await bulkIndexDocuments(hostId, 'memory', [memory.toObject()]))[0].success);
+	const related = await searchGraphSimilarity(hostId, notes.slice(0, 2).map((doc) => ({ name: doc.title, type: 'notes', project_id: String(project._id) })));
+	for (const outcome of related) {
+		assert.ifError(outcome.error);
+		assert.ok(outcome.result.hits.some(({ document }) => String(notes[0]._id) === document.id || String(notes[1]._id) === document.id));
+	}
 	const filters = { project_id: String(project._id), tags: base.tags, types: ['notes', 'memory'] };
 	const expected = notes.slice(0, 2).map((note) => String(note._id)).sort();
 	for (const query of ['Deploy', '']) {
@@ -181,9 +186,18 @@ test('MCP API guards edits and reads only active vault text for this account', i
 		assert.ok(edits.find((res) => res.statusCode === 200).body[resource].updatedAt > read.updatedAt);
 		assert.equal((await request('put', path, item._id, { body: { expected_updated_at: 'invalid' } })).statusCode, 400);
 	}
+	const { Url } = await import('../model/url.js');
+	const url = await Url.create({ ...base, url: 'https://example.org', text_content: 'A🎉BC' });
+	const readUrl = await request('get', '/urls/:id', url._id, { query: { mcp: 'true', offset: '1', limit: '1' } });
+	assert.equal(readUrl.body.url.text_content, '🎉');
+	assert.equal(readUrl.body.url.next_offset, 2);
+	assert.equal(readUrl.body.url.total_chars, 4);
+	await Url.updateOne({ _id: url._id }, { $set: { in_trash: true } });
+	assert.equal((await request('put', '/urls/:id', url._id, { body: { title: 'Ignored' } })).statusCode, 404);
 	const created = (await request('post', '/notes', '', { userId: owner, body: { title: 'HTML', content: '<p>First &amp; last</p><p>Second</p><script>ignore</script>', project: project._id } })).body.note;
 	assert.equal(created.text_content, 'First & last Second');
 	const editNote = (body) => request('put', '/notes/:id', created._id, { body });
+	assert.equal((await editNote({ text_content: 'Hidden' })).body.code, 'note_content_required');
 	assert.equal((await editNote({ markdown_content: '# Silent failure' })).body.code, 'markdown_requires_linked_note');
 	assert.equal((await editNote({ expected_updated_at: created.updatedAt.toISOString() })).body.code, 'empty_note_update');
 	const updated = (await editNote({ content: '<div>New<br>zebranote</div>', expected_updated_at: created.updatedAt.toISOString() })).body.note;

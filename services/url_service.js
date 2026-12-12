@@ -193,7 +193,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();
 	}
-	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one url field to update.'), { status: 400, code: 'empty_url_update' });
+	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;

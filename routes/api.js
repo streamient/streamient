@@ -395,7 +395,7 @@ router.put('/notes/:id', validateVersion, async (req, res) => {
 		if (!note) return res.status(404).json({ error: 'Note not found' });
 		res.json({ note });
 	} catch (error) {
-		if (['empty_note_update', 'markdown_requires_linked_note'].includes(error.code)) return res.status(400).json({ error: error.message, code: error.code });
+		if (['empty_note_update', 'markdown_requires_linked_note', 'note_content_required'].includes(error.code)) return res.status(400).json({ error: error.message, code: error.code });
 		if (['markdown_required', 'obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
@@ -734,11 +734,11 @@ router.delete('/urls/:id/pages', async (req, res) => {
 });
 
 router.put('/urls/:id', async (req, res) => {
-	const before = await urlService.getUrl(req.host_id, req.params.id);
+	const before = req.body.crawl_enabled === true ? await Url.findOne({ host_id: req.host_id, _id: req.params.id }).select('crawl_enabled').lean() : null;
 	const url = await urlService.updateUrl(req.host_id, req.params.id, req.body, auditCtx(req));
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 
-	const shouldStartFirstCrawl = !!url.crawl_enabled && !before?.crawl_enabled;
+	const shouldStartFirstCrawl = req.body.crawl_enabled === true && url.crawl_enabled && !before?.crawl_enabled;
 	if (shouldStartFirstCrawl) {
 		crawlSite(url).catch((err) => log.error({ err }, 'Background crawl error'));
 	}

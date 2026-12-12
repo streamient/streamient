@@ -185,7 +185,7 @@ test('MCP graph bounds node queries and edges and keeps manual links first', asy
 			return { found: 100, hits: Array.from({ length: perPage }, (_, index) => ({ document: { id: `${type}-${index}`, project_id: 'p1', tags: ['shared'] } })) };
 		},
 	});
-	const { nodes, edges, metadata } = await graph.getGraphData('host', { mcp: true, node_limit: 4, edge_limit: 2 });
+	const { nodes, edges, metadata } = await graph.getGraphData('host', { mcp: true, node_limit: 4, edge_limit: 2, includeSemantic: true });
 	assert.deepEqual(calls, [4, 4, 4]);
 	assert.deepEqual(Array.from(nodes, (node) => node.id), ['notes-0', 'memory-0', 'urls-0', 'notes-1']);
 	assert.equal(edges.length, 2);
@@ -196,5 +196,6 @@ test('MCP graph bounds node queries and edges and keeps manual links first', asy
 	assert.equal(metadata.truncated, true);
 	assert.equal(metadata.nodes_truncated, true);
 	assert.equal(metadata.edges_truncated, true);
+	assert.equal(metadata.semantic_truncated, true);
 	assert.equal(metadata.partial, false);
 });

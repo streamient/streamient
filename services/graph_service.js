@@ -248,7 +248,11 @@ export async function getGraphData(hostId, options = {}) {
 		edgesTruncated ||= Boolean(tags.edgeCapReached);
 		tagsTruncated = tags.truncated;
 	}
-	if (includeSemantic && nodes.length) {
+	if (includeSemantic && nodes.length && edges.length >= edgeLimit) {
+		// Manual links and tag matches already occupy every response slot.
+		semanticTruncated = true;
+		edgesTruncated = true;
+	} else if (includeSemantic && nodes.length) {
 		const cacheKey = `graph:semantic:${hostId}:${nodeKey}:${semanticThreshold}`;
 		let semantic = await cacheGet(cacheKey, { scope });
 		if (!semantic) {
