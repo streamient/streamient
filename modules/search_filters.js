@@ -1,24 +1,28 @@
 export class SearchFilters {
 	static typeNames = { note: 'notes', notes: 'notes', memory: 'memory', memories: 'memory', url: 'urls', urls: 'urls', email: 'emails', emails: 'emails', pages: 'pages', vault_files: 'vault_files' };
 
-	static parse(input = {}) {
+	static parse(input = {}, { strictTypes = input.options?.mcp === true } = {}) {
 		if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.some((tag) => typeof tag !== 'string'))) throw Object.assign(new Error('tags must be an array of strings'), { status: 400 });
 		if (input.types != null && (!Array.isArray(input.types) || input.types.some((type) => typeof type !== 'string'))) throw Object.assign(new Error('types must be an array of strings'), { status: 400 });
 		const tags = [...(input.tags || [])];
-		const types = [...(input.types || [])];
+		const inlineTypes = [];
 		const query = String(input.query || '').replace(/(?:^|\s)tag:(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"']+))/gi, (_, double, single, plain) => {
 			tags.push(double || single || plain);
 			return ' ';
 		}).replace(/(?:^|\s)type:([^\s]*)/gi, (_, values) => {
-			types.push(...values.split(','));
+			inlineTypes.push(...values.split(','));
 			return ' ';
 		}).trim();
 		if (/(?:^|\s)tag:/i.test(query)) throw Object.assign(new Error('Complete the tag filter; use quotes for tags containing spaces.'), { status: 400 });
-		const normalizedTypes = [...new Set(types.map((value) => {
+		const normalize = (value) => {
 			const type = value.trim().toLowerCase();
 			if (!Object.hasOwn(this.typeNames, type)) throw Object.assign(new Error('Invalid type filter; use type:note,memory,url,email.'), { status: 400 });
 			return this.typeNames[type];
-		}))].sort();
+		};
+		const explicit = (input.types || []).map(normalize);
+		const inline = inlineTypes.map(normalize);
+		if (strictTypes && explicit.length && inline.some((type) => !explicit.includes(type))) throw Object.assign(new Error('Inline type filter conflicts with types'), { status: 400 });
+		const normalizedTypes = [...new Set(strictTypes && inline.length ? inline : [...explicit, ...inline])].sort();
 		const project_id = String(input.project_id || '').trim();
 		if (project_id && !/^[a-f\d]{24}$/i.test(project_id)) throw Object.assign(new Error('Invalid project ID'), { status: 400 });
 		const normalized = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))].sort();

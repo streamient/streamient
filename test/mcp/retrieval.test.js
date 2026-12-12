@@ -149,3 +149,18 @@ test('text-only notes keep the body when HTML is empty', async () => {
 	const result = await createMcpToolCatalog(api).read_note.handler({ id: FIXTURES.note._id });
 	assert.deepEqual(result.structuredContent.data, { text_content: 'Stored body' });
 });
+
+test('only search_knowledge accepts a bounded continuation and exposes it alongside the collections', async () => {
+	const api = createMockApi({ post: async () => ({ results: { notes: { hits: [], found: 2, page: 2 } }, next_cursor: 'third' }) });
+	const tools = createMcpToolCatalog(api);
+	const { inputSchema, handler } = tools.search_knowledge;
+	assert.equal(inputSchema.cursor.safeParse('second').success, true);
+	assert.equal(inputSchema.cursor.safeParse('x'.repeat(1025)).success, false);
+	assert.equal(inputSchema.cursor.safeParse('').success, false);
+	assert.equal(tools.search_notes.inputSchema.cursor, undefined);
+	const result = await handler({ query: 'release', max_results: 1, cursor: 'second' });
+	assert.equal(api.lastCall.body.cursor, 'second');
+	assert.equal(api.lastCall.body.page, undefined);
+	assert.equal(result.structuredContent.data.next_cursor, 'third');
+	assert.equal(result.structuredContent.data.notes.page, 2);
+});

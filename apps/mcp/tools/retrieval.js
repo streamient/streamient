@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_SEARCH_FIELDS, slimSearchResults } from './search-results.js';
+import { MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELDS, slimSearchResults } from './search-results.js';
 
 const DEFAULT_PER_PAGE = 5;
 const excludedFields = Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map((type) => [type, 'embedding']));
@@ -28,18 +28,21 @@ export function mcpSearchTool(api, path, description, type) {
 			mode: z.enum(['semantic', 'keyword']).optional().describe('keyword skips embeddings'),
 			...(knowledge ? {
 				types: z.array(z.enum(Object.keys(MCP_SEARCH_FIELDS))).min(1).optional().describe('Limit search to these collections'),
+				cursor: z.string().min(1).max(MCP_CURSOR_MAX_CHARS).optional().describe('Use next_cursor instead of page with the same query, filters, mode and limits'),
 				max_results: z.number().int().min(1).max(100).optional().describe('Maximum total hits across collections for this page'),
 			} : {}),
 		},
-		handler: async ({ query, project_id, tags, page, per_page = DEFAULT_PER_PAGE, mode, types, max_results }) => {
+		handler: async ({ query, project_id, tags, page, per_page = DEFAULT_PER_PAGE, mode, types, max_results, cursor }) => {
 			const options = {
 				mcp: true,
 				include_fields: knowledge ? MCP_SEARCH_FIELDS : MCP_SEARCH_FIELDS[type],
 				exclude_fields: knowledge ? excludedFields : 'embedding',
 				...(knowledge ? {} : { perPage: per_page }),
 			};
-			const { results } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results } : {}), options });
-			return mcpJson(slimSearchResults(results, { type, perPage: per_page }));
+			const { results, next_cursor } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
+			const data = slimSearchResults(results, { type, perPage: per_page });
+			if (knowledge && next_cursor) data.next_cursor = next_cursor;
+			return mcpJson(data);
 		},
 	};
 }

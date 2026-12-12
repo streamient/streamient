@@ -127,7 +127,7 @@ describe('URL indexed text', () => {
 			assert.equal(result.total_chars, 840200);
 			assert.equal(result.index_complete, true);
 		}
-		assert.equal(fetched, 8);
+		assert.equal(fetched, 9);
 	});
 
 	it('returns null for a missing indexed page and propagates search failures', async () => {

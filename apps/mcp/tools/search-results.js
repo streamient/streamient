@@ -1,4 +1,34 @@
-const EXCERPT_MAX_CHARS = 400;
+export const MCP_SEARCH_FIELD_CHARS = 400;
+export const MCP_CURSOR_MAX_CHARS = 1024;
+
+function truncate(value) {
+	return value.length <= MCP_SEARCH_FIELD_CHARS ? value : `${value.slice(0, MCP_SEARCH_FIELD_CHARS - 3).trimEnd()}...`;
+}
+
+// Preserve read identifiers verbatim. Keep only complete tags and recipients.
+export function boundSearchMetadata(key, value) {
+	if (key === 'id' || key.endsWith('_id')) return value;
+	if (typeof value === 'string') return truncate(value);
+	if (!Array.isArray(value)) return value;
+	const items = [];
+	let remaining = MCP_SEARCH_FIELD_CHARS;
+	for (const item of value) {
+		if (typeof item !== 'string' || item.length > remaining || items.length >= 20) break;
+		items.push(item);
+		remaining -= item.length;
+	}
+	return items;
+}
+
+export function cleanSearchText(value) {
+	// Match known, paired HTML only. Plain text can contain Map<K, V>, <T>,
+	// <name@example.com> and even single-letter HTML names such as List<A>.
+	const closing = new Set([...value.matchAll(/<\/([a-z][a-z0-9]*)>/gi)].map((match) => match[1].toLowerCase()));
+	return value.replace(/__kk_hl_(?:start|end)__|<\/?mark>/gi, '').replace(/<br\s*\/?>/gi, ' ').replace(/<\/?(?:(p|div|li|ol|ul|h[1-6]|blockquote|pre)|(span|a|b|strong|em|i|u|code))(?:\s[^<>]*)?>/gi, (tag, block, inline) => {
+		if (!closing.has((block || inline).toLowerCase())) return tag;
+		return block ? ' ' : '';
+	}).replace(/\s+/g, ' ').trim();
+}
 
 export const MCP_SEARCH_FIELDS = {
 	notes: 'id,source_id,title,text_content,tags,project_id',
@@ -53,7 +83,7 @@ function slimSearchHit(hit, type) {
 	const id = document.source_id || document.id || document._id;
 	if (id !== undefined) result.id = id;
 	for (const key of METADATA_FIELDS[collection] || ALL_METADATA_FIELDS) {
-		if (document[key] !== undefined && document[key] !== '') result[key] = document[key];
+		if (document[key] !== undefined && document[key] !== '') result[key] = boundSearchMetadata(key, document[key]);
 	}
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
@@ -70,9 +100,8 @@ function buildExcerpt(hit, document) {
 	]);
 	for (const candidate of [...highlights, document.excerpt, ...CONTENT_FIELDS.map((field) => document[field])]) {
 		if (typeof candidate !== 'string') continue;
-		const text = candidate.replace(/<\/?(?:p|div|br|li|h[1-6]|blockquote|pre)\b[^>]*>/gi, ' ').replace(/__kk_hl_(?:start|end)__|<\/?[a-z][^>]*>/gi, '').replace(/\s+/g, ' ').trim();
-		if (!text) continue;
-		return text.length <= EXCERPT_MAX_CHARS ? text : `${text.slice(0, EXCERPT_MAX_CHARS - 3).trimEnd()}...`;
+		const text = cleanSearchText(candidate);
+		if (text) return truncate(text);
 	}
 	return '';
 }

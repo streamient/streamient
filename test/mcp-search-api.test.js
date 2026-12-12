@@ -170,3 +170,85 @@ test('warm MCP setup avoids schema probes until expiry and repairs a missing col
 	await assert.rejects(search(), /collection missing/);
 	assert.equal(setup.mock.callCount(), initial * 3 + 1);
 });
+
+test('inline type filters can narrow MCP types but cannot expand them', async (t) => {
+	const { request, calls } = fixture(t, 'inline');
+	for (const query of ['specific type:email', 'type:notes,url', 'TYPE:note type:memory']) {
+		await assert.rejects(request('/search/knowledge', { query, types: ['notes'] }), { status: 400 });
+	}
+	await assert.rejects(searchMcp('inline', { query: 'type:email', types: ['notes'] }), { status: 400 });
+	assert.equal(calls.length, 0);
+	const { results } = await request('/search/knowledge', { query: 'specific type:note tag:"type:email"', types: ['notes', 'memory'] });
+	assert.deepEqual(Object.keys(results), ['notes']);
+	assert.equal(calls[0][0].q, 'specific');
+	assert.match(calls[0][0].filter_by, /tags:=`type:email`/);
+	assert.deepEqual(Object.keys((await request('/search/knowledge', { query: 'type:memory,url' })).results), ['memory', 'urls']);
+});
+
+test('two hits across six collections fetch two full groups then only two cursor windows', async (t) => {
+	const host = 'abundant';
+	const { calls, names } = fixture(t, host, types.map(() => 100));
+	const input = { query: 'specific', project_id: project, max_results: 2 };
+	const pagination = {};
+	const results = await searchMcp(host, input, { pagination, userId: 'user' });
+	assert.equal(calls.length, 1);
+	assert.deepEqual(calls[0].map((s) => s.per_page), [1, 1, 0, 0, 0, 0]);
+	assert.deepEqual(Object.values(results).map((r) => r.found), types.map(() => 100));
+	const cursor = pagination.next_cursor;
+	assert.ok(cursor && cursor.length <= 1024);
+	const next = await searchMcp(host, { ...input, cursor }, { userId: 'user' });
+	assert.equal(calls.length, 2);
+	assert.deepEqual(calls[1].map((s) => s.collection), names.slice(2, 4));
+	assert.ok(calls[1].every((s) => s.offset === 0 && s.limit === 1 && s.filter_by.includes(project) && s.vector_query === calls[0][0].vector_query));
+	assert.deepEqual(next, await searchMcp(host, { ...input, page: 2 }));
+	assert.deepEqual(Object.values(next).flatMap((r) => r.hits.map((hit) => hit.document.id)), ['urls0', 'emails0']);
+});
+
+test('sparse first pages fetch only missing ranks and cursor pages end without duplicates', async (t) => {
+	const host = 'sparse';
+	const counts = [0, 5, 0, 1, 0, 0];
+	const { calls, names } = fixture(t, host, counts);
+	const input = { query: 'specific', max_results: 3, mode: 'keyword' };
+	const pagination = {};
+	const results = await searchMcp(host, input, { pagination });
+	assert.deepEqual(calls[0].map((s) => s.per_page), [1, 1, 1, 0, 0, 0]);
+	assert.deepEqual(calls[1].map((s) => [s.collection, s.offset, s.limit]), [[names[1], 1, 1], [names[3], 0, 1]]);
+	assert.deepEqual(results.memory.hits.map((h) => h.document.id), ['memory0', 'memory1']);
+	assert.equal(results.emails.hits[0].document.id, 'emails0');
+	const last = {};
+	const next = await searchMcp(host, { ...input, cursor: pagination.next_cursor }, { pagination: last });
+	assert.deepEqual(next.memory.hits.map((h) => h.document.id), ['memory2', 'memory3', 'memory4']);
+	assert.equal(last.next_cursor, undefined);
+	assert.ok(Object.values(next).every((r) => !r.has_more));
+});
+
+test('cursor is bound to the tenant, user, eligible collections, search parameters and expiry', async (t) => {
+	const host = 'binding';
+	const { calls } = fixture(t, host);
+	const input = { query: 'specific', max_results: 2, project_id: project };
+	const pagination = {};
+	const userId = 'first';
+	await searchMcp(host, input, { userId, pagination });
+	const cursor = pagination.next_cursor;
+	const next = (params = {}, options = {}, tenant = host) => searchMcp(tenant, { ...input, cursor, ...params }, { userId, ...options });
+	for (const params of [{ page: 2 }, { project_id: '' }, { types }, { tags: ['api'] }, { mode: 'keyword' }, { per_page: 1 }, { max_results: 3 }, { query: 'other' }, { cursor: 'x'.repeat(1025) }, { cursor: '' }, { cursor: null }, { cursor: cursor.slice(0, -1) + (cursor.endsWith('a') ? 'b' : 'a') }]) {
+		await assert.rejects(next(params), { status: 400 });
+	}
+	await assert.rejects(next({}, {}, 'other'), { status: 400 });
+	await assert.rejects(next({}, { userId: 'second' }), { status: 400 });
+	await assert.rejects(next({}, { includeEmails: false }), { status: 400 });
+	const now = Date.now();
+	t.mock.method(Date, 'now', () => now + 300_001);
+	await assert.rejects(next(), { status: 400 });
+	assert.equal(calls.length, 1);
+});
+
+test('URL descriptions and metadata stay bounded while preserving evidence near the query', async (t) => {
+	const { perform } = fixture(t, 'description');
+	const document = { id: 'url', title: 'A'.repeat(2000), description: 'B'.repeat(4000) + ' find Map<K, V> here', tags: Array(50).fill('API') };
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
+	const { urls } = await searchMcp('description', { query: 'find', types: ['urls'] });
+	const hit = urls.hits[0].document;
+	assert.ok(hit.title.length <= 400 && hit.description.length <= 400 && hit.tags.length <= 20);
+	assert.match(hit.excerpt, /find Map<K, V> here/);
+});
