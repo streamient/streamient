@@ -11,6 +11,7 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
  */
 export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
 	const boundedThread = retrievalVersion >= 3;
+	const attachmentOnly = retrievalVersion >= 4;
 	return {
 		ingest_email: {
 			description: 'Ingest an email into the knowledge base (raw RFC822 or parsed payload)',
@@ -43,12 +44,14 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 					attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Code point offset, default 0'),
 					attachment_limit: z.number().int().min(1).max(20000).optional().describe('Code points, default 4000'),
 				} : {}),
+				...(attachmentOnly ? { attachment_only: z.boolean().optional().describe('Return only the attachment text window and IDs. Requires include_attachment_text: true.') } : {}),
 			},
 			handler: async (args) => {
 				const params = new URLSearchParams({ mcp: 'true' });
 				if (args.include_attachment_text !== undefined) params.set('include_attachment_text', args.include_attachment_text);
 				if (args.attachment_offset !== undefined) params.set('attachment_offset', args.attachment_offset);
 				if (args.attachment_limit !== undefined) params.set('attachment_limit', args.attachment_limit);
+				if (attachmentOnly && args.attachment_only !== undefined) params.set('attachment_only', args.attachment_only);
 				const { email } = await api.get(`/emails/${args.id}?${params}`);
 				return mcpJson(email);
 			},
@@ -87,7 +90,7 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 				} : {}),
 			},
 			handler: async ({ id, page = 1, limit = 20 }) => {
-				const query = boundedThread ? `?mcp=true&page=${page}&limit=${limit}` : '';
+				const query = boundedThread ? `?mcp=true&page=${page}&limit=${limit}${retrievalVersion >= 4 ? '&thread_snapshot=true' : ''}` : '';
 				const { thread } = await api.get(`/emails/${id}/thread${query}`);
 				return mcpJson(thread);
 			},
