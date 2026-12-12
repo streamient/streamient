@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { GraphLink } from '../model/graph_link.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
-import { getEmailThread, ingestEmail, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
+import { getCache } from '../modules/cache.js';
+import { getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
 
 describe('Email ingest storage service', () => {
 	const originalEmailFindOne = Email.findOne;
@@ -297,8 +298,20 @@ describe('Email ingest storage service', () => {
 		delete docs[3].createdAt;
 		let consumed = 0;
 		let closed = 0;
+		let snapshotReads = 0;
 		const scoutQueries = [];
 		Email.find = (filter, projection) => {
+			if (!('_id' in filter) && !('createdAt' in filter)) {
+				assert.doesNotMatch(projection, /text_content/);
+				return { limit(n) { return { lean: () => ({ cursor: () => ({
+					async *[Symbol.asyncIterator]() {
+						for (const doc of docs.slice(0, n)) {
+							snapshotReads++;
+							yield doc;
+						}
+					},
+				}) }) }; } };
+			}
 			if (!filter._id) {
 				assert.equal(filter.host_id, 'host-1');
 				assert.equal(filter.project, '507f1f77bcf86cd799439011');
@@ -310,7 +323,7 @@ describe('Email ingest storage service', () => {
 					sort(sort) { assert.deepEqual(sort, { createdAt: -1, updatedAt: -1, _id: -1 }); return query; },
 					lean: () => query,
 					cursor: ({ batchSize }) => {
-						assert.equal(batchSize, 5);
+						assert.ok(batchSize === 5 || batchSize === 6);
 						return {
 							async close() { closed++; },
 							async next() {
@@ -338,6 +351,116 @@ describe('Email ingest storage service', () => {
 		const second = await listEmails('host-1', project, { mcp: true, limit: 5, page: 2 });
 		assert.deepEqual(second.map((email) => email._id), ['doc-6', 'doc-7', 'doc-8', 'doc-9', 'doc-10']);
 		assert.ok(scoutQueries.every((fields) => !fields.includes('text_content')));
+
+		const v5 = await listEmailPage('host-1', project, { userId: 'reader', limit: 5 });
+		assert.equal(snapshotReads, 513, 'a large list stops the snapshot probe at the row cap');
+		assert.deepEqual(v5.emails.map(({ _id }) => _id), first.map(({ _id }) => _id));
+		assert.equal(v5.emails[2].updatedAt.getTime(), docs[3].updatedAt.getTime());
+		assert.deepEqual({ has_more: v5.has_more, next_page: v5.next_page, next_cursor: v5.next_cursor }, { has_more: true, next_page: 2, next_cursor: null });
+	});
+
+	it('MCP email continuations keep grouped ordering, dates and scope and reject changed or expired snapshots', async (t) => {
+		const cache = new Map();
+		t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+		t.mock.method(getCache(), 'set', async (key, value) => { cache.set(key, value); return true; });
+
+		const host = 'host-1';
+		const project = '507f1f77bcf86cd799439011';
+		const otherProject = '507f1f77bcf86cd799439012';
+		const opts = { userId: 'reader-1', limit: 1 };
+		const at = (n) => new Date(n * 1000);
+		const active = { host_id: host, project, in_trash: false };
+		const inbox = [
+			{ ...active, _id: 'a', subject: 'Current', message_id: 'a', references: ['root'], createdAt: at(3), updatedAt: at(4) },
+			{ ...active, _id: 'b', subject: 'Legacy', message_id: 'b', references: ['other'], updatedAt: at(2) },
+			{ ...active, _id: 'c', message_id: 'c', updatedAt: at(2) },
+			{ ...active, _id: 'd', message_id: 'd' },
+			{ ...active, _id: 'x', references: ['root', 'other'], createdAt: at(0) },
+			{ ...active, project: otherProject, _id: 'outside', references: ['c'], createdAt: at(5) },
+			{ ...active, in_trash: true, _id: 'trash', references: ['c'], createdAt: at(6) },
+		];
+		Email.find = (query, projection) => {
+			assert.deepEqual(query, { host_id: host, project, in_trash: false });
+			assert.doesNotMatch(projection, /text_content|html_content/);
+			const matching = inbox.filter((row) => Object.entries(query).every(([field, value]) => row[field] === value));
+			return { limit(n) {
+				assert.equal(n, 513);
+				return { lean: () => ({ cursor: () => ({
+					async *[Symbol.asyncIterator]() { yield* matching.map((row) => Object.fromEntries(projection.split(' ').map((key) => [key, row[key]]))); },
+				}) }) };
+			} };
+		};
+		const first = await listEmailPage(host, project, opts);
+		assert.deepEqual(first.emails.map(({ _id, createdAt, updatedAt }) => [_id, createdAt, updatedAt]), [['a', at(3), at(4)]]);
+		assert.equal(first.has_more, true);
+		assert.equal(first.next_page, null);
+		const second = await listEmailPage(host, project, { ...opts, cursor: first.next_cursor });
+		assert.deepEqual(second.emails.map(({ _id, createdAt, updatedAt }) => [_id, createdAt, updatedAt]), [['c', undefined, at(2)]]);
+		const third = await listEmailPage(host, project, { ...opts, cursor: second.next_cursor });
+		assert.deepEqual(third.emails.map(({ _id }) => _id), ['d']);
+		assert.equal(third.has_more, false);
+		assert.equal(third.next_cursor, null);
+		assert.equal(third.next_page, null);
+
+		const invalid = { code: 'invalid_email_cursor', status: 409 };
+		const resume = { ...opts, cursor: first.next_cursor };
+		await assert.rejects(listEmailPage(host, project, { ...resume, userId: 'reader-2' }), invalid);
+		await assert.rejects(listEmailPage('other-host', project, resume), invalid);
+		await assert.rejects(listEmailPage(host, otherProject, resume), invalid);
+		await assert.rejects(listEmailPage(host, project, { ...resume, limit: 2 }), invalid);
+		await assert.rejects(listEmailPage(host, project, { ...resume, page: 2 }), { code: 'invalid_email_cursor', status: 400 });
+
+		const bridge = inbox[4];
+		bridge.references.pop();
+		await assert.rejects(listEmailPage(host, project, resume), invalid);
+		bridge.references.push('other');
+		inbox.push({ ...active, _id: 'added', message_id: 'a-new-backdated-email' });
+		await assert.rejects(listEmailPage(host, project, resume), invalid);
+		inbox.pop();
+		inbox[2].in_trash = true;
+		await assert.rejects(listEmailPage(host, project, resume), invalid);
+		inbox[2].in_trash = false;
+		inbox[2].updatedAt = at(10);
+		await assert.rejects(listEmailPage(host, project, resume), invalid);
+		inbox[2].updatedAt = at(2);
+		cache.get(`email-list:v5:${first.next_cursor}`).expiresAt = 0;
+		await assert.rejects(listEmailPage(host, project, resume), invalid);
+	});
+
+	it('MCP email lists expose the next numeric page when the cache cannot retain a cursor', async (t) => {
+		t.mock.method(getCache(), 'set', async () => false);
+		const docs = [
+			{ _id: 'a', message_id: 'a', updatedAt: new Date(3000) },
+			{ _id: 'b', message_id: 'b', updatedAt: new Date(2000) },
+			{ _id: 'c', message_id: 'c', updatedAt: new Date(1000) },
+		];
+		Email.find = () => ({ limit: () => ({ lean: () => ({ cursor: () => ({
+			async *[Symbol.asyncIterator]() { yield* docs; },
+		}) }) }) });
+		const { emails, next_cursor, has_more, next_page } = await listEmailPage('host-1', undefined, { userId: 'reader-1', limit: 2 });
+		assert.deepEqual(emails.map(({ _id }) => _id), ['a', 'b']);
+		assert.deepEqual({ next_cursor, has_more, next_page }, { next_cursor: null, has_more: true, next_page: 2 });
+		assert.deepEqual((await listEmailPage('host-1', undefined, { userId: 'reader-1', page: next_page, limit: 2 })).emails.map(({ _id }) => _id), ['c']);
+	});
+
+	it('MCP email reads use Mongo code point windows and exclude the full body', async (t) => {
+		const match = { _id: 'email-1', host_id: 'host-1', in_trash: { $ne: true } };
+		Email.findOne = (query) => ({ cast() { assert.deepEqual(query, match); return query; } });
+		const window = { text_content: '😀', total_chars: 3 };
+		t.mock.method(Email, 'aggregate', async (pipeline) => {
+			const projection = (field, offset, limit) => ({
+				text_content: { $substrCP: [{ $ifNull: [field, ''] }, offset, limit] },
+				total_chars: { $strLenCP: { $ifNull: [field, ''] } },
+			});
+			assert.deepEqual(pipeline, [
+				{ $match: match },
+				{ $set: { attachment_text: projection('$attachment_text_content', 0, 2), body_text: projection('$text_content', 1, 1) } },
+				{ $unset: ['attachment_text_content', 'text_content', 'html_content', 'html_content_has_remote_images'] },
+			]);
+			return [{ _id: 'email-1', body_text: window, attachment_text: window }];
+		});
+		const email = await getEmail('host-1', 'email-1', { mcp: true, bodyRange: { offset: 1, limit: 1 }, range: { offset: 0, limit: 2 } });
+		assert.deepEqual(email, { _id: 'email-1', body_text: window, attachment_text: window });
 	});
 
 	it('MCP discovers a full thread on slim metadata and loads only the requested message page', async () => {

@@ -36,6 +36,12 @@ const MAX_THREAD_SNAPSHOT_BYTES = 64 * 1024;
 const THREAD_SNAPSHOT_TTL_SECONDS = 120;
 const MCP_EMAIL_FIELDS = 'project subject from to labels mailbox';
 const MCP_THREAD_FIELDS = `${MCP_EMAIL_FIELDS} createdAt updatedAt`;
+const MCP_EMAIL_SNAPSHOT_FIELDS = `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`;
+const MCP_EMAIL_SNAPSHOT_COLUMNS = MCP_EMAIL_SNAPSHOT_FIELDS.split(' ');
+const MAX_EMAIL_LIST_SNAPSHOT_ROWS = 512;
+const MAX_EMAIL_LIST_SNAPSHOT_BYTES = 256 * 1024;
+const EMAIL_LIST_SNAPSHOT_TTL_SECONDS = 120;
+const EMAIL_LIST_SNAPSHOT_CACHE_PREFIX = 'email-list:v5:';
 const VALID_MAILBOXES = new Set(['inbox', 'archived', 'sent', 'spam']);
 
 function emailIndexOptions(ctx = {}) {
@@ -718,7 +724,13 @@ async function* scanMcpEmailDates(query, limit) {
 	}
 }
 
-async function listMcpEmails(query, start, limit) {
+function mcpEmailListRow(email, fields) {
+	const row = { _id: email._id, thread_latest_id: email._id };
+	for (const field of fields.split(' ')) row[field] = email[field];
+	return row;
+}
+
+async function listMcpEmails(query, start, limit, fields = MCP_EMAIL_FIELDS) {
 	const rows = [];
 	const seen = new Set();
 	const candidates = [];
@@ -730,9 +742,7 @@ async function listMcpEmails(query, start, limit) {
 		for (const member of members) seen.add(stringifyObjectId(member._id));
 		for (const email of collapseEmailsByThread(members)) {
 			if (threads++ < start) continue;
-			const row = { _id: email._id, thread_latest_id: email._id };
-			for (const field of MCP_EMAIL_FIELDS.split(' ')) row[field] = email[field];
-			rows.push(row);
+			rows.push(mcpEmailListRow(email, fields));
 		}
 		candidates.length = 0;
 	}
@@ -772,6 +782,71 @@ export async function listEmails(host_id, projectId, { page = 1, limit = 50, mai
 	});
 }
 
+function invalidEmailCursor(status = 409) {
+	return Object.assign(new Error('The email cursor is invalid or the list changed. Restart at page 1.'), { code: 'invalid_email_cursor', status });
+}
+
+async function readEmailListSnapshot(query) {
+	const rows = [];
+	let bytes = 0;
+	const cursor = Email.find(query, MCP_EMAIL_SNAPSHOT_FIELDS).limit(MAX_EMAIL_LIST_SNAPSHOT_ROWS + 1).lean().cursor({ batchSize: 50 });
+	for await (const row of cursor) {
+		const record = JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
+		bytes += Buffer.byteLength(record);
+		if (rows.length === MAX_EMAIL_LIST_SNAPSHOT_ROWS || bytes > MAX_EMAIL_LIST_SNAPSHOT_BYTES) return null;
+		rows.push({ row, record });
+	}
+	rows.sort((a, b) => String(a.row._id).localeCompare(String(b.row._id)));
+	const hash = crypto.createHash('sha256');
+	for (const { record } of rows) hash.update(record).update('\n');
+	return { rows: rows.map(({ row }) => row), fingerprint: hash.digest('hex') };
+}
+
+export async function listEmailPage(host_id, projectId, { userId, cursor, page, limit = 50, mailbox, label, offset } = {}) {
+	if (cursor !== undefined && (page !== undefined || offset !== undefined)) throw invalidEmailCursor(400);
+	if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(cursor))) throw invalidEmailCursor();
+
+	const start = offset === undefined ? ((page ?? 1) - 1) * limit : Number(offset);
+	if (!Number.isSafeInteger(start) || start < 0 || start % limit !== 0 || !Number.isInteger(limit) || limit < 1 || limit > MAX_EMAIL_LIST_LIMIT || (page !== undefined && (!Number.isSafeInteger(page) || page < 1))) {
+		throw Object.assign(new Error('Use a positive page and a limit from 1 to 100.'), { status: 400 });
+	}
+
+	const query = buildEmailListQuery(host_id, projectId, { mailbox, label });
+	const scope = JSON.stringify([String(userId), query, limit]);
+	const cached = cursor ? await cacheGet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + cursor).catch(() => null) : null;
+	if (cursor && (!userId || !cached || cached.scope !== scope || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
+
+	// Only small lists retain a cursor. Larger lists and cache failures can use
+	// numeric pages. Read slim rows once to validate membership, dates, and edges
+	// and to serve this page without regrouping a verified continuation.
+	const snapshot = userId ? await readEmailListSnapshot(query) : null;
+	if (cached && (!snapshot || cached.fingerprint !== snapshot.fingerprint || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
+
+	const position = cached?.position ?? start;
+	let next_cursor = null;
+	let emails;
+	let has_more;
+	if (snapshot) {
+		const orderedIds = cached?.orderedIds ?? collapseEmailsByThread(snapshot.rows.sort(compareMcpEmailDates)).map(({ _id }) => String(_id));
+		const docs = new Map(snapshot.rows.map((row) => [String(row._id), row]));
+		emails = orderedIds.slice(position, position + limit).map((id) => mcpEmailListRow(docs.get(id), MCP_THREAD_FIELDS));
+		has_more = position + limit < orderedIds.length;
+		if (has_more) {
+			const expiresAt = cached?.expiresAt ?? Date.now() + EMAIL_LIST_SNAPSHOT_TTL_SECONDS * 1000;
+			const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
+			const token = crypto.randomUUID();
+			const saved = ttl > 0 && await cacheSet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + token, { scope, expiresAt, orderedIds, position: position + limit, fingerprint: snapshot.fingerprint }, ttl).catch(() => false);
+			if (saved) next_cursor = token;
+		}
+	} else {
+		const rows = await listMcpEmails(query, position, limit + 1, MCP_THREAD_FIELDS);
+		emails = rows.slice(0, limit);
+		has_more = rows.length > limit;
+	}
+	const next_page = has_more && !next_cursor ? position / limit + 2 : null;
+	return { emails, has_more, next_cursor, next_page };
+}
+
 export async function listEmailIds(host_id, projectId, { mailbox, label } = {}) {
 	const emails = await Email.find(buildEmailListQuery(host_id, projectId, { mailbox, label }))
 		.select('_id message_id references in_reply_to createdAt updatedAt')
@@ -780,13 +855,17 @@ export async function listEmailIds(host_id, projectId, { mailbox, label } = {}) 
 	return collapseEmailsByThread(emails).map((email) => stringifyObjectId(email._id)).filter(Boolean);
 }
 
-export async function getEmail(host_id, emailId, { mcp = false, range, attachmentOnly = false } = {}) {
+export async function getEmail(host_id, emailId, { mcp = false, range, bodyRange, attachmentOnly = false } = {}) {
 	const query = { _id: emailId, host_id, ...(mcp ? { in_trash: { $ne: true } } : {}) };
-	if (!range) return Email.findOne(query, mcp ? '-attachment_text_content' : undefined).lean();
-	const attachment_text = textWindowProjection('$attachment_text_content', range);
+	if (!range && !bodyRange) return Email.findOne(query, mcp ? '-attachment_text_content' : undefined).lean();
+	const windows = {
+		...(range ? { attachment_text: textWindowProjection('$attachment_text_content', range) } : {}),
+		...(bodyRange ? { body_text: textWindowProjection('$text_content', bodyRange) } : {}),
+	};
+	const exclude = bodyRange ? ['attachment_text_content', 'text_content', 'html_content', 'html_content_has_remote_images'] : 'attachment_text_content';
 	const [email] = await Email.aggregate([
 		{ $match: Email.findOne(query).cast(Email) },
-		...(attachmentOnly ? [{ $project: { _id: 1, project: 1, attachment_text } }] : [{ $set: { attachment_text } }, { $unset: 'attachment_text_content' }]),
+		...(attachmentOnly ? [{ $project: { _id: 1, project: 1, ...windows } }] : [{ $set: windows }, { $unset: exclude }]),
 	]);
 	return email;
 }
