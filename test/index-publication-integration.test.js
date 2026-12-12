@@ -266,3 +266,32 @@ test('page windows follow project moves without recrawling or reassigning other 
 	assert.ok((await bulkIndexDocuments(hostId, 'urls', [queued]))[0].success);
 	assert.deepEqual(await lookup(project._id), ['page-a', 'page-b']);
 });
+
+test('a failed disable cleanup leaves the saved URL queued until indexing safely removes only its pages', integration, async t => {
+	const { hostId, client, owner, project } = await isolatedIndex(t);
+	const { Url } = await import('../model/url.js');
+	const { default: api } = await import('../routes/api.js');
+	const { cleanupDisabledPages } = await import('../modules/typesense.js');
+	const active = await Url.create({ host_id: hostId, project: project._id, owner, url: 'https://example.org', crawl_enabled: true });
+	const parent = String(active._id);
+	assert.ok((await bulkIndexDocuments(hostId, 'urls', [active.toObject()]))[0].success);
+	const page = { id: 'one', title: 'Example', text_content: 'Text', project_id: String(project._id), parent_url_id: parent, url: 'https://example.org/one', crawled_at: Date.now() };
+	assert.ok((await bulkIndexDocuments(hostId, 'pages', [page]))[0].success);
+	const documents = client.collections(buildCollectionName('pages', hostId)).documents();
+	const failure = t.mock.method(documents, 'export', async () => { throw new Error('temporary failure'); });
+	const handler = api.stack.find(({ route }) => route?.path === '/urls/:id' && route.methods.put).route.stack.at(-1).handle;
+	const result = await handler({ host_id: hostId, params: { id: parent }, query: { mcp: 'true' }, headers: { 'x-mcp-client': 'test' }, body: { crawl_enabled: false } }, { json: data => data });
+	failure.mock.restore();
+	assert.equal(result.url.cleanup_pending, true);
+	assert.equal(result.url.crawl_enabled, false);
+	assert.match(result.url.cleanup_warning, /retry/);
+	const pending = await Url.findOneAndUpdate({ _id: active._id, host_id: hostId, is_indexed: false }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean();
+	assert.ok(pending.page_cleanup_pending);
+	assert.ok((await bulkIndexDocuments(hostId, 'urls', [pending]))[0].success);
+	assert.equal(await getIndexedPage(hostId, parent, page.id), null);
+	const enabled = await Url.findOneAndUpdate({ _id: active._id, host_id: hostId, page_cleanup_pending: null }, { $set: { crawl_enabled: true } }, { returnDocument: 'after' }).lean();
+	assert.ok(enabled);
+	assert.ok((await bulkIndexDocuments(hostId, 'pages', [page]))[0].success);
+	assert.equal(await cleanupDisabledPages(pending), 0);
+	assert.equal((await getIndexedPage(hostId, parent, page.id)).text_content, 'Text');
+});

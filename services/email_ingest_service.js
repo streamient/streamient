@@ -962,10 +962,11 @@ async function findMcpThreadIds(query, emailId, limit, reuseSnapshot) {
 		const [result] = await Email.aggregate([
 			{ $match: Email.findOne(filter).cast(Email) },
 			{ $limit: records.length + 1 },
-			{ $group: { _id: null, rows: { $push: [
+			{ $project: { _id: 0, row: [
 				{ $toString: '$_id' }, { $ifNull: ['$message_id', ''] }, { $ifNull: ['$references', []] }, { $ifNull: ['$in_reply_to', ''] },
 				{ $convert: { input: '$createdAt', to: 'long', onError: null } }, { $convert: { input: '$updatedAt', to: 'long', onError: null } },
-			] } } },
+			] } },
+			{ $group: { _id: null, rows: { $push: '$row' } } },
 			{ $project: { _id: 0, current: { $setEquals: ['$rows', { $literal: records }] } } },
 		]);
 		if (result?.current) return orderedIds;

@@ -534,3 +534,21 @@ test('a concurrent publication on the first page reports a changed search withou
 	await assert.rejects(searchMcp(host, { query: '*', types: ['notes', 'memory'], max_results: 2 }, { pagination }), { status: 409, code: 'search_changed' });
 	assert.equal(pagination.next_cursor, undefined);
 });
+
+test('direct MCP endpoint preserves filters and project isolation on broad and typed searches', async t => {
+	const { request, calls } = fixture(t, 'direct-v4');
+	const scoped = { query: 'specific', mode: 'keyword', per_page: 2, project_id: project, options: undefined };
+	const restricted = { authMethod: 'mcp-bridge', oauthScopes: 'mcp:read' };
+	const response = await request('/search/mcp', { ...scoped, types: ['notes','memory','emails'], max_results: 1 }, restricted);
+	assert.equal(response.mcp_retrieval_version, 4);
+	assert.deepEqual(Object.keys(response.results), ['notes', 'memory']);
+	assert.ok(response.next_cursor);
+	assert.ok(calls[0].every(search => search.filter_by.includes(project) && search.query_by !== 'embedding'));
+	const count = calls.length;
+	assert.equal((await request('/search/mcp', { ...scoped, type: 'emails' }, restricted)).error, 'Email access required');
+	assert.equal(calls.length, count);
+	const typed = await request('/search/mcp', { ...scoped, type: 'memory' }, restricted);
+	assert.equal(typed.results.hits.length, 2);
+	assert.equal(calls.at(-1).length, 1);
+	await assert.rejects(request('/search/mcp', { ...scoped, type: 'memory', query: 'type:notes' }), { status: 400 });
+});
