@@ -5,6 +5,7 @@ import { getCache } from '../modules/cache.js';
 import { accountWork, Tenant } from '../modules/tenancy.js';
 import { buildCollectionName, getTypesenseClient, importDocuments, removeDocumentsByIds, searchMcp, toIndexDocs } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
+import { slimSearchResults } from '../apps/mcp/tools/search-results.js';
 
 const types = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 const project = '507f1f77bcf86cd799439011';
@@ -142,6 +143,23 @@ test('MCP rejects invalid limits and malformed or failed multi-search responses'
 	await assert.rejects(search(), /offline/);
 });
 
+test('short numbered pages and changed refill counts require a fresh search', async (t) => {
+	const host = 'partial-search';
+	const { perform } = fixture(t, host);
+	const hits = [{ document: { id: 'one' } }];
+	const changed = { status: 409, code: 'search_changed' };
+	const input = { query: 'release', per_page: 3, types: ['notes'] };
+	for (const found of [5, 10]) {
+		perform.mock.mockImplementationOnce(async () => ({ results: [{ found, hits }] }));
+		await assert.rejects(searchMcp(host, { ...input, page: 2 }), changed);
+	}
+	for (const found of [2, 3]) {
+		perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 2, hits }, { found: 0, hits: [] }] }));
+		perform.mock.mockImplementationOnce(async () => ({ results: [{ found, hits: [] }] }), perform.mock.callCount() + 1);
+		await assert.rejects(searchMcp(host, { ...input, types: ['notes', 'urls'], max_results: 2 }), changed);
+	}
+});
+
 test('legacy fallback preserves requested page, mode and filters, and retries only the affected type', async (t) => {
 	const { perform, names } = fixture(t, 'legacy');
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 0, grouped_hits: [] }, { code: 400, error: 'source_id field missing' }] }));
@@ -266,7 +284,18 @@ test('URL descriptions and metadata stay bounded while preserving evidence near 
 	const { urls } = await searchMcp('description', { query: 'find', types: ['urls'] });
 	const hit = urls.hits[0].document;
 	assert.ok(hit.title.length <= 400 && hit.description.length <= 400 && hit.tags.length <= 20);
+	assert.equal(hit.metadata_truncated, true);
+	assert.equal(slimSearchResults(urls, { type: 'urls' }).hits[0].metadata_truncated, true);
 	assert.match(hit.excerpt, /find Map<K, V> here/);
+});
+
+test('search preserves complete URLs and omits oversized addresses before sending results to MCP', async (t) => {
+	const { perform } = fixture(t, 'url-size');
+	const url = 'https://example.org/'.padEnd(2048, 'a');
+	const hits = [url, url + 'a'].map((address, i) => ({ document: { id: 'url' + i, url: address } }));
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 2, hits }] }));
+	const { urls } = await searchMcp('url-size', { query: 'example', types: ['urls'] });
+	assert.deepEqual(urls.hits.map((hit) => hit.document), [{ id: 'url0', url }, { id: 'url1', metadata_truncated: true }]);
 });
 
 test('a restricted knowledge search sets up and queries only its selected collection', async (t) => {
@@ -308,6 +337,18 @@ test('keyword code stays literal and inline filters cannot conflict with a typed
 		await assert.rejects(request('/notes/search', { query: 'code type:notes,memory', mode }), { status: 400 });
 	}
 	assert.equal(calls.length, 3);
+});
+
+test('keyword tag properties stay literal alongside structured and inline tags', async (t) => {
+	const { request, calls } = fixture(t, 'keyword-tag');
+	for (const query of ['interface Z { tag: string }', 'tag: "release"']) {
+		await request('/notes/search', { query: query + ' tag:stable tag:"public api"', mode: 'keyword', tags: ['docs'] });
+		const [search] = calls.at(-1);
+		assert.equal(search.q, query);
+		assert.match(search.filter_by, /tags:=`docs` && tags:=`public api` && tags:=`stable`/);
+	}
+	for (const query of ['tag:', 'tag:"unfinished']) await assert.rejects(request('/notes/search', { query, mode: 'keyword' }), { status: 400 });
+	await assert.rejects(request('/notes/search', { query: 'tag: string' }), { status: 400 });
 });
 
 test('a signed cursor rejects a changed source boundary even when result counts stay equal', async (t) => {
@@ -354,6 +395,55 @@ test('search returns code-point offsets for page and vault text and omits unreli
 		delete document.total_chars;
 		assert.equal((await search('needle')).match_offset, undefined);
 	}
+});
+
+test('v4 URL and attachment hints reach the exact code point in deep chunks independently of email body length', async (t) => {
+	const host = 'deep-match';
+	const { perform } = fixture(t, host);
+	const prefix = '😀'.repeat(12003) + ' İ 🎉';
+	const source = prefix + 'Needle🚀' + '🌞'.repeat(570);
+	const offset = Array.from(prefix).length;
+	for (const type of ['urls', 'emails']) {
+		const attachment = type === 'emails';
+		const field = attachment ? 'attachment_text_content' : 'text_content';
+		const chunks = toIndexDocs(type, { id: type, text_content: 'body'.repeat(2200), [field]: source });
+		const document = chunks.find((chunk) => chunk[field].includes('Needle'));
+		const search = async (query) => {
+			perform.mock.mockImplementationOnce(async ({ searches }) => {
+				assert.match(searches[0].include_fields, attachment ? /attachment_offset,total_chars/ : /chunk_index,total_chars/);
+				return { results: [{ found: 1, hits: [{ document }] }] };
+			});
+			const data = await searchMcp(host, { query, types: [type] });
+			assert.equal(data[type].hits[0].document.attachment_offset, undefined);
+			return slimSearchResults(data)[type].hits[0];
+		};
+		const matched = await search('needle');
+		assert.equal(matched.match_offset, offset);
+		assert.equal(Array.from(source).slice(matched.match_offset, offset + 7).join(''), 'Needle🚀');
+		assert.deepEqual(matched.read_args, attachment ? { id: type, attachment_only: true, include_attachment_text: true, attachment_offset: offset } : { id: type, offset });
+		assert.match(matched.excerpt, /🎉Needle🚀/);
+		assert.ok(matched.excerpt.isWellFormed());
+		assert.equal((await search('semantic')).match_offset, 11200);
+		if (attachment) {
+			delete document.attachment_offset;
+			assert.equal((await search('needle')).match_offset, undefined);
+		}
+		delete document.total_chars;
+		const legacy = await search('needle');
+		assert.equal(legacy.match_offset, undefined);
+		assert.deepEqual(legacy.read_args, attachment ? { id: type, include_attachment_text: true, attachment_only: true } : { id: type });
+	}
+});
+
+test('empty attachments do not turn body matches into attachment reads', async (t) => {
+	const { perform } = fixture(t, 'empty-attachment');
+	const [document] = toIndexDocs('emails', { id: 'message', text_content: 'needle', attachment_text_content: '' });
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
+	const data = await searchMcp('empty-attachment', { query: 'needle', types: ['emails'] });
+	const [hit] = slimSearchResults(data).emails.hits;
+	assert.equal(hit.match_field, undefined);
+	assert.equal(hit.match_offset, undefined);
+	assert.equal(hit.read_args, undefined);
 });
 
 test('an attachment-only semantic chunk points to attachment text without exposing the raw field', async (t) => {
@@ -434,4 +524,13 @@ test('a publication during the final cursor request invalidates the page even wh
 		return { results: [{ found: 4, hits }] };
 	});
 	await assert.rejects(searchMcp(host, { ...input, cursor: pagination.next_cursor }), { code: 'invalid_cursor' });
+});
+
+test('a concurrent publication on the first page reports a changed search without blaming a cursor', async (t) => {
+	const host = 'first-page-race';
+	const { get } = fixture(t, host, [4, 0]);
+	get.mock.mockImplementationOnce(() => ({ select: () => ({ lean: async () => ({ index_revision: 'earlier' }) }) }));
+	const pagination = {};
+	await assert.rejects(searchMcp(host, { query: '*', types: ['notes', 'memory'], max_results: 2 }, { pagination }), { status: 409, code: 'search_changed' });
+	assert.equal(pagination.next_cursor, undefined);
 });
