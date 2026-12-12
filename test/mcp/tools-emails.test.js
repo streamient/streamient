@@ -23,7 +23,7 @@ describe('MCP Tools — Emails', () => {
 	beforeEach(() => {
 		api = createMockApi({
 			get: async (path) => {
-				if (path.endsWith('/thread')) return { thread: [EMAIL_FIXTURE] };
+				if (path.includes('/thread?')) return { thread: { emails: [{ _id: EMAIL_FIXTURE._id, subject: EMAIL_FIXTURE.subject }], page: 1, limit: 20, total: 25, has_more: true } };
 				if (path.startsWith('/emails?')) return { emails: [EMAIL_FIXTURE] };
 				if (path.includes('include_attachment_text=true')) return { email: { ...EMAIL_FIXTURE, attachment_text: { text: '😀x', offset: 0, total_chars: 3, has_more: true, next_offset: 2 } } };
 				return { email: EMAIL_FIXTURE };
@@ -71,25 +71,27 @@ describe('MCP Tools — Emails', () => {
 		const result = await tools.search_emails.handler({ query: 'hello' });
 		assert.equal(api.lastCall.method, 'POST');
 		assert.equal(api.lastCall.path, '/emails/search');
-		assert.equal(api.lastCall.body.options.perPage, 5);
+		assert.equal(api.lastCall.body.per_page, 5);
 		const parsed = result.structuredContent.data;
 		assert.equal(parsed[0].id, EMAIL_FIXTURE._id);
 		assert.equal(parsed[0].message_id, undefined);
 	});
 
-	it('search_emails passes optional per_page and requests searchable body fields for excerpts', async () => {
+	it('search_emails passes optional per_page with MCP output', async () => {
 		await tools.search_emails.handler({ query: 'hello', per_page: 3 });
-		assert.equal(api.lastCall.body.options.perPage, 3);
-		assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,subject,from,to,cc,bcc,mailbox,labels,text_content,attachment_text_content,project_id');
-		assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+		assert.equal(api.lastCall.body.per_page, 3);
+		assert.deepEqual(api.lastCall.body.options, { mcp: true });
 	});
 
-	it('get_email_thread calls /emails/:id/thread', async () => {
+	it('get_email_thread requests compact message metadata and keeps page information', async () => {
 		const result = await tools.get_email_thread.handler({ id: EMAIL_FIXTURE._id });
 		assert.equal(api.lastCall.method, 'GET');
-		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}/thread`);
+		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}/thread?mcp=true&page=1&limit=20`);
 		const parsed = result.structuredContent.data;
-		assert.equal(parsed.length, 1);
+		assert.deepEqual(parsed, { emails: [{ id: EMAIL_FIXTURE._id, subject: EMAIL_FIXTURE.subject }], page: 1, limit: 20, total: 25, has_more: true });
+		await tools.get_email_thread.handler({ id: EMAIL_FIXTURE._id, page: 2, limit: 50 });
+		assert.equal(api.lastCall.path, `/emails/${EMAIL_FIXTURE._id}/thread?mcp=true&page=2&limit=50`);
+		assert.equal(tools.get_email_thread.inputSchema.limit.safeParse(51).success, false);
 	});
 
 	it('delete_email calls DELETE /emails/:id', async () => {

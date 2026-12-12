@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMcpToolCatalog } from '../../apps/mcp/tools/catalog.js';
+import { MCP_SEARCH_FIELDS } from '../../apps/mcp/tools/search-results.js';
 import { buildInstructions, MCP_SERVER_INSTRUCTIONS } from '../../apps/mcp/instructions.js';
 import { FIXTURES } from './helpers/fixtures.js';
 import { createMockApi } from './helpers/mock-api.js';
@@ -170,4 +171,37 @@ test('instructions explain efficient searches and recovery within each profile',
 	const app = buildInstructions({ search_notes: true, recall_memory: true });
 	assert.doesNotMatch(app, /search_knowledge|next_cursor|next_offset|max_results|create_link|email/);
 	assert.match(app, /has_more/);
+});
+
+test('only baseline servers need legacy search projections', async () => {
+	const api = createMockApi({ post: async () => ({ results: {} }) });
+	const baseline = createMcpToolCatalog(api, { retrievalVersion: 0 });
+	await baseline.search_notes.handler({ query: 'release', per_page: 4 });
+	assert.deepEqual(api.lastCall.body.options, { mcp: true, include_fields: MCP_SEARCH_FIELDS.notes, exclude_fields: 'embedding', perPage: 4 });
+	await baseline.search_knowledge.handler({ query: 'release' });
+	assert.deepEqual(api.lastCall.body.options.include_fields, MCP_SEARCH_FIELDS);
+	assert.deepEqual(api.lastCall.body.options.exclude_fields, Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map(type => [type, 'embedding'])));
+	for (const version of [1, 2, 3]) {
+		const tools = createMcpToolCatalog(api, { retrievalVersion: version });
+		for (const name of searchNames) {
+			await tools[name].handler({ query: 'release', per_page: 4 });
+			assert.deepEqual(api.lastCall.body.options, { mcp: true });
+			assert.equal(api.lastCall.body.per_page, 4);
+		}
+	}
+});
+
+test('note and memory writes expose search visibility only when indexing state is known', async () => {
+	for (const [type, create] of [['note', 'create_note'], ['memory', 'store_memory']]) {
+		const { _id: id } = FIXTURES[type];
+		const api = createMockApi({
+			get: async () => ({ [type]: { _id: id, is_indexed: false } }),
+			post: async () => ({ [type]: { _id: id, is_indexed: false } }),
+			put: async () => ({ [type]: { _id: id, is_indexed: true } }),
+		});
+		const catalog = createMcpToolCatalog(api);
+		assert.deepEqual((await catalog[create].handler({ title: 'Create', content: 'Body' })).structuredContent.data, { id, search_pending: true });
+		assert.deepEqual((await catalog[`update_${type}`].handler({ id, title: 'Update' })).structuredContent.data, { id, search_pending: false });
+		assert.deepEqual((await catalog[`read_${type}`].handler({ id })).structuredContent.data, { id });
+	}
 });

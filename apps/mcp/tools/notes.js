@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_EXPECTED_UPDATED_AT, mcpSearchTool } from './retrieval.js';
+import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -16,7 +16,7 @@ function preferredNote(note) {
 /**
  * MCP tool definitions: Notes
  */
-export function noteTools(api, defaultProjectId) {
+export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
   return {
     create_note: {
       description: 'Create a new note in a project',
@@ -32,7 +32,7 @@ export function noteTools(api, defaultProjectId) {
       handler: async (args) => {
         const { project_id, ...rest } = args;
         const { note } = await api.post('/notes', { ...rest, project: project_id || defaultProjectId });
-        return mcpJson(preferredNote(note), { versioned: true });
+        return mcpIndexedWrite(preferredNote(note), { versioned: true });
       },
     },
 
@@ -51,7 +51,7 @@ export function noteTools(api, defaultProjectId) {
     },
 
     update_note: {
-      description: 'Change at least one field. Use content for ordinary notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone.',
+      description: 'Change at least one field. Change HTML-backed notes with content. Use text_content alone for text-only notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone.',
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
@@ -60,13 +60,13 @@ export function noteTools(api, defaultProjectId) {
         content: z.string().optional().describe('HTML content for notes not synced with Obsidian'),
         markdown_content: z.string().optional().describe('Full linked Markdown. Edit title and tags in frontmatter.'),
         text_content: z.string().optional(),
-        expected_updated_at: MCP_EXPECTED_UPDATED_AT,
+        ...(retrievalVersion >= 1 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
         tags: z.array(z.string()).optional(),
       },
       handler: async (args) => {
         const { id, ...data } = args;
         const { note } = await api.put(`/notes/${id}`, data);
-        return mcpJson(preferredNote(note), { versioned: true });
+        return mcpIndexedWrite(preferredNote(note), { versioned: true });
       },
     },
 
@@ -102,6 +102,6 @@ export function noteTools(api, defaultProjectId) {
       },
     },
 
-    search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specs and documentation. per_page defaults to 5.', 'notes'),
+    search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specs and documentation. per_page defaults to 5.', 'notes', retrievalVersion),
   };
 }

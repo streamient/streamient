@@ -88,3 +88,7 @@ export function mcpJson(value, options) {
 	};
 	return { content: [], structuredContent };
 }
+
+export function mcpIndexedWrite(value, options) {
+	return mcpJson(typeof value.is_indexed === 'boolean' ? { ...value, search_pending: !value.is_indexed } : value, options);
+}

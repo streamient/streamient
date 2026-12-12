@@ -87,7 +87,7 @@ describe('MCP Tools — Graph', () => {
     it('get_graph — calls GET /graph', async () => {
         const result = await tools.get_graph.handler({});
         assert.equal(api.lastCall.method, 'GET');
-        assert.ok(api.lastCall.path.startsWith('/graph'));
+        assert.equal(api.lastCall.path, '/graph?mcp=true&node_limit=100&edge_limit=200');
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed.nodes));
         assert.ok(Array.isArray(parsed.edges));
@@ -99,11 +99,16 @@ describe('MCP Tools — Graph', () => {
             include_tags: false,
             include_semantic: true,
             semantic_threshold: 0.8,
+            node_limit: 10,
+            edge_limit: 15,
         });
         assert.ok(api.lastCall.path.includes('project_id='));
         assert.ok(api.lastCall.path.includes('include_tags=false'));
         assert.ok(api.lastCall.path.includes('include_semantic=true'));
         assert.ok(api.lastCall.path.includes('semantic_threshold=0.8'));
+        assert.ok(api.lastCall.path.includes('node_limit=10&edge_limit=15'));
+        assert.equal(tools.get_graph.inputSchema.node_limit.safeParse(101).success, false);
+        assert.equal(tools.get_graph.inputSchema.edge_limit.safeParse(201).success, false);
     });
 
     // ── traverse_graph ────────────────────────────────────────

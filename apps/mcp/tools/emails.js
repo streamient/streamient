@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { mcpSearchTool } from './retrieval.js';
+import { MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -9,7 +9,8 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
 /**
  * MCP tool definitions: Emails
  */
-export function emailTools(api, defaultProjectId) {
+export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+	const boundedThread = retrievalVersion >= 3;
 	return {
 		ingest_email: {
 			description: 'Ingest an email into the knowledge base (raw RFC822 or parsed payload)',
@@ -32,14 +33,16 @@ export function emailTools(api, defaultProjectId) {
 		},
 
 		read_email: {
-			description: 'Read an email and optional attachment text.',
+			description: retrievalVersion >= 2 ? 'Read an email and optional attachment text.' : 'Read an email by ID.',
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
-				include_attachment_text: z.boolean().optional().describe('Include extracted text'),
-				attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Code point offset, default 0'),
-				attachment_limit: z.number().int().min(1).max(20000).optional().describe('Code points, default 4000'),
+				...(retrievalVersion >= 2 ? {
+					include_attachment_text: z.boolean().optional().describe('Include extracted text'),
+					attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Code point offset, default 0'),
+					attachment_limit: z.number().int().min(1).max(20000).optional().describe('Code points, default 4000'),
+				} : {}),
 			},
 			handler: async (args) => {
 				const params = new URLSearchParams({ mcp: 'true' });
@@ -70,17 +73,22 @@ export function emailTools(api, defaultProjectId) {
 			},
 		},
 
-		search_emails: mcpSearchTool(api, '/emails/search', 'Search emails. per_page defaults to 5.', 'emails'),
+		search_emails: mcpSearchTool(api, '/emails/search', 'Search emails. per_page defaults to 5.', 'emails', retrievalVersion),
 
 		get_email_thread: {
-			description: 'Get the message thread linked by message_id/references',
+			description: boundedThread ? 'Get a page of message metadata for an email thread. Use read_email for the body.' : 'Get the message thread linked by message_id/references',
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+				...(boundedThread ? {
+					page: z.number().int().min(1).default(1).describe('Follow has_more'),
+					limit: z.number().int().min(1).max(50).default(20),
+				} : {}),
 			},
-			handler: async (args) => {
-				const { thread } = await api.get(`/emails/${args.id}/thread`);
+			handler: async ({ id, page = 1, limit = 20 }) => {
+				const query = boundedThread ? `?mcp=true&page=${page}&limit=${limit}` : '';
+				const { thread } = await api.get(`/emails/${id}/thread${query}`);
 				return mcpJson(thread);
 			},
 		},

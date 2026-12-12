@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ApiError, toolError } from './errors.js';
 import { createMcpToolCatalog } from '../tools/catalog.js';
 import { MCP_TOOL_PROFILES } from '../tools/profile.js';
+import { MCP_RETRIEVAL_VERSION } from '../tools/retrieval.js';
 import { buildInstructions } from '../instructions.js';
 import { getRequiredScopesForTool } from '../../../modules/oauth.js';
 
@@ -13,6 +14,7 @@ const currentApi = new AsyncLocalStorage();
 const scopedApi = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, (...args) => currentApi.getStore()[method](...args)]));
 const definitions = new Map();
 const defaultProjectTools = new Set(['create_note', 'store_memory', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
+const versionedRequests = new Set(['read_url', 'save_url', 'update_url', 'get_graph', 'get_email_thread']);
 
 export function needsDefaultProject(request) {
 	if (Array.isArray(request)) return request.some(needsDefaultProject);
@@ -20,7 +22,8 @@ export function needsDefaultProject(request) {
 }
 
 function requiredRetrievalVersion(name, params = {}) {
-	if (params.cursor !== undefined || (name === 'read_email' && (params.include_attachment_text || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
+	if ((name === 'read_url' && (params.offset !== undefined || params.limit !== undefined)) || (name === 'get_graph' && (params.node_limit !== undefined || params.edge_limit !== undefined)) || (name === 'get_email_thread' && (params.page !== undefined || params.limit !== undefined))) return 3;
+	if (params.cursor !== undefined || (name === 'read_email' && (params.include_attachment_text !== undefined || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
 	if (params.expected_updated_at || name === 'read_page' || name === 'read_vault_file') return 1;
 	const search = name.startsWith('search_') || name === 'recall_memory';
 	if (search && (params.mode || params.page || params.tags || params.types || params.max_results || (params.project_id && name !== 'search_knowledge'))) return 1;
@@ -31,31 +34,33 @@ const baseline = { emailFeatureEnabled: false, gitSyncFeatureEnabled: false, ret
 
 // A single tool with no flags, default lookup or version negotiation can
 // authenticate at its own API endpoint. Never reuse a previous grant.
+// Bare searches use the legacy projection when the API version is unknown.
 export function directToolOptions(body, toolProfile) {
 	if (body?.method !== 'tools/call' || body.id == null || needsDefaultProject(body)) return;
 	const name = body.params?.name;
 	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;
+	if (versionedRequests.has(name)) return;
 	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return baseline;
 }
 
-function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true }) {
+function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, retrievalVersion }) {
 	if (!Object.values(MCP_TOOL_PROFILES).includes(toolProfile)) throw new Error('Invalid tool profile');
-	const key = toolProfile === MCP_TOOL_PROFILES.APP ? toolProfile : [toolProfile, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled)].join(':');
+	const key = (toolProfile === MCP_TOOL_PROFILES.APP ? [toolProfile, retrievalVersion] : [toolProfile, retrievalVersion, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled)]).join(':');
 	if (!definitions.has(key)) {
-		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled });
+		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled, retrievalVersion });
 		const entries = Object.entries(tools).map(([name, { handler, inputSchema, outputSchema, _meta, ...metadata }]) => {
 			const securitySchemes = [{ type: 'oauth2', scopes: getRequiredScopesForTool(name) }];
 			const config = { ...metadata, inputSchema: z.strictObject(inputSchema), outputSchema: z.object(outputSchema), _meta: { ..._meta, securitySchemes } };
 			return { name, handler, config };
 		});
-		definitions.set(key, { entries, instructions: buildInstructions(tools) });
+		definitions.set(key, { entries, instructions: buildInstructions(tools, retrievalVersion) });
 	}
 	return definitions.get(key);
 }
 
 export function buildMcpServer(api, options = {}) {
-	const { defaultProjectId, retrievalVersion = 2, wrapHandler, serverInfo = { name: 'streamient', version: '0.1.0' } } = options;
-	const { entries, instructions } = getDefinitions(options);
+	const { defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION, wrapHandler, serverInfo = { name: 'streamient', version: '0.1.0' } } = options;
+	const { entries, instructions } = getDefinitions({ ...options, retrievalVersion });
 	const capabilities = { experimental: { 'streamient/retrieval': { version: retrievalVersion } } };
 	const server = new McpServer(serverInfo, { instructions, capabilities });
 	for (const { name, handler, config } of entries) {

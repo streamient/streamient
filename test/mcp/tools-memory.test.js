@@ -61,39 +61,37 @@ describe('MCP Tools — Memory', () => {
         assert.equal(api.lastCall.method, 'POST');
         assert.equal(api.lastCall.path, '/memories/search');
         assert.equal(api.lastCall.body.query, 'important');
-        assert.equal(api.lastCall.body.options.perPage, 5);
+        assert.equal(api.lastCall.body.per_page, 5);
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed));
     });
 
-    it('recall_memory — passes optional per_page as options.perPage', async () => {
+    it('recall_memory — passes optional per_page in the search body', async () => {
         await tools.recall_memory.handler({ query: 'important', per_page: 3 });
-        assert.equal(api.lastCall.body.options.perPage, 3);
+        assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('recall_memory — requests lean searchable body fields for excerpts', async () => {
+    it('recall_memory — requests server-projected MCP results', async () => {
         await tools.recall_memory.handler({ query: 'important' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id');
-        assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('search_memory — same behaviour as recall_memory', async () => {
         const result = await tools.search_memory.handler({ query: 'facts' });
         assert.equal(api.lastCall.path, '/memories/search');
-        assert.equal(api.lastCall.body.options.perPage, 5);
+        assert.equal(api.lastCall.body.per_page, 5);
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed));
     });
 
-    it('search_memory — passes optional per_page as options.perPage', async () => {
+    it('search_memory — passes optional per_page in the search body', async () => {
         await tools.search_memory.handler({ query: 'facts', per_page: 3 });
-        assert.equal(api.lastCall.body.options.perPage, 3);
+        assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('search_memory — requests lean searchable body fields for excerpts', async () => {
+    it('search_memory — requests server-projected MCP results', async () => {
         await tools.search_memory.handler({ query: 'facts' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id');
-        assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('read_memory — calls GET /memories/:id', async () => {
@@ -161,24 +159,9 @@ describe('MCP Tools — Memory', () => {
         assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('search_knowledge — requests lean searchable body fields for excerpts', async () => {
+    it('search_knowledge — requests server-projected MCP results', async () => {
         await tools.search_knowledge.handler({ query: 'test' });
-        assert.deepEqual(api.lastCall.body.options.include_fields, {
-            notes: 'id,source_id,title,text_content,tags,project_id',
-            memory: 'id,source_id,title,content,source,tags,project_id',
-            urls: 'id,source_id,title,url,description,text_content,tags,project_id',
-            emails: 'id,source_id,subject,from,to,cc,bcc,mailbox,labels,text_content,attachment_text_content,project_id',
-            pages: 'id,source_id,title,url,parent_url_id,text_content,project_id',
-            vault_files: 'id,source_id,title,path,kind,mime_type,size,text_content,project_id',
-        });
-        assert.deepEqual(api.lastCall.body.options.exclude_fields, {
-            notes: 'embedding',
-            memory: 'embedding',
-            urls: 'embedding',
-            emails: 'embedding',
-            pages: 'embedding',
-            vault_files: 'embedding',
-        });
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('chat — calls POST /chat', async () => {

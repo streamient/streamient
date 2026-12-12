@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_EXPECTED_UPDATED_AT, mcpSearchTool } from './retrieval.js';
+import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -10,8 +10,8 @@ const BROAD_CHAT_ACTION = { readOnlyHint: false, destructiveHint: true, openWorl
 /**
  * MCP tool definitions: Memory
  */
-export function memoryTools(api, defaultProjectId) {
-  const recallMemory = mcpSearchTool(api, '/memories/search', 'Search memories for decisions, history and preferences. per_page defaults to 5.', 'memory');
+export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const recallMemory = mcpSearchTool(api, '/memories/search', 'Search memories for decisions, history and preferences. per_page defaults to 5.', 'memory', retrievalVersion);
 
   return {
     store_memory: {
@@ -28,7 +28,7 @@ export function memoryTools(api, defaultProjectId) {
       handler: async (args) => {
         const { project_id, ...rest } = args;
         const { memory } = await api.post('/memories', { ...rest, project: project_id || defaultProjectId });
-        return mcpJson(memory, { versioned: true });
+        return mcpIndexedWrite(memory, { versioned: true });
       },
     },
 
@@ -50,20 +50,20 @@ export function memoryTools(api, defaultProjectId) {
     },
 
     update_memory: {
-      description: 'Update an existing memory',
+      description: 'Update at least one field on an existing memory',
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         title: z.string().optional(),
         content: z.string().optional(),
-        expected_updated_at: MCP_EXPECTED_UPDATED_AT,
+        ...(retrievalVersion >= 1 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
         tags: z.array(z.string()).optional(),
       },
       handler: async (args) => {
         const { id, ...data } = args;
         const { memory } = await api.put(`/memories/${id}`, data);
-        return mcpJson(memory, { versioned: true });
+        return mcpIndexedWrite(memory, { versioned: true });
       },
     },
 
@@ -103,7 +103,7 @@ export function memoryTools(api, defaultProjectId) {
       },
     },
 
-    search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search notes, memories, URLs, emails, crawled pages, and vault files. Use this first for retrieval. per_page defaults to 5 per collection.'),
+    search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search across collections. Use this first for retrieval. per_page defaults to 5 per collection.', undefined, retrievalVersion),
 
     chat: {
       description: 'Chat with context. Can search, analyze and create items.',

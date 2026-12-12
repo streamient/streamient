@@ -87,7 +87,19 @@ function slimSearchHit(hit, type) {
 	}
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
+	const rangeRead = collection === 'pages' || collection === 'vault_files';
 	if (READ_TOOLS[collection]) result.read_tool = READ_TOOLS[collection];
+	const matchOffset = document.match_offset;
+	const validOffset = Number.isSafeInteger(matchOffset) && matchOffset >= 0;
+	if (rangeRead && id !== undefined && (collection !== 'pages' || result.parent_url_id)) {
+		if (validOffset) result.match_offset = matchOffset;
+		result.read_args = { id, ...(collection === 'pages' ? { parent_url_id: result.parent_url_id } : {}), ...(validOffset ? { offset: matchOffset } : {}) };
+	}
+	if (collection === 'emails' && id !== undefined && document.match_field === 'attachment_text_content') {
+		result.match_field = document.match_field;
+		if (validOffset) result.match_offset = matchOffset;
+		result.read_args = { id, include_attachment_text: true, ...(validOffset ? { attachment_offset: matchOffset } : {}) };
+	}
 	const score = hit.text_match_info?.score ?? document.score;
 	if (score !== undefined) result.score = score;
 	return result;

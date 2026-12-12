@@ -136,7 +136,7 @@ describe('MCP Search Results', () => {
 				page: 2,
 				has_more: true,
 				hits: [{
-					document: { source_id: 'opaque/id', id: 'chunk', title: 'Page', parent_url_id: 'parent', actions: ['move'], ticket: 'secret', html: '<p>UI</p>', excerpt: 'Fallback' },
+					document: { source_id: 'opaque/id', id: 'chunk', title: 'Page', parent_url_id: 'parent', match_offset: 1701, actions: ['move'], ticket: 'secret', html: '<p>UI</p>', excerpt: 'Fallback' },
 					highlight: { text_content: { snippet: 'Read <mark>this</mark> __kk_hl_start__section__kk_hl_end__.' } },
 				}],
 			},
@@ -144,14 +144,21 @@ describe('MCP Search Results', () => {
 				found: 15,
 				page: 2,
 				has_more: false,
-				hits: [{ document: { id: 'file', path: 'test.pdf', excerpt: 'Indexed excerpt', text_content: 'Fallback' } }],
+				hits: [{ document: { source_id: 'file', id: 'chunk', path: 'test.pdf', match_offset: 0, excerpt: 'Indexed excerpt', text_content: 'Fallback' } }],
 			},
 		}, { perPage: 5 })).structuredContent.data;
 
 		assert.equal(result.pages.has_more, true);
-		assert.deepEqual(result.pages.hits[0], { id: 'opaque/id', parent_url_id: 'parent', title: 'Page', excerpt: 'Read this section.', read_tool: 'read_page' });
+		assert.deepEqual(result.pages.hits[0], { id: 'opaque/id', parent_url_id: 'parent', title: 'Page', excerpt: 'Read this section.', read_tool: 'read_page', match_offset: 1701, read_args: { id: 'opaque/id', parent_url_id: 'parent', offset: 1701 } });
 		assert.equal(result.vault_files.has_more, false);
-		assert.deepEqual(result.vault_files.hits[0], { id: 'file', path: 'test.pdf', excerpt: 'Indexed excerpt', read_tool: 'read_vault_file' });
+		assert.deepEqual(result.vault_files.hits[0], { id: 'file', path: 'test.pdf', excerpt: 'Indexed excerpt', read_tool: 'read_vault_file', match_offset: 0, read_args: { id: 'file', offset: 0 } });
+	});
+
+	it('keeps an attachment match actionable without returning the extracted attachment body', () => {
+		const hit = { document: { source_id: 'email', id: 'chunk', match_field: 'attachment_text_content', match_offset: 27, excerpt: 'Attachment match', attachment_text_content: 'Full attachment' } };
+		const [result] = mcpJson(slimSearchResults([hit], { type: 'emails' })).structuredContent.data;
+		assert.deepEqual(result, { id: 'email', excerpt: 'Attachment match', read_tool: 'read_email', match_field: 'attachment_text_content', match_offset: 27, read_args: { id: 'email', include_attachment_text: true, attachment_offset: 27 } });
+		assertNoRawBodyFields(result);
 	});
 
 	it('returns sanitized data only through structuredContent', () => {
