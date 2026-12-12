@@ -12,6 +12,7 @@ import { saveScreenshot, saveScreenshotDataUrl, signScreenshotUrl } from '../mod
 import { normalizeUrl } from '../modules/screenshot.js';
 import { createLogger } from '../modules/logger.js';
 import { syncStreamientItem } from './obsidian_sync_service.js';
+import { normalizeMcpWriteTags } from './mcp_write_service.js';
 import { renderFile } from 'pug';
 import { fileURLToPath } from 'node:url';
 
@@ -23,7 +24,8 @@ export function attachScreenshotUrl(doc) {
 	if (obj.screenshot) {
 		obj.screenshot_url = signScreenshotUrl(obj.screenshot);
 	}
-	obj.html = renderFile(fileURLToPath(new URL('../views/ajax/url_item.pug', import.meta.url)), { url: obj, cache: true });
+	obj.html = doc.$locals?.writeHtml || renderFile(fileURLToPath(new URL('../views/ajax/url_item.pug', import.meta.url)), { url: obj, cache: true });
+	if (doc.sync_warning) obj.sync_warning = doc.sync_warning;
 	return obj;
 }
 
@@ -32,6 +34,7 @@ function attachScreenshotUrls(docs) {
 }
 
 export async function saveUrl(userId, host_id, data, ctx = {}) {
+	const tags = normalizeMcpWriteTags(data.tags, ctx);
 	const project = await requireActiveProject(host_id, data.project);
 	const rawUrl = String(data.url || '').trim();
 	validatePublicUrl(rawUrl);
@@ -74,7 +77,7 @@ export async function saveUrl(userId, host_id, data, ctx = {}) {
 				normalized_url: normalizedUrl,
 				title: data.title || extracted.title || rawUrl,
 				description: data.description || extracted.description || '',
-				tags: data.tags || [],
+				tags: tags || [],
 				og_image: extracted.og_image || '',
 				screenshot: screenshot || '',
 				text_content: extracted.text_content || '',
@@ -108,10 +111,15 @@ async function persistUrl(payload, session) {
 }
 
 async function publishUrlCreated(userId, host_id, urlDoc, ctx) {
-	emitToTenant(host_id, 'url:created', attachScreenshotUrl(urlDoc));
+	const socketItem = attachScreenshotUrl(urlDoc);
+	if (!ctx.compact && urlDoc.$locals) urlDoc.$locals.writeHtml = socketItem.html;
+	emitToTenant(host_id, 'url:created', socketItem);
 	invalidateGraphCache(host_id).catch(() => {});
 	audit.log({ action: 'create', resource: 'url', resource_id: urlDoc._id.toString(), user_id: userId, host_id, ...ctx });
-	await syncStreamientItem('url', urlDoc._id, host_id, { item: urlDoc }).catch((err) => log.error({ err, url_id: urlDoc._id }, 'Obsidian URL export deferred'));
+	await syncStreamientItem('url', urlDoc._id, host_id, { item: urlDoc }).catch((err) => {
+		log.error({ err, url_id: urlDoc._id }, 'Obsidian URL export deferred');
+		urlDoc.sync_warning = 'The item was saved. Obsidian sync is pending.';
+	});
 }
 
 export async function copyUrl(userId, host_id, source, project, ctx = {}) {
@@ -170,7 +178,7 @@ export async function listUrls(host_id, projectId, { page = 1, limit = 50, offse
 
 export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 	if (mcp && range) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select({
-		title: 1, url: 1, description: 1, tags: 1, project: 1, crawl_enabled: 1, last_crawled: 1,
+		title: 1, url: 1, description: 1, tags: 1, project: 1, crawl_enabled: 1, last_crawled: 1, updatedAt: 1,
 		...textWindowProjection('$text_content', range),
 	}).lean();
 	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_frontier -crawl_visited -screenshot -og_image').lean();
@@ -179,6 +187,7 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 }
 
 export async function updateUrl(host_id, urlId, data, ctx = {}) {
+	const tags = normalizeMcpWriteTags(data.tags, ctx);
 	const current = await Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('project').lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);
@@ -190,7 +199,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	}
 	if (data.title !== undefined) update.title = data.title;
 	if (data.description !== undefined) update.description = data.description;
-	if (data.tags !== undefined) update.tags = data.tags;
+	if (tags !== undefined) update.tags = tags;
 	if (data.project !== undefined) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();
@@ -220,11 +229,14 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 		if (write) await write.release();
 	}
 
+	let response = urlDoc;
 	let syncWarning;
 	if (urlDoc) {
 		if (urlDoc.page_project_pending) await syncCrawledPageProject(urlDoc).catch((err) => log.error({ err, urlId }, 'Crawled page move deferred to indexer'));
 		if (changesSearchFields) removeDocument(host_id, 'urls', urlId, { claim: urlDoc.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
-		emitToTenant(host_id, 'url:updated', attachScreenshotUrl(urlDoc));
+		const socketItem = attachScreenshotUrl(urlDoc);
+		emitToTenant(host_id, 'url:updated', socketItem);
+		response = ctx.compact ? urlDoc.toObject?.() ?? urlDoc : socketItem;
 		invalidateGraphCache(host_id).catch(() => {});
 		if (ctx.user_id) {
 			const details = audit.diffSnapshot(before, urlDoc);
@@ -233,9 +245,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 		await syncStreamientItem('url', urlId, host_id, { item: urlDoc }).catch((err) => { log.error({ err, item_id: urlDoc._id }, 'Obsidian export deferred after saved update'); syncWarning = 'The item was saved; Obsidian sync is pending.'; });
 	}
 
-	const result = attachScreenshotUrl(urlDoc);
-	if (syncWarning && result) result.sync_warning = syncWarning;
-	return result;
+	return syncWarning ? { ...response, sync_warning: syncWarning } : response;
 }
 
 export async function deleteUrl(host_id, urlId, ctx = {}) {
@@ -253,7 +263,7 @@ export async function deleteUrl(host_id, urlId, ctx = {}) {
 		if (ctx.user_id) audit.log({ action: 'delete', resource: 'url', resource_id: urlId, host_id, ...ctx });
 		await syncStreamientItem('url', urlId, host_id, { item: urlDoc }).catch((err) => { log.error({ err, item_id: urlDoc._id }, 'Obsidian trash export deferred after saved deletion'); syncWarning = 'The item was moved to trash; Obsidian sync is pending.'; });
 	}
-	const result = attachScreenshotUrl(urlDoc);
+	const result = ctx.compact ? urlDoc && (urlDoc.toObject?.() ?? urlDoc) : attachScreenshotUrl(urlDoc);
 	if (syncWarning && result) result.sync_warning = syncWarning;
 	return result;
 }
