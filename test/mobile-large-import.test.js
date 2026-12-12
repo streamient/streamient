@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { finished } from 'node:stream/promises';
+import { ZipArchive } from 'archiver';
 import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,4 +66,26 @@ it('Word extraction cancellation settles only after its isolated worker exits', 
 	const extraction = extractText('/no-such-word-file.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'file.docx', { signal: controller.signal });
 	controller.abort(new Error('Extraction cancelled'));
 	await assert.rejects(extraction, /Extraction cancelled/);
+});
+
+it('large Word previews preserve balanced formatting and warn when cut inside an entity', async () => {
+	const { extractText } = await import('../services/import_service.js');
+	const directory = await mkdtemp(path.join(os.tmpdir(), 'streamient-word-import-'));
+	const fixture = path.join(directory, 'large.docx');
+	try {
+		const output = createWriteStream(fixture);
+		const archive = new ZipArchive();
+		archive.pipe(output);
+		const prefix = 'x'.repeat(1_500_000 - '<p><strong>'.length - 2);
+		archive.append('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>', { name: '[Content_Types].xml' });
+		archive.append(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>${prefix}&amp;truncated tail</w:t></w:r></w:p></w:body></w:document>`, { name: 'word/document.xml' });
+		await Promise.all([archive.finalize(), finished(output)]);
+		const result = await extractText(fixture, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'large.docx');
+		const warning = '[Imported content truncated after bounded extraction.]';
+		assert.equal(result.truncated, true);
+		assert.equal(result.html === `<p><strong>${prefix}</strong></p><p>${warning}</p>`, true);
+		assert.equal(result.text === `${prefix}\n\n${warning}`, true);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 });

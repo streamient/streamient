@@ -9,6 +9,7 @@ import config from '../config.js';
 import { queryForSave } from '../model/mongoose.js';
 import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { ObsidianUpload } from '../model/obsidian_upload.js';
+import { withUploadCapacity } from '../modules/upload_capacity.js';
 
 export const OBSIDIAN_UPLOAD_CHUNK_SIZE = 20_000_000;
 const MISSING_PATH_RETRY_DELAYS_MS = [100, 500, 2000];
@@ -209,9 +210,8 @@ async function hashUpload(upload) {
 export async function createUpload(userId, hostId, data) {
 	const totalBytes = safeLength(data.total_bytes ?? data.upload_length, 'upload_length');
 	if (config.obsidian.maxFileBytes && totalBytes > config.obsidian.maxFileBytes) throw new ObsidianBlobError('File exceeds the configured Obsidian sync limit', 413, 'file_too_large');
-	const active = await ObsidianUpload.countDocuments({ host_id: hostId, user: userId, state: 'uploading' });
-	if (active >= OBSIDIAN_UPLOAD_ACTIVE_LIMIT) throw new ObsidianBlobError(`At most ${OBSIDIAN_UPLOAD_ACTIVE_LIMIT} uploads may be active`, 429, 'active_upload_limit');
-	const upload = await ObsidianUpload.create({
+	const error = new ObsidianBlobError(`At most ${OBSIDIAN_UPLOAD_ACTIVE_LIMIT} uploads may be active`, 429, 'active_upload_limit');
+	const upload = await withUploadCapacity(ObsidianUpload, { userId, hostId, states: ['uploading'], limit: OBSIDIAN_UPLOAD_ACTIVE_LIMIT, error }, async (session) => (await ObsidianUpload.create([{
 		host_id: hostId,
 		user: userId,
 		connection: data.connection_id,
@@ -220,8 +220,7 @@ export async function createUpload(userId, hostId, data) {
 		total_bytes: totalBytes,
 		sha256: normalizeSha256(data.sha256),
 		expires_at: expiryDate(),
-	});
-	await mkdir(uploadDir(hostId, upload._id), { recursive: true });
+	}], { session }))[0]);
 	return publicUpload(upload);
 }
 
