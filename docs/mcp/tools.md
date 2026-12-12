@@ -7,7 +7,7 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 The full profile lists 46 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
 
-Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Reconnect after a server upgrade to refresh the tool list.
+Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Version 5 adds bounded note, memory and email reads, retry keys, guarded deletes and email list cursors. Reconnect after a server upgrade to refresh the tool list.
 
 ## Search and follow-up reads
 
@@ -27,7 +27,7 @@ All search tools accept the following options. Omit `project_id` to search acros
 | `per_page` | Results per collection, from 1 to 100. The default is 5. |
 | `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
 
-Only `search_knowledge` accepts `types`, `max_results` and `cursor`. Choose from `notes`, `memory`, `urls`, `emails`, `pages` and `vault_files`. Email results require email access. With all six collections enabled, the default can return up to 30 hits. A `max_results` of 3 limits the response to three hits across those collections. It can still search all six. A `types` value of `["notes"]` limits the work to one collection.
+Among the search tools, only `search_knowledge` accepts `types`, `max_results` and `cursor`. Choose from `notes`, `memory`, `urls`, `emails`, `pages` and `vault_files`. Email results require email access. With all six collections enabled, the default can return up to 30 hits. A `max_results` of 3 limits the response to three hits across those collections. It can still search all six. A `types` value of `["notes"]` limits the work to one collection.
 
 Use semantic search for decisions and concepts. Choose `types` first to reduce the number of collections searched. For example, to find a command in vault files, use `{"query":"pnpm build","types":["vault_files"],"mode":"keyword","per_page":2}` with your project ID.
 
@@ -35,7 +35,11 @@ Use `type:note` for an inline filter. In keyword mode, code such as `type: "draf
 
 For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor` or `search_changed`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
 
-Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, URL lists and email thread summaries. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, lists, graph entries and email thread summaries. A hit on metadata alone can omit the excerpt. A wildcard search does not imply an attachment match. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+
+### Read part of a record
+
+With version 5, pass `offset` or `limit` to `read_note`, `read_memory` or `read_email` for plain text. Offsets count Unicode code points. For notes and memories, read `text_content` and follow `next_offset` while `has_more` is true. For email, use `body_text.text`, `body_text.next_offset` and `body_text.has_more`. Omit both parameters to get the full record. A note window takes precedence over `include_markdown`. Read the full note before editing.
 
 ### Read a matching passage
 
@@ -57,7 +61,11 @@ After a write, `search_pending: true` means the record is saved and indexing is 
 
 When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
-Lists return metadata. Use a read tool for the body. List pages start at 1 and accept a limit from 1 to 100.
+Version 5 lets you pass a unique `idempotency_key` to `create_note` and `store_memory`. Reuse the key and original input after a timeout. The key belongs to one account, user and tool. A replay returns `duplicate: true`. If the input changes, the server returns `idempotency_conflict`. If the item moved, was trashed or no longer exists, check the original destination before creating another item. A `sync_warning` means the change was saved but Obsidian sync is pending.
+
+For `delete_note`, `delete_memory`, `delete_url` and `delete_email`, pass `expected_updated_at` from a fresh record read. A mismatch returns `stale_record` and leaves the item unchanged. Search timestamps can have lower precision.
+
+Supply up to 30 distinct tags of 1 to 200 characters each. Lists return metadata. Use a read tool for the body. List pages start at 1 and accept a limit from 1 to 100.
 
 ## Notes
 
@@ -72,6 +80,7 @@ Create a new note in a project. When you supply HTML, Streamient derives search 
 | `tags`         | array  | no       | List of tags               |
 | `project_id`   | string | no       | Project ID (default: auto) |
 | `return_full` | boolean | no | Include the saved body |
+| `idempotency_key` | string | no | Unique retry key of 1 to 128 printable characters |
 
 ### `read_note`
 Use `include_markdown: false` to request HTML instead of Markdown for linked notes. Each response contains one body format.
@@ -82,6 +91,8 @@ Read a note by ID. Original Markdown and frontmatter are included as `markdown_c
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
 | `include_markdown` | boolean | no (default: true) |
+| `offset` | integer starting at 0 | no |
+| `limit` | integer from 1 to 20,000, default 4,000 with offset | no |
 
 ### `update_note`
 Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. If the note already contains HTML, updating only `text_content` fails. You can still edit a plain-text note with `text_content`. They reject `markdown_content`. Include at least one field to change.
@@ -103,6 +114,7 @@ Delete a note by ID.
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `expected_updated_at` | ISO timestamp | no |
 
 ### `list_notes`
 List notes, optionally filtered by project.
@@ -135,6 +147,7 @@ Store a new memory — persist conversation context, decisions, or learnings.
 | `source`     | string | no       | Source attribution             |
 | `project_id` | string | no       | Project ID (default: auto)    |
 | `return_full` | boolean | no | Include the saved body |
+| `idempotency_key` | string | no | Unique retry key of 1 to 128 printable characters |
 
 ### `recall_memory`
 Search memories semantically for prior decisions, debugging history, user preferences, task outcomes, or agent-scoped learnings.
@@ -159,6 +172,8 @@ Read a specific memory by ID.
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `offset` | integer starting at 0 | no |
+| `limit` | integer from 1 to 20,000, default 4,000 with offset | no |
 
 ### `update_memory`
 Update an existing memory.
@@ -178,9 +193,10 @@ Delete a memory by ID.
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `expected_updated_at` | ISO timestamp | no |
 
 ### `suggest_memory_tags`
-Find existing tags for reuse. Pass `project_id` to choose a project, `query` for a prefix and `limit` to bound the list.
+Find existing tags for reuse. Pass `project_id` to choose a project, `query` for a prefix and `limit` to bound the list. Set an integer from 1 to 100. The default is 50. Each memory counts once per tag.
 
 ### `search_knowledge`
 Search the collections available to your account. Use `types` to skip unrelated collections and `max_results` to cap the combined response across them.
@@ -268,20 +284,22 @@ Delete a saved URL by ID.
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `expected_updated_at` | ISO timestamp | no |
 
 ## Emails
 
 ### `ingest_email`
-Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload.
+Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload. Version 5 returns a compact receipt by default. If `email_already_exists` appears, locate the stored message with `search_emails` or `list_emails`.
 
 | Parameter      | Type   | Required | Description                     |
 | -------------- | ------ | -------- | ------------------------------- |
 | `project_id`   | string | no       | Project ID (default: auto)      |
 | `raw_email`    | string | no       | Raw RFC822 email content        |
 | `parsed_email` | object | no       | Pre-parsed email payload        |
+| `return_full` | boolean | no | Include the saved body |
 
 ### `read_email`
-Read an email by ID. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default. To read the next attachment section without repeating the message body, set both `include_attachment_text` and `attachment_only` to true.
+Read an email by ID. Omit body offsets and limits for attachment-only reads. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default. To read the next attachment section without repeating the message body, set both `include_attachment_text` and `attachment_only` to true.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
@@ -290,15 +308,20 @@ Read an email by ID. Set `include_attachment_text` to `true` to get extracted te
 | `attachment_only` | boolean | no |
 | `attachment_offset` | integer starting at 0 | no |
 | `attachment_limit` | integer from 1 to 20,000, default 4,000 | no |
+| `offset` | integer starting at 0 | no |
+| `limit` | integer from 1 to 20,000, default 4,000 with offset | no |
 
 ### `list_emails`
-List emails, optionally filtered by project.
+List the latest message in each thread, optionally filtered by project. Version 5 returns `emails`, `has_more`, `next_cursor` and `next_page`. Earlier versions return an array. Version 5 also returns available email dates as `created_at` and `updated_at` in UTC.
+
+When `has_more` is true, use `next_cursor` as `cursor` and omit `page`. Keep the same project and limit. If there is no cursor, use `next_page` as `page`. Cursors expire after two minutes and can become invalid when the list changes. Restart at page 1 after `invalid_email_cursor`.
 
 | Parameter    | Type   | Required |
 | ------------ | ------ | -------- |
 | `project_id` | string | no       |
 | `page`       | number | no       |
 | `limit`      | number | no       |
+| `cursor` | string | no |
 
 ### `search_emails`
 Search emails using semantic/text search.
@@ -324,6 +347,7 @@ Delete an email by ID.
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `expected_updated_at` | ISO timestamp | no |
 
 ## Projects
 
@@ -389,7 +413,7 @@ Version 4 returns one page of direct links. Increase `page` while `has_more` is 
 | `limit` | integer from 1 to 100, default 50 | no |
 
 ### `get_graph`
-Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph. In version 3, check `metadata.edges_truncated` before treating the returned connections as complete. Use `get_links` for one item.
+Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable or incomplete sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph. In version 3, check `metadata.edges_truncated` before treating the returned connections as complete. Use `get_links` for one item.
 
 | Parameter            | Type    | Required | Description                        |
 | -------------------- | ------- | -------- | ---------------------------------- |

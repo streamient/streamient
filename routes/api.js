@@ -1,4 +1,4 @@
-import { compactWrite } from '../apps/mcp/tools/output.js';
+import { compactEmailWrite, compactWrite } from '../apps/mcp/tools/output.js';
 import { requestEmailChange } from '../services/profile_email_service.js';
 import { compactMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
 import { attachItemHtml } from '../modules/item_html.js';
@@ -518,8 +518,7 @@ router.post('/emails', async (req, res) => {
 	try {
 		const email = await emailIngestService.ingestEmail(req.userId, req.host_id, req.body, auditCtx(req));
 		if (req.query?.mcp === 'true' && req.query.return_full === 'false') {
-			const { _id, project, subject, createdAt, updatedAt, is_indexed } = email;
-			return res.status(201).json({ email: compactMetadata({ _id, project, subject, createdAt, updatedAt, is_indexed }) });
+			return res.status(201).json({ email: compactEmailWrite(email) });
 		}
 		res.status(201).json({ email });
 	} catch (err) {
@@ -541,7 +540,7 @@ router.get('/emails/:id', requireOAuthScopes('mcp:read', 'mcp:email'), async (re
 	if (bodyRange && attachmentOnly === 'true') return res.status(400).json({ code: 'invalid_attachment_window', error: 'Omit body offsets for an attachment-only read.' });
 	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range, bodyRange, attachmentOnly: attachmentOnly === 'true' });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
-	const fields = mcp ? email : decorateEmailForClient(email);
+	const fields = bodyRange || attachmentOnly === 'true' ? email : decorateEmailForClient(email, { render: !mcp });
 	if (bodyRange) fields.body_text = emailWindow(email.body_text, bodyRange);
 	if (range) fields.attachment_text = emailWindow(email.attachment_text, range);
 	res.json({ email: bodyRange || attachmentOnly === 'true' ? compactMetadata(fields) : fields });

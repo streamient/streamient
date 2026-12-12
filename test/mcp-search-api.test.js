@@ -603,7 +603,7 @@ test('direct MCP endpoint preserves filters and project isolation on broad and t
 	const scoped = { query: 'specific', mode: 'keyword', per_page: 2, project_id: project, options: undefined };
 	const restricted = { authMethod: 'mcp-bridge', oauthScopes: 'mcp:read' };
 	const response = await request('/search/mcp', { ...scoped, types: ['notes','memory','emails'], max_results: 1 }, restricted);
-	assert.equal(response.mcp_retrieval_version, 4);
+	assert.equal(response.mcp_retrieval_version, 5);
 	assert.deepEqual(Object.keys(response.results), ['notes', 'memory']);
 	assert.ok(response.next_cursor);
 	assert.ok(calls[0].every(search => search.filter_by.includes(project) && search.query_by !== 'embedding'));

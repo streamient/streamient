@@ -76,7 +76,7 @@ async function createServer(apiAuth, { projectId, claims, userAgent, transport, 
   const bootstrapStart = performance.now();
   const bootstrap = direct || await resolveBootstrap(api, { projectId, cacheKey, needsProject });
   if (!direct) knownRetrievalVersion = bootstrap.retrievalVersion;
-  api.directRead = direct?.directRead;
+  api.requireV5Reads = bootstrap.retrievalVersion >= 5;
   api.directSearch = bootstrap.retrievalVersion >= 4;
   const bootstrapMs = performance.now() - bootstrapStart;
   const registrationStart = performance.now();

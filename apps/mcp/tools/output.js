@@ -102,6 +102,10 @@ export function compactWrite({ _id, title, project, updatedAt, is_indexed, dupli
 	return compactMetadata({ _id, title, project, updatedAt, is_indexed, duplicate, sync_warning, metadata_truncated });
 }
 
+export function compactEmailWrite({ _id, project, subject, createdAt, updatedAt, is_indexed, metadata_truncated }) {
+	return compactMetadata({ _id, project, subject, createdAt, updatedAt, is_indexed, metadata_truncated });
+}
+
 export function mcpIndexedWrite(value, options) {
 	return mcpJson(typeof value.is_indexed === 'boolean' ? { ...value, search_pending: !value.is_indexed } : value, options);
 }

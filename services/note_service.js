@@ -74,8 +74,13 @@ export async function listNotes(host_id, projectId, { page = 1, limit = 50, offs
 export async function getNote(host_id, noteId, { mcp = false, range } = {}) {
 	if (mcp) {
 		const query = Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } });
-		if (range) query.select({ title: 1, project: 1, tags: 1, updatedAt: 1, createdAt: 1, obsidian_source: 1, ...textWindowProjection('$text_content', range) });
-		return query.lean();
+		if (!range) return query.lean();
+		// Only legacy HTML-only notes need a local conversion before pagination.
+		const legacy_html = { $cond: [{ $eq: [{ $ifNull: ['$text_content', ''] }, ''] }, '$content', '$$REMOVE'] };
+		const note = await query.select({ title: 1, project: 1, tags: 1, updatedAt: 1, createdAt: 1, obsidian_source: 1, legacy_html, ...textWindowProjection('$text_content', range) }).lean();
+		if (!note || note.legacy_html === undefined) return note;
+		const { legacy_html: html, total_chars, ...metadata } = note;
+		return { ...metadata, text_content: plainTextFromHtml(html) };
 	}
 	return attachItemHtml('note', await Note.findOne({ _id: noteId, host_id }));
 }

@@ -39,10 +39,10 @@ export async function publishMcpCreate(Model, write, payload, key, persist) {
 	const fingerprint = hash(payload);
 	let receiptCollision;
 	const publish = () => write.publish(async (session) => {
-		const receipt = await McpWriteReceipt.findById(_id).session(session).lean();
+		const receipt = await McpWriteReceipt.findById(_id).session(session).read('primary').lean();
 		if (receipt) {
 			if (receipt.fingerprint !== fingerprint) throw Object.assign(new Error('This idempotency key was already used for a different create request.'), { status: 409, code: 'idempotency_conflict' });
-			const item = await Model.findOne({ _id: receipt.record, host_id, owner, project, in_trash: { $ne: true } }).session(session).lean();
+			const item = await Model.findOne({ _id: receipt.record, host_id, owner, project, in_trash: { $ne: true } }).session(session).read('primary').lean();
 			if (!item) throw Object.assign(new Error('The record for this idempotency key is no longer available in the destination project.'), { status: 409, code: 'idempotency_record_unavailable' });
 			return { item, duplicate: true };
 		}

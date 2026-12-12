@@ -790,11 +790,15 @@ async function readEmailListSnapshot(query) {
 	const rows = [];
 	let bytes = 0;
 	const cursor = Email.find(query, MCP_EMAIL_SNAPSHOT_FIELDS).limit(MAX_EMAIL_LIST_SNAPSHOT_ROWS + 1).lean().cursor({ batchSize: 50 });
-	for await (const row of cursor) {
-		const record = JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
-		bytes += Buffer.byteLength(record);
-		if (rows.length === MAX_EMAIL_LIST_SNAPSHOT_ROWS || bytes > MAX_EMAIL_LIST_SNAPSHOT_BYTES) return null;
-		rows.push({ row, record });
+	try {
+		for await (const row of cursor) {
+			const record = JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
+			bytes += Buffer.byteLength(record);
+			if (rows.length === MAX_EMAIL_LIST_SNAPSHOT_ROWS || bytes > MAX_EMAIL_LIST_SNAPSHOT_BYTES) return null;
+			rows.push({ row, record });
+		}
+	} finally {
+		await cursor.close?.();
 	}
 	rows.sort((a, b) => String(a.row._id).localeCompare(String(b.row._id)));
 	const hash = crypto.createHash('sha256');
@@ -819,7 +823,7 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 	// Only small lists retain a cursor. Larger lists and cache failures can use
 	// numeric pages. Read slim rows once to validate membership, dates, and edges
 	// and to serve this page without regrouping a verified continuation.
-	const snapshot = userId ? await readEmailListSnapshot(query) : null;
+	const snapshot = userId && (cached || start === 0) ? await readEmailListSnapshot(query) : null;
 	if (cached && (!snapshot || cached.fingerprint !== snapshot.fingerprint || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
 
 	const position = cached?.position ?? start;

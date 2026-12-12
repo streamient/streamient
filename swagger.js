@@ -3134,4 +3134,45 @@ for (const path of ['/chat', '/chat/stream']) {
 }
 swaggerSpec.paths['/chat'].post.responses[400] = { description: 'Invalid search filters or missing query' };
 swaggerSpec.paths['/counts'].get.responses[500] = { description: 'Counts unavailable; retain previously displayed counts. Successful responses contain MongoDB record totals per project and are not cached.' };
+const mcpQuery = { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Use the MCP projection.' };
+const mcpWindow = swaggerSpec.paths['/urls/{id}'].get.parameters.filter(({ name }) => ['offset', 'limit'].includes(name));
+for (const collection of ['notes', 'memories', 'emails', 'urls']) {
+	const path = '/' + collection;
+	const detail = swaggerSpec.paths[path + '/{id}'];
+	const remove = detail.delete;
+	swaggerSpec.paths[path + '/{id}/guarded'] = {
+		delete: {
+			tags: remove.tags,
+			summary: remove.summary + ' if unchanged',
+			parameters: [...remove.parameters, { name: 'expected_updated_at', in: 'query', required: true, schema: { type: 'string', format: 'date-time' }, description: 'UTC timestamp from a fresh record read.' }],
+			responses: { ...remove.responses, 400: { description: 'Missing or invalid timestamp' }, 409: { description: 'stale_record. Read the record again before deleting.' } },
+		},
+	};
+	if (collection === 'urls') continue;
+	if (collection !== 'emails') detail.get.parameters.push(mcpQuery);
+	detail.get.parameters.push(...mcpWindow);
+	detail.get.description = (detail.get.description || '') + ' With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true.' + (collection === 'emails' ? ' Body pagination is inside body_text. Omit body parameters for attachment_only.' : ' Omit both for a full read.');
+	if (collection === 'emails') continue;
+	const create = swaggerSpec.paths[path].post;
+	const body = create.requestBody.content['application/json'].schema;
+	const properties = { ...body.properties, tags: { type: 'array', items: { type: 'string', maxLength: 200 } }, idempotency_key: { type: 'string', minLength: 1, maxLength: 128 } };
+	if (collection === 'notes') properties.text_content = { type: 'string' };
+	else properties.source = { type: 'string' };
+	swaggerSpec.paths[path + '/idempotent'] = {
+		post: {
+			tags: create.tags,
+			summary: create.summary + ' with a retry key',
+			parameters: [{ name: 'X-MCP-Client', in: 'header', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'string', enum: ['compact'] } }],
+			requestBody: { required: true, content: { 'application/json': { schema: { ...body, properties, required: [...body.required, 'idempotency_key'] } } } },
+			responses: { ...create.responses, 200: { description: 'Replay of the same input. Returns the existing item with duplicate set to true.' }, 409: { description: 'Key reused with different input or original record unavailable.' } },
+		},
+	};
+}
+const emailList = swaggerSpec.paths['/emails'].get;
+emailList.description = 'List messages grouped by thread. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.';
+emailList.parameters.push(mcpQuery, { name: 'continuation', in: 'query', schema: { type: 'boolean' } }, { name: 'cursor', in: 'query', schema: { type: 'string', format: 'uuid' }, description: 'Use instead of page or offset. Expires after two minutes.' });
+emailList.responses[409] = { description: 'invalid_email_cursor. Restart at page 1.' };
+Object.assign(emailList.responses[200].content['application/json'].schema.properties, { has_more: { type: 'boolean' }, next_cursor: { type: 'string', nullable: true }, next_page: { type: 'integer', nullable: true } });
+swaggerSpec.paths['/emails'].post.parameters = [mcpQuery, { name: 'return_full', in: 'query', schema: { type: 'boolean' }, description: 'Use false with mcp=true to request a compact receipt.' }];
+
 export default swaggerSpec;

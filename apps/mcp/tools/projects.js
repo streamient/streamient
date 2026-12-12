@@ -10,7 +10,7 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
  * MCP tool definitions: Projects
  */
 export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
-  const publicProject = ({ _id, id, name, color, is_default }) => ({ _id: _id || id, name, color, is_default });
+  const publicProject = ({ _id, id, name, color, is_default, metadata_truncated }) => ({ _id: _id || id, name, color, is_default, metadata_truncated });
   const filter = retrievalVersion >= 4 ? '?mcp=true' : '';
   return {
     list_projects: {

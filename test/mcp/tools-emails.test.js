@@ -145,7 +145,7 @@ describe('MCP Tools — Emails', () => {
 	it('v5 ingest_email defaults to a compact indexed receipt and supports explicit full output', async () => {
 		const project = '507f1f77bcf86cd799439011';
 		const updatedAt = '2026-12-11T13:45:00.123Z';
-		const v5Api = createMockApi({ post: async (path) => ({ email: path === '/emails' ? EMAIL_FIXTURE : { _id: EMAIL_FIXTURE._id, project, subject: EMAIL_FIXTURE.subject, is_indexed: false, updatedAt } }) });
+		const v5Api = createMockApi({ post: async (path) => ({ email: path === '/emails' ? EMAIL_FIXTURE : { _id: EMAIL_FIXTURE._id, project, subject: EMAIL_FIXTURE.subject, is_indexed: false, updatedAt, text_content: 'older API full body' } }) });
 		const v5 = emailTools(v5Api, project, 5);
 		const compact = await v5.ingest_email.handler({ parsed_email: { text: 'hello world' } });
 		assert.equal(v5Api.lastCall.path, '/emails?mcp=true&return_full=false');

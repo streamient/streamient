@@ -18,7 +18,7 @@ async function backend(t) {
 	const app = express();
 	app.use(express.json({ limit: '25mb' }));
 	app.use('/api/v1', (req, res, next) => {
-		if (app.retrievalVersion >= 5) res.set('X-Streamient-Retrieval-Version', String(app.retrievalVersion));
+		if (!app.legacyRead && app.retrievalVersion >= 5) res.set('X-Streamient-Retrieval-Version', String(app.retrievalVersion));
 		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
 		if (app.failure && !req.url.startsWith('/features')) {
 			const { status, code, retry, message = 'sensitive-backend-message' } = app.failure;
@@ -231,6 +231,11 @@ test('HTTP returns only known error codes, bounded guidance and retry timing', {
 	const { app, invoke, logs } = await startHttp(t);
 	for (const [status, code, expected, retry, message] of [
 		[409, 'stale_record', 'stale_record'],
+		[409, 'email_already_exists', 'email_already_exists'],
+		[409, 'invalid_email_cursor', 'invalid_email_cursor'],
+		[409, 'idempotency_conflict', 'idempotency_conflict'],
+		[409, 'idempotency_record_unavailable', 'idempotency_record_unavailable'],
+		[400, 'invalid_tags', 'invalid_tags'],
 		[409, 'markdown_required', 'markdown_required'],
 		[400, 'invalid_cursor', 'invalid_cursor'],
 		[409, 'search_changed', 'search_changed'],
@@ -287,7 +292,7 @@ test('HTTP negotiates retrieval v1 and v2 per call and rechecks feature access',
 test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout: 15000 }, async t => {
 	const { app, invoke, requests } = await startHttp(t);
 	app.email = true;
-	for (const version of [0, 1, 2, 3]) {
+	for (const version of [0, 1, 2, 3, 4, 5]) {
 		app.retrievalVersion = version;
 		const { capabilities, instructions } = await invoke(init);
 		assert.equal(capabilities.experimental['streamient/retrieval'].version, version);
@@ -305,6 +310,11 @@ test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout:
 		assert.equal(Boolean(properties.read_url.offset), version >= 3);
 		assert.equal(Boolean(properties.get_email_thread.page), version >= 3);
 		assert.equal(Boolean(properties.get_graph.node_limit), version >= 3);
+		for (const name of ['read_note', 'read_memory', 'read_email']) assert.equal(Boolean(properties[name].offset), version >= 5);
+		for (const name of ['delete_note', 'delete_memory', 'delete_email', 'delete_url']) assert.equal(Boolean(properties[name].expected_updated_at), version >= 5);
+		for (const name of ['create_note', 'store_memory']) assert.equal(Boolean(properties[name].idempotency_key), version >= 5);
+		assert.equal(Boolean(properties.list_emails.cursor), version >= 5);
+		assert.equal(Boolean(properties.ingest_email.return_full), version >= 5);
 		assert.equal(instructions.includes('`types` before applying a combined `max_results` cap'), version >= 1);
 		assert.equal(instructions.includes('`next_cursor` as `cursor`'), version >= 2);
 		assert.equal(instructions.includes('search_pending'), version >= 3);
@@ -313,7 +323,7 @@ test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout:
 		assert.equal(requests.at(-1).url, `/urls/${id}?mcp=true${version >= 3 ? '&offset=0&limit=4000' : ''}`);
 		const thread = await invoke(call('get_email_thread', { id }));
 		assert.equal(Array.isArray(thread.structuredContent.data), version < 3);
-		assert.equal(requests.at(-1).url, `/emails/${id}/thread${version >= 3 ? '?mcp=true&page=1&limit=20' : ''}`);
+		assert.equal(requests.at(-1).url, `/emails/${id}/thread${version >= 3 ? '?mcp=true&page=1&limit=20' : ''}${version >= 4 ? '&thread_snapshot=true' : ''}`);
 		const graph = await invoke(call('get_graph'));
 		assert.equal(graph.structuredContent.data.metadata.edges_truncated, true);
 		assert.equal(requests.at(-1).url, version >= 3 ? '/graph?mcp=true&node_limit=100&edge_limit=200' : '/graph');
@@ -360,6 +370,16 @@ test('locally limited HTTP calls still authenticate before returning retry guida
 	app.revoked = true;
 	assert.equal(await invoke(call('get_project_counts')), 401);
 	assert.deepEqual(requests.map(r => r.url), ['/features', '/features']);
+});
+
+test('cold v5 discovery rejects a legacy read response on a mixed deployment', { timeout: 15000 }, async t => {
+	const { app, requests, invoke } = await startHttp(t);
+	app.retrievalVersion = 5;
+	app.email = true;
+	app.legacyRead = true;
+	const result = await invoke(call('read_email', { id, limit: 1 }));
+	assert.equal(JSON.parse(result.content[0].text).code, 'unsupported_retrieval_version');
+	assert.deepEqual(requests.map(r => r.url.split('?')[0]), ['/features', '/emails/' + id]);
 });
 
 test('v5 reads authenticate once and reject an API downgrade before consuming a full body', { timeout: 15000 }, async t => {

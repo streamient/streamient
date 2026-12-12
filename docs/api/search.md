@@ -66,6 +66,10 @@ This request searches two indexes and returns up to three hits in total. `keywor
 - Check `results` and each collection's `has_more`. When the response includes `next_cursor`, send it as `cursor` in the next request and omit `page`. Keep the same account, user, filters, query, mode and limits.
 - Without a cursor, increment `page` if any collection has more results. Discard earlier pages and restart at page 1 on `invalid_cursor` or HTTP 409 `search_changed`. Cursors expire five minutes after the first page.
 
+For an exact match on a title or other metadata, the result may omit an excerpt. Use the record ID to check the source. A wildcard match alone does not select an attachment. For small capped keyword or project searches, the server can fetch extra candidates in the first request to avoid a second request when few collections match. Specify `types` to narrow that work.
+
+With retrieval version 5, request a plain text window with `GET /api/v1/notes/{id}?mcp=true&offset=0&limit=800`. The same query works on `/memories/{id}` and `/emails/{id}`. Use `next_offset` from the note or memory, or `body_text.next_offset` from the email. Use the record's full-precision update timestamp for guarded writes.
+
 See [MCP search and follow-up reads](/mcp/tools#search-and-follow-up-reads) for the tool response format.
 
 ## Selectable Results and Bulk Actions

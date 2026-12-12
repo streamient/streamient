@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
+import { MCP_JSON_OUTPUT_SCHEMA, compactEmailWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_OPTIONAL_WINDOW, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -33,7 +33,7 @@ export function emailTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEV
 				if (args.parsed_email) payload.parsed_email = args.parsed_email;
 				const compact = v5 && args.return_full !== true;
 				const { email } = await api.post(compact ? '/emails?mcp=true&return_full=false' : '/emails', payload);
-				return compact ? mcpIndexedWrite(email, emailOutput) : mcpJson(email, emailOutput);
+				return compact ? mcpIndexedWrite(compactEmailWrite(email), emailOutput) : mcpJson(email, emailOutput);
 			},
 		},
 

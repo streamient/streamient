@@ -62,7 +62,7 @@ See **[Cursor (IDE)](./cursor-ide)** for:
 
 ## Choose a query in Codex or Claude
 
-Check the tools the client shows after it connects. If the tool list changed, reconnect before testing a new argument. The examples below use retrieval version 4. Replace the sample ID with your project ID.
+Check the tools the client shows after it connects. If the tool list changed, reconnect before testing a new argument. The examples below use retrieval version 5. Replace the sample ID with your project ID.
 
 ### Find a symbol
 
@@ -94,6 +94,22 @@ For a question about intent, search by meaning. For example, call `search_knowle
 ```
 
 Read the relevant hits in `structuredContent.data`. Use the hit's `read_tool` and pass `read_args` if present. Otherwise pass the record ID to the matching read tool. Check the source before treating a summary as a decision. If you already have the record ID, read it directly.
+
+### Read a short passage
+
+If a note looks relevant, call `read_note` with its ID and a character limit. For example, this request reads the first 800 Unicode code points.
+
+```json
+{"id":"507f1f77bcf86cd799439011","limit":800}
+```
+
+Check `text_content`. If you need more, pass `next_offset` as `offset` with the same limit. The same arguments work for `read_memory` and `read_email`. For email, look under `body_text` for `text` and `next_offset`. Omit both arguments for the full source before editing a note. A passage omits the original Markdown and frontmatter.
+
+### Retry a write safely
+
+Choose a unique `idempotency_key` before calling `create_note` or `store_memory`. If the connection drops, repeat the same arguments with that key. A replay returns the existing record ID and `duplicate: true`. If `search_pending` or `sync_warning` appears, keep the ID and check the saved record before taking another action.
+
+For a guarded delete, read the record first and pass its `updated_at` as `expected_updated_at`. If you get `stale_record`, check what changed before deciding whether to delete it.
 
 For paging, attachment windows and retries, see [Search and follow-up reads](/mcp/tools#search-and-follow-up-reads).
 

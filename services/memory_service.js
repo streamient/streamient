@@ -71,7 +71,7 @@ export async function listMemories(host_id, projectId, { page = 1, limit = 50, o
 		{ $sort: { list_date: -1, updatedAt: -1, _id: -1 } },
 		{ $skip: start },
 		{ $limit: limit },
-		{ $project: { list_date: 0 } },
+		{ $project: mcp ? { title: 1, project: 1, tags: 1, source: 1, updatedAt: 1 } : { list_date: 0 } },
 	]);
 	return mcp ? docs : docs.map((doc) => attachItemHtml('memory', doc));
 }

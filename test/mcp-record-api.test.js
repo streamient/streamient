@@ -17,7 +17,13 @@ const id = '507f1f77bcf86cd799439011';
 async function request(method, path, overrides = {}) {
 	const handler = api.stack.find(({ route }) => route?.path === path && route.methods[method]).route.stack.at(-1).handle;
 	const res = { statusCode: 200, setHeader() {}, status(code) { this.statusCode = code; return this; }, json(data) { this.body = data; } };
-	await handler({ host_id: host, userId: 'agent', authMethod: 'mcp-bridge', headers: { 'x-mcp-client': 'test' }, params: { id }, query: { mcp: 'true' }, ...overrides }, res);
+	const req = { host_id: host, userId: 'agent', authMethod: 'mcp-bridge', headers: { 'x-mcp-client': 'test' }, params: { id }, query: { mcp: 'true' }, ...overrides };
+	try {
+		await handler(req, res);
+	} catch (err) {
+		if (!err.status) throw err;
+		api.stack.at(-1).handle(err, req, res);
+	}
 	return res;
 }
 
@@ -107,7 +113,42 @@ test('URL duplicate responses omit the body and windowed URL reads select only r
 });
 
 test('MCP read limits reject invalid values before contacting storage', async () => {
-	for (const [path, args] of [['/urls/:id', { limit: '20001' }], ['/emails/:id/thread', { page: '0' }], ['/emails/:id/thread', { limit: '51' }], ['/graph', { node_limit: '101' }], ['/graph', { edge_limit: '-1' }]]) {
+	for (const [path, args] of [['/notes/:id', { offset: '-1' }], ['/memories/:id', { limit: '0' }], ['/emails/:id', { offset: '1.5' }], ['/urls/:id', { limit: '20001' }], ['/emails/:id/thread', { page: '0' }], ['/emails/:id/thread', { limit: '51' }], ['/graph', { node_limit: '101' }], ['/graph', { edge_limit: '-1' }]]) {
 		assert.equal((await request('get', path, { query: { ...args, mcp: 'true' } })).statusCode, 400);
+	}
+});
+
+test('guarded deletes check a valid timestamp, tenant and active state in the write', async t => {
+	const expected_updated_at = '2026-12-12T12:30:00.123Z';
+	for (const [name, Model] of [['notes', Note], ['memories', Memory], ['emails', Email], ['urls', Url]]) {
+		const path = '/' + name + '/:id/guarded';
+		const write = t.mock.method(Model, 'findOneAndUpdate', async () => null);
+		for (const query of [{}, { expected_updated_at: 'yesterday' }]) assert.equal((await request('delete', path, { query })).statusCode, 400);
+		assert.equal(write.mock.callCount(), 0);
+		const response = await request('delete', path, { query: { expected_updated_at } });
+		assert.equal(response.statusCode, 409);
+		assert.equal(response.body.code, 'stale_record');
+		assert.deepEqual(write.mock.calls[0].arguments[0], { _id: id, host_id: host, in_trash: { $ne: true }, updatedAt: new Date(expected_updated_at) });
+	}
+});
+
+test('MCP note and memory reads and lists bound metadata and preserve pagination', async t => {
+	for (const [name, field, Model] of [['notes', 'note', Note], ['memories', 'memory', Memory]]) {
+		const row = { _id: id, title: 'x'.repeat(5000), tags: Array(40).fill('tag') };
+		t.mock.method(Model, 'findOne', () => ({ select() { return this; }, lean: async () => ({ ...row, text_content: '', total_chars: 2 }) }));
+		const result = await request('get', '/' + name + '/:id', { query: { mcp: 'true', offset: '5', limit: '2', include_markdown: 'true' } });
+		assert.equal(result.body[field].text_content, '');
+		assert.equal(result.body[field].next_offset, null);
+		assert.equal(result.body[field].metadata_truncated, true);
+		const query = { select() { return this; }, sort() { return this; }, limit() { return this; }, skip() { return this; }, lean: async () => Array(50).fill(row) };
+		if (Model === Note) t.mock.method(Model, 'find', () => query);
+		else t.mock.method(Model, 'aggregate', pipeline => {
+			assert.deepEqual(pipeline.at(-1).$project, { title: 1, project: 1, tags: 1, source: 1, updatedAt: 1 });
+			return query.lean();
+		});
+		const list = await request('get', '/' + name);
+		assert.equal(list.body[name][0].title.length, 400);
+		assert.equal(list.body[name][0].tags.length, 20);
+		assert.equal(list.body[name][0].metadata_truncated, true);
 	}
 });

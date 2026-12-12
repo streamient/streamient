@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import router from '../routes/api.js';
 import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { AuditLog } from '../model/audit_log.js';
@@ -67,6 +68,15 @@ test('MCP create retries are atomic, scoped and safe after trash or purge', { sk
 		await Model.deleteOne({ _id: item._id });
 		await assert.rejects(write(owner, host, data, ctx), { status: 409, code: 'idempotency_record_unavailable' });
 	}
+
+	const legacy = await Note.create({ owner, host_id: host, project: project._id, content: '<p>A😀BC</p>', title: 'Legacy' });
+	const handler = router.stack.find(({ route }) => route?.path === '/notes/:id' && route.methods.get).route.stack.at(-1).handle;
+	let response;
+	await handler({ host_id: host, params: { id: legacy._id }, query: { mcp: 'true', offset: '1', limit: '2' } }, { json(data) { response = data.note; } });
+	assert.equal(response.text_content, '😀B');
+	assert.equal(response.total_chars, 4);
+	assert.equal(response.next_offset, 3);
+	assert.equal(response.legacy_html, undefined);
 
 	const raceCtx = { ...ctx, idempotency_key: 'cross-project-race' };
 	const race = await Promise.allSettled([project, otherProject].map(({ _id }) => createNote(owner, host, { ...data, title: 'Cross-project race', project: _id }, raceCtx)));

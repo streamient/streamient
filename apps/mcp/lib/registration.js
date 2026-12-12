@@ -46,7 +46,7 @@ export function directToolOptions(body, toolProfile, version = 0) {
 	const name = body.params?.name;
 	const search = typeof name === 'string' && (name.startsWith('search_') || name === 'recall_memory');
 	if ((version >= 4 && search) || (version >= 5 && directReads.has(name))) {
-		const direct = { ...baseline, retrievalVersion: version, emailFeatureEnabled: true, directSearch: search, directRead: !search };
+		const direct = { ...baseline, retrievalVersion: version, emailFeatureEnabled: true, directSearch: search };
 		if (getDefinitions({ ...direct, toolProfile }).entries.some(entry => entry.name === name)) return direct;
 	}
 	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;

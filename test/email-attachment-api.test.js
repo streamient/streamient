@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import express from 'express';
 import { once } from 'node:events';
+import { compactMetadata } from '../apps/mcp/tools/search-results.js';
 import { requireOAuthScopes } from '../middleware/auth.js';
 
 const apiSource = readFileSync(new URL('../routes/api.js', import.meta.url), 'utf8');
@@ -27,16 +28,20 @@ async function setup(t) {
 	app.use(router);
 	const routeStart = apiSource.indexOf("router.get('/emails/:id',");
 	vm.runInNewContext(apiSource.slice(routeStart, apiSource.indexOf('\n});', routeStart) + 4) + '\n'
-		+ apiSource.slice(apiSource.indexOf('function parseTextRange('), apiSource.indexOf("router.get('/vault-files/:id',")), {
+		+ apiSource.slice(apiSource.indexOf('function readOptions('), apiSource.indexOf("router.get('/vault-files/:id',")), {
 		router: { get: (path, ...handlers) => router.get(path, ...handlers.map((handler) => (req, res, next) => Promise.resolve(handler(req, res, next)))) },
-		requireOAuthScopes,
+		requireOAuthScopes, compactMetadata,
 		decorateEmailForClient: (email) => email,
 		emailIngestService: {
-			getEmail: async (hostId, emailId, { mcp, range }) => {
+			getEmail: async (hostId, emailId, { mcp, range, bodyRange }) => {
 				reads.push([hostId, emailId, mcp, range]);
 				if (hostId !== host || emailId !== id) return null;
 				const chars = Array.from(attachmentText);
 				const email = { _id: id, text_content: 'email body' };
+				if (bodyRange) {
+					delete email.text_content;
+					email.body_text = { text_content: chars.slice(bodyRange.offset, bodyRange.offset + bodyRange.limit).join(''), total_chars: chars.length };
+				}
 				if (range) email.attachment_text = { text_content: chars.slice(range.offset, range.offset + range.limit).join(''), total_chars: chars.length };
 				return email;
 			},
@@ -64,6 +69,10 @@ test('email attachment text opt-in uses Unicode code point offsets and keeps the
 	assert.ok(!Object.hasOwn(first.email, 'attachment_text_content'));
 	const tail = await (await get(`${include}&attachment_offset=2`)).json();
 	assert.deepEqual(tail.email.attachment_text, { text: 'é卜𝄞', offset: 2, total_chars: 5, has_more: false, next_offset: null });
+	const both = await (await get(include + '&limit=1&offset=1&attachment_limit=2')).json();
+	assert.deepEqual(both.email.body_text, { text: '😀', offset: 1, total_chars: 5, has_more: true, next_offset: 2 });
+	assert.deepEqual(both.email.attachment_text, first.email.attachment_text);
+	assert.equal(both.email.text_content, undefined);
 	const beyond = await (await get(`${include}&attachment_offset=99`)).json();
 	assert.deepEqual(beyond.email.attachment_text, { text: '', offset: 99, total_chars: 5, has_more: false, next_offset: null });
 	assert.equal((await get(include, '507f1f77bcf86cd799439012')).status, 404);
@@ -72,7 +81,7 @@ test('email attachment text opt-in uses Unicode code point offsets and keeps the
 test('email attachment text rejects invalid windows and requires the email feature and OAuth scope', async (t) => {
 	const { get, reads, setScopes, disableFeature } = await setup(t);
 	for (const query of [
-		'attachment_limit=1', 'include_attachment_text=maybe', 'include_attachment_text=true&attachment_limit=0',
+		'include_attachment_text=true&attachment_only=true&limit=1', 'attachment_limit=1', 'include_attachment_text=maybe', 'include_attachment_text=true&attachment_limit=0',
 		'include_attachment_text=true&attachment_limit=20001', 'include_attachment_text=true&attachment_offset=-1',
 		'include_attachment_text=true&attachment_offset=9007199254740992',
 	]) {

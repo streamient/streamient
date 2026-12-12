@@ -4171,6 +4171,34 @@
               "default": false
             },
             "description": "Include original Markdown for Obsidian-synced notes."
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -4199,7 +4227,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Omit both for a full read."
       },
       "put": {
         "tags": [
@@ -4565,6 +4594,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -4593,7 +4650,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Omit both for a full read."
       },
       "put": {
         "tags": [
@@ -4886,7 +4944,7 @@
           "Emails"
         ],
         "summary": "List emails",
-        "description": "Typesense-backed mailbox results grouped by thread_key and ordered by email created date descending. Mongo is used for detail, thread, and write paths only.",
+        "description": "List messages grouped by thread. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -4926,6 +4984,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "continuation",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Use instead of page or offset. Expires after two minutes."
           }
         ],
         "responses": {
@@ -4941,11 +5023,25 @@
                       "items": {
                         "$ref": "#/components/schemas/Email"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "next_page": {
+                      "type": "integer",
+                      "nullable": true
                     }
                   }
                 }
               }
             }
+          },
+          "409": {
+            "description": "invalid_email_cursor. Restart at page 1."
           }
         }
       },
@@ -5007,7 +5103,25 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "return_full",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use false with mcp=true to request a compact receipt."
+          }
+        ]
       }
     },
     "/emails/ids": {
@@ -5125,6 +5239,26 @@
               "type": "boolean"
             },
             "description": "Requires include_attachment_text. Returns only IDs and the attachment section."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -5156,7 +5290,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Body pagination is inside body_text. Omit body parameters for attachment_only."
       },
       "put": {
         "tags": [
@@ -13024,6 +13159,432 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/notes/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Delete a note if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "UTC timestamp from a fresh record read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/notes/idempotent": {
+      "post": {
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Create a note with a retry key",
+        "parameters": [
+          {
+            "name": "X-MCP-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "text_content": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "idempotency_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replay of the same input. Returns the existing item with duplicate set to true."
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "note": {
+                      "$ref": "#/components/schemas/Note"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused with different input or original record unavailable."
+          }
+        }
+      }
+    },
+    "/memories/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Memories"
+        ],
+        "summary": "Delete a memory if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "UTC timestamp from a fresh record read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/memories/idempotent": {
+      "post": {
+        "tags": [
+          "Memories"
+        ],
+        "summary": "Store a memory with a retry key",
+        "parameters": [
+          {
+            "name": "X-MCP-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "idempotency_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replay of the same input. Returns the existing item with duplicate set to true."
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "memory": {
+                      "$ref": "#/components/schemas/Memory"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused with different input or original record unavailable."
+          }
+        }
+      }
+    },
+    "/emails/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Delete an email if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "UTC timestamp from a fresh record read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/urls/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "URLs"
+        ],
+        "summary": "Delete a URL if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "UTC timestamp from a fresh record read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
           }
         }
       }

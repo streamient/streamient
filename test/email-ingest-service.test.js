@@ -299,11 +299,13 @@ describe('Email ingest storage service', () => {
 		let consumed = 0;
 		let closed = 0;
 		let snapshotReads = 0;
+		let snapshotClosed = 0;
 		const scoutQueries = [];
 		Email.find = (filter, projection) => {
 			if (!('_id' in filter) && !('createdAt' in filter)) {
 				assert.doesNotMatch(projection, /text_content/);
 				return { limit(n) { return { lean: () => ({ cursor: () => ({
+					async close() { snapshotClosed++; },
 					async *[Symbol.asyncIterator]() {
 						for (const doc of docs.slice(0, n)) {
 							snapshotReads++;
@@ -353,9 +355,15 @@ describe('Email ingest storage service', () => {
 		assert.ok(scoutQueries.every((fields) => !fields.includes('text_content')));
 
 		const v5 = await listEmailPage('host-1', project, { userId: 'reader', limit: 5 });
+		assert.equal(snapshotClosed, 1);
+		await listEmailPage('host-1', project, { userId: 'reader', limit: 5, page: 2 });
 		assert.equal(snapshotReads, 513, 'a large list stops the snapshot probe at the row cap');
 		assert.deepEqual(v5.emails.map(({ _id }) => _id), first.map(({ _id }) => _id));
 		assert.equal(v5.emails[2].updatedAt.getTime(), docs[3].updatedAt.getTime());
+		docs[0].subject = 'x'.repeat(256 * 1024);
+		await listEmailPage('host-1', project, { userId: 'reader', limit: 5 });
+		assert.equal(snapshotReads, 514);
+		assert.equal(snapshotClosed, 2);
 		assert.deepEqual({ has_more: v5.has_more, next_page: v5.next_page, next_cursor: v5.next_cursor }, { has_more: true, next_page: 2, next_cursor: null });
 	});
 
@@ -434,9 +442,14 @@ describe('Email ingest storage service', () => {
 			{ _id: 'b', message_id: 'b', updatedAt: new Date(2000) },
 			{ _id: 'c', message_id: 'c', updatedAt: new Date(1000) },
 		];
-		Email.find = () => ({ limit: () => ({ lean: () => ({ cursor: () => ({
-			async *[Symbol.asyncIterator]() { yield* docs; },
-		}) }) }) });
+		Email.find = filter => {
+			if (filter._id) return { select() { return this; }, lean: async () => [] };
+			if ('createdAt' in filter) {
+				const rows = filter.updatedAt?.$ne === null ? [...docs] : [];
+				return { sort() { return this; }, lean() { return this; }, cursor: () => ({ next: async () => rows.shift(), close: async () => {} }) };
+			}
+			return { limit() { return this; }, lean() { return this; }, cursor: () => ({ async *[Symbol.asyncIterator]() { yield* docs; } }) };
+		};
 		const { emails, next_cursor, has_more, next_page } = await listEmailPage('host-1', undefined, { userId: 'reader-1', limit: 2 });
 		assert.deepEqual(emails.map(({ _id }) => _id), ['a', 'b']);
 		assert.deepEqual({ next_cursor, has_more, next_page }, { next_cursor: null, has_more: true, next_page: 2 });

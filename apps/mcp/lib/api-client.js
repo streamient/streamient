@@ -41,7 +41,7 @@ export class ApiClient {
     this.lastStatus = response.status;
     if (!response.ok) throw await ApiError.fromResponse(method, response);
     // Never interpret a legacy full record as a requested v5 text window.
-    if (this.directRead && method === 'GET' && path !== '/features' && !(Number(response.headers.get('X-Streamient-Retrieval-Version')) >= 5)) {
+    if (this.requireV5Reads && method === 'GET' && !path.startsWith('/features') && !(Number(response.headers.get('X-Streamient-Retrieval-Version')) >= 5)) {
       this.retrievalChanged = true;
       await response.body?.cancel().catch(() => {});
       throw new ApiError(method, 409, 'unsupported_retrieval_version');

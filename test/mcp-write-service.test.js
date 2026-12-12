@@ -52,13 +52,13 @@ test('a matching note receipt skips a second create, audit, and graph invalidati
 	const invalidate = t.mock.method(getCache(), 'invalidateScope', async () => {});
 	let receipt;
 	let saved;
-	t.mock.method(McpWriteReceipt, 'findById', (id) => ({ session() { return this; }, lean: async () => receipt?._id === id ? receipt : null }));
+	t.mock.method(McpWriteReceipt, 'findById', (id) => ({ session() { return this; }, read() { return this; }, lean: async () => receipt?._id === id ? receipt : null }));
 	t.mock.method(McpWriteReceipt, 'create', async ([payload]) => { receipt = payload; });
 	const create = t.mock.method(Note, 'create', async ([payload]) => {
 		saved = { _id: 'record', ...payload };
 		return [saved];
 	});
-	t.mock.method(Note, 'findOne', (filter) => ({ session() { return this; }, lean: async () => saved?._id === filter._id && !saved.in_trash ? saved : null }));
+	t.mock.method(Note, 'findOne', (filter) => ({ session() { return this; }, read() { return this; }, lean: async () => saved?._id === filter._id && !saved.in_trash ? saved : null }));
 	const write = (data) => createNote('user', 'host', { title: 'Original', ...data }, { ...ctx, idempotency_key: 'operation-1' });
 	const original = await write();
 	const replay = await write();
@@ -92,7 +92,7 @@ test('saved compact creates preserve Obsidian warnings and normalized tags', asy
 			stored = { _id: 'record', ...payload, updatedAt: new Date() };
 			return [stored];
 		});
-		t.mock.method(Model, 'findOneAndUpdate', () => ({ session() { return this; }, lean: async () => stored }));
+		t.mock.method(Model, 'findOneAndUpdate', () => ({ session() { return this; }, read() { return this; }, lean: async () => stored }));
 		const result = await write('user', 'host', { title: 'Saved', content: 'Text', tags: ['tag', ' tag '], url: 'https://example.com' }, ctx);
 		assert.equal(result.html, undefined);
 		assert.deepEqual(result.tags, ['tag']);
