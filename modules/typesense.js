@@ -1606,10 +1606,12 @@ export async function quickSearch(host_id, query, options = {}) {
 	await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before quick search'));
 	const ts = getTypesenseClient();
 	const includeEmails = options.includeEmails !== false;
-	const types = includeEmails ? ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'] : ['notes', 'memory', 'urls', 'pages', 'vault_files'];
-	const perPage = Math.min(Math.max(parseInt(options.perPage, 10) || 6, 1), 20);
+	const requestedTypes = options.types || Object.keys(QUICK_SEARCH_FIELDS);
+	const types = [...new Set(requestedTypes)].filter((type) => Object.hasOwn(QUICK_SEARCH_FIELDS, type) && (includeEmails || type !== 'emails'));
+	const groupBySource = Boolean(options.types);
+	const perPage = Math.min(Math.max(parseInt(options.perPage, 10) || 6, 1), groupBySource ? 50 : 20);
 	const q = String(query || '').trim();
-	if (!q) return {};
+	if (!q || !types.length) return {};
 
 	const searches = types.map((type) => {
 		const fields = QUICK_SEARCH_FIELDS[type];
@@ -1621,7 +1623,8 @@ export async function quickSearch(host_id, query, options = {}) {
 			q,
 			query_by: fields.query_by,
 			prefix: true,
-			per_page: perPage * (_chunk_fields[type] ? 3 : 1),
+			per_page: groupBySource ? perPage : perPage * (_chunk_fields[type] ? 3 : 1),
+			...(groupBySource && _chunk_fields[type] ? { group_by: 'source_id', group_limit: 1 } : {}),
 			include_fields: includeSourceIdField(fields.include_fields),
 			highlight_fields: fields.highlight_fields,
 			highlight_start_tag: '__kk_hl_start__',
@@ -1634,7 +1637,18 @@ export async function quickSearch(host_id, query, options = {}) {
 
 	const results = await withTypesenseResilience(
 		`quick search host ${host_id}`,
-		() => ts.multiSearch.perform({ searches }, {}),
+		async () => {
+			const response = await ts.multiSearch.perform({ searches }, {});
+			const missingGroups = searches.flatMap((search, index) => {
+				const result = response.results?.[index];
+				return search.group_by && isMissingSourceIdError({ httpStatus: result?.code, message: result?.error }) ? [index] : [];
+			});
+			if (missingGroups.length) {
+				const fallback = await ts.multiSearch.perform({ searches: missingGroups.map((index) => ({ ...withoutGrouping(searches[index]), per_page: perPage * 3 })) }, {});
+				missingGroups.forEach((index, i) => { response.results[index] = fallback.results?.[i]; });
+			}
+			return response;
+		},
 		{
 			fallback: {
 				results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })),
@@ -1644,7 +1658,7 @@ export async function quickSearch(host_id, query, options = {}) {
 
 	const merged = {};
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(results.results?.[i], perPage) || { hits: [], found: 0, out_of: 0, page: 1 };
+		merged[type] = dedupeHitsBySourceId(normalizeGroupedSearchResult(results.results?.[i]), perPage) || { hits: [], found: 0, out_of: 0, page: 1 };
 	});
 	return merged;
 }

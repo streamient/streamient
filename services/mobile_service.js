@@ -82,7 +82,7 @@ function forwardCursorFilter(cursor) {
 }
 
 function metadata(type, doc) {
-	if (type === 'notes') return { tags: doc.tags || [], editable: true };
+	if (type === 'notes') return { tags: doc.tags || [], editable: !doc.obsidian_source?.file_id };
 	if (type === 'memories') return { tags: doc.tags || [], source: doc.source || '', editable: false };
 	if (type === 'urls') return { url: doc.url || '', domain: safeHostname(doc.url), editable: false };
 	return { from: doc.from || [], to: doc.to || [], mailbox: doc.mailbox || 'inbox', editable: false };
@@ -130,7 +130,7 @@ export function normalizeSearchReference(item = {}) {
 		excerpt,
 		created_at: searchDateValue(item.created_at || item.updated_at),
 		updated_at: searchDateValue(item.updated_at || item.created_at),
-		metadata: type === 'urls' ? { url: item.url || '', domain: safeHostname(item.url), editable: false } : { editable: type === 'notes' },
+		metadata: type === 'urls' ? { url: item.url || '', domain: safeHostname(item.url), editable: false } : type === 'notes' ? {} : { editable: false },
 	};
 }
 
@@ -141,7 +141,7 @@ function compareRecords(a, b) {
 }
 
 const LIST_FIELDS = {
-	notes: '_id project title text_content content tags createdAt updatedAt in_trash',
+	notes: '_id project title text_content content tags createdAt updatedAt in_trash obsidian_source.file_id',
 	memories: '_id project title content tags source createdAt updatedAt in_trash',
 	urls: '_id project title url description text_content createdAt updatedAt in_trash',
 	emails: '_id project subject text_content attachment_text_content from to mailbox createdAt updatedAt in_trash',
@@ -237,7 +237,10 @@ export async function getChanges(host_id, options = {}) {
 export async function searchRecords(host_id, query, options = {}) {
 	validateProjectId(options.projectId);
 	const types = selectedTypes(options.type, options.includeEmails !== false);
-	const result = await quickSearchKnowledge(host_id, query, { projectId: options.projectId, includeEmails: options.includeEmails !== false, limit: options.limit || 50 });
-	const results = result.results.filter((item) => types.includes(normalizeType(item.type))).map(normalizeSearchReference).filter(Boolean);
+	if (!types.length) return { results: [], found: 0 };
+	const limit = Math.min(Math.max(Number.parseInt(options.limit, 10) || 50, 1), 50);
+	const searchTypes = types.map((type) => type === 'memories' ? 'memory' : type);
+	const result = await quickSearchKnowledge(host_id, query, { projectId: options.projectId, includeEmails: options.includeEmails !== false, types: searchTypes, perPage: limit, limit });
+	const results = result.results.map(normalizeSearchReference).filter(Boolean);
 	return { results, found: results.length };
 }

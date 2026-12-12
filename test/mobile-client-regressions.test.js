@@ -264,7 +264,7 @@ describe('Streamient Mobile client regressions', () => {
 	it('finding 24: closing detail clears loading and ignores the late record response', async () => {
 		const state = { detail: null, detailLoading: false };
 		let resolveRecord;
-		const { exports: f } = await compile(block('async function openRecord(', '\n\tfunction editDetail()') + '\nexport { openRecord, closeDetail };', {
+		const { exports: f } = await compile(block('async function openRecord(', '\n\tasync function editDetail()') + '\nexport { openRecord, closeDetail };', {
 			api: { record: () => new Promise((resolve) => { resolveRecord = resolve; }) }, detailSeq: { current: 0 },
 			setDetail: (next) => { state.detail = next; }, setDetailLoading: (next) => { state.detailLoading = next; },
 			Swal: { fire: noop },
@@ -280,12 +280,43 @@ describe('Streamient Mobile client regressions', () => {
 		assert.equal(state.detailLoading, false);
 	});
 
+	it('keeps the original version and contents of a restored draft after a save conflict', async () => {
+		const openedVersion = '2026-10-23T00:00:00Z';
+		const currentVersion = '2026-10-23T00:01:00Z';
+		const stored = { id: 'n', expectedUpdatedAt: openedVersion, title: 'Draft', content: '<p>Draft</p>', text: 'Draft', tags: '', projectId: 'P' };
+		const detail = { ...record('n', 'P', currentVersion), metadata: { editable: true } };
+		let draft;
+		let sent;
+		let cleared = false;
+		let closed = false;
+		let error;
+		const { exports: f, context } = await compile(
+			block('async function editDetail()', '\n\tuseEffect') + '\n' + block('async function saveNote()', 'async function saveEmail()') + '\nexport { editDetail, saveNote };',
+			{
+				detail, detailSeq: { current: 0 }, draftKey: () => 'key', loadDraft: () => stored, clearDraft: () => { cleared = true; },
+				setNoteDraft: (next) => { draft = next; }, server: serverA, bootstrap: null, setDetail: noop, setAddMode: noop, setAddDrawer: noop,
+				api: { updateNote: async (id, data) => { sent = data; throw new Error('Conflict'); } },
+				online: true, saving: false, sessionEpoch: { current: 0 }, setSaving: noop, closeAdd: () => { closed = true; },
+				Swal: { fire: (dialog) => { if (dialog.icon === 'error') error = dialog.text; return { isConfirmed: true }; } },
+			},
+		);
+		await f.editDetail();
+		assert.equal(draft, stored);
+		context.noteDraft = draft;
+		await f.saveNote();
+		assert.equal(sent.expected_updated_at, openedVersion);
+		assert.equal(sent.content, stored.content);
+		assert.equal(error, 'Conflict');
+		assert.equal(cleared, false);
+		assert.equal(closed, false);
+	});
+
 	it('finding 8: a stale modal read cannot overwrite the current modal or its save target', async () => {
 		const script = read('public/js/chat.js');
 		const elements = new Map();
 		const writes = [];
 		function element(id) {
-			if (!elements.has(id)) elements.set(id, { value: '', classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, callback) { this[event] = callback; } });
+			if (!elements.has(id)) elements.set(id, { value: '', dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, callback) { this[event] = callback; } });
 			return elements.get(id);
 		}
 		let resolveA; let resolveB;
@@ -393,7 +424,7 @@ describe('Streamient Mobile client regressions', () => {
 		const { exports: f } = await compile(block('async function saveNote()', 'async function saveUrl()') + '\nexport { saveNote };', {
 			api: { createNote: () => new Promise((resolve) => { resolveCreate = resolve; }) },
 			noteDraft: { title: 'A note', content: '<p>x</p>', text: 'x', tags: '', projectId: 'P' },
-			online: true, sessionEpoch, activeProjectId: 'P', filter: 'all',
+			saving: false, online: true, sessionEpoch, activeProjectId: 'P', filter: 'all',
 			setSaving: (v) => { state.saving = v; }, setRecords: (fn) => { state.records = fn(state.records); },
 			clearDraft: () => { sideEffects.clearDraft++; }, clearPendingShare: async () => {}, closeAdd: () => { sideEffects.closeAdd++; }, setDetail: () => { sideEffects.detail++; }, refreshCounts: async () => { sideEffects.refreshCounts++; },
 			Swal: { fire: () => { sideEffects.swal++; } }, upsertRecord: noop, server: serverA, bootstrap: null, draftKey: () => 'k',
@@ -488,7 +519,7 @@ describe('Streamient Mobile client regressions', () => {
 		const script = read('public/js/chat.js');
 		const elements = new Map();
 		function element(id) {
-			if (!elements.has(id)) elements.set(id, { value: '', textContent: '', className: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, callback) { this[event] = callback; }, disabled: false, style: {}, remove() {}, removeAttribute() {} });
+			if (!elements.has(id)) elements.set(id, { value: '', textContent: '', className: '', innerHTML: '', dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, callback) { this[event] = callback; }, disabled: false, style: {}, remove() {}, removeAttribute() {} });
 			return elements.get(id);
 		}
 		let resolveEmail; let resolveNote;

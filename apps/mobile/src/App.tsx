@@ -22,7 +22,7 @@ import type { AppView, BootstrapResponse, ChatConversation, ChatMessage, FeedFil
 type AddMode = "chooser" | "note" | "url" | "file" | "email" | "forward";
 type EmailDraft = { subject: string; body: string; projectId: string; file?: SharedFile };
 type UploadUi = { localId: string; session: UploadSession; source: UploadSource | null; name: string; mimeType: string; paused: boolean; manualPause: boolean };
-type NoteDraft = { id?: string; title: string; content: string; text: string; tags: string; projectId: string };
+type NoteDraft = { id?: string; expectedUpdatedAt?: string; title: string; content: string; text: string; tags: string; projectId: string };
 
 const FILTERS: { value: FeedFilter; label: string; icon: string }[] = [
 	{ value: "all", label: "All", icon: "view_stream" },
@@ -508,13 +508,15 @@ export function App() {
 	}
 
 	async function saveNote() {
-		if (!api || !noteDraft.projectId || !online) return;
+		if (!api || !noteDraft.projectId || !online || saving) return;
 		const epoch = sessionEpoch.current;
 		const apiRef = api;
 		setSaving(true);
 		try {
 			const payload = { title: noteDraft.title || "Untitled", content: noteDraft.content, text_content: noteDraft.text, tags: noteDraft.tags.split(",").map((tag) => tag.trim()).filter(Boolean), project_id: noteDraft.projectId };
-			const result = noteDraft.id ? await apiRef.updateNote(noteDraft.id, payload) : await apiRef.createNote(payload);
+			const expectedUpdatedAt = noteDraft.expectedUpdatedAt;
+			if (noteDraft.id && !expectedUpdatedAt) throw new Error("This draft was created before version checks were available. Copy your changes, then reopen the note to start a fresh edit.");
+			const result = noteDraft.id && expectedUpdatedAt ? await apiRef.updateNote(noteDraft.id, { ...payload, expected_updated_at: expectedUpdatedAt }) : await apiRef.createNote(payload);
 			if (epoch !== sessionEpoch.current) return;
 			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
 			if (!displayedShare.current) clearDraft(draftKey(server, bootstrap?.user._id || "", noteDraft.id));
@@ -668,10 +670,29 @@ export function App() {
 		setDetailLoading(false);
 	}
 
-	function editDetail() {
-		if (!detail || detail.type !== "notes") return;
-		const next = loadDraft<NoteDraft>(draftKey(server, bootstrap?.user._id || "", detail.id)) || { id: detail.id, title: detail.title, content: detail.content, text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id };
-		setNoteDraft(next);
+	async function editDetail() {
+		if (!detail || detail.type !== "notes" || detail.metadata.editable !== true) return;
+		const key = draftKey(server, bootstrap?.user._id || "", detail.id);
+		const version = detail.updated_at;
+		let draft = loadDraft<NoteDraft>(key);
+		if (draft && draft.expectedUpdatedAt !== version) {
+			const requestId = detailSeq.current;
+			const choice = await Swal.fire({
+				icon: "warning",
+				title: "Draft based on an earlier version",
+				text: "Open the draft to copy your edits, or discard it to edit the current note.",
+				showDenyButton: true,
+				showCancelButton: true,
+				confirmButtonText: "Open draft",
+				denyButtonText: "Discard draft",
+			});
+			if (requestId !== detailSeq.current || (!choice.isConfirmed && !choice.isDenied)) return;
+			if (choice.isDenied) {
+				clearDraft(key);
+				draft = null;
+			}
+		}
+		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content, text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id });
 		setDetail(null);
 		setAddMode("note");
 		setAddDrawer(true);
@@ -912,7 +933,7 @@ function FileForm({ draft, projects, saving, onChange, onCancel, onSave }: { dra
 }
 
 function RecordView({ record, onEdit }: { record: RecordDetail; onEdit: () => void }) {
-	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || `<p>${record.text_content}</p>`) }} /></article>;
+	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && record.metadata.editable === true && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "notes" && record.metadata.editable === false && <p>This note syncs with Obsidian. Edit it in Obsidian or in the Streamient web app.</p>}{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || `<p>${record.text_content}</p>`) }} /></article>;
 }
 
 function SearchScreen(props: { query: string; setQuery: (value: string) => void; allProjects: boolean; setAllProjects: (value: boolean) => void; type: FeedFilter; setType: (value: FeedFilter) => void; filters: typeof FILTERS; results: RecordSummary[]; searching: boolean; onBack: () => void; onSearch: () => void; onOpen: (record: RecordSummary) => void }) {
