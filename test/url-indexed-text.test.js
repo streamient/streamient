@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import pug from 'pug';
 
 import swaggerSpec from '../swagger.js';
-import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks, toIndexDocs } from '../modules/typesense.js';
+import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks, toIndexDocs, toTypesenseDoc } from '../modules/typesense.js';
 
 function localPath(relativePath) {
 	return fileURLToPath(new URL(`../${relativePath}`, import.meta.url));
@@ -128,6 +128,10 @@ describe('URL indexed text', () => {
 			assert.equal(result.index_complete, true);
 		}
 		assert.equal(fetched, 9);
+		const beyond = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset: Number.MAX_SAFE_INTEGER, limit: 1 } });
+		assert.equal(beyond.text_content, '');
+		assert.equal(beyond.total_chars, 840200);
+		assert.equal(fetched, 10);
 	});
 
 	it('returns null for a missing indexed page and propagates search failures', async () => {
@@ -207,4 +211,10 @@ describe('URL indexed text', () => {
 		assert.equal(swaggerSpec.paths['/urls/{id}/pages'].get.parameters[2].schema.maximum, 500);
 		assert.ok(swaggerSpec.components.schemas.CrawledPage.properties.index_complete);
 	});
+});
+
+it('indexes HTML-only notes on reindex without replacing supplied search text', () => {
+	const note = { id: 'html', title: 'HTML', content: '<p>One &amp; two</p><p>Three</p><style>hidden</style>' };
+	assert.equal(toTypesenseDoc('notes', note).text_content, 'One & two Three');
+	assert.equal(toTypesenseDoc('notes', { ...note, text_content: 'Index this' }).text_content, 'Index this');
 });

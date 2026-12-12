@@ -1,4 +1,5 @@
-import { attachItemHtml, plainTextFromHtml } from '../modules/item_html.js';
+import { plainTextFromHtml } from '../modules/html_text.js';
+import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Note } from '../model/note.js';
 import { searchCollection, indexDocument, removeDocument } from '../modules/typesense.js';

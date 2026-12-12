@@ -5,6 +5,7 @@ import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
 import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
+import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { boundSearchMetadata, cleanSearchText, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS } from '../apps/mcp/tools/search-results.js';
 import { SearchFilters } from './search_filters.js';
@@ -232,7 +233,7 @@ export function getTypesenseClient() {
 	return client;
 }
 
-function chunkString(text) {
+function chunkString(text, isPage) {
 	if (!text) return [''];
 	if (text.length <= _chunk_size) return [typeof text === 'string' ? text : text.join('')];
 
@@ -241,7 +242,7 @@ function chunkString(text) {
 	for (let i = 0; i < text.length; i += step) {
 		const part = text.slice(i, i + _chunk_size);
 		chunks.push(typeof part === 'string' ? part : part.join(''));
-		if (Array.isArray(text) && i + _chunk_size >= text.length) break;
+		if (isPage && i + _chunk_size >= text.length) break;
 	}
 	return chunks;
 }
@@ -293,12 +294,14 @@ function chunkTypesenseDoc(type, doc, token) {
 
 	const sourceId = doc.source_id || doc.id;
 	// Page ranges use Unicode code points, including the overlap at a chunk boundary.
-	const pageText = type === 'pages' ? Array.from(sanitizeText(String(doc.text_content || ''))) : null;
+	const isPage = type === 'pages';
+	const sanitized = isPage ? sanitizeText(String(doc.text_content || '')) : '';
+	const pageText = /[\uD800-\uDBFF]/.test(sanitized) ? Array.from(sanitized) : sanitized;
 	const chunkSpecs = [];
 	for (const field of fields) {
 		const value = String(doc[field] || '');
 		if (!value) continue;
-		const chunks = chunkString(pageText ?? value);
+		const chunks = chunkString(isPage ? pageText : value, isPage);
 		for (const chunk of chunks) {
 			chunkSpecs.push({ field, chunk });
 		}
@@ -313,7 +316,7 @@ function chunkTypesenseDoc(type, doc, token) {
 			source_id: sourceId,
 			chunk_index: index,
 			chunk_count: chunkSpecs.length,
-			...(pageText ? { total_chars: pageText.length } : {}),
+			...(isPage ? { total_chars: pageText.length } : {}),
 			...(token ? { claim: token } : {}),
 		};
 
@@ -483,7 +486,7 @@ export function toTypesenseDoc(type, doc) {
 
 	switch (type) {
 		case 'notes':
-			return { ...base, title: doc.title || '', text_content: doc.text_content || '', tags: doc.tags || [] };
+			return { ...base, title: doc.title || '', text_content: doc.text_content || plainTextFromHtml(doc.content), tags: doc.tags || [] };
 		case 'memory':
 			return { ...base, title: doc.title || '', content: doc.content || '', tags: doc.tags || [], source: doc.source || '' };
 		case 'urls':
@@ -1432,6 +1435,11 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 		found = Math.max(Number(result?.found) || 0, found);
 		const hits = result?.hits || [];
 		if (range && found) {
+			if (!hits.length && first >= found) {
+				const head = await getIndexedPage(host_id, parentUrlId, pageId, { client: ts, range: { offset: 0, limit: 1 } });
+				if (!head || head.total_chars === undefined) return head;
+				return { ...head, text_content: '' };
+			}
 			const docs = hits.map((hit) => hit.document);
 			const anchor = docs[0];
 			// Legacy, incomplete or overlapping publications require the full reconstruction path.
