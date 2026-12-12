@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { compactMetadata } from './search-results.js';
 import { sanitizeDeep } from '../../../modules/text_sanitize.js';
 
 export const MCP_JSON_OUTPUT_SCHEMA = {
@@ -16,6 +17,7 @@ const INTERNAL_OUTPUT_FIELDS = new Set([
 	'screenshot',
 	'screenshot_url',
 	'page_project_pending',
+	'page_cleanup_pending',
 	'crawl_claim',
 	'crawl_claim_expires_at',
 	'crawl_frontier',
@@ -69,7 +71,7 @@ export function sanitizeMcpOutput(value, { versioned = false } = {}) {
 			out.project_id = sanitizeDeep(normalizeId(val?._id || val));
 			continue;
 		}
-		if (INTERNAL_OUTPUT_FIELDS.has(key)) continue;
+		if (val === undefined || INTERNAL_OUTPUT_FIELDS.has(key)) continue;
 		out[key] = sanitizeMcpOutput(val);
 	}
 	if (versioned) {
@@ -87,6 +89,14 @@ export function mcpJson(value, options) {
 		data: sanitizeMcpOutput(value, options),
 	};
 	return { content: [], structuredContent };
+}
+
+export const writeResponseSchema = {
+	return_full: z.boolean().optional().describe('Return the full saved record instead of a compact receipt'),
+};
+
+export function compactWrite({ _id, title, project, updatedAt, is_indexed, sync_warning, metadata_truncated }) {
+	return compactMetadata({ _id, title, project, updatedAt, is_indexed, sync_warning, metadata_truncated });
 }
 
 export function mcpIndexedWrite(value, options) {

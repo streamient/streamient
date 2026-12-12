@@ -119,7 +119,7 @@ test('linked notes use a single Markdown representation, including empty Markdow
 			put: async () => ({ note }),
 		});
 		const { read_note, update_note, list_notes } = createMcpToolCatalog(api);
-		for (const result of [await read_note.handler({ id }), await update_note.handler({ id, markdown_content }), await list_notes.handler({})]) {
+		for (const result of [await read_note.handler({ id }), await update_note.handler({ id, markdown_content, return_full: true }), await list_notes.handler({})]) {
 			const data = [].concat(result.structuredContent.data)[0];
 			assert.equal(data.markdown_content, markdown_content);
 			assert.equal(data.content, undefined);

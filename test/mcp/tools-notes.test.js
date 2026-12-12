@@ -32,7 +32,7 @@ describe('MCP Tools — Notes', () => {
             project_id: FIXTURES.project._id,
         });
         assert.equal(api.lastCall.method, 'POST');
-        assert.equal(api.lastCall.path, '/notes');
+        assert.equal(api.lastCall.path, '/notes?mcp=compact');
         assert.equal(api.lastCall.body.title, 'Test Note');
         const parsed = result.structuredContent.data;
         assert.ok(parsed.title);

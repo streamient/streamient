@@ -24,6 +24,8 @@ const API_BASE_URL = mcpConfig.apiBaseUrl;
 const MCP_PRODUCT = 'streamient';
 const log = createLogger('mcp');
 const resolveBootstrap = createBootstrap();
+// This process has one upstream API. Only remember the protocol, never a grant.
+let supportsV4 = false;
 
 function estimateTokens(value) {
   return Math.ceil(String(value || '').length / 4);
@@ -73,6 +75,8 @@ async function createServer(apiAuth, { projectId, claims, userAgent, transport, 
   const api = new ApiClient(API_BASE_URL, apiAuth, clientIp);
   const bootstrapStart = performance.now();
   const bootstrap = direct || await resolveBootstrap(api, { projectId, cacheKey, needsProject });
+  if (!direct) supportsV4 = bootstrap.retrievalVersion >= 4;
+  api.directSearch = direct?.directSearch;
   const bootstrapMs = performance.now() - bootstrapStart;
   const registrationStart = performance.now();
 
@@ -164,7 +168,11 @@ if (stdio) {
   app.use(McpRateLimit.createUnauthLimiter(MCP_PRODUCT));
   app.use(McpRateLimit.createSseOpenLimiter(MCP_PRODUCT));
   const authenticatedRequestLimiter = McpRateLimit.createAuthenticatedRequestLimiter(MCP_PRODUCT);
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
+  app.use((err, _req, res, next) => {
+    if (err.type !== 'entity.too.large') return next(err);
+    res.status(413).json({ code: 'payload_too_large', error: 'MCP JSON requests are limited to 2 MiB. Reduce the request size or edit the original file.' });
+  });
 
   // SSE endpoint
   const sseTransports = new Map();
@@ -260,7 +268,7 @@ if (stdio) {
       const claims = authContext.tokenClaims;
       const userAgent = req.headers['user-agent'];
       metrics.tool_profile = effectiveProfile;
-      const direct = req.method === 'POST' && directToolOptions(req.body, effectiveProfile);
+      const direct = req.method === 'POST' && directToolOptions(req.body, effectiveProfile, supportsV4);
       const { server, api, bootstrapMs, bootstrapCacheHit, registrationMs } = await createServer(authContext.apiAuth, {
         clientIp: McpRateLimit.getClientIp(req), projectId, claims, userAgent, cacheKey, toolProfile: effectiveProfile, rateLimitKey,
         direct, needsProject: needsDefaultProject(req.body), transport: metrics.transport,
@@ -274,6 +282,7 @@ if (stdio) {
         await server.connect(transport);
         const request = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
         const response = await transport.handleRequest(request, { parsedBody: req.body });
+        if (direct.directSearch && api.lastStatus === 404) supportsV4 = false;
         if (!api.lastStatus) await api.get('/features');
         if ([401, 403].includes(api.lastStatus)) return sendRequestError(res, { status: api.lastStatus });
         return res.status(response.status).set(Object.fromEntries(response.headers)).send(Buffer.from(await response.arrayBuffer()));

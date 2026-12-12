@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
+import { MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -17,12 +17,14 @@ function preferredNote(note) {
  * MCP tool definitions: Notes
  */
 export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const compact = retrievalVersion >= 4;
   return {
     create_note: {
       description: 'Create a new note in a project',
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
+        ...(compact ? writeResponseSchema : {}),
         title: z.string(),
         content: z.string().optional().describe('Note content (HTML)'),
         text_content: z.string().optional().describe('Plain text for notes without HTML. HTML supplies its own search text.'),
@@ -30,9 +32,10 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
       },
       handler: async (args) => {
-        const { project_id, ...rest } = args;
-        const { note } = await api.post('/notes', { ...rest, project: project_id || defaultProjectId });
-        return mcpIndexedWrite(preferredNote(note), { versioned: true });
+        const { project_id, return_full, ...rest } = args;
+        const receipt = compact && !return_full;
+        const { note } = await api.post(receipt ? '/notes?mcp=compact' : '/notes', { ...rest, project: project_id || defaultProjectId });
+        return mcpIndexedWrite(receipt ? compactWrite(note) : preferredNote(note), { versioned: true });
       },
     },
 
@@ -56,6 +59,7 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        ...(compact ? writeResponseSchema : {}),
         title: z.string().optional(),
         content: z.string().optional().describe('HTML content for notes not synced with Obsidian'),
         markdown_content: z.string().optional().describe('Full linked Markdown. Edit title and tags in frontmatter.'),
@@ -64,9 +68,10 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
         tags: z.array(z.string()).optional(),
       },
       handler: async (args) => {
-        const { id, ...data } = args;
-        const { note } = await api.put(`/notes/${id}`, data);
-        return mcpIndexedWrite(preferredNote(note), { versioned: true });
+        const { id, return_full, ...data } = args;
+        const receipt = compact && !return_full;
+        const { note } = await api.put(`/notes/${id}${receipt ? '?mcp=compact' : ''}`, data);
+        return mcpIndexedWrite(receipt ? compactWrite(note) : preferredNote(note), { versioned: true });
       },
     },
 

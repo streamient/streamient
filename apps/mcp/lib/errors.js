@@ -1,5 +1,6 @@
 // Only protocol codes and locally authored messages can cross the MCP boundary.
 const knownCodes = new Map([
+	['search_changed', 'Search results changed or a page was incomplete. Discard prior pages and restart the search from page 1.'],
 	['invalid_cursor', 'The search cursor is invalid or expired. Restart from page 1.'],
 	['invalid_attachment_window', 'Enable include_attachment_text and check attachment_offset and attachment_limit.'],
 	['stale_record', 'Record changed. Read it again and use its latest updated_at before editing.'],

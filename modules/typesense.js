@@ -1077,6 +1077,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		} else {
 			await removeLegacyClaimlessChunks(host_id, type, sourceId);
 		}
+		if (type === 'urls' && doc.page_cleanup_pending && !doc.crawl_enabled && !doc.in_trash) await cleanupDisabledPages(doc);
 		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
@@ -1208,6 +1209,25 @@ export async function syncCrawledPageProject(url) {
 	// current project again if our write could have overwritten that move.
 	const result = await Url.updateOne({ _id, host_id, project, page_project_pending: url.page_project_pending }, { $unset: { page_project_pending: 1 } }, { timestamps: false });
 	if (!result.matchedCount) await Url.updateOne({ _id, host_id, project: { $ne: project } }, { $set: { page_project_pending: randomUUID(), is_indexed: false } }, { timestamps: false });
+}
+
+// Snapshot claim-specific IDs before checking the disable operation. A later
+// re-enable publishes different IDs and must survive an old cleanup retry.
+export async function cleanupDisabledPages({ _id, host_id, page_cleanup_pending }) {
+	if (!page_cleanup_pending) return 0;
+	const filter = { _id, host_id, page_cleanup_pending, crawl_enabled: false };
+	const ids = await captureCrawledPageIds(host_id, _id);
+	let deleted = 0;
+	if (ids.length) {
+		const current = await Url.updateOne(filter, { $set: { crawl_enabled: false } }, { timestamps: false });
+		if (!current.matchedCount) return 0;
+		for (let i = 0; i < ids.length; i += 250) {
+			const result = await removeDocumentsByIds(host_id, 'pages', ids.slice(i, i + 250));
+			deleted += result?.num_deleted || 0;
+		}
+	}
+	await Url.updateOne(filter, { $unset: { page_cleanup_pending: 1 } }, { timestamps: false });
+	return deleted;
 }
 
 export async function captureCrawledPageIds(host_id, parentId, sourceIds) {

@@ -1,5 +1,6 @@
+import { compactWrite } from '../apps/mcp/tools/output.js';
 import { requestEmailChange } from '../services/profile_email_service.js';
-import { boundSearchMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
+import { compactMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
 import { attachItemHtml } from '../modules/item_html.js';
 import { Router } from 'express';
 import { verifySync } from 'otplib';
@@ -29,7 +30,7 @@ import { listConversations, getConversationMessages, deleteConversation } from '
 import * as trashService from '../services/trash_service.js';
 import { crawlSite } from '../modules/crawler.js';
 import { getProjectCounts } from '../services/project_service.js';
-import { reindexHost, getReindexStatus, searchMcp, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, removeDocumentsByFilter } from '../modules/typesense.js';
+import { reindexHost, getReindexStatus, searchMcp, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, cleanupDisabledPages, removeDocumentsByFilter } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import mongoose, { queryForSave, textWindowProjection } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
@@ -372,7 +373,7 @@ router.get('/notes', async (req, res) => {
 
 router.post('/notes', async (req, res) => {
 	const note = await noteService.createNote(req.userId, req.host_id, req.body, auditCtx(req));
-	res.status(201).json({ note });
+	res.status(201).json({ note: req.query?.mcp === 'compact' ? compactWrite(note) : note });
 });
 
 router.get('/notes/:id', async (req, res) => {
@@ -394,7 +395,7 @@ router.put('/notes/:id', validateVersion, async (req, res) => {
 		const note = await noteService.updateNote(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: req.body.expected_updated_at });
 		if (!note && req.body.expected_updated_at) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
 		if (!note) return res.status(404).json({ error: 'Note not found' });
-		res.json({ note });
+		res.json({ note: req.query?.mcp === 'compact' ? compactWrite(note) : note });
 	} catch (error) {
 		if (['empty_note_update', 'markdown_requires_linked_note', 'note_content_required'].includes(error.code)) return res.status(400).json({ error: error.message, code: error.code });
 		if (['markdown_required', 'obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
@@ -435,7 +436,7 @@ router.get('/memories', async (req, res) => {
 
 router.post('/memories', async (req, res) => {
 	const memory = await memoryService.storeMemory(req.userId, req.host_id, req.body, auditCtx(req));
-	res.status(201).json({ memory });
+	res.status(201).json({ memory: req.query?.mcp === 'compact' ? compactWrite(memory) : memory });
 });
 
 router.get('/memories/:id', async (req, res) => {
@@ -449,7 +450,7 @@ router.put('/memories/:id', validateVersion, async (req, res) => {
 		const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: req.body.expected_updated_at });
 		if (!memory && req.body.expected_updated_at) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
 		if (!memory) return res.status(404).json({ error: 'Memory not found' });
-		res.json({ memory });
+		res.json({ memory: req.query?.mcp === 'compact' ? compactWrite(memory) : memory });
 	} catch (error) {
 		if (['obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
@@ -577,23 +578,8 @@ router.get('/urls', async (req, res) => {
 		offset: req.query.offset,
 		mcp: req.query.mcp === 'true',
 	});
-	res.json({ urls });
+	res.json({ urls: req.query.mcp === 'true' ? urls.map(compactMetadata) : urls });
 });
-
-function compactMetadata(record) {
-	const result = { ...record };
-	if (result.url?.length > 2048) {
-		delete result.url;
-		result.metadata_truncated = true;
-	}
-	for (const key of ['title', 'description', 'tags', 'subject', 'from', 'to', 'labels']) {
-		const value = record[key];
-		if (value === undefined) continue;
-		result[key] = boundSearchMetadata(key, value);
-		if (result[key]?.length !== value?.length) result.metadata_truncated = true;
-	}
-	return result;
-}
 
 function urlWriteResult(req, url) {
 	if (req.query?.mcp !== 'true') return urlService.attachScreenshotUrl(url);
@@ -762,11 +748,11 @@ router.put('/urls/:id', async (req, res) => {
 	const shouldRemoveCrawledPages = req.body.crawl_enabled === false;
 	if (shouldRemoveCrawledPages) {
 		try {
-			const deletedPages = await removeUrlPages(req.host_id, req.params.id);
+			const deletedPages = await cleanupDisabledPages(url);
 			return res.json({ url: urlWriteResult(req, url), deleted_pages: deletedPages });
 		} catch (err) {
 			log.error({ err }, 'Disable URL crawl cleanup error');
-			return res.status(500).json({ error: 'URL saved but failed to delete crawled pages' });
+			return res.json({ url: { ...urlWriteResult(req, url), cleanup_pending: true, cleanup_warning: 'URL saved. Removing crawled pages will retry during indexing.' } });
 		}
 	}
 
@@ -1305,16 +1291,28 @@ router.post('/search/quick', async (req, res) => {
 	}
 });
 
+async function sendMcpSearch(req, res, options) {
+	const pagination = {};
+	const results = await searchMcp(req.host_id, req.body, { ...options, userId: req.userId, pagination });
+	res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
+}
+
+// A distinct endpoint keeps a mixed-version rollout from silently dropping filters.
+router.post('/search/mcp', requireOAuthScopes('mcp:read'), async (req, res) => {
+	const type = req.body.type;
+	if (type !== undefined && !['notes', 'memory', 'urls', 'emails'].includes(type)) return res.status(400).json({ error: 'Invalid collection' });
+	const filters = SearchFilters.parse(req.body, { strictTypes: true, endpointType: type });
+	const includeEmails = (!type || type === 'emails') && SearchFilters.includesType(filters, 'emails') && await getEmailFeatureAccess(req);
+	if (type === 'emails' && !includeEmails) return res.status(403).json({ error: 'Email access required' });
+	return sendMcpSearch(req, res, { type, filters, includeEmails });
+});
+
 router.post('/search/knowledge', async (req, res) => {
 	const filters = SearchFilters.parse(req.body);
 	const mcp = req.body.options?.mcp === true;
 	const canSearchEmail = !mcp || SearchFilters.includesType(filters, 'emails');
 	const emailEnabled = canSearchEmail && await getEmailFeatureAccess(req);
-	if (mcp) {
-		const pagination = {};
-		const results = await searchMcp(req.host_id, req.body, { filters, includeEmails: emailEnabled, userId: req.userId, pagination });
-		return res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
-	}
+	if (mcp) return sendMcpSearch(req, res, { filters, includeEmails: emailEnabled });
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });
 		return res.json({ results: data.results, total: data.total, page: data.page, pages: data.pages });

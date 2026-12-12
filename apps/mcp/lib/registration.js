@@ -12,9 +12,10 @@ import { getRequiredScopesForTool } from '../../../modules/oauth.js';
 // definitions, even when concurrent requests use different accounts.
 const currentApi = new AsyncLocalStorage();
 const scopedApi = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, (...args) => currentApi.getStore()[method](...args)]));
+Object.defineProperty(scopedApi, 'directSearch', { get: () => currentApi.getStore()?.directSearch });
 const definitions = new Map();
 const defaultProjectTools = new Set(['create_note', 'store_memory', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
-const versionedRequests = new Set(['read_url', 'save_url', 'update_url', 'get_graph', 'get_email_thread']);
+const versionedRequests = new Set(['read_url', 'save_url', 'update_url', 'get_graph', 'get_email_thread', 'get_links', 'traverse_graph', 'get_project', 'list_projects']);
 
 export function needsDefaultProject(request) {
 	if (Array.isArray(request)) return request.some(needsDefaultProject);
@@ -22,6 +23,7 @@ export function needsDefaultProject(request) {
 }
 
 function requiredRetrievalVersion(name, params = {}) {
+	if (params.attachment_only !== undefined || params.return_full !== undefined || (['get_links', 'traverse_graph'].includes(name) && (params.page !== undefined || params.limit !== undefined || params.include_connected_ids !== undefined))) return 4;
 	if ((name === 'read_url' && (params.offset !== undefined || params.limit !== undefined)) || (name === 'get_graph' && (params.node_limit !== undefined || params.edge_limit !== undefined)) || (name === 'get_email_thread' && (params.page !== undefined || params.limit !== undefined))) return 3;
 	if (params.cursor !== undefined || (name === 'read_email' && (params.include_attachment_text !== undefined || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
 	if (params.expected_updated_at || name === 'read_page' || name === 'read_vault_file') return 1;
@@ -35,12 +37,16 @@ const baseline = { emailFeatureEnabled: false, gitSyncFeatureEnabled: false, ret
 // A single tool with no flags, default lookup or version negotiation can
 // authenticate at its own API endpoint. Never reuse a previous grant.
 // Bare searches use the legacy projection when the API version is unknown.
-export function directToolOptions(body, toolProfile) {
+export function directToolOptions(body, toolProfile, supportsV4 = false) {
 	if (body?.method !== 'tools/call' || body.id == null || needsDefaultProject(body)) return;
 	const name = body.params?.name;
+	if (supportsV4 && typeof name === 'string' && (name.startsWith('search_') || name === 'recall_memory')) {
+		const direct = { ...baseline, retrievalVersion: 4, emailFeatureEnabled: true, directSearch: true };
+		if (getDefinitions({ ...direct, toolProfile }).entries.some(entry => entry.name === name)) return direct;
+	}
 	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;
 	if (versionedRequests.has(name)) return;
-	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return baseline;
+	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return supportsV4 ? { ...baseline, retrievalVersion: 4 } : baseline;
 }
 
 function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, retrievalVersion }) {

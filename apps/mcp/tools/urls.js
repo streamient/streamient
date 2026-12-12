@@ -99,8 +99,8 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
       },
       handler: async (args) => {
         const { id, ...data } = args;
-        const { url, duplicate } = await api.put(`/urls/${id}${writeQuery}`, data);
-        return mcpIndexedWrite({ ...url, ...(typeof duplicate === 'boolean' ? { duplicate } : {}) });
+        const { url } = await api.put(`/urls/${id}${writeQuery}`, data);
+        return mcpIndexedWrite(url);
       },
     },
 

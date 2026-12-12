@@ -27,7 +27,7 @@ export function createMcpToolCatalog(api, {
 		...urlTools(api, defaultProjectId, retrievalVersion),
 		...(retrievalVersion >= 1 ? vaultFileTools(api) : {}),
 		...(emailFeatureEnabled ? emailTools(api, defaultProjectId, retrievalVersion) : {}),
-		...projectTools(api),
+		...projectTools(api, retrievalVersion),
 		...graphTools(api, retrievalVersion),
 		...(gitSyncFeatureEnabled ? gitSyncTools(api, defaultProjectId) : {}),
 	};

@@ -33,7 +33,7 @@ describe('MCP Tools — Memory', () => {
             project_id: FIXTURES.project._id,
         });
         assert.equal(api.lastCall.method, 'POST');
-        assert.equal(api.lastCall.path, '/memories');
+        assert.equal(api.lastCall.path, '/memories?mcp=compact');
         assert.equal(api.lastCall.body.title, 'Remember this');
         const parsed = result.structuredContent.data;
         assert.ok(parsed.title);

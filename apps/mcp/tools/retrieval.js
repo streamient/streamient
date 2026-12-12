@@ -46,7 +46,7 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 					...(knowledge ? {} : { perPage: per_page }),
 				} : {}),
 			};
-			const { results, next_cursor, mcp_retrieval_version } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
+			const { results, next_cursor, mcp_retrieval_version } = await api.post(api.directSearch ? '/search/mcp' : path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), ...(api.directSearch ? { type } : { options }) });
 			// Bare stateless calls skip discovery. A current knowledge response
 			// can still identify which follow-up tools its API supports.
 			let version = retrievalVersion || mcp_retrieval_version || 0;
