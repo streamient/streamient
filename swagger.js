@@ -300,6 +300,7 @@ const swaggerSpec = {
                     _id: { type: 'string' },
                     title: { type: 'string' },
                     content: { type: 'string' },
+                    sync_warning: { type: 'string', readOnly: true, description: 'MCP reads return the current note without Markdown during a pending vault export. Read again after sync before editing Markdown.' },
                     markdown_content: { type: 'string', readOnly: true, description: 'Original Markdown, including frontmatter, when include_markdown=true for an Obsidian-synced note.' },
                     project: { type: 'string' },
                     host_id: { type: 'string' },
@@ -1403,7 +1404,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Emails'],
                 summary: 'List emails',
-                description: 'Typesense-backed mailbox results grouped by thread_key and ordered by email created date descending. Mongo is used for detail, thread, and write paths only.',
+                description: 'Returns one message per thread, newest first. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.',
                 parameters: [
                     { $ref: '#/components/parameters/page' },
                     { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0 }, description: 'Explicit number of current matching records to skip; overrides page and keeps incremental lists aligned after insertions/removals' },
@@ -1439,7 +1440,7 @@ const swaggerSpec = {
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
                     400: { description: 'Invalid payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    409: { description: 'The message already exists in another project or a concurrent import saved it.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'The message already exists in another project or a concurrent import saved it. MCP retries return email_in_trash for a matching message in Trash.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2770,7 +2771,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Git Sync'],
                 summary: 'Trigger manual sync',
-                description: 'Immediately syncs the git repo (pull + push). Returns when complete unless background is true.',
+                description: 'Pulls changes and can move imported records to Trash. Only read_write repositories push commits. Set background to true to start the sync and check the status endpoint for the outcome.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 requestBody: {
                     required: false,
@@ -3171,7 +3172,6 @@ for (const collection of ['notes', 'memories', 'emails', 'urls']) {
 	};
 }
 const emailList = swaggerSpec.paths['/emails'].get;
-emailList.description = 'List messages grouped by thread. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.';
 emailList.parameters.push(mcpQuery, { name: 'continuation', in: 'query', schema: { type: 'boolean' } }, { name: 'cursor', in: 'query', schema: { type: 'string', format: 'uuid' }, description: 'Use instead of page or offset. Expires after two minutes.' });
 emailList.responses[409] = { description: 'invalid_email_cursor. Restart at page 1.' };
 Object.assign(emailList.responses[200].content['application/json'].schema.properties, { has_more: { type: 'boolean' }, next_cursor: { type: 'string', nullable: true }, next_page: { type: 'integer', nullable: true } });

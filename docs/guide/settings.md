@@ -59,6 +59,8 @@ Signing out revokes the current browser session. Revoking a session signs that b
 
 ### Mobile sessions and uploads
 
+If the mobile app cannot load your account, select **Retry** to reconnect with the same session. Choose **Sign out** to switch accounts. Once the list loads, open a record to read the full text behind its preview.
+
 In the mobile app, choose **Settings > Refresh data** to reload your projects and the records in the selected project.
 
 Open **Settings** to sign out. Signing out clears the current account's records, chat, search results, and upload tray from the app. Saved upload progress belongs to the account and server that started it.

@@ -85,7 +85,7 @@ Create a new note in a project. When you supply HTML, Streamient derives search 
 ### `read_note`
 Use `include_markdown: false` to request HTML instead of Markdown for linked notes. Each response contains one body format.
 
-Read a note by ID. Original Markdown and frontmatter are included as `markdown_content` for Obsidian-synced notes by default; use that source when editing.
+Read a note by ID. For Obsidian-synced notes, a full read normally includes `markdown_content` with the original frontmatter. If you receive a `sync_warning` during a pending export, use the current note for reading. Wait for sync and read again before editing Markdown.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
@@ -289,7 +289,7 @@ Delete a saved URL by ID.
 ## Emails
 
 ### `ingest_email`
-Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload. Version 5 returns a compact receipt by default. Repeating the same message in its project preserves the stored content and mailbox. A `link_warning` means the email was saved, but some thread links failed after a retry. A `search_pending` value of `true` means indexing is still pending. If `email_already_exists` appears, locate the stored message with `search_emails` or `list_emails`.
+Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload. Version 5 returns a compact receipt by default. Repeating the same message in its project preserves the stored content and mailbox. A `link_warning` means the email was saved, but some thread links failed after a retry. A `search_pending` value of `true` means indexing is still pending. If `email_already_exists` appears, locate the stored message with `search_emails` or `list_emails`. If you get `email_in_trash`, restore the original message in Streamient.
 
 | Parameter      | Type   | Required | Description                     |
 | -------------- | ------ | -------- | ------------------------------- |
@@ -314,7 +314,7 @@ Read an email by ID. Body windows omit the list of message references. Use `get_
 ### `list_emails`
 List the latest message in each thread, optionally filtered by project. Version 5 returns `emails`, `has_more`, `next_cursor` and `next_page`. Earlier versions return an array. Version 5 also returns available email dates as `created_at` and `updated_at` in UTC.
 
-When `has_more` is true, use `next_cursor` as `cursor` and omit `page`. Keep the same project and limit. If there is no cursor, use `next_page` as `page`. Cursors expire after two minutes and can become invalid when the list changes. Restart at page 1 after `invalid_email_cursor`.
+When `has_more` is true, use `next_cursor` as `cursor` and omit `page`. On large mailboxes, the cursor resumes at the next thread so Streamient can skip earlier pages. Keep the same project and limit. If there is no cursor, use `next_page` as `page`. Cursors expire after two minutes and can become invalid when the list changes. Restart at page 1 after `invalid_email_cursor`.
 
 | Parameter    | Type   | Required |
 | ------------ | ------ | -------- |
@@ -496,14 +496,14 @@ Remove a git repo configuration and its local working copy.
 | `id`      | string | yes      |
 
 ### `trigger_git_sync`
-Manually trigger a sync for a git repo (pull from git; push to git only when `sync_mode` is `read_write`).
+Start a background sync. A pull can overwrite imported records or move them to Trash. In `read_write` mode, Streamient can also push commits to Git. The response confirms the start. Pass the returned `repo_id` as `id` to `git_sync_status` before reporting the outcome.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
 
 ### `git_sync_status`
-Get the current sync status of a git repo.
+Check `status` for `in_progress`, `success` or `failed`. Review `summary` for conflicts, even after a successful run. If the run failed, check `error` before retrying.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |

@@ -70,6 +70,8 @@ streamient-cli notes list --limit 3 --table
 streamient-cli emails list --limit 5 --table
 ```
 
+For a search with more results, copy the full `next_cursor` printed below the table. Pass it to `--cursor` and keep the query and filters unchanged.
+
 The email table shows one row per thread. For more results on version 5, pass the displayed `next_cursor` to `--cursor`, or use `--page` with `next_page` when no cursor appears. Keep the same project and limit.
 
 This makes JSON safe to pipe into tools such as `jq`:

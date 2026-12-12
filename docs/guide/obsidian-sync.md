@@ -71,7 +71,9 @@ Changing **Project folder** moves existing synchronized files and history in res
 
 Each user can have up to four active vault uploads per account. This limit is separate from mobile document imports.
 
-If Streamient confirms a save with a pending sync warning, keep the saved record. The next vault export retries the change, including moves to trash.
+If Streamient confirms a save with a pending sync warning, keep the saved record. The next vault export retries the change, including moves to trash. If you empty Trash first, Streamient keeps the pending deletion and retries it against the original linked file. New vault files also preserve the body of plain-text notes.
+
+During a pending export, MCP `read_note` returns the current note with a `sync_warning`. Wait for the export to finish, then read the note again to get the original Markdown and frontmatter before editing.
 
 If a linked Markdown edit cannot reach its vault connection, the API reports a conflict. Keep your changes and retry after reconnecting the vault.
 

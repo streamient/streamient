@@ -786,6 +786,11 @@
           "content": {
             "type": "string"
           },
+          "sync_warning": {
+            "type": "string",
+            "readOnly": true,
+            "description": "MCP reads return the current note without Markdown during a pending vault export. Read again after sync before editing Markdown."
+          },
           "markdown_content": {
             "type": "string",
             "readOnly": true,
@@ -4944,7 +4949,7 @@
           "Emails"
         ],
         "summary": "List emails",
-        "description": "List messages grouped by thread. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.",
+        "description": "Returns one message per thread, newest first. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -5105,7 +5110,7 @@
             }
           },
           "409": {
-            "description": "The message already exists in another project or a concurrent import saved it.",
+            "description": "The message already exists in another project or a concurrent import saved it. MCP retries return email_in_trash for a matching message in Trash.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9709,7 +9714,7 @@
           "Git Sync"
         ],
         "summary": "Trigger manual sync",
-        "description": "Immediately syncs the git repo (pull + push). Returns when complete unless background is true.",
+        "description": "Pulls changes and can move imported records to Trash. Only read_write repositories push commits. Set background to true to start the sync and check the status endpoint for the outcome.",
         "parameters": [
           {
             "name": "id",

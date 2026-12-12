@@ -11,6 +11,8 @@ Streamient stores emails as searchable project context alongside notes, memories
 
 Message-ID duplicate detection is scoped to the active account. The same email can be stored independently in different accounts. In the same project, a repeat delivery keeps the original body, mailbox, labels and trash status. Use an explicit edit to change the message. If the same message belongs to another project in your account, the API returns `409 email_already_exists`.
 
+If an MCP retry finds the message in Trash, you get `409 email_in_trash`. Restore the original message in Streamient to use it again.
+
 For raw messages without a Message-ID, Streamient compares the original message bytes. Changing those bytes can produce a new message.
 
 ## What Streamient Keeps

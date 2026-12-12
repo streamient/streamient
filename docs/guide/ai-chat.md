@@ -27,7 +27,7 @@ Ask about your data and the AI returns counts of active records. Trashed records
 
 ### Create Items via Chat
 
-Create notes, store memories, or save URLs directly from the chat.
+Create notes, store memories, or save URLs directly from the chat. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
 
 > "Remember that the deploy key expires on June 15"
 
