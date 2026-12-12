@@ -16,7 +16,9 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 		assert.equal(options.l1, false);
 		return cache.get(key) ?? null;
 	});
-	t.mock.method(getCache(), 'set', async (key, value) => cache.set(key, value));
+	const set = t.mock.method(getCache(), 'set', async (key, value) => cache.set(key, value));
+	t.mock.method(getCache(), 'add', async () => false);
+	t.mock.method(getCache(), 'delete', async (key) => cache.delete(key));
 	const calls = [];
 	const names = types.map((key) => buildCollectionName(key, host));
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
@@ -51,7 +53,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 		const res = { status(code) { this.statusCode = code; return this; }, json(data) { return data; } };
 		return handler({ host_id: host, body: { options: { mcp: true }, ...body }, ...context }, res);
 	}
-	return { calls, names, setup, perform, request, get };
+	return { calls, names, setup, perform, request, get, set };
 }
 
 test('MCP API keeps filtered and unfiltered pages semantic and grouped without web tickets or hydration', async (t) => {
@@ -297,11 +299,15 @@ test('keyword code stays literal and inline filters cannot conflict with a typed
 	assert.equal(calls[0][0].q, query);
 	await request('/notes/search', { query: query + ' type:note', mode: 'keyword' });
 	assert.equal(calls[1][0].q, query);
+	const compact = 'interface Z { type:"a" }';
+	await request('/notes/search', { query: compact, mode: 'keyword' });
+	assert.equal(calls[2][0].q, compact);
+	await assert.rejects(request('/notes/search', { query: 'code', types: ['notes', 'memory'] }), { status: 400 });
 	for (const mode of ['semantic', 'keyword']) {
 		await assert.rejects(request('/notes/search', { query: 'type:memory', mode }), { status: 400 });
 		await assert.rejects(request('/notes/search', { query: 'code type:notes,memory', mode }), { status: 400 });
 	}
-	assert.equal(calls.length, 2);
+	assert.equal(calls.length, 3);
 });
 
 test('a signed cursor rejects a changed source boundary even when result counts stay equal', async (t) => {
@@ -360,11 +366,11 @@ test('an attachment-only semantic chunk points to attachment text without exposi
 	assert.equal(results.hits[0].document.attachment_text_content, undefined);
 });
 
-test('a cursor without a shared generation checks the prior window even when its last id stays put', async (t) => {
+test('a cursor without a shared generation rechecks earlier pages even when its last window stays put', async (t) => {
 	const host = 'same-boundary';
 	const { names, perform } = fixture(t, host);
 	const input = { query: '*', types: ['notes', 'urls'], max_results: 2 };
-	const ids = ['A', 'B', 'C', 'D'];
+	const ids = ['A', 'B', 'C', 'D', 'E', 'F'];
 	perform.mock.mockImplementation(async ({ searches }) => ({ results: searches.map(({ collection, offset = 0, limit, per_page }) => {
 		const group = collection === names[0] ? ids : [];
 		return { found: group.length, hits: group.slice(offset, offset + (limit ?? per_page)).map((id) => ({ document: { id } })) };
@@ -372,13 +378,15 @@ test('a cursor without a shared generation checks the prior window even when its
 	const pagination = {};
 	const first = await searchMcp(host, input, { pagination });
 	assert.deepEqual(first.notes.hits.map((hit) => hit.document.id), ['A', 'B']);
-	[ids[0], ids[2]] = [ids[2], ids[0]];
+	const second = await searchMcp(host, { ...input, cursor: pagination.next_cursor }, { pagination });
+	assert.deepEqual(second.notes.hits.map((hit) => hit.document.id), ['C', 'D']);
+	[ids[0], ids[4]] = [ids[4], ids[0]];
 	await assert.rejects(searchMcp(host, { ...input, cursor: pagination.next_cursor }), { status: 400, code: 'invalid_cursor' });
 });
 
 test('successful index changes expire signed cursors across workers and a cached continuation overlaps only one hit', async (t) => {
 	const host = 'generation';
-	const { get, calls } = fixture(t, host, [200, 200]);
+	const { get, calls, set } = fixture(t, host, [200, 200]);
 	const input = { query: '*', types: ['notes', 'memory'], max_results: 100, per_page: 100 };
 	const pagination = {};
 	await searchMcp(host, { ...input, types: ['notes'] }, { pagination });
@@ -391,6 +399,21 @@ test('successful index changes expire signed cursors across workers and a cached
 	await searchMcp(host, input, { pagination });
 	await resume();
 	assert.deepEqual(calls.at(-1).map(({ offset, limit }) => [offset, limit]), [[49, 51], [49, 51]]);
+	set.mock.mockImplementationOnce(async () => false);
 	await removeDocumentsByIds(host, 'notes', ['moved']);
 	await assert.rejects(resume(), { code: 'invalid_cursor' });
+});
+
+test('uncached cursor checks stay bounded and leave numbered paging available', async (t) => {
+	const host = 'uncached';
+	const { calls } = fixture(t, host, [500, 0]);
+	const input = { query: '*', types: ['notes', 'memory'], max_results: 100, per_page: 100 };
+	const first = {};
+	await searchMcp(host, input, { pagination: first });
+	const second = {};
+	const results = await searchMcp(host, { ...input, cursor: first.next_cursor }, { pagination: second });
+	assert.equal(second.next_cursor, undefined);
+	assert.equal(results.notes.has_more, true);
+	assert.equal(calls.at(-1)[0].limit, 200);
+	assert.equal((await searchMcp(host, { ...input, page: 3 })).notes.hits[0].document.id, 'notes200');
 });

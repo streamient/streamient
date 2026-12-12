@@ -73,27 +73,36 @@ test('formatted notes reject text-only changes and ordinary text edits cannot ra
 	assert.deepEqual(write.mock.calls[0].arguments[0].content, { $in: ['', null] });
 	await updateNote(host, id, { content: '<p>new</p>' });
 	assert.equal(write.mock.calls[1].arguments[1].$set.text_content, 'new');
+	const paired = { content: '<p>Latest</p>', text_content: 'Explicit' };
+	await updateNote(host, id, paired, { channel: 'mcp' });
+	assert.equal(write.mock.calls[2].arguments[1].$set.text_content, 'Latest');
+	await updateNote(host, id, paired, { channel: 'web' });
+	assert.equal(write.mock.calls[3].arguments[1].$set.text_content, 'Explicit');
 });
 
 test('URL duplicate responses omit the body and windowed URL reads select only requested Unicode characters', async (t) => {
 	t.after(mockActiveProject());
 	const url = 'https://example.com/path';
-	const existing = { _id: id, url, normalized_url: url, project: id, title: 'Saved', is_indexed: false, text_content: 'x'.repeat(250000) };
+	const existing = { _id: id, url, normalized_url: url, project: id, title: 'Saved', tags: Array(1000).fill('tag'), is_indexed: false, text_content: 'x'.repeat(250000) };
 	t.mock.method(Url, 'findOne', (filter) => {
 		assert.deepEqual(filter.in_trash, { $ne: true });
 		if (filter.$or) return existing;
 		return { select(fields) {
 			assert.deepEqual(fields.text_content.$substrCP, [{ $ifNull: ['$text_content', ''] }, 1, 1]);
-			return { lean: async () => ({ _id: id, total_chars: 3, text_content: '😀' }) };
+			return { lean: async () => ({ _id: id, total_chars: 3, text_content: '😀', description: 'd'.repeat(250000) }) };
 		} };
 	});
 	const saved = await request('post', '/urls', { body: { project: id, url, title: 'Ignored' } });
 	assert.equal(saved.body.duplicate, true);
 	assert.equal(saved.body.url.title, 'Saved');
+	assert.equal(saved.body.url.metadata_truncated, true);
+	assert.equal(saved.body.url.tags.length, 20);
 	assert.equal(saved.body.url.is_indexed, false);
 	assert.ok(JSON.stringify(saved.body).length < 500);
 	const result = await request('get', '/urls/:id', { query: { mcp: 'true', offset: '1', limit: '1' } });
-	assert.deepEqual(result.body.url, { _id: id, text_content: '😀', offset: 1, total_chars: 3, has_more: true, next_offset: 2 });
+	const { description, ...fields } = result.body.url;
+	assert.equal(description.length, 400);
+	assert.deepEqual(fields, { _id: id, text_content: '😀', offset: 1, total_chars: 3, has_more: true, next_offset: 2, metadata_truncated: true });
 });
 
 test('MCP read limits reject invalid values before contacting storage', async () => {

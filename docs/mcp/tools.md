@@ -33,7 +33,7 @@ Use `type:note` for an inline filter. In keyword mode, code such as `type: "draf
 
 For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
 
-Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page and vault hits can include a character offset for the matching passage. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. In version 3, `metadata_truncated` flags shortened fields in URL results and email thread summaries. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page and vault hits can include a character offset for the matching passage. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
 
 Read up to three independent records at once. Run heavy searches one at a time. If the server returns a rate limit, wait for `retry_after_seconds` before retrying. Check `isError` and read the JSON in `content[0].text` for the error code and recovery instructions.
 
@@ -46,7 +46,7 @@ Lists return metadata. Use a read tool for the body. List pages start at 1 and a
 ## Notes
 
 ### `create_note`
-Create a new note in a project. On creation or edit, Streamient derives search text from HTML when you omit `text_content`.
+Create a new note in a project. When you supply HTML, Streamient derives search text from it even if you also send `text_content`. Use `text_content` for plain-text notes.
 
 | Parameter      | Type   | Required | Description                |
 | -------------- | ------ | -------- | -------------------------- |

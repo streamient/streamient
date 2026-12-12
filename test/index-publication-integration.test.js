@@ -124,7 +124,7 @@ test('real MCP search groups chunks before semantic, keyword, tag-only and budge
 		}
 		assert.deepEqual(ids.sort(), expected);
 	}
-	const result = await searchMcp(hostId, { ...filters, mode: 'keyword', query: 'zebracode' }, { type: 'notes' });
+	const result = await searchMcp(hostId, { ...filters, types: ['notes'], mode: 'keyword', query: 'zebracode' }, { type: 'notes' });
 	assert.equal(result.found, 1);
 	assert.match(result.hits[0].document.excerpt, /zebracode/);
 	const seen = [];
@@ -194,7 +194,7 @@ test('MCP API guards edits and reads only active vault text for this account', i
 	assert.equal(readUrl.body.url.total_chars, 4);
 	await Url.updateOne({ _id: url._id }, { $set: { in_trash: true } });
 	assert.equal((await request('put', '/urls/:id', url._id, { body: { title: 'Ignored' } })).statusCode, 404);
-	const created = (await request('post', '/notes', '', { userId: owner, body: { title: 'HTML', content: '<p>First &amp; last</p><p>Second</p><script>ignore</script>', project: project._id } })).body.note;
+	const created = (await request('post', '/notes', '', { userId: owner, body: { title: 'HTML', content: '<p>First &amp; last</p><p>Second</p><script>ignore</script>', text_content: 'stale', project: project._id } })).body.note;
 	assert.equal(created.text_content, 'First & last Second');
 	const editNote = (body) => request('put', '/notes/:id', created._id, { body });
 	assert.equal((await editNote({ text_content: 'Hidden' })).body.code, 'note_content_required');
@@ -204,7 +204,7 @@ test('MCP API guards edits and reads only active vault text for this account', i
 	assert.equal(updated.text_content, 'New zebranote');
 	assert.ok((await bulkIndexDocuments(hostId, 'notes', [updated]))[0].success);
 	assert.equal((await searchMcp(hostId, { mode: 'keyword', query: 'zebranote' }, { type: 'notes' })).found, 1);
-	assert.equal((await editNote({ content: '<p>Other</p>', text_content: 'Explicit' })).body.note.text_content, 'Explicit');
+	assert.equal((await editNote({ content: '<p>Other</p>', text_content: 'Explicit' })).body.note.text_content, 'Other');
 	const file = await ObsidianFile.create({ ...base, path: 'folder/test.pdf', modified_at: new Date(), connection: new mongoose.Types.ObjectId(), kind: 'document', extraction_status: 'complete', text_content: 'A🎉BC' });
 	const read = (options) => request('get', '/vault-files/:id', file._id, options);
 	const first = (await read({ query: { limit: '2' } })).body.file;

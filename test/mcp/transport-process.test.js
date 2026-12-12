@@ -31,7 +31,7 @@ async function backend(t) {
 		const projectId = req.headers.authorization === 'Token second-token' ? otherId : id;
 		res.json({ mcp_retrieval_version: app.retrievalVersion, features: { email_ingest: Boolean(app.email), git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
 	});
-	app.post('/api/v1/search/knowledge', (_req, res) => res.json({ results: { notes: { hits: [], found: 2, page: 2 } }, next_cursor: 'third' }));
+	app.post('/api/v1/search/knowledge', (_req, res) => res.json({ mcp_retrieval_version: app.retrievalVersion, results: { notes: { hits: [], found: 2, page: 2 }, ...(app.retrievalVersion === 3 ? { pages: { hits: [{ document: { id: 'p', parent_url_id: id, match_offset: 321 } }] } } : {}) }, next_cursor: 'third' }));
 	app.get('/api/v1/emails/:id', (_req, res) => res.json({ email: { _id: id } }));
 	app.get('/api/v1/emails/:id/thread', (req, res) => res.json({ thread: req.query.mcp ? { emails: [{ _id: id }], page: Number(req.query.page), limit: Number(req.query.limit), total: 1, has_more: false } : [{ _id: id }] }));
 	app.get('/api/v1/urls/:id', (req, res) => res.json({ url: { _id: id, text_content: 'Example', next_offset: req.query.offset === undefined ? undefined : 4 } }));
@@ -314,7 +314,9 @@ test('SDK discovery validates every request and baseline tools need only their t
 		assert.equal(result.structuredContent.data.notes, 1);
 	}
 	assert.deepEqual(requests.slice(4).map(r => r.url), ['/counts', '/counts']);
+	app.retrievalVersion = 3;
 	const search = await client.callTool({ name: 'search_knowledge', arguments: { query: 'release' } });
+	assert.equal(search.structuredContent.data.pages.hits[0].read_args.offset, 321);
 	assert.ok(search.structuredContent.data.notes);
 	assert.deepEqual(requests.slice(6).map(r => r.url), ['/search/knowledge']);
 	assert.ok(requests.at(-1).body.options.include_fields.notes);

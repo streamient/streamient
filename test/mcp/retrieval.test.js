@@ -205,3 +205,21 @@ test('note and memory writes expose search visibility only when indexing state i
 		assert.deepEqual((await catalog[`read_${type}`].handler({ id })).structuredContent.data, { id });
 	}
 });
+
+test('follow-up hints only advertise tools and arguments supported by the connected API', async () => {
+	const api = createMockApi({ post: async () => ({ results: {
+		pages: { hits: [{ document: { id: 'page', parent_url_id: 'url' } }] },
+		vault_files: { hits: [{ document: { id: 'file' } }] },
+		emails: { hits: [{ document: { id: 'email', match_field: 'attachment_text_content' } }] },
+	} }) });
+	for (const retrievalVersion of [0, 1, 2, 3]) {
+		const tools = createMcpToolCatalog(api, { retrievalVersion });
+		const { data } = (await tools.search_knowledge.handler({ query: 'test' })).structuredContent;
+		for (const type of ['pages', 'vault_files']) {
+			const hit = data[type].hits[0];
+			assert.equal(Boolean(hit.read_tool), retrievalVersion >= 1);
+			assert.equal(Boolean(hit.read_args), retrievalVersion >= 1);
+		}
+		assert.equal(Boolean(data.emails.hits[0].read_args), retrievalVersion >= 2);
+	}
+});

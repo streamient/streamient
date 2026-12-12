@@ -6,7 +6,7 @@ const DEFAULT_PER_PAGE = 5;
 const excludedFields = Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map((type) => [type, 'embedding']));
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
-export const MCP_RETRIEVAL_VERSION = 3;
+export { MCP_RETRIEVAL_VERSION } from './search-results.js';
 export const MCP_EXPECTED_UPDATED_AT = z.iso.datetime().optional().describe('Use updated_at to prevent stale edits');
 
 export const MCP_READ_WINDOW_SCHEMA = {
@@ -46,8 +46,11 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 					...(knowledge ? {} : { perPage: per_page }),
 				} : {}),
 			};
-			const { results, next_cursor } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
-			const data = slimSearchResults(results, { type, perPage: per_page });
+			const { results, next_cursor, mcp_retrieval_version } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
+			// Bare stateless calls skip discovery. A current knowledge response
+			// can still identify which follow-up tools its API supports.
+			const version = retrievalVersion || mcp_retrieval_version || 0;
+			const data = slimSearchResults(results, { type, perPage: per_page, retrievalVersion: version });
 			if (knowledge && retrievalVersion >= 2 && next_cursor) data.next_cursor = next_cursor;
 			return mcpJson(data);
 		},

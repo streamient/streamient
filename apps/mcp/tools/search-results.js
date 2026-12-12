@@ -1,3 +1,4 @@
+export const MCP_RETRIEVAL_VERSION = 3;
 export const MCP_SEARCH_FIELD_CHARS = 400;
 export const MCP_CURSOR_MAX_CHARS = 1024;
 
@@ -53,15 +54,15 @@ const MAPPED_FIELDS = new Set([...CONTENT_FIELDS, 'id', 'source_id']);
 const METADATA_FIELDS = Object.fromEntries(Object.entries(MCP_SEARCH_FIELDS).map(([type, fields]) => [type, fields.split(',').filter((name) => !MAPPED_FIELDS.has(name))]));
 const ALL_METADATA_FIELDS = [...new Set(Object.values(METADATA_FIELDS).flat())];
 
-export function slimSearchResults(results, { type, perPage } = {}) {
-	if (Array.isArray(results)) return results.map((hit) => slimSearchHit(hit, type));
+export function slimSearchResults(results, { type, perPage, retrievalVersion = MCP_RETRIEVAL_VERSION } = {}) {
+	if (Array.isArray(results)) return results.map((hit) => slimSearchHit(hit, type, retrievalVersion));
 	if (!results || typeof results !== 'object') return results;
-	if (Array.isArray(results.hits) || Array.isArray(results.grouped_hits)) return slimSearchCollection(results, type, perPage);
+	if (Array.isArray(results.hits) || Array.isArray(results.grouped_hits)) return slimSearchCollection(results, type, perPage, retrievalVersion);
 
-	return Object.fromEntries(Object.entries(results).map(([key, value]) => [key, slimSearchResults(value, { type: key, perPage })]));
+	return Object.fromEntries(Object.entries(results).map(([key, value]) => [key, slimSearchResults(value, { type: key, perPage, retrievalVersion })]));
 }
 
-function slimSearchCollection(collection, type, perPage) {
+function slimSearchCollection(collection, type, perPage, retrievalVersion) {
 	const hits = collection.hits || collection.grouped_hits.map((group) => group.hits?.[0]).filter(Boolean);
 	const found = collection.found ?? 0;
 	const page = collection.page ?? 1;
@@ -70,11 +71,11 @@ function slimSearchCollection(collection, type, perPage) {
 		out_of: collection.out_of ?? 0,
 		page,
 		has_more: collection.has_more ?? (perPage ? found > page * perPage : false),
-		hits: hits.map((hit) => slimSearchHit(hit, type)),
+		hits: hits.map((hit) => slimSearchHit(hit, type, retrievalVersion)),
 	};
 }
 
-function slimSearchHit(hit, type) {
+function slimSearchHit(hit, type, retrievalVersion) {
 	if (!hit || typeof hit !== 'object') return hit;
 
 	const document = hit.document || hit;
@@ -88,14 +89,14 @@ function slimSearchHit(hit, type) {
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
 	const rangeRead = collection === 'pages' || collection === 'vault_files';
-	if (READ_TOOLS[collection]) result.read_tool = READ_TOOLS[collection];
+	if (READ_TOOLS[collection] && (!rangeRead || retrievalVersion >= 1)) result.read_tool = READ_TOOLS[collection];
 	const matchOffset = document.match_offset;
 	const validOffset = Number.isSafeInteger(matchOffset) && matchOffset >= 0;
-	if (rangeRead && id !== undefined && (collection !== 'pages' || result.parent_url_id)) {
+	if (rangeRead && retrievalVersion >= 1 && id !== undefined && (collection !== 'pages' || result.parent_url_id)) {
 		if (validOffset) result.match_offset = matchOffset;
 		result.read_args = { id, ...(collection === 'pages' ? { parent_url_id: result.parent_url_id } : {}), ...(validOffset ? { offset: matchOffset } : {}) };
 	}
-	if (collection === 'emails' && id !== undefined && document.match_field === 'attachment_text_content') {
+	if (retrievalVersion >= 2 && collection === 'emails' && id !== undefined && document.match_field === 'attachment_text_content') {
 		result.match_field = document.match_field;
 		if (validOffset) result.match_offset = matchOffset;
 		result.read_args = { id, include_attachment_text: true, ...(validOffset ? { attachment_offset: matchOffset } : {}) };

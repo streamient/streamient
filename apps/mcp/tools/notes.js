@@ -25,7 +25,7 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
       inputSchema: {
         title: z.string(),
         content: z.string().optional().describe('Note content (HTML)'),
-        text_content: z.string().optional().describe('Search text, derived from HTML if omitted'),
+        text_content: z.string().optional().describe('Plain text for notes without HTML. HTML supplies its own search text.'),
         tags: z.array(z.string()).optional(),
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
       },

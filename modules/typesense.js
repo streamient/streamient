@@ -3,7 +3,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
-import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
+import { cacheDelete, cacheGet, cacheSet, getCache, getMongoCoordinator } from './cache.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
@@ -924,8 +924,25 @@ export async function indexDocument(host_id, type, doc, options = {}) {
 
 // Any successful index mutation may reorder hits without changing the count.
 // The shared generation must outlive a cursor and be visible across workers.
-function invalidateMcpCursors(hostId) {
-	return cacheSet(`mcp-search-generation:${hostId}`, randomUUID(), 86400).catch((err) => log.warn({ err, hostId }, 'Unable to invalidate MCP cursors'));
+async function invalidateMcpCursors(hostId) {
+	const key = `mcp-search-generation:${hostId}`;
+	try {
+		if (await cacheSet(key, randomUUID(), 86400)) return;
+		// A failed set can leave an old value readable after the cache recovers.
+		if (!await cacheDelete(key)) log.warn({ hostId }, 'Unable to invalidate MCP cursors');
+	} catch (err) {
+		log.warn({ err, hostId }, 'Unable to invalidate MCP cursors');
+	}
+}
+
+async function mcpSearchGeneration(hostId) {
+	const key = `mcp-search-generation:${hostId}`;
+	const current = await cacheGet(key, { l1: false });
+	if (current) return current;
+	const initial = randomUUID();
+	// Never overwrite a concurrent publication when seeding an idle tenant.
+	if (await getCache().add(key, initial, { ttlMs: 86400000 })) return initial;
+	return cacheGet(key, { l1: false });
 }
 
 /**
@@ -1735,7 +1752,7 @@ function mcpWindows(results, page, perPage, budget) {
 }
 
 // A shared generation catches index changes across workers. Also check the
-// previous boundary, or the previous window when the generation is unavailable.
+// previous boundary, or all consumed IDs when the shared cache is offline.
 const mcpCursorSecret = config.sessionSecret === 'change-me' ? randomUUID() : config.sessionSecret;
 
 function signMcpCursor(scope, payload) {
@@ -1824,7 +1841,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((key) => (!type || key === type) && (includeEmails || key !== 'emails') && SearchFilters.includesType(filters, key));
 	const capped = types.length > 1 && budget < perPage * types.length;
 	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
-	const generation = capped && (pagination || cursor !== undefined) ? await cacheGet(`mcp-search-generation:${hostId}`, { l1: false }) : null;
+	const generation = capped && (pagination || cursor !== undefined) ? await mcpSearchGeneration(hostId) : null;
 	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage, generation];
 	const continuation = cursor === undefined ? null : readMcpCursor(scope, cursor);
 	if (continuation) page = continuation.page;
@@ -1877,7 +1894,11 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				const slices = requests.length ? await mcpMultiSearch(hostId, requests) : [];
 				indexes.forEach((index, i) => {
 					const { boundary, overlap, found } = results[index];
-					if (overlap && mcpBoundary(slices[i].hits.splice(0, overlap)) !== boundary) throw invalidMcpCursor();
+					if (overlap) {
+						const prior = slices[i].hits.splice(0, overlap);
+						if (mcpBoundary(prior) !== boundary) throw invalidMcpCursor();
+						if (!generation) results[index].prior = prior;
+					}
 					if (slices[i].found !== found) {
 						if (continuation) throw invalidMcpCursor();
 						throw Object.assign(new Error('Search results changed. Retry the search.'), { status: 409 });
@@ -1895,11 +1916,14 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			});
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
 				const expires = continuation?.expires ?? Date.now() + 300_000;
-				const counts = results.map(({ found, out_of, hits, overlap, boundary }) => {
+				// Without a revision, keep verification inside one Typesense window.
+				// Larger reads can still use numbered pages with has_more.
+				const counts = results.map(({ found, out_of, hits, prior = [], overlap, boundary }) => {
 					if (!hits.length) return [found, out_of, overlap, boundary];
-					const previous = generation ? hits.slice(-1) : hits;
+					const previous = generation ? hits.slice(-1) : prior.concat(hits);
 					return [found, out_of, previous.length, mcpBoundary(previous)];
 				});
+				if (!generation && counts.some(([found, , overlap], index) => windows[index].offset + windows[index].limit < found && overlap + size > 250)) return output;
 				const payload = Buffer.from(JSON.stringify([expires, page + 1, counts])).toString('base64url');
 				pagination.next_cursor = payload + '.' + signMcpCursor(scope, payload);
 			}

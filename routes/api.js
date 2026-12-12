@@ -1,4 +1,5 @@
 import { requestEmailChange } from '../services/profile_email_service.js';
+import { boundSearchMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
 import { attachItemHtml } from '../modules/item_html.js';
 import { Router } from 'express';
 import { verifySync } from 'otplib';
@@ -225,7 +226,7 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ mcp_retrieval_version: 3, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {
@@ -542,7 +543,7 @@ router.get('/emails/:id/thread', async (req, res) => {
 		const { page = '1', limit = '20' } = req.query;
 		if (!validMcpLimit(limit, 50) || !validMcpLimit(page, Math.floor(Number.MAX_SAFE_INTEGER / Number(limit)))) return res.status(400).json({ error: 'Use a positive page and a limit from 1 to 50.' });
 		const thread = await emailIngestService.getEmailThread(req.host_id, req.params.id, { order, mcp: true, page: Number(page), limit: Number(limit) });
-		return res.json({ thread });
+		return res.json({ thread: { ...thread, emails: thread.emails.map(compactMetadata) } });
 	}
 	const thread = await emailIngestService.getEmailThread(req.host_id, req.params.id, { order });
 	res.json({ thread: thread.map(decorateEmailForClient) });
@@ -579,10 +580,21 @@ router.get('/urls', async (req, res) => {
 	res.json({ urls });
 });
 
+function compactMetadata(record) {
+	const result = { ...record };
+	for (const key of ['title', 'description', 'tags', 'subject', 'from', 'to', 'labels']) {
+		const value = record[key];
+		if (value === undefined) continue;
+		result[key] = boundSearchMetadata(key, value);
+		if (result[key]?.length !== value?.length) result.metadata_truncated = true;
+	}
+	return result;
+}
+
 function urlWriteResult(req, url) {
 	if (req.query?.mcp !== 'true') return urlService.attachScreenshotUrl(url);
 	const { _id, title, project, tags, crawl_enabled, is_indexed, updatedAt, sync_warning } = url;
-	return { _id, url: url.url, title, project, tags, crawl_enabled, is_indexed, updatedAt, sync_warning };
+	return compactMetadata({ _id, url: url.url, title, project, tags, crawl_enabled, is_indexed, updatedAt, sync_warning });
 }
 
 router.post('/urls', async (req, res) => {
@@ -603,7 +615,7 @@ router.get('/urls/:id', async (req, res) => {
 	if (windowed && !range) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
 	const url = await urlService.getUrl(req.host_id, req.params.id, { mcp, range });
 	if (!url) return res.status(404).json({ error: 'URL not found' });
-	res.json({ url: range ? textRange(url, range) : url });
+	res.json({ url: range ? compactMetadata(textRange(url, range)) : url });
 });
 
 router.get('/urls/:id/pages', async (req, res) => {
@@ -1297,7 +1309,7 @@ router.post('/search/knowledge', async (req, res) => {
 	if (mcp) {
 		const pagination = {};
 		const results = await searchMcp(req.host_id, req.body, { filters, includeEmails: emailEnabled, userId: req.userId, pagination });
-		return res.json({ results, ...pagination });
+		return res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
 	}
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });

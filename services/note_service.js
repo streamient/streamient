@@ -11,6 +11,11 @@ import { syncStreamientItem } from './obsidian_sync_service.js';
 
 const log = createLogger('note');
 
+function noteSearchText(data, ctx) {
+	if (ctx.channel === 'mcp' && data.content) return plainTextFromHtml(data.content);
+	return data.text_content ?? plainTextFromHtml(data.content);
+}
+
 export async function createNote(userId, host_id, data, ctx = {}) {
 	ctx.signal?.throwIfAborted();
 	await ctx.assertOwnership?.();
@@ -20,7 +25,7 @@ export async function createNote(userId, host_id, data, ctx = {}) {
 		const persist = async (session) => {
 			ctx.signal?.throwIfAborted();
 			if (!session) await ctx.assertOwnership?.();
-			const payload = { ...(ctx.idempotency_id ? { _id: ctx.idempotency_id } : {}), title: data.title, content: data.content || '', text_content: data.text_content ?? plainTextFromHtml(data.content), tags: data.tags || [], project, owner: userId, host_id, is_indexed: false };
+			const payload = { ...(ctx.idempotency_id ? { _id: ctx.idempotency_id } : {}), title: data.title, content: data.content || '', text_content: noteSearchText(data, ctx), tags: data.tags || [], project, owner: userId, host_id, is_indexed: false };
 			if (ctx.idempotency_id) return Note.findOneAndUpdate({ _id: ctx.idempotency_id, host_id, project }, { $setOnInsert: { ...payload, createdAt: new Date(), updatedAt: new Date() } }, { upsert: true, returnDocument: 'after', session, timestamps: false }).lean();
 			if (session) return (await Note.create([payload], { session }))[0];
 			return Note.create(payload);
@@ -81,7 +86,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	const update = {};
 	if (data.title !== undefined) update.title = data.title;
 	if (data.content !== undefined) update.content = data.content;
-	if (data.content !== undefined || data.text_content !== undefined) update.text_content = data.text_content ?? plainTextFromHtml(data.content);
+	if (data.content !== undefined || data.text_content !== undefined) update.text_content = noteSearchText(data, ctx);
 	if (data.tags !== undefined) update.tags = data.tags;
 	if (data.project !== undefined) update.project = data.project;
 	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one note field to update.'), { status: 400, code: 'empty_note_update' });

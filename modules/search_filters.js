@@ -14,7 +14,7 @@ export class SearchFilters {
 			return ' ';
 		}).replace(/(?:^|\s)type:([^\s]*)/gi, (token, values, index, text) => {
 			// In code, "type: value" is a property. Inline filters use "type:value".
-			if (keyword && !values && /^\s+\S/.test(text.slice(index + token.length))) return token;
+			if (keyword && ((!values && /^\s+\S/.test(text.slice(index + token.length))) || /^["']/.test(values))) return token;
 			inlineTypes.push(...values.split(','));
 			return ' ';
 		}).trim();
@@ -26,7 +26,7 @@ export class SearchFilters {
 		};
 		const explicit = (input.types || []).map(normalize);
 		const inline = inlineTypes.map(normalize);
-		if (endpointType && explicit.length && !explicit.includes(endpointType)) throw Object.assign(new Error('Types conflict with the requested collection'), { status: 400 });
+		if (endpointType && explicit.some((type) => type !== endpointType)) throw Object.assign(new Error('Types conflict with the requested collection'), { status: 400 });
 		if (strictTypes && inline.some((type) => (endpointType && type !== endpointType) || (explicit.length && !explicit.includes(type)))) throw Object.assign(new Error('Inline type filter conflicts with types'), { status: 400 });
 		const normalizedTypes = [...new Set(strictTypes && inline.length ? inline : [...explicit, ...inline])].sort();
 		const project_id = String(input.project_id || '').trim();
