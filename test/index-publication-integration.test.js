@@ -337,3 +337,29 @@ test('v4 search hints open matching Unicode passages and graph writes fence both
 	assert.equal(fenced.__v, url.__v + 1);
 	assert.deepEqual(fenced.updatedAt, url.updatedAt);
 });
+
+test('v5 search jumps to matching Unicode text in notes, memories and email bodies', integration, async t => {
+	const { hostId, owner, project } = await isolatedIndex(t);
+	const { Email } = await import('../model/email.js');
+	const { getEmail } = await import('../services/email_ingest_service.js');
+	const { getMemory } = await import('../services/memory_service.js');
+	const { getNote } = await import('../services/note_service.js');
+	const { slimSearchResults } = await import('../apps/mcp/tools/search-results.js');
+	const base = { host_id: hostId, project: project._id, owner };
+	const prefix = '😀 '.repeat(6100);
+	const query = 'zebraunicode';
+	const body = prefix + query + ' evidence';
+	const note = await Note.create({ ...base, title: 'Note', text_content: body });
+	const memory = await Memory.create({ ...base, title: 'Memory', content: body });
+	const email = await Email.create({ ...base, subject: 'Email', text_content: body });
+	for (const [type, doc, read] of [['notes', note, getNote], ['memory', memory, getMemory], ['emails', email, getEmail]]) {
+		assert.ok((await bulkIndexDocuments(hostId, type, [doc.toObject()]))[0].success);
+		const result = await searchMcp(hostId, { query, mode: 'keyword', types: [type], project_id: String(project._id) });
+		const [hit] = slimSearchResults(result, { retrievalVersion: 5 })[type].hits;
+		assert.equal(hit.match_offset, Array.from(prefix).length, type);
+		const { id, offset } = hit.read_args;
+		const range = { offset, limit: query.length };
+		const section = await read(hostId, id, type === 'emails' ? { mcp: true, bodyRange: range } : { mcp: true, range });
+		assert.equal((section.body_text || section).text_content, query, type);
+	}
+});
