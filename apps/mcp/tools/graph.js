@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
+import { MCP_RETRIEVAL_VERSION } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -8,7 +9,8 @@ const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWor
 /**
  * MCP tool definitions: Graph Links
  */
-export function graphTools(api) {
+export function graphTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+    const bounded = retrievalVersion >= 3;
     return {
         create_link: {
             description: 'Create a link between two items (notes, memories, URLs, or emails)',
@@ -41,7 +43,7 @@ export function graphTools(api) {
         },
 
         get_graph: {
-            description: 'Get up to 500 knowledge graph nodes and their edges, with metadata about partial results and truncation. Includes manual links, tag-based connections, and optional semantic similarity edges.',
+            description: bounded ? 'Get up to 100 knowledge graph nodes and 200 edges, with metadata about partial results and truncation.' : 'Get up to 500 knowledge graph nodes and their edges, with metadata about partial results and truncation. Includes manual links, tag-based connections, and optional semantic similarity edges.',
             annotations: READ_ONLY,
             outputSchema: MCP_JSON_OUTPUT_SCHEMA,
             inputSchema: {
@@ -49,14 +51,23 @@ export function graphTools(api) {
                 include_tags: z.boolean().optional().describe('Include tag-based edges (default: true)'),
                 include_semantic: z.boolean().optional().describe('Include semantic similarity edges (default: false)'),
                 semantic_threshold: z.number().optional().describe('Semantic similarity threshold 0-1 (default: 0.7)'),
+                ...(bounded ? {
+                    node_limit: z.number().int().min(1).max(100).default(100),
+                    edge_limit: z.number().int().min(1).max(200).default(200),
+                } : {}),
             },
             handler: async (args) => {
                 const params = new URLSearchParams();
+                if (bounded) {
+                    params.set('mcp', 'true');
+                    params.set('node_limit', args.node_limit ?? 100);
+                    params.set('edge_limit', args.edge_limit ?? 200);
+                }
                 if (args.project_id) params.set('project_id', args.project_id);
                 if (args.include_tags !== undefined) params.set('include_tags', args.include_tags);
                 if (args.include_semantic !== undefined) params.set('include_semantic', args.include_semantic);
                 if (args.semantic_threshold !== undefined) params.set('semantic_threshold', args.semantic_threshold);
-                const data = await api.get(`/graph?${params.toString()}`);
+                const data = await api.get(params.size ? `/graph?${params}` : '/graph');
                 return mcpJson(data);
             },
         },

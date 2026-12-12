@@ -135,19 +135,18 @@ describe('MCP Tools — Notes', () => {
         assert.equal(api.lastCall.method, 'POST');
         assert.equal(api.lastCall.path, '/notes/search');
         assert.equal(api.lastCall.body.query, 'hello');
-        assert.equal(api.lastCall.body.options.perPage, 5);
+        assert.equal(api.lastCall.body.per_page, 5);
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed));
     });
 
-    it('search_notes — passes optional per_page as options.perPage', async () => {
+    it('search_notes — passes optional per_page in the search body', async () => {
         await tools.search_notes.handler({ query: 'hello', per_page: 3 });
-        assert.equal(api.lastCall.body.options.perPage, 3);
+        assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('search_notes — requests lean searchable body fields for excerpts', async () => {
+    it('search_notes — requests server-projected MCP results', async () => {
         await tools.search_notes.handler({ query: 'hello' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,text_content,tags,project_id');
-        assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 });

@@ -33,6 +33,9 @@ async function backend(t) {
 	});
 	app.post('/api/v1/search/knowledge', (_req, res) => res.json({ results: { notes: { hits: [], found: 2, page: 2 } }, next_cursor: 'third' }));
 	app.get('/api/v1/emails/:id', (_req, res) => res.json({ email: { _id: id } }));
+	app.get('/api/v1/emails/:id/thread', (req, res) => res.json({ thread: req.query.mcp ? { emails: [{ _id: id }], page: Number(req.query.page), limit: Number(req.query.limit), total: 1, has_more: false } : [{ _id: id }] }));
+	app.get('/api/v1/urls/:id', (req, res) => res.json({ url: { _id: id, text_content: 'Example', next_offset: req.query.offset === undefined ? undefined : 4 } }));
+	app.get('/api/v1/graph', (_req, res) => res.json({ nodes: [], edges: [], metadata: { truncated: true, edges_truncated: true } }));
 	app.put('/api/v1/notes/:id', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.post('/api/v1/notes', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.delete('/api/v1/notes/:id', (_req, res) => res.json({ ok: true }));
@@ -74,6 +77,8 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
 	const { tools } = await invoke({ method: 'tools/list' });
 	assert.ok(!tools.some(tool => /email|git_repo/.test(tool.name)));
+	assert.ok(!tools.some(tool => tool.name === 'read_page' || tool.name === 'read_vault_file'));
+	assert.doesNotMatch(instructions, /next_cursor|next_offset|max_results|keyword/);
 	assert.equal((await invoke(call('create_note', { title: 'sensitive-title' }))).structuredContent.data.project_id, id);
 	assert.equal((await invoke(call('delete_note', { id }))).isError, undefined);
 	const missing = await invoke(call('read_note', { id }));
@@ -85,7 +90,7 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	for (const request of [call('update_note', { id, expected_updated_at: new Date().toISOString() }), call('search_urls', { query: 'example', project_id: id })]) {
 		const result = await invoke(request);
 		assert.equal(result.isError, true);
-		assert.match(result.content[0].text, /updated Streamient API/);
+		assert.match(result.content[0].text, /Unrecognized key/);
 	}
 	const closed = once(child, 'close');
 	child.stdin.end();
@@ -201,6 +206,9 @@ test('HTTP returns only known error codes, bounded guidance and retry timing', {
 		[409, 'stale_record', 'stale_record'],
 		[409, 'markdown_required', 'markdown_required'],
 		[400, 'invalid_cursor', 'invalid_cursor'],
+		[400, 'note_content_required', 'note_content_required'],
+		[400, 'empty_memory_update', 'empty_memory_update'],
+		[400, 'empty_url_update', 'empty_url_update'],
 		[409, 'sensitive-internal-code', 'conflict'],
 		[409, 'stale_record', 'conflict', null, 'sensitive-'.repeat(5000)],
 		[500, 'sensitive-internal-code', 'api_error'],
@@ -227,13 +235,14 @@ test('HTTP negotiates retrieval v1 and v2 per call and rechecks feature access',
 	assert.equal((await invoke(call('update_note', { id, expected_updated_at: new Date().toISOString(), title: 'updated' }))).structuredContent.data.title, 'updated');
 	const search = call('search_knowledge', { query: 'release', max_results: 2 });
 	assert.ok((await invoke(search)).structuredContent);
+	assert.deepEqual(requests.at(-1).body.options, { mcp: true });
 	const cursor = call('search_knowledge', { ...search.params.arguments, cursor: 'second' });
 	const attachments = call('read_email', { id, include_attachment_text: true, attachment_offset: 0, attachment_limit: 2 });
 	const beforeUnsupported = requests.length;
 	for (const request of [cursor, attachments, call('read_email', { id, attachment_offset: 0 }), call('read_email', { id, attachment_limit: 1 })]) {
 		const reply = await invoke(request);
 		assert.equal(reply.isError, true);
-		assert.match(reply.content[0].text, /retrieval v2, connected v1/);
+		assert.match(reply.content[0].text, /Unrecognized key/);
 	}
 	assert.deepEqual(requests.slice(beforeUnsupported).map(r => r.url), ['/features', '/features', '/features', '/features']);
 	app.retrievalVersion = 2;
@@ -245,6 +254,51 @@ test('HTTP negotiates retrieval v1 and v2 per call and rechecks feature access',
 	app.email = false;
 	assert.equal((await invoke(attachments)).isError, true);
 	assert.equal(requests.at(-1).url, '/features');
+});
+
+test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout: 15000 }, async t => {
+	const { app, invoke, requests } = await startHttp(t);
+	app.email = true;
+	for (const version of [0, 1, 2, 3]) {
+		app.retrievalVersion = version;
+		const { capabilities, instructions } = await invoke(init);
+		assert.equal(capabilities.experimental['streamient/retrieval'].version, version);
+		const { tools } = await invoke({ method: 'tools/list' });
+		const properties = Object.fromEntries(tools.map(tool => [tool.name, tool.inputSchema.properties]));
+		for (const name of ['mode', 'tags', 'page', 'types', 'max_results']) assert.equal(Boolean(properties.search_knowledge[name]), version >= 1);
+		assert.ok(properties.search_knowledge.project_id);
+		assert.equal(Boolean(properties.search_notes.project_id), version >= 1);
+		assert.equal(Boolean(properties.update_note.expected_updated_at), version >= 1);
+		assert.equal(Boolean(properties.update_memory.expected_updated_at), version >= 1);
+		assert.equal(Boolean(properties.read_page), version >= 1);
+		assert.equal(Boolean(properties.read_vault_file), version >= 1);
+		assert.equal(Boolean(properties.search_knowledge.cursor), version >= 2);
+		assert.equal(Boolean(properties.read_email.include_attachment_text), version >= 2);
+		assert.equal(Boolean(properties.read_url.offset), version >= 3);
+		assert.equal(Boolean(properties.get_email_thread.page), version >= 3);
+		assert.equal(Boolean(properties.get_graph.node_limit), version >= 3);
+		assert.equal(instructions.includes('`types` before applying a combined `max_results` cap'), version >= 1);
+		assert.equal(instructions.includes('`next_cursor` as `cursor`'), version >= 2);
+		assert.equal(instructions.includes('search_pending'), version >= 3);
+		const url = await invoke(call('read_url', { id }));
+		assert.equal(url.structuredContent.data.id, id);
+		assert.equal(requests.at(-1).url, `/urls/${id}?mcp=true${version >= 3 ? '&offset=0&limit=4000' : ''}`);
+		const thread = await invoke(call('get_email_thread', { id }));
+		assert.equal(Array.isArray(thread.structuredContent.data), version < 3);
+		assert.equal(requests.at(-1).url, `/emails/${id}/thread${version >= 3 ? '?mcp=true&page=1&limit=20' : ''}`);
+		const graph = await invoke(call('get_graph'));
+		assert.equal(graph.structuredContent.data.metadata.edges_truncated, true);
+		assert.equal(requests.at(-1).url, version >= 3 ? '/graph?mcp=true&node_limit=100&edge_limit=200' : '/graph');
+		if (version === 2) {
+			const before = requests.length;
+			for (const request of [call('read_url', { id, offset: 0 }), call('get_email_thread', { id, page: 1 }), call('get_graph', { node_limit: 20 })]) {
+				const reply = await invoke(request);
+				assert.equal(reply.isError, true);
+				assert.match(reply.content[0].text, /Unrecognized key/);
+			}
+			assert.deepEqual(requests.slice(before).map(item => item.url), ['/features', '/features', '/features']);
+		}
+	}
 });
 
 test('SDK discovery validates every request and baseline tools need only their target endpoint', { timeout: 15000 }, async t => {
@@ -260,6 +314,10 @@ test('SDK discovery validates every request and baseline tools need only their t
 		assert.equal(result.structuredContent.data.notes, 1);
 	}
 	assert.deepEqual(requests.slice(4).map(r => r.url), ['/counts', '/counts']);
+	const search = await client.callTool({ name: 'search_knowledge', arguments: { query: 'release' } });
+	assert.ok(search.structuredContent.data.notes);
+	assert.deepEqual(requests.slice(6).map(r => r.url), ['/search/knowledge']);
+	assert.ok(requests.at(-1).body.options.include_fields.notes);
 	app.revoked = true;
 	await assert.rejects(client.callTool({ name: 'get_project_counts', arguments: {} }), /401|Invalid access token/);
 });

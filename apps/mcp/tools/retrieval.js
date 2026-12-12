@@ -6,14 +6,15 @@ const DEFAULT_PER_PAGE = 5;
 const excludedFields = Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map((type) => [type, 'embedding']));
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
+export const MCP_RETRIEVAL_VERSION = 3;
 export const MCP_EXPECTED_UPDATED_AT = z.iso.datetime().optional().describe('Use updated_at to prevent stale edits');
 
 export const MCP_READ_WINDOW_SCHEMA = {
-	offset: z.number().int().min(0).default(0).describe('Use next_offset'),
-	limit: z.number().int().min(1).max(20000).default(4000),
+	offset: z.number().int().min(0).default(0).describe('Code point offset. Continue with next_offset.'),
+	limit: z.number().int().min(1).max(20000).default(4000).describe('Maximum code points'),
 };
 
-export function mcpSearchTool(api, path, description, type) {
+export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 	const knowledge = type === undefined;
 	return {
 		description,
@@ -21,27 +22,33 @@ export function mcpSearchTool(api, path, description, type) {
 		outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 		inputSchema: {
 			query: z.string(),
-			project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for all projects'),
-			tags: z.array(z.string()).optional().describe('Require all. Use query "" for tags only.'),
-			page: z.number().int().min(1).optional().describe('Follow has_more'),
+			...(knowledge || retrievalVersion >= 1 ? { project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for all projects') } : {}),
 			per_page: z.number().int().min(1).max(100).default(DEFAULT_PER_PAGE).describe('Results per collection'),
-			mode: z.enum(['semantic', 'keyword']).optional().describe('keyword skips embeddings'),
-			...(knowledge ? {
-				types: z.array(z.enum(Object.keys(MCP_SEARCH_FIELDS))).min(1).optional(),
+			...(retrievalVersion >= 1 ? {
+				tags: z.array(z.string()).optional().describe('Require all. Use query "" for tags only.'),
+				page: z.number().int().min(1).optional().describe('Follow has_more'),
+				mode: z.enum(['semantic', 'keyword']).optional().describe('keyword skips embeddings'),
+			} : {}),
+			...(knowledge && retrievalVersion >= 1 ? {
+				types: z.array(z.enum(Object.keys(MCP_SEARCH_FIELDS))).min(1).optional().describe('Select known source types before setting max_results'),
+				max_results: z.number().int().min(1).max(100).optional().describe('Total hits per page after type filtering'),
+			} : {}),
+			...(knowledge && retrievalVersion >= 2 ? {
 				cursor: z.string().min(1).max(MCP_CURSOR_MAX_CHARS).optional().describe('Pass next_cursor instead of page. Keep filters and limits.'),
-				max_results: z.number().int().min(1).max(100).optional().describe('Total hits per page'),
 			} : {}),
 		},
 		handler: async ({ query, project_id, tags, page, per_page = DEFAULT_PER_PAGE, mode, types, max_results, cursor }) => {
 			const options = {
 				mcp: true,
-				include_fields: knowledge ? MCP_SEARCH_FIELDS : MCP_SEARCH_FIELDS[type],
-				exclude_fields: knowledge ? excludedFields : 'embedding',
-				...(knowledge ? {} : { perPage: per_page }),
+				...(retrievalVersion === 0 ? {
+					include_fields: knowledge ? MCP_SEARCH_FIELDS : MCP_SEARCH_FIELDS[type],
+					exclude_fields: knowledge ? excludedFields : 'embedding',
+					...(knowledge ? {} : { perPage: per_page }),
+				} : {}),
 			};
 			const { results, next_cursor } = await api.post(path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), options });
 			const data = slimSearchResults(results, { type, perPage: per_page });
-			if (knowledge && next_cursor) data.next_cursor = next_cursor;
+			if (knowledge && retrievalVersion >= 2 && next_cursor) data.next_cursor = next_cursor;
 			return mcpJson(data);
 		},
 	};

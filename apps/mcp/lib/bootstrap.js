@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { retryAfterSeconds } from './errors.js';
+import { MCP_RETRIEVAL_VERSION } from '../tools/retrieval.js';
 
 // Cache only an ID. Never cache credential validation or feature access.
 export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_BOOTSTRAP_TTL_MS) || 600_000 } = {}) {
@@ -26,7 +27,7 @@ export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_B
 			}
 			cache.set(key, { id: defaultProjectId, expires: now + ttlMs });
 		}
-		return { defaultProjectId, retrievalVersion: Number.isInteger(mcp_retrieval_version) ? Math.min(2, Math.max(0, mcp_retrieval_version)) : 0, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
+		return { defaultProjectId, retrievalVersion: Number.isInteger(mcp_retrieval_version) ? Math.min(MCP_RETRIEVAL_VERSION, Math.max(0, mcp_retrieval_version)) : 0, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
 	};
 }
 
