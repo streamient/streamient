@@ -7,7 +7,7 @@ import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
-import { boundSearchMetadata, cleanSearchText, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS } from '../apps/mcp/tools/search-results.js';
+import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS, searchPreview } from '../apps/mcp/tools/search-results.js';
 import { SearchFilters } from './search_filters.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
@@ -25,6 +25,8 @@ let client;
 const _ts_exlude_default = 'embedding';
 const _chunk_size = 3000;
 const _chunk_overlap = 200;
+const _chunk_step = _chunk_size - _chunk_overlap;
+const rangedTextTypes = new Set(['pages', 'vault_files', 'urls']);
 
 // Single shared collection for all tenants' conversation history.
 // Isolation is enforced via the conversation model_id, which encodes host + user.
@@ -238,8 +240,7 @@ function chunkString(text) {
 	if (text.length <= _chunk_size) return [typeof text === 'string' ? text : text.join('')];
 
 	const chunks = [];
-	const step = _chunk_size - _chunk_overlap;
-	for (let i = 0; i < text.length; i += step) {
+	for (let i = 0; i < text.length; i += _chunk_step) {
 		const part = text.slice(i, i + _chunk_size);
 		chunks.push(typeof part === 'string' ? part : part.join(''));
 		if (i + _chunk_size >= text.length) break;
@@ -293,36 +294,36 @@ function chunkTypesenseDoc(type, doc, token) {
 	if (!fields?.length) return [sanitizeDeep(doc)];
 
 	const sourceId = doc.source_id || doc.id;
-	// Page reads use the sanitized index. Vault reads use the original Mongo text.
-	const ranged = type === 'pages' || type === 'vault_files';
-	const source = ranged ? String(doc.text_content || '') : '';
-	const text = type === 'pages' ? sanitizeText(source) : source;
-	const characters = /[\uD800-\uDBFF]/.test(text) ? Array.from(text) : text;
 	const chunkSpecs = [];
 	for (const field of fields) {
 		const value = String(doc[field] || '');
-		if (!value) continue;
-		const chunks = chunkString(ranged ? characters : value);
-		for (const chunk of chunks) {
-			chunkSpecs.push({ field, chunk });
+		if (!value && fields.length > 1) continue;
+		// Pages read the sanitized index. Other range reads use the original Mongo text.
+		const text = type === 'pages' ? sanitizeText(value) : value;
+		const attachment = field === 'attachment_text_content';
+		const ranged = rangedTextTypes.has(type) || attachment;
+		const characters = ranged && /[\uD800-\uDBFF]/.test(text) ? Array.from(text) : text;
+		for (const [index, chunk] of chunkString(characters).entries()) {
+			// Email chunk_index includes body chunks. Attachment offsets must start at zero.
+			chunkSpecs.push({ field, chunk, ...(ranged ? { total_chars: characters.length } : {}), ...(attachment ? { attachment_offset: index * _chunk_step } : {}) });
 		}
 	}
 
 	if (!chunkSpecs.length) chunkSpecs.push({ field: fields[0], chunk: '' });
 
-	return chunkSpecs.map((spec, index) => {
+	return chunkSpecs.map(({ field, chunk, ...range }, index) => {
 		const chunkDoc = {
 			...doc,
 			id: claimChunkId(sourceId, index, token),
 			source_id: sourceId,
 			chunk_index: index,
 			chunk_count: chunkSpecs.length,
-			...(ranged ? { total_chars: characters.length } : {}),
+			...range,
 			...(token ? { claim: token } : {}),
 		};
 
-		for (const field of fields) {
-			chunkDoc[field] = field === spec.field ? spec.chunk : '';
+		for (const name of fields) {
+			chunkDoc[name] = field === name ? chunk : '';
 		}
 
 		return sanitizeDeep(chunkDoc);
@@ -598,6 +599,7 @@ const schemas = {
 			{ name: 'title', type: 'string' },
 			{ name: 'description', type: 'string', optional: true },
 			{ name: 'text_content', type: 'string', optional: true },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
 			{ name: 'tags', type: 'string[]', facet: true, optional: true },
 			{ name: 'project_id', type: 'string', facet: true },
 			{ name: 'in_trash', type: 'bool', facet: true, optional: true },
@@ -628,6 +630,8 @@ const schemas = {
 			{ name: 'subject', type: 'string', optional: true },
 			{ name: 'text_content', type: 'string', optional: true },
 			{ name: 'attachment_text_content', type: 'string', optional: true },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
+			{ name: 'attachment_offset', type: 'int32', optional: true, index: false },
 				{ name: 'from', type: 'string[]', optional: true },
 				{ name: 'to', type: 'string[]', optional: true },
 				{ name: 'cc', type: 'string[]', optional: true },
@@ -1459,10 +1463,9 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 		`source_id:=${exactFilterValue(pageId)}`,
 	);
 	const { range } = deps;
-	const step = _chunk_size - _chunk_overlap;
-	const first = range ? Math.max(0, Math.floor((range.offset - _chunk_overlap) / step)) : 0;
-	const start = range ? range.offset - first * step : 0;
-	const limit = range ? Math.max(1, Math.ceil((start + range.limit - _chunk_overlap) / step)) : 0;
+	const first = range ? Math.max(0, Math.floor((range.offset - _chunk_overlap) / _chunk_step)) : 0;
+	const start = range ? range.offset - first * _chunk_step : 0;
+	const limit = range ? Math.max(1, Math.ceil((start + range.limit - _chunk_overlap) / _chunk_step)) : 0;
 	const chunks = [];
 	let page = 1;
 	let found = 0;
@@ -1771,6 +1774,10 @@ function invalidMcpCursor() {
 	return Object.assign(new Error('Invalid or expired search cursor. Restart from page 1.'), { status: 400, code: 'invalid_cursor' });
 }
 
+function changedMcpSearch() {
+	return Object.assign(new Error('Search results changed. Restart from page 1.'), { status: 409, code: 'search_changed' });
+}
+
 function readMcpCursor(scope, cursor) {
 	if (typeof cursor !== 'string' || cursor.length > MCP_CURSOR_MAX_CHARS || !/^[\w-]+\.[\w-]{43}$/.test(cursor)) throw invalidMcpCursor();
 	const [payload, signature] = cursor.split('.');
@@ -1780,36 +1787,32 @@ function readMcpCursor(scope, cursor) {
 	return { expires, page, counts };
 }
 
-function mcpHit(hit, query) {
-	const { content, text_content, attachment_text_content, chunk_index, total_chars, ...document } = hit.document;
+function mcpHit(hit, matchIndex) {
+	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
 	const highlighted = fields.find(snippet);
-	const attachment = highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (query && attachment_text_content.toLowerCase().includes(query) && !text_content.toLowerCase().includes(query)));
+	const attachment = highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (matchIndex(attachment_text_content) >= 0 && matchIndex(text_content) < 0));
 	if (attachment) document.match_field = 'attachment_text_content';
 	const evidence = highlighted ? snippet(highlighted) : attachment ? attachment_text_content : content || text_content || document.description || document.excerpt || '';
 	const text = cleanSearchText(String(evidence));
 	// Only code-point chunks carry total_chars. Older indexes use UTF-16 units.
-	if (text_content && Number.isSafeInteger(total_chars) && Number.isSafeInteger(chunk_index) && chunk_index >= 0) {
-		const start = chunk_index * (_chunk_size - _chunk_overlap);
-		if (start < total_chars) {
-			document.match_offset = start;
-			// Sanitizing vault controls can shorten a chunk. Keep the safe start in that case.
-			if (query && query.length <= text_content.length && Array.from(text_content).length === Math.min(_chunk_size, total_chars - start)) {
-				const match = text_content.search(new RegExp(RegExp.escape(query), 'iu'));
-				if (match > 0) document.match_offset += Array.from(text_content.slice(0, match)).length;
-			}
+	const source = attachment ? attachment_text_content : text_content;
+	const start = attachment ? attachment_offset : Number.isSafeInteger(chunk_index) ? chunk_index * _chunk_step : undefined;
+	if (source && highlighted !== 'description' && Number.isSafeInteger(total_chars) && Number.isSafeInteger(start) && start >= 0 && start < total_chars) {
+		document.match_offset = start;
+		// Sanitizing controls can shorten a chunk. Keep the safe start in that case.
+		const match = matchIndex(source);
+		if (match > 0 && Array.from(source).length === Math.min(_chunk_size, total_chars - start)) {
+			document.match_offset += Array.from(source.slice(0, match)).length;
 		}
 	}
-	for (const key of Object.keys(document)) document[key] = boundSearchMetadata(key, document[key]);
 	if (text) {
-		const lower = text.toLowerCase();
-		const match = lower.indexOf(query);
-		const start = Math.max(0, Math.min(match - 120, text.length - MCP_SEARCH_FIELD_CHARS));
-		document.excerpt = text.slice(start, start + MCP_SEARCH_FIELD_CHARS);
+		const previewStart = Math.max(0, Math.min(matchIndex(text) - 120, text.length - MCP_SEARCH_FIELD_CHARS));
+		document.excerpt = searchPreview(text, previewStart);
 	}
 	if (document.crawled_at) document.updated_at ??= document.crawled_at;
-	return sanitizeDeep({ document, vector_distance: hit.vector_distance, text_match_info: hit.text_match_info });
+	return sanitizeDeep({ document: compactMetadata(document), vector_distance: hit.vector_distance, text_match_info: hit.text_match_info });
 }
 
 async function mcpMultiSearch(hostId, searches) {
@@ -1853,7 +1856,10 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	if (continuation) page = continuation.page;
 	if (!types.length) return type ? { found: 0, page, hits: [], has_more: false } : {};
 	const semantic = filters.query && mode === 'semantic';
-	const query = filters.query.toLowerCase();
+	const query = filters.query;
+	// Match the original string. Lowercasing can change the number of code points.
+	let pattern;
+	const matchIndex = (value) => query && query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
 	const searches = types.map((key) => {
 		const fields = QUICK_SEARCH_FIELDS[key];
 		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters));
@@ -1865,7 +1871,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			group_by: 'source_id',
 			group_limit: 1,
 			group_missing_values: false,
-			include_fields: ['pages', 'vault_files'].includes(key) ? fields.include_fields + ',chunk_index,total_chars' : fields.include_fields,
+			include_fields: fields.include_fields + (rangedTextTypes.has(key) ? ',chunk_index,total_chars' : key === 'emails' ? ',attachment_offset,total_chars' : ''),
 			...(filterBy ? { filter_by: filterBy } : {}),
 			// A fixed candidate set prevents page size from changing vector ranks.
 			...(semantic ? { vector_query: 'embedding:([], k:1000)' } : { highlight_fields: fields.highlight_fields }),
@@ -1907,7 +1913,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 					}
 					if (slices[i].found !== found) {
 						if (continuation) throw invalidMcpCursor();
-						throw Object.assign(new Error('Search results changed. Retry the search.'), { status: 409 });
+						throw changedMcpSearch();
 					}
 					results[index].hits.push(...slices[i].hits);
 				});
@@ -1916,12 +1922,12 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			types.forEach((key, index) => {
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
-				if ((capped && hits.length < limit) || (limit && !hits.length && offset < found)) throw new Error('Missing Typesense search page');
-				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, query));
+				if (hits.length < Math.min(limit, found - offset)) throw changedMcpSearch();
+				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, matchIndex));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
 			// A publication may complete while the continuation or refill is in flight.
-			if (checkRevision && generation !== await revision()) throw invalidMcpCursor();
+			if (checkRevision && generation !== await revision()) throw continuation ? invalidMcpCursor() : changedMcpSearch();
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
 				const expires = continuation?.expires ?? Date.now() + 300_000;
 				// Without a revision, keep verification inside one Typesense window.

@@ -18,7 +18,9 @@ export class SearchFilters {
 			inlineTypes.push(...values.split(','));
 			return ' ';
 		}).trim();
-		if (/(?:^|\s)tag:/i.test(query)) throw Object.assign(new Error('Complete the tag filter; use quotes for tags containing spaces.'), { status: 400 });
+		// Keyword code can contain "tag: string". Inline filters require a value immediately after the colon.
+		const invalidTag = keyword ? /(?:^|\s)tag:(?!\s+\S)/i : /(?:^|\s)tag:/i;
+		if (invalidTag.test(query)) throw Object.assign(new Error('Complete the tag filter; use quotes for tags containing spaces.'), { status: 400 });
 		const normalize = (value) => {
 			const type = value.trim().toLowerCase();
 			if (!Object.hasOwn(this.typeNames, type)) throw Object.assign(new Error('Invalid type filter; use type:note,memory,url,email.'), { status: 400 });

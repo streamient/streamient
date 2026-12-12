@@ -157,7 +157,11 @@ describe('MCP Search Results', () => {
 	it('keeps an attachment match actionable without returning the extracted attachment body', () => {
 		const hit = { document: { source_id: 'email', id: 'chunk', match_field: 'attachment_text_content', match_offset: 27, excerpt: 'Attachment match', attachment_text_content: 'Full attachment' } };
 		const [result] = mcpJson(slimSearchResults([hit], { type: 'emails' })).structuredContent.data;
-		assert.deepEqual(result, { id: 'email', excerpt: 'Attachment match', read_tool: 'read_email', match_field: 'attachment_text_content', match_offset: 27, read_args: { id: 'email', include_attachment_text: true, attachment_offset: 27 } });
+		assert.deepEqual(result, { id: 'email', excerpt: 'Attachment match', read_tool: 'read_email', match_field: 'attachment_text_content', match_offset: 27, read_args: { id: 'email', include_attachment_text: true, attachment_only: true, attachment_offset: 27 } });
+		for (const retrievalVersion of [2, 3]) {
+			const [legacy] = slimSearchResults([hit], { type: 'emails', retrievalVersion });
+			assert.deepEqual(legacy.read_args, { id: 'email', include_attachment_text: true, attachment_offset: 27 });
+		}
 		assertNoRawBodyFields(result);
 	});
 
@@ -210,8 +214,30 @@ it('bounds large metadata in older search responses without truncating read iden
 	assert.equal(url.id, long);
 	assert.equal(url.description.length, 400);
 	assert.equal(url.title.length, 400);
+	assert.equal(url.metadata_truncated, true);
 	assert.deepEqual(url.tags, ['api']);
 	const [email] = slimSearchResults([{ subject: long, to: Array(300).fill('person@example.com') }], { type: 'emails' });
 	assert.equal(email.subject.length, 400);
 	assert.ok(email.to.length <= 20);
+});
+
+it('keeps complete addresses, reports omitted ones, and gates URL read arguments on v4', () => {
+	const url = 'https://example.org/'.padEnd(2048, 'x');
+	const records = [{ id: 'url1', url, match_offset: 12700 }, { id: 'url2', url: url + 'y' }];
+	for (const retrievalVersion of [0, 1, 2, 3, 4]) {
+		const [first, second] = slimSearchResults(records, { type: 'urls', retrievalVersion });
+		assert.equal(first.url, url);
+		assert.equal(first.metadata_truncated, undefined);
+		assert.deepEqual(first.read_args, retrievalVersion === 4 ? { id: 'url1', offset: 12700 } : undefined);
+		assert.equal(second.url, undefined);
+		assert.equal(second.metadata_truncated, true);
+	}
+});
+
+it('preserves valid Unicode at preview and metadata boundaries', () => {
+	const text = 'a'.repeat(396) + '🌈rest';
+	const [hit] = slimSearchResults([{ title: text, text_content: text }], { type: 'urls' });
+	assert.equal(hit.title, 'a'.repeat(396) + '...');
+	assert.equal(hit.excerpt, hit.title);
+	assert.equal(hit.metadata_truncated, true);
 });

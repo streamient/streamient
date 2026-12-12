@@ -1,13 +1,19 @@
-export const MCP_RETRIEVAL_VERSION = 3;
+export const MCP_RETRIEVAL_VERSION = 4;
 export const MCP_SEARCH_FIELD_CHARS = 400;
 export const MCP_CURSOR_MAX_CHARS = 1024;
 
+export function searchPreview(value, start = 0, length = MCP_SEARCH_FIELD_CHARS) {
+	// A UTF-16 size budget can bisect a surrogate pair at either edge.
+	return value.slice(start, start + length).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '');
+}
+
 function truncate(value) {
-	return value.length <= MCP_SEARCH_FIELD_CHARS ? value : `${value.slice(0, MCP_SEARCH_FIELD_CHARS - 3).trimEnd()}...`;
+	return value.length <= MCP_SEARCH_FIELD_CHARS ? value : `${searchPreview(value, 0, MCP_SEARCH_FIELD_CHARS - 3).trimEnd()}...`;
 }
 
 // Preserve read identifiers verbatim. Keep only complete tags and recipients.
 export function boundSearchMetadata(key, value) {
+	if (key === 'url') return value?.length > 2048 ? undefined : value;
 	if (key === 'id' || key.endsWith('_id')) return value;
 	if (typeof value === 'string') return truncate(value);
 	if (!Array.isArray(value)) return value;
@@ -54,6 +60,19 @@ const MAPPED_FIELDS = new Set([...CONTENT_FIELDS, 'id', 'source_id']);
 const METADATA_FIELDS = Object.fromEntries(Object.entries(MCP_SEARCH_FIELDS).map(([type, fields]) => [type, fields.split(',').filter((name) => !MAPPED_FIELDS.has(name))]));
 const ALL_METADATA_FIELDS = [...new Set(Object.values(METADATA_FIELDS).flat())];
 
+export function compactMetadata(record) {
+	const result = { ...record };
+	for (const key of ALL_METADATA_FIELDS) {
+		const value = record[key];
+		if (value === undefined) continue;
+		const bounded = boundSearchMetadata(key, value);
+		if (bounded === undefined) delete result[key];
+		else result[key] = bounded;
+		if (bounded?.length !== value?.length) result.metadata_truncated = true;
+	}
+	return result;
+}
+
 export function slimSearchResults(results, { type, perPage, retrievalVersion = MCP_RETRIEVAL_VERSION } = {}) {
 	if (Array.isArray(results)) return results.map((hit) => slimSearchHit(hit, type, retrievalVersion));
 	if (!results || typeof results !== 'object') return results;
@@ -80,15 +99,17 @@ function slimSearchHit(hit, type, retrievalVersion) {
 
 	const document = hit.document || hit;
 	const collection = type === 'memories' ? 'memory' : type;
-	const result = {};
+	const metadata = {};
 	const id = document.source_id || document.id || document._id;
-	if (id !== undefined) result.id = id;
+	if (id !== undefined) metadata.id = id;
+	if (document.metadata_truncated === true) metadata.metadata_truncated = true;
 	for (const key of METADATA_FIELDS[collection] || ALL_METADATA_FIELDS) {
-		if (document[key] !== undefined && document[key] !== '') result[key] = boundSearchMetadata(key, document[key]);
+		if (document[key] !== undefined && document[key] !== '') metadata[key] = document[key];
 	}
+	const result = compactMetadata(metadata);
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
-	const rangeRead = collection === 'pages' || collection === 'vault_files';
+	const rangeRead = collection === 'pages' || collection === 'vault_files' || (collection === 'urls' && retrievalVersion >= 4);
 	if (READ_TOOLS[collection] && (!rangeRead || retrievalVersion >= 1)) result.read_tool = READ_TOOLS[collection];
 	const matchOffset = document.match_offset;
 	const validOffset = Number.isSafeInteger(matchOffset) && matchOffset >= 0;
@@ -99,7 +120,7 @@ function slimSearchHit(hit, type, retrievalVersion) {
 	if (retrievalVersion >= 2 && collection === 'emails' && id !== undefined && document.match_field === 'attachment_text_content') {
 		result.match_field = document.match_field;
 		if (validOffset) result.match_offset = matchOffset;
-		result.read_args = { id, include_attachment_text: true, ...(validOffset ? { attachment_offset: matchOffset } : {}) };
+		result.read_args = { id, include_attachment_text: true, ...(retrievalVersion >= 4 ? { attachment_only: true } : {}), ...(validOffset ? { attachment_offset: matchOffset } : {}) };
 	}
 	const score = hit.text_match_info?.score ?? document.score;
 	if (score !== undefined) result.score = score;
