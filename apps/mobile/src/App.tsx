@@ -101,6 +101,8 @@ export function App() {
 	const [loginLoading, setLoginLoading] = useState(false);
 	const [error, setError] = useState("");
 	const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
+	const [bootstrapError, setBootstrapError] = useState("");
+	const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
 	const [activeProjectId, setActiveProjectId] = useState("");
 	const [view, setView] = useState<AppView>("projects");
 	const [filter, setFilter] = useState<FeedFilter>("all");
@@ -176,6 +178,7 @@ export function App() {
 		await clearAuth();
 		setTokens(null);
 		setBootstrap(null);
+		setBootstrapError("");
 		displayedShare.current = null;
 		setAddDrawer(false);
 		setUploadsRestored(false);
@@ -322,12 +325,15 @@ export function App() {
 	useEffect(() => {
 		if (!api) { setBootstrap(null); return; }
 		let canceled = false;
+		let initialized = false;
 		const epoch = sessionEpoch.current;
+		setBootstrapError("");
 		setFeedLoading(true);
 		setUploadsRestored(false);
 		api.bootstrap().then(async (result) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
 			applyBootstrap(result.value);
+			initialized = true;
 			setOffline(result.offline);
 			const namespace = uploadNamespace(server, result.value.user._id, result.value.account.host_id);
 			uploadNamespaceRef.current = namespace;
@@ -336,10 +342,12 @@ export function App() {
 			setUploads(restored.map(({ saved, source }) => ({ localId: saved.local_id, session: saved.session, source, name: saved.name, mimeType: saved.mime_type, paused: true, manualPause: false })));
 		}).catch((loadError) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
-			setError(loadError instanceof Error ? loadError.message : "Could not load Streamient");
+			const message = loadError instanceof Error ? loadError.message : "";
+			if (initialized) setError(message || "Could not restore uploads");
+			else setBootstrapError(message || "Could not load Streamient");
 		}).finally(() => { if (!canceled && epoch === sessionEpoch.current) { setFeedLoading(false); setUploadsRestored(true); } });
 		return () => { canceled = true; };
-	}, [api, applyBootstrap]);
+	}, [api, applyBootstrap, bootstrapAttempt]);
 
 	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version = Date.parse(record?.updated_at || "")) => {
 		const latest = feedVersions.current.get(key);
@@ -880,7 +888,16 @@ export function App() {
 
 	if (!authReady) return <div className="app-loading"><span className="brand-mark">S</span><span className="spinner dark" /></div>;
 	if (!tokens) return <LoginScreen initialServer={server} loading={loginLoading} error={error} onLogin={async (selected) => { setLoginLoading(true); setError(""); try { setServer(selected); await beginOAuth(selected); } catch (loginError) { setError(loginError instanceof Error ? loginError.message : "Could not connect"); setLoginLoading(false); } }} />;
-	if (!bootstrap) return <div className="app-loading"><span className="brand-mark">S</span><span className="spinner dark" />{error && <p>{error}</p>}</div>;
+	if (!bootstrap && bootstrapError) return <main className="app-loading startup-failure">
+		<span className="brand-mark" aria-hidden="true">S</span>
+		<h1>Couldn’t load Streamient</h1>
+		<p role="alert">{bootstrapError}</p>
+		<div className="startup-actions">
+			<button className="button subtle" type="button" onClick={() => void signOut().catch(() => Swal.fire({ icon: "error", title: "Couldn’t sign out" }))}>Sign out</button>
+			<button className="button primary" type="button" onClick={() => { setBootstrapError(""); setBootstrapAttempt((attempt) => attempt + 1); }}>Retry</button>
+		</div>
+	</main>;
+	if (!bootstrap) return <div className="app-loading" role="status" aria-label="Loading Streamient"><span className="brand-mark" aria-hidden="true">S</span><span className="spinner dark" /></div>;
 
 	return <div className="mobile-shell">
 		{(!online || offline) && <div className="offline-banner"><Icon name="cloud_off" /> Offline — showing cached records</div>}

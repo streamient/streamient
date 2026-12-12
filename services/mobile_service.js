@@ -140,17 +140,19 @@ function compareRecords(a, b) {
 	return b.id.localeCompare(a.id);
 }
 
+// Leave room for markup, entities, and whitespace before compacting to the visible excerpt.
+const PREVIEW_SOURCE_LIMIT = 4096;
+const summaryFields = { _id: 1, project: 1, createdAt: 1, updatedAt: 1, in_trash: 1 };
+const preview = (field) => ({ $substrCP: [{ $ifNull: [`$${field}`, ''] }, 0, PREVIEW_SOURCE_LIMIT] });
 const LIST_FIELDS = {
-	notes: '_id project title text_content content tags createdAt updatedAt in_trash obsidian_source.file_id',
-	memories: '_id project title content tags source createdAt updatedAt in_trash',
-	urls: '_id project title url description text_content createdAt updatedAt in_trash',
-	emails: '_id project subject text_content attachment_text_content from to mailbox createdAt updatedAt in_trash',
+	notes: { ...summaryFields, title: 1, text_content: preview('text_content'), content: preview('content'), tags: 1, 'obsidian_source.file_id': 1 },
+	memories: { ...summaryFields, title: 1, content: preview('content'), tags: 1, source: 1 },
+	urls: { ...summaryFields, title: 1, url: 1, description: preview('description'), text_content: preview('text_content') },
+	emails: { ...summaryFields, subject: 1, text_content: preview('text_content'), attachment_text_content: preview('attachment_text_content'), from: 1, to: 1, mailbox: 1 },
 };
 
-async function queryType(type, host_id, projectId, cursor, limit, includeTrash = false) {
-	const query = { host_id, ...(includeTrash ? {} : { in_trash: { $ne: true } }), ...cursorFilter(cursor) };
-	if (projectId) query.project = projectId;
-	return MODEL_BY_TYPE[type].find(query).select(LIST_FIELDS[type]).sort({ updatedAt: -1, _id: -1 }).limit(limit).lean();
+function queryType(type, query, direction, limit) {
+	return MODEL_BY_TYPE[type].find(query, LIST_FIELDS[type]).sort({ updatedAt: direction, _id: direction }).limit(limit).lean();
 }
 
 export async function listProjects(host_id, { includeEmails = true } = {}) {
@@ -191,7 +193,9 @@ export async function listRecords(host_id, options = {}) {
 	const cursor = decodeCursor(options.cursor);
 	if (options.cursor && !cursor) throw Object.assign(new Error('Invalid cursor'), { status: 400 });
 	const types = selectedTypes(options.type, options.includeEmails !== false);
-	const rows = await Promise.all(types.map(async (type) => (await queryType(type, host_id, options.projectId, cursor, limit + 1)).map((doc) => normalizeRecord(type, doc))));
+	const query = { host_id, in_trash: { $ne: true }, ...cursorFilter(cursor) };
+	if (options.projectId) query.project = options.projectId;
+	const rows = await Promise.all(types.map(async (type) => (await queryType(type, query, -1, limit + 1)).map((doc) => normalizeRecord(type, doc))));
 	const records = rows.flat().sort(compareRecords).slice(0, limit);
 	return { records, next_cursor: records.length === limit ? encodeCursor(records.at(-1)) : null };
 }
@@ -216,11 +220,9 @@ export async function getChanges(host_id, options = {}) {
 	if (!cursor) throw Object.assign(new Error('A valid changes cursor is required'), { status: 400 });
 	const limit = Math.min(Math.max(Number.parseInt(options.limit, 10) || MAX_LIMIT, 1), MAX_LIMIT);
 	const types = selectedTypes(options.type, options.includeEmails !== false);
-	const rows = await Promise.all(types.map(async (type) => {
-		const query = { host_id, ...forwardCursorFilter(cursor) };
-		if (options.projectId) query.project = options.projectId;
-		return MODEL_BY_TYPE[type].find(query).select(LIST_FIELDS[type]).sort({ updatedAt: 1, _id: 1 }).limit(limit + 1).lean().then((docs) => docs.map((doc) => ({ type, doc })));
-	}));
+	const query = { host_id, ...forwardCursorFilter(cursor) };
+	if (options.projectId) query.project = options.projectId;
+	const rows = await Promise.all(types.map(async (type) => (await queryType(type, query, 1, limit + 1)).map((doc) => ({ type, doc }))));
 	const selected = rows.flat().sort((a, b) => {
 		const dateComparison = new Date(a.doc.updatedAt) - new Date(b.doc.updatedAt);
 		return dateComparison || String(a.doc._id).localeCompare(String(b.doc._id));

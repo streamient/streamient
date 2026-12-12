@@ -26,6 +26,10 @@ export class OutputWriter {
 			const details = pagination.filter(([, item]) => item !== null && item !== undefined).map(([key, item]) => `${key}: ${item}`);
 			return this.writeText([this.renderTable(value.emails), ...(details.length ? ['', ...details] : [])].join('\n'));
 		}
+		if (table && typeof value?.next_cursor === 'string') {
+			const { next_cursor, ...rows } = value;
+			return this.writeText(`${this.renderTable(rows)}\n\nnext_cursor: ${next_cursor}`);
+		}
 		if (table) return this.writeText(this.renderTable(value));
 		return this.writeText(JSON.stringify(value === undefined ? null : value, null, pretty ? 2 : 0));
 	}

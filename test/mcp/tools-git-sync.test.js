@@ -30,7 +30,7 @@ describe('MCP Tools — Git Sync', () => {
 				}
 				return { repos: [repo], repo };
 			},
-			post: async (_path, body) => ({ repo: { ...repo, ...body }, message: 'Sync complete', summary: { imported_commits: 1 } }),
+			post: async (path, body) => path.endsWith('/sync') ? { message: 'Sync started', summary: { imported_commits: 0 } } : { repo: { ...repo, ...body } },
 			put: async (_path, body) => ({ repo: { ...repo, ...body } }),
 			delete: async () => ({}),
 		});
@@ -94,14 +94,14 @@ describe('MCP Tools — Git Sync', () => {
 		assert.equal(result.structuredContent.data.message, 'Git repo removed');
 	});
 
-	it('trigger_git_sync returns structured sync result', async () => {
+	it('trigger_git_sync signals destructive background work and directs callers to status', async () => {
 		const result = await tools.trigger_git_sync.handler({ id: repo._id });
 		const parsed = result.structuredContent.data;
 
 		assert.equal(api.lastCall.method, 'POST');
 		assert.equal(api.lastCall.path, `/git-repos/${repo._id}/sync`);
-		assert.equal(parsed.message, 'Sync complete');
-		assert.equal(parsed.summary.imported_commits, 1);
-		assert.equal(result.structuredContent.data.message, 'Sync complete');
+		assert.deepEqual(api.lastCall.body, { background: true });
+		assert.deepEqual(tools.trigger_git_sync.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+		assert.deepEqual(parsed, { message: 'Sync started. Use git_sync_status to check the result.', repo_id: repo._id });
 	});
 });

@@ -91,15 +91,15 @@ export function gitSyncTools(api, defaultProjectId) {
 		},
 
 		trigger_git_sync: {
-			description: 'Manually trigger a sync for a git repo (pull from git; push to git only in read/write mode)',
-			annotations: REACHES_GIT,
+			description: 'Start a background Git sync. It can overwrite or trash imported records and push changes in read/write mode. Follow up with git_sync_status.',
+			annotations: { ...REACHES_GIT, destructiveHint: true },
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
 			},
 			handler: async (args) => {
-				const result = await api.post(`/git-repos/${args.id}/sync`, {});
-				return mcpJson(result?.message ? result : { message: 'Sync complete' });
+				await api.post(`/git-repos/${args.id}/sync`, { background: true });
+				return mcpJson({ message: 'Sync started. Use git_sync_status to check the result.', repo_id: args.id });
 			},
 		},
 

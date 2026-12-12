@@ -56,6 +56,46 @@ describe('Streamient Mobile client regressions', () => {
 		assert.deepEqual(writes, ['p', '']);
 	});
 
+	it('retry clears a transient bootstrap failure and loads the same session', async () => {
+		const effect = block('useEffect(() => {\n\t\tif (!api) { setBootstrap(null); return; }', '\n\tconst applyFeedRecord');
+		const result = { account: { host_id: 'host-A' }, user: { _id: 'user-A' } };
+		let requests = 0;
+		let loaded;
+		let failure;
+		let cleanup;
+		let previousAttempt;
+		const { exports: f } = await compile(`export function renderBootstrap(bootstrapAttempt: number) { ${effect} }`, {
+			api: { bootstrap: async () => {
+				if (++requests === 1) throw new Error('Temporary server error');
+				return { value: result, offline: false };
+			} },
+			useEffect: (run, dependencies) => {
+				const attempt = dependencies.at(-1);
+				if (attempt === previousAttempt) return;
+				previousAttempt = attempt;
+				cleanup?.();
+				cleanup = run();
+			},
+			applyBootstrap: (value) => { loaded = value; },
+			setBootstrapError: (message) => { failure = message; },
+			setError: () => assert.fail('bootstrap errors belong on the recovery screen'),
+			setFeedLoading: noop, setUploadsRestored: noop, setOffline: noop, setUploads: noop,
+			sessionEpoch: { current: 0 }, server: serverA, uploadNamespace: () => 'upload-A', uploadNamespaceRef: { current: '' }, restoreUploads: async () => [],
+		});
+		f.renderBootstrap(0);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(failure, 'Temporary server error');
+		assert.equal(loaded, undefined);
+		const failureScreen = block('if (!bootstrap && bootstrapError)', '\n\tif (!bootstrap) return');
+		assert.match(failureScreen, /signOut\(\).*Sign out/);
+		assert.match(failureScreen, /setBootstrapAttempt.*Retry/);
+		f.renderBootstrap(1);
+		assert.equal(failure, '');
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(loaded, result);
+		assert.equal(requests, 2);
+	});
+
 	it('manual feed refresh rejects cached results and record errors', async () => {
 		let offline = false;
 		let result = { offline: true, value: { records: [], next_cursor: null } };
@@ -113,7 +153,7 @@ describe('Streamient Mobile client regressions', () => {
 	});
 
 	it('finding 7: resetSessionState clears credentials, identity state, and pending work', async () => {
-		const state = { tokens: 'A', bootstrap: 'A', records: ['A'], nextCursor: 'cursor', activeProjectId: 'p1', filter: 'urls', view: 'ai', error: 'x', detail: { id: 'n' }, detailLoading: true, chatting: true, chatMessages: ['A private answer'], chatQuery: 'private', conversationId: 'conv-A', conversations: ['A'], historyDrawer: true, searchQuery: 'private', searchResults: ['A private result'], searching: true, uploads: ['A private.pdf'], uploadTray: true, saving: true, feedLoading: true, loadingMore: true, noteDraft: { title: 'A' }, urlDraft: { url: 'https://a' }, fileDraft: { name: 'A.pdf' }, emailDraft: { subject: 'A' }, addDrawer: true, uploadsRestored: true };
+		const state = { tokens: 'A', bootstrap: 'A', bootstrapError: 'x', records: ['A'], nextCursor: 'cursor', activeProjectId: 'p1', filter: 'urls', view: 'ai', error: 'x', detail: { id: 'n' }, detailLoading: true, chatting: true, chatMessages: ['A private answer'], chatQuery: 'private', conversationId: 'conv-A', conversations: ['A'], historyDrawer: true, searchQuery: 'private', searchResults: ['A private result'], searching: true, uploads: ['A private.pdf'], uploadTray: true, saving: true, feedLoading: true, loadingMore: true, noteDraft: { title: 'A' }, urlDraft: { url: 'https://a' }, fileDraft: { name: 'A.pdf' }, emailDraft: { subject: 'A' }, addDrawer: true, uploadsRestored: true };
 		let cleared = false;
 		const globals = { clearAuth: async () => { cleared = true; }, displayedShare: { current: 'A' }, uploadNamespaceRef: { current: 'ns:A' }, sessionEpoch: { current: 0 }, feedSeq: { current: 0 }, detailSeq: { current: 0 }, uploadControllers: { current: new Map([['u', { abort() {} }]]) }, useCallback: (fn) => fn };
 		for (const name of Object.keys(state)) globals['set' + name[0].toUpperCase() + name.slice(1)] = (next) => { state[name] = next; };
@@ -373,7 +413,7 @@ describe('Streamient Mobile client regressions', () => {
 		const saved = new Map([['tokens', { access_token: 'A1' }]]);
 		const state = { tokens: 'A', bootstrap: 'A', records: ['A'] };
 		const noopSetters = {};
-		for (const name of ['nextCursor', 'activeProjectId', 'filter', 'view', 'error', 'detail', 'detailLoading', 'chatMessages', 'chatQuery', 'conversationId', 'conversations', 'historyDrawer', 'searchQuery', 'searchResults', 'searching', 'uploads', 'uploadTray', 'saving', 'feedLoading', 'loadingMore', 'noteDraft', 'urlDraft', 'fileDraft', 'emailDraft', 'addDrawer', 'uploadsRestored']) noopSetters['set' + name[0].toUpperCase() + name.slice(1)] = noop;
+		for (const name of ['bootstrapError', 'nextCursor', 'activeProjectId', 'filter', 'view', 'error', 'detail', 'detailLoading', 'chatMessages', 'chatQuery', 'conversationId', 'conversations', 'historyDrawer', 'searchQuery', 'searchResults', 'searching', 'uploads', 'uploadTray', 'saving', 'feedLoading', 'loadingMore', 'noteDraft', 'urlDraft', 'fileDraft', 'emailDraft', 'addDrawer', 'uploadsRestored']) noopSetters['set' + name[0].toUpperCase() + name.slice(1)] = noop;
 		const globals = {
 			useCallback: (fn) => fn,
 			setTokens: (next) => { state.tokens = next; }, setBootstrap: (next) => { state.bootstrap = next; }, setRecords: (next) => { state.records = next; },

@@ -75,6 +75,15 @@ describe('Streamient CLI application', () => {
 		}
 	});
 
+	it('prints the complete search cursor below the table', async () => {
+		const cursor = 'opaque_'.repeat(20) + 'ab';
+		const data = { notes: { hits: [] }, next_cursor: cursor };
+		const { application, stdout } = harness({ result: { structuredContent: { data } } });
+		assert.equal(await application.run(['knowledge', 'search', 'records', '--table']), EXIT_CODES.SUCCESS);
+		assert.match(stdout.value, /^key\s+value/);
+		assert.equal(stdout.value.trimEnd().split('\n').at(-1), `next_cursor: ${cursor}`);
+	});
+
 	it('renders v5 email rows in tables with cursor or numeric continuation', async () => {
 		const tool = { name: 'list_emails', inputSchema: { type: 'object', properties: {} } };
 		const emails = [{ id: 'email-1', subject: 'First thread' }, { id: 'email-2', subject: 'Second thread' }];
