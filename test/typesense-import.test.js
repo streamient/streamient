@@ -17,7 +17,7 @@ describe('Typesense import handling', () => {
 		t.after(() => { Typesense.Client = originalClient; });
 		Typesense.Client = class {
 			collections(name) {
-				return { retrieve: async () => name ? { fields: [] } : [], update: async () => ({}), documents: () => ({ delete: async () => ({ num_deleted: 1 }), import: async (docs) => {
+				return { retrieve: async () => name ? { fields: [] } : [], update: async () => ({}), documents: () => ({ export: async () => '', delete: async () => ({ num_deleted: 1 }), import: async (docs) => {
 					importedProjects.push(docs[0].project_id);
 					if (importedProjects.length === 1) {
 						record.project = 'destination';
@@ -37,7 +37,7 @@ describe('Typesense import handling', () => {
 				return {
 					select() { return this; },
 					lean: async () => {
-						const set = update?.$set || {};
+						const set = (Array.isArray(update) ? update[0] : update)?.$set || {};
 						const isClaim = 'index_claim' in set;
 						const isMark = set.is_indexed === true;
 						const isRequeue = set.is_indexed === false;
@@ -46,11 +46,13 @@ describe('Typesense import handling', () => {
 						const matches = record.exists && filter.host_id === record.host_id && String(filter._id) === record._id && versionMatches && claimMatches;
 						if (isClaim) {
 							if (!matches) return null;
-							const before = { _id: record._id, index_claim: record.index_claim };
+							const before = { _id: record._id, index_claim: record.index_claim, index_cleanup_claims: record.index_cleanup_claims };
+							if (set.index_cleanup_claims) record.index_cleanup_claims = [...new Set([...(record.index_cleanup_claims || []), record.index_claim || null])];
+							if (set.is_indexed === false) record.is_indexed = false;
 							record.index_claim = set.index_claim;
-							return options?.returnDocument === 'before' ? before : { _id: record._id, index_claim: record.index_claim };
+							return options?.returnDocument === 'before' ? before : { _id: record._id, index_claim: record.index_claim, index_cleanup_claims: record.index_cleanup_claims };
 						}
-						if (isMark) { if (!matches) return null; record.is_indexed = true; return { _id: record._id }; }
+						if (isMark) { if (!matches) return null; record.is_indexed = true; if (update.$unset?.index_cleanup_claims) delete record.index_cleanup_claims; return { _id: record._id }; }
 						if (isRequeue) { if (!matches) return null; record.is_indexed = false; return { _id: record._id }; }
 						return null;
 					},

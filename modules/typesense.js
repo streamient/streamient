@@ -1003,7 +1003,7 @@ export async function removeDocument(host_id, type, docId, options = {}) {
 		await ensureCollections(host_id);
 		await removeDocumentsBySourceIds(host_id, type, [sourceId], { claim: options.claim });
 	} else {
-		await removeLegacyClaimlessChunks(host_id, type, sourceId);
+		await removeLegacyClaimlessChunks(host_id, type, [sourceId]).catch((err) => log.warn({ err, sourceId, type, host_id }, 'Legacy claim-less chunk cleanup skipped'));
 	}
 	return null;
 }
@@ -1020,6 +1020,9 @@ export async function removeDocumentsByIds(host_id, type, ids, options = {}) {
 	return removeDocumentsByFilter(host_id, type, `id:=[${safeIds.map(exactFilterValue).join(',')}]`, { batch_size: 250, ...options });
 }
 
+// Keep the source and exact-ID filters below the request URL size limit.
+const INDEX_CLEANUP_BATCH_SIZE = 75;
+
 /**
  * Remove legacy deterministic chunks (pre-claim publications with no `claim`
  * field) for a source. Enumerates exactly which chunks are claim-less, then
@@ -1027,38 +1030,25 @@ export async function removeDocumentsByIds(host_id, type, ids, options = {}) {
  * erase a newer publisher's claim-unique chunks that happened to be indexed in
  * between a first claim and this cleanup.
  */
-async function removeLegacyClaimlessChunks(host_id, type, sourceId) {
-	try {
-		const ts = getTypesenseClient();
-		const collectionName = buildCollectionName(type, host_id);
-		const queryBy = type === 'emails' ? 'subject' : 'title';
+async function removeLegacyClaimlessChunks(host_id, type, sourceIds) {
+	const ts = getTypesenseClient();
+	const collectionName = buildCollectionName(type, host_id);
+	for (let i = 0; i < sourceIds.length; i += INDEX_CLEANUP_BATCH_SIZE) {
+		const ids = sourceIds.slice(i, i + INDEX_CLEANUP_BATCH_SIZE).map(exactFilterValue).join(',');
+		// Export in one request so concurrent deletion cannot shift search pages.
+		const payload = await withTypesenseResilience(
+			`list claimless chunks ${collectionName}`,
+			() => ts.collections(collectionName).documents().export({ filter_by: `source_id:=[${ids}] || id:=[${ids}]`, include_fields: 'id,claim' }),
+		);
 		const legacyIds = [];
-		let page = 1;
-		while (true) {
-			const result = await withTypesenseResilience(
-				`list claimless chunks ${collectionName}`,
-				() => ts.collections(collectionName).documents().search({
-					q: '*',
-					query_by: queryBy,
-					filter_by: `source_id:=${exactFilterValue(sourceId)}`,
-					include_fields: 'id,claim',
-					per_page: 250,
-					page,
-				}),
-				{ fallback: { hits: [], found: 0 } },
-			);
-			const hits = result?.hits || [];
-			for (const hit of hits) {
-				if (!hit?.document?.claim) legacyIds.push(String(hit.document.id));
-			}
-			if (!hits.length || hits.length < 250 || legacyIds.length >= Number(result?.found || 0)) break;
-			page++;
+		for (const line of String(payload || '').split('\n')) {
+			if (!line.trim()) continue;
+			const { id, claim } = JSON.parse(line);
+			if (id && !claim) legacyIds.push(id);
 		}
-		if (legacyIds.length) await removeDocumentsByIds(host_id, type, legacyIds);
-	} catch (err) {
-		// Legacy cleanup is best-effort: a failure to enumerate old claim-less
-		// chunks must never abort a fresh publication.
-		log.warn({ err, sourceId, type, host_id }, 'Legacy claim-less chunk cleanup skipped');
+		for (let j = 0; j < legacyIds.length; j += INDEX_CLEANUP_BATCH_SIZE) {
+			await removeDocumentsByIds(host_id, type, legacyIds.slice(j, j + INDEX_CLEANUP_BATCH_SIZE));
+		}
 	}
 }
 
@@ -1078,6 +1068,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	const sourceEntries = [];
 	const chunkCounts = new Map();
 	const claimedDocs = [];
+	const legacySources = [];
 
 	for (const doc of sourceDocs) {
 		const sourceId = sourceIdOf(doc);
@@ -1098,9 +1089,14 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		try {
 			prev = await model.findOneAndUpdate(
 				{ _id: doc._id, host_id, ...version },
-				{ $set: { index_claim: token } },
-				{ timestamps: false, returnDocument: 'before' },
-			).select('index_claim').lean();
+				// Retain every displaced claim until cleanup and import both complete.
+				[{ $set: {
+					index_claim: token,
+					is_indexed: false,
+					index_cleanup_claims: { $setUnion: [{ $ifNull: ['$index_cleanup_claims', []] }, [{ $ifNull: ['$index_claim', null] }]] },
+				} }],
+				{ timestamps: false, returnDocument: 'before', updatePipeline: true },
+			).select('index_claim index_cleanup_claims').lean();
 		} catch (err) {
 			if (err?.name !== 'CastError') throw err;
 			prev = null;
@@ -1110,11 +1106,9 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 			results.set(sourceId, { id: sourceId, success: false, error: 'stale' });
 			continue;
 		}
-		if (prev.index_claim) {
-			await removeDocumentsBySourceIds(host_id, type, [sourceId], { claim: prev.index_claim });
-		} else {
-			await removeLegacyClaimlessChunks(host_id, type, sourceId);
-		}
+		const obsoleteClaims = new Set([...(prev.index_cleanup_claims || []), prev.index_claim || null]);
+		if (obsoleteClaims.delete(null)) legacySources.push(sourceId);
+		for (const claim of obsoleteClaims) await removeDocumentsBySourceIds(host_id, type, [sourceId], { claim });
 		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
@@ -1130,6 +1124,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		});
 	}
 
+	await removeLegacyClaimlessChunks(host_id, type, legacySources);
 	const importResults = await importDocuments(host_id, type, sourceEntries.map((entry) => entry.doc), options.action || 'upsert');
 
 	const successCounts = new Map();
@@ -1143,22 +1138,33 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		}
 	}
 
-	const staleDocs = [];
-	for (const { doc, sourceId, token, version } of claimedDocs) {
-		const allImported = (successCounts.get(sourceId) || 0) === chunkCounts.get(sourceId) && !failedIds.has(sourceId);
-		if (!allImported) {
+	const importedDocs = [];
+	for (const claimed of claimedDocs) {
+		const { sourceId } = claimed;
+		if ((successCounts.get(sourceId) || 0) !== chunkCounts.get(sourceId) || failedIds.has(sourceId)) {
 			results.set(sourceId, { id: sourceId, success: false, error: failedIds.get(sourceId) || 'import_failed' });
-			continue;
-		}
-		const marked = await model.findOneAndUpdate(
-			{ _id: doc._id, host_id, ...version, index_claim: token, ...(type === 'urls' && !doc.in_trash ? { page_project_pending: null } : {}) },
-			{ $set: { is_indexed: true } },
-			{ timestamps: false, returnDocument: 'after' },
-		).select('_id').lean();
-		if (marked) {
-			results.set(sourceId, { id: sourceId, success: true, error: null });
 		} else {
-			staleDocs.push({ doc, sourceId, token, version });
+			importedDocs.push(claimed);
+		}
+	}
+
+	const markFilter = ({ doc, token, version }) => ({ _id: doc._id, ...version, index_claim: token, ...(type === 'urls' && !doc.in_trash ? { page_project_pending: null } : {}) });
+	const markUpdate = { $set: { is_indexed: true }, $unset: { index_cleanup_claims: 1 } };
+	const staleDocs = [];
+	for (let i = 0; i < importedDocs.length; i += BATCH_LIMIT) {
+		const batch = importedDocs.slice(i, i + BATCH_LIMIT);
+		const matchedCount = batch.length > 1 ? (await model.updateMany({ host_id, $or: batch.map(markFilter) }, markUpdate, { timestamps: false })).matchedCount : 0;
+		// A partial match cannot identify which rows were acknowledged. Repeat
+		// the guarded marks to identify them atomically, including any newer edits.
+		for (const claimed of batch) {
+			const { sourceId } = claimed;
+			const marked = matchedCount === batch.length || await model.findOneAndUpdate(
+				{ host_id, ...markFilter(claimed) },
+				markUpdate,
+				{ timestamps: false, returnDocument: 'after' },
+			).select('_id').lean();
+			if (marked) results.set(sourceId, { id: sourceId, success: true, error: null });
+			else staleDocs.push(claimed);
 		}
 	}
 
@@ -2387,8 +2393,6 @@ export async function runStreamientIndexer(models) {
 			}
 			if (coordinatorAvailable && !hostLock) continue;
 			try {
-				await ensureCollections(host_id);
-
 				const docs = await model
 					.find({ host_id, ...typeQuery, is_indexed: { $ne: true } })
 					.sort({ updatedAt: -1 })
@@ -2397,6 +2401,12 @@ export async function runStreamientIndexer(models) {
 
 				if (!docs.length) continue;
 
+				// Publication fencing: claim each row's captured content version
+				// before touching its chunks, import claim-unique chunks, and mark
+				// indexed conditionally on the claim token + version. The shared
+				// protocol guarantees a stale worker can never erase a newer
+				// publisher's chunks or mark a concurrent edit indexed.
+				const results = await publishClaimedDocuments(host_id, type, model, docs);
 				let progress = hostProgress.get(host_id);
 				if (!progress) {
 					progress = {
@@ -2406,12 +2416,6 @@ export async function runStreamientIndexer(models) {
 					hostProgress.set(host_id, progress);
 				}
 
-				// Publication fencing: claim each row's captured content version
-				// before touching its chunks, import claim-unique chunks, and mark
-				// indexed conditionally on the claim token + version. The shared
-				// protocol guarantees a stale worker can never erase a newer
-				// publisher's chunks or mark a concurrent edit indexed.
-				const results = await publishClaimedDocuments(host_id, type, model, docs);
 				const indexedCount = results.filter((result) => result?.success).length;
 				const failed = results.filter((result) => !result?.success);
 

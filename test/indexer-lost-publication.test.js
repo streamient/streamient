@@ -52,7 +52,7 @@ function makeModel(state, { gateRead = false, gateClaim = false, gateMark = fals
 			return {
 				select() { return this; },
 				lean: async () => {
-					const set = update?.$set || {};
+					const set = (Array.isArray(update) ? update[0] : update)?.$set || {};
 					const isClaim = 'index_claim' in set;
 					const isMark = set.is_indexed === true;
 					const isRequeue = set.is_indexed === false;
@@ -65,14 +65,17 @@ function makeModel(state, { gateRead = false, gateClaim = false, gateMark = fals
 					if (isClaim) {
 						if (claimGate && ++claims === 1) { claimGate.arrived(); await claimGate.held; }
 						if (!matches) return null;
-						const before = { _id: state._id, index_claim: state.index_claim };
+						const before = { _id: state._id, index_claim: state.index_claim, index_cleanup_claims: state.index_cleanup_claims };
+						if (set.index_cleanup_claims) state.index_cleanup_claims = [...new Set([...(state.index_cleanup_claims || []), state.index_claim || null])];
+						if (set.is_indexed === false) state.is_indexed = false;
 						state.index_claim = set.index_claim;
-						return options?.returnDocument === 'before' ? before : { _id: state._id, index_claim: state.index_claim };
+						return options?.returnDocument === 'before' ? before : { _id: state._id, index_claim: state.index_claim, index_cleanup_claims: state.index_cleanup_claims };
 					}
 					if (isMark) {
 						if (markGate && ++marks === 1) { markGate.arrived(); await markGate.held; }
 						if (!matches) return null;
 						state.is_indexed = true;
+						if (update.$unset?.index_cleanup_claims) delete state.index_cleanup_claims;
 						return { _id: state._id };
 					}
 					if (isRequeue) {
@@ -98,6 +101,7 @@ function fakeTypesense(store) {
 				retrieve: async () => name ? { fields: [] } : [],
 				update: async () => ({}),
 				documents: () => ({
+					export: async () => '',
 					delete: async ({ filter_by }) => {
 						store.deletes.push(filter_by);
 						const claimMatch = filter_by.match(/claim:=`([^`]*)`/);

@@ -40,7 +40,7 @@ function makeModel(state) {
 			return {
 				select() { return this; },
 				lean: async () => {
-					const set = update?.$set || {};
+					const set = (Array.isArray(update) ? update[0] : update)?.$set || {};
 					const isClaim = 'index_claim' in set;
 					const isMark = set.is_indexed === true;
 					const isRequeue = set.is_indexed === false;
@@ -51,13 +51,16 @@ function makeModel(state) {
 					const matches = state.exists && filter.host_id === state.host_id && String(filter._id) === state._id && versionMatches && claimMatches;
 					if (isClaim) {
 						if (!matches) return null;
-						const before = { _id: state._id, index_claim: state.index_claim };
+						const before = { _id: state._id, index_claim: state.index_claim, index_cleanup_claims: state.index_cleanup_claims };
+						if (set.index_cleanup_claims) state.index_cleanup_claims = [...new Set([...(state.index_cleanup_claims || []), state.index_claim || null])];
+						if (set.is_indexed === false) state.is_indexed = false;
 						state.index_claim = set.index_claim;
-						return options?.returnDocument === 'before' ? before : { _id: state._id, index_claim: state.index_claim };
+						return options?.returnDocument === 'before' ? before : { _id: state._id, index_claim: state.index_claim, index_cleanup_claims: state.index_cleanup_claims };
 					}
 					if (isMark) {
 						if (!matches) return null;
 						state.is_indexed = true;
+						if (update.$unset?.index_cleanup_claims) delete state.index_cleanup_claims;
 						return { _id: state._id };
 					}
 					if (isRequeue) {
@@ -77,7 +80,7 @@ function makeModel(state) {
 // deterministic-ID overwrite is observable. Deletes honour claim:= and id:=[...]
 // filters; a claim-less source_id delete would clear everything (the blind
 // removal that must never run here).
-function fakeTypesense(store, { importGate = null, searchGate = null } = {}) {
+function fakeTypesense(store, { importGate = null, exportGate = null } = {}) {
 	const original = Typesense.Client;
 	Typesense.Client = class {
 		collections(name) {
@@ -88,6 +91,7 @@ function fakeTypesense(store, { importGate = null, searchGate = null } = {}) {
 				documents: () => ({
 					delete: async ({ filter_by }) => {
 						store.deletes.push(filter_by);
+						if (store.failDelete) throw new Error('Interrupted cleanup');
 						const claim = (String(filter_by).match(/claim:=`([^`]*)`/) || [])[1];
 						const idsMatch = String(filter_by).match(/id:=\[([^\]]*)\]/);
 						if (claim) {
@@ -105,12 +109,10 @@ function fakeTypesense(store, { importGate = null, searchGate = null } = {}) {
 						for (const doc of docs) store.chunks.set(doc.id, { ...doc });
 						return docs.map(() => ({ success: true }));
 					},
-					search: async ({ filter_by, page = 1, per_page = 250 }) => {
-						if (searchGate && ++store.searches === 1) { searchGate.arrived(); await searchGate.held; }
-						const sourceId = (String(filter_by).match(/source_id:=`([^`]*)`/) || [])[1];
-						const all = [...store.chunks.values()].filter((chunk) => !sourceId || chunk.source_id === sourceId);
-						const slice = all.slice((page - 1) * per_page, page * per_page);
-						return { found: all.length, hits: slice.map((chunk) => ({ document: { id: chunk.id, claim: chunk.claim || '' } })) };
+					export: async ({ filter_by }) => {
+						if (exportGate && ++store.exports === 1) { exportGate.arrived(); await exportGate.held; }
+						const sourceIds = new Set(Array.from(filter_by.matchAll(/`([^`]*)`/g), ([, id]) => id));
+						return [...store.chunks.values()].filter((chunk) => sourceIds.has(chunk.source_id) || sourceIds.has(chunk.id)).map(({ id, claim }) => JSON.stringify({ id, claim })).join('\n');
 					},
 				}),
 			};
@@ -163,7 +165,7 @@ test('a worker stalled inside import cannot overwrite a newer publisher that alr
 	const restore = mockTenantWork();
 	const restoreCache = mockCache();
 	const state = baseState();
-	const store = { chunks: new Map(), deletes: [], imports: 0, searches: 0 };
+	const store = { chunks: new Map(), deletes: [], imports: 0, exports: 0 };
 	const importGate = pausePoint();
 	const restoreClient = fakeTypesense(store, { importGate });
 	const model = makeModel(state);
@@ -203,18 +205,18 @@ test('a delayed legacy cleanup only deletes enumerated claim-less IDs, never a n
 	const restore = mockTenantWork();
 	const restoreCache = mockCache();
 	const state = baseState();
-	const store = { chunks: new Map(), deletes: [], imports: 0, searches: 0 };
+	const store = { chunks: new Map(), deletes: [], imports: 0, exports: 0 };
 	// Seed pre-claim deterministic chunks (no claim field).
 	store.chunks.set(state._id, { id: state._id, source_id: state._id, claim: '', text_content: 'legacy' });
 	store.chunks.set(`${state._id}_chunk_1`, { id: `${state._id}_chunk_1`, source_id: state._id, claim: '', text_content: 'legacy 2' });
-	const searchGate = pausePoint();
-	const restoreClient = fakeTypesense(store, { searchGate });
+	const exportGate = pausePoint();
+	const restoreClient = fakeTypesense(store, { exportGate });
 	const model = makeModel(state);
 	const { runStreamientIndexer } = await import(`../modules/typesense.js?claim-unique-legacy=${Date.now()}`);
 	try {
 		// A first-claims (prev claim null) and pauses inside the legacy enumeration.
 		const stale = runStreamientIndexer({ Note: model });
-		await searchGate.arrivedP;
+		await exportGate.arrivedP;
 
 		// B displaces A, publishes claim-unique chunks, and marks complete.
 		state.project = 'new';
@@ -225,7 +227,7 @@ test('a delayed legacy cleanup only deletes enumerated claim-less IDs, never a n
 
 		// A resumes: enumerates claim-less IDs and deletes only those, leaving B's
 		// claim-stamped chunks intact.
-		searchGate.release();
+		exportGate.release();
 		await stale;
 
 		assert.equal(state.is_indexed, true);
@@ -239,5 +241,40 @@ test('a delayed legacy cleanup only deletes enumerated claim-less IDs, never a n
 		restoreClient();
 		restoreCache();
 		restore();
+	}
+});
+
+test('retries interrupted cleanup for both displaced claims and deterministic legacy chunks', async (t) => {
+	for (const previous of ['displaced-claim', null]) {
+		await t.test(previous || 'legacy', async () => {
+			const restore = mockTenantWork();
+			const store = { chunks: new Map(), deletes: [], failDelete: true };
+			const restoreClient = fakeTypesense(store);
+			const state = baseState();
+			const id = previous ? `${state._id}_${previous}` : state._id;
+			store.chunks.set(id, { id, ...(previous ? { source_id: state._id, claim: previous } : {}) });
+			state.index_claim = previous;
+			state.is_indexed = true;
+			const model = makeModel(state);
+			try {
+				const { publishClaimedDocuments } = await import(`../modules/typesense.js?interrupted-cleanup=${previous}`);
+				const snapshot = { ...state };
+				for (let attempt = 0; attempt < 2; attempt++) {
+					await assert.rejects(() => publishClaimedDocuments(state.host_id, 'notes', model, [snapshot]), /Interrupted cleanup/);
+					assert.equal(state.is_indexed, false);
+					assert.ok(store.chunks.has(id));
+				}
+				store.failDelete = false;
+				const [result] = await publishClaimedDocuments(state.host_id, 'notes', model, [snapshot]);
+				assert.equal(result.success, true);
+				assert.equal(store.chunks.has(id), false);
+				assert.deepEqual(storeChunkClaims(store), [state.index_claim]);
+				assert.equal(state.is_indexed, true);
+				assert.equal(state.index_cleanup_claims, undefined);
+			} finally {
+				restoreClient();
+				restore();
+			}
+		});
 	}
 });

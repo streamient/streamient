@@ -74,6 +74,28 @@ test('real Mongo and Typesense preserve a fresh publication after a delayed stal
 		await Note.updateOne({ _id: old._id }, { $set: { index_claim: null, is_indexed: false } }, { timestamps: false });
 		assert.equal((await bulkIndexDocuments(hostId, 'notes', [fresh]))[0].success, true);
 		assert.ok((await search()).every((doc) => doc.claim && doc.id !== String(old._id)));
+		await assert.rejects(() => client.collections(buildCollectionName('notes', hostId)).documents(String(old._id)).retrieve(), (err) => err.httpStatus === 404);
+
+		// Interrupt two successive cleanups after Mongo advances the claim. Both
+		// retries must retain the earliest token until its chunks are removed.
+		const displaced = (await search())[0].claim;
+		const interrupted = await Note.findOneAndUpdate({ _id: old._id }, { $set: { title: 'After interruption', is_indexed: false } }, { returnDocument: 'after' }).lean();
+		const originalDelete = documents.delete;
+		documents.delete = async function (params) {
+			if (params.filter_by.includes(displaced)) throw Object.assign(new Error('Interrupted cleanup'), { httpStatus: 400 });
+			return originalDelete.call(this, params);
+		};
+		try {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await assert.rejects(() => bulkIndexDocuments(hostId, 'notes', [interrupted]), /Interrupted cleanup/);
+				assert.ok((await search()).some((doc) => doc.claim === displaced));
+			}
+		} finally {
+			documents.delete = originalDelete;
+		}
+		const retried = await bulkIndexDocuments(hostId, 'notes', [interrupted]);
+		assert.equal(retried[0].success, true);
+		assert.ok((await search()).every((doc) => doc.claim !== displaced && doc.title === 'After interruption'));
 
 		// A previous publication lost its cleanup, then the source was permanently deleted.
 		const current = await search();
