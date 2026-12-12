@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
@@ -201,6 +202,10 @@ test('reindex updates schemas in place while keeping crawled pages and existing 
 					return { fields: [] };
 				},
 				create: async (schema) => { collections.set(schema.name, []); },
+				documents: () => ({ exportStream: async () => {
+					assert.ok(!name.includes('_pages_'));
+					return Readable.from([]);
+				} }),
 				update: async () => {},
 				delete: async () => { collections.delete(name); },
 			};
@@ -253,4 +258,99 @@ test('one host failing setup or progress reporting cannot block the next host fr
 	assert.equal(await ts.runStreamientIndexer({ Note: model }), 2);
 	assert.deepEqual(imports, ['count-error', 'healthy'].map((host) => ts.buildCollectionName('notes', host)));
 	assert.deepEqual([...new Set(counts)], ['count-error', 'healthy']);
+});
+
+test('reindex streams orphan and displaced claims in bounded batches without deleting an in-flight publication', async (t) => {
+	const original = Typesense.Client;
+	const deleted = [];
+	const batches = [];
+	const names = new Set();
+	const [live, orphan, racing, legacy] = [1, 2, 3, 4].map((i) => String(i).padStart(24, '0'));
+	const chunks = [
+		{ id: live + '_new', source_id: live, claim: 'new' },
+		{ id: live + '_old', source_id: live, claim: 'old' },
+		{ id: racing + '_fresh', source_id: racing, claim: 'fresh' },
+		{ id: legacy + '_chunk_1' },
+		...Array.from({ length: 150 }, (_, i) => ({ id: orphan + '_gone_chunk_' + i, source_id: orphan, claim: 'gone' })),
+	];
+	const text = chunks.map((chunk) => JSON.stringify(chunk)).join('\n');
+	t.mock.method(accountWork, 'acquire', async () => async () => {});
+	t.mock.method(getCache(), 'set', async () => {});
+	Typesense.Client = class {
+		collections(name) {
+			return {
+				retrieve: async () => {
+					if (!name) return [...names].map((name) => ({ name }));
+					names.add(name);
+					return { fields: [] };
+				},
+				update: async () => {},
+				documents: () => ({
+					exportStream: async (params) => {
+						assert.equal(name, ts.buildCollectionName('notes', 'tenant'));
+						assert.equal(params.include_fields, 'id,source_id,claim');
+						await ts.ensureCollections('tenant'); // The cleanup must not block live search.
+						return Readable.from([text.slice(0, 31), text.slice(31)]);
+					},
+					delete: async ({ filter_by }) => {
+						assert.match(filter_by, /^id:=\[/);
+						const ids = filter_by.slice(5, -1).split(',').map((quoted) => quoted.slice(1, -1));
+						assert.ok(ids.length <= 75);
+						deleted.push(...ids);
+					},
+				}),
+			};
+		}
+	};
+	t.after(() => { Typesense.Client = original; });
+	const ts = await import(`../modules/typesense.js?prune-host=${Date.now()}`);
+	const model = {
+		updateMany: async () => ({ matchedCount: 3 }),
+		find: (filter) => ({ select() { return this; }, lean: async () => {
+			assert.equal(filter.host_id, 'tenant');
+			batches.push(filter._id.$in);
+			return [{ _id: live, index_claim: 'new' }, { _id: legacy }];
+		} }),
+		findOneAndUpdate: ({ _id, host_id }, update, options) => ({ select() { return this; }, lean: async () => {
+			assert.equal(host_id, 'tenant');
+			assert.deepEqual(update, { $set: { is_indexed: false } });
+			assert.equal(options.timestamps, false);
+			if (_id === live) return { index_claim: 'new' };
+			if (_id === racing) return { index_claim: 'fresh' };
+			assert.equal(_id, orphan);
+			return null;
+		} }),
+	};
+	await ts.reindexHost('tenant', { Note: model });
+	assert.equal(batches.length, 3);
+	assert.deepEqual(deleted, chunks.filter((chunk) => ['old', 'gone'].includes(chunk.claim)).map((chunk) => chunk.id));
+});
+
+test('reindex fails closed on a broken metadata stream and the queued source remains recoverable', async (t) => {
+	const original = Typesense.Client;
+	let queued = false;
+	let deletes = 0;
+	t.mock.method(accountWork, 'acquire', async () => async () => {});
+	t.mock.method(getCache(), 'set', async () => {});
+	Typesense.Client = class {
+		collections() {
+			return {
+				retrieve: async () => ({ fields: [] }),
+				update: async () => {},
+				documents: () => ({
+					exportStream: async () => Readable.from((async function* () {
+						yield '{"id":"incomplete"';
+						throw new Error('stream interrupted');
+					})()),
+					delete: async () => { deletes++; },
+				}),
+			};
+		}
+	};
+	t.after(() => { Typesense.Client = original; });
+	const ts = await import(`../modules/typesense.js?broken-prune=${Date.now()}`);
+	const model = { updateMany: async () => { queued = true; return { matchedCount: 1 }; } };
+	await assert.rejects(ts.reindexHost('tenant', { Note: model }), /stream interrupted/);
+	assert.equal(queued, true);
+	assert.equal(deletes, 0);
 });
