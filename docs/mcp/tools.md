@@ -35,7 +35,7 @@ Use `type:note` for an inline filter. In keyword mode, code such as `type: "draf
 
 For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor` or `search_changed`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
 
-Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, lists, graph entries and email thread summaries. A hit on metadata alone can omit the excerpt. A wildcard search does not imply an attachment match. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, lists, graph entries and email thread summaries. A hit on metadata alone can omit the excerpt. A wildcard search does not imply an attachment match. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Version 5 also supplies offsets for matches in notes, memories and email bodies. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
 
 ### Read part of a record
 
@@ -95,7 +95,7 @@ Read a note by ID. Original Markdown and frontmatter are included as `markdown_c
 | `limit` | integer from 1 to 20,000, default 4,000 with offset | no |
 
 ### `update_note`
-Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. If the note already contains HTML, updating only `text_content` fails. You can still edit a plain-text note with `text_content`. They reject `markdown_content`. Include at least one field to change.
+Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title and tag changes in the frontmatter or update metadata separately. Combining Markdown with other editable fields returns `400 mixed_markdown_update`. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. If the note already contains HTML, updating only `text_content` fails. You can still edit a plain-text note with `text_content`. Only linked notes accept `markdown_content`. Include at least one field to change.
 
 | Parameter      | Type   | Required |
 | -------------- | ------ | -------- |
@@ -289,7 +289,7 @@ Delete a saved URL by ID.
 ## Emails
 
 ### `ingest_email`
-Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload. Version 5 returns a compact receipt by default. If `email_already_exists` appears, locate the stored message with `search_emails` or `list_emails`.
+Ingest an email into the knowledge base from raw RFC822 content or a parsed email payload. Version 5 returns a compact receipt by default. Repeating the same message in its project preserves the stored content and mailbox. A `link_warning` means the email was saved, but some thread links failed after a retry. A `search_pending` value of `true` means indexing is still pending. If `email_already_exists` appears, locate the stored message with `search_emails` or `list_emails`.
 
 | Parameter      | Type   | Required | Description                     |
 | -------------- | ------ | -------- | ------------------------------- |
@@ -299,7 +299,7 @@ Ingest an email into the knowledge base from raw RFC822 content or a parsed emai
 | `return_full` | boolean | no | Include the saved body |
 
 ### `read_email`
-Read an email by ID. Omit body offsets and limits for attachment-only reads. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default. To read the next attachment section without repeating the message body, set both `include_attachment_text` and `attachment_only` to true.
+Read an email by ID. Body windows omit the list of message references. Use `get_email_thread` for related messages. Omit body offsets and limits for attachment-only reads. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default. To read the next attachment section without repeating the message body, set both `include_attachment_text` and `attachment_only` to true.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |

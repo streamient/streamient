@@ -97,10 +97,10 @@ Read the relevant hits in `structuredContent.data`. Use the hit's `read_tool` an
 
 ### Read a short passage
 
-If a note looks relevant, call `read_note` with its ID and a character limit. For example, this request reads the first 800 Unicode code points.
+For a note, memory or email body match, copy the `offset` from `read_args` when available. It points to the start of the matching passage. Older entries may omit it until the source is indexed again. This example reads up to 800 Unicode code points from a note.
 
 ```json
-{"id":"507f1f77bcf86cd799439011","limit":800}
+{"id":"507f1f77bcf86cd799439011","offset":2800,"limit":800}
 ```
 
 Check `text_content`. If you need more, pass `next_offset` as `offset` with the same limit. The same arguments work for `read_memory` and `read_email`. For email, look under `body_text` for `text` and `next_offset`. Omit both arguments for the full source before editing a note. A passage omits the original Markdown and frontmatter.

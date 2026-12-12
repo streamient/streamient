@@ -52,7 +52,7 @@ Mobile imports send pieces of up to 4 MB to limit memory use. The server also ac
 
 You can have up to four active document imports per account user. Streamient checks that the server has enough space to assemble the file. If storage is low, free up space on the server before retrying.
 
-After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. Failed jobs keep their three-attempt limit; select retry to start a new attempt.
+After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. After processing fails, select **Retry** to start a new attempt. Streamient checks the existing upload first. A complete file can go straight back to processing.
 
 Streamient removes its copied shared file after an import completes or you cancel it. Paused and failed imports keep their copy for retry. Your original file stays in place.
 
@@ -101,4 +101,4 @@ The route accepts parsed email JSON with normal email fields:
 }
 ```
 
-Streamient stores plain text for search and AI, and stores sanitized HTML separately for display. If a forwarded email has no plain text body, Streamient strips the HTML body and stores the resulting text fallback. Remote image URLs in stored HTML are blocked by default and can be loaded explicitly in the email viewer. Existing stored emails cannot be backfilled unless they are re-ingested because raw HTML was not stored before this feature. Attachments are ignored. Streamient rejects forwarded email unless the recipient domain exactly matches `EMAIL_FORWARD_DOMAIN`.
+Streamient stores plain text for search and AI, and stores sanitized HTML separately for display. If a forwarded email has no plain text body, Streamient strips the HTML body and stores the resulting text fallback. Remote image URLs in stored HTML are blocked by default and can be loaded explicitly in the email viewer. Forwarding the same message again preserves its stored content, including any missing HTML. Attachments are ignored. Streamient rejects forwarded email unless the recipient domain exactly matches `EMAIL_FORWARD_DOMAIN`.

@@ -4277,7 +4277,7 @@
                   },
                   "markdown_content": {
                     "type": "string",
-                    "description": "Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied."
+                    "description": "Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields."
                   },
                   "text_content": {
                     "type": "string"
@@ -5050,6 +5050,7 @@
           "Emails"
         ],
         "summary": "Ingest an email (raw or parsed)",
+        "description": "Repeat deliveries preserve the saved message and mailbox. A link_warning means the email was saved but some thread links failed after retry.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5095,6 +5096,16 @@
           },
           "400": {
             "description": "Invalid payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The message already exists in another project or a concurrent import saved it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5834,7 +5845,7 @@
           "URLs"
         ],
         "summary": "Update a URL",
-        "description": "When cleanup_pending is true, the edit succeeded. The indexer will retry deleting crawled pages.",
+        "description": "Save a new URL to change the address. Set crawl_enabled to false to stop crawling and remove crawled pages. When cleanup_pending is true, the edit succeeded and the indexer will retry cleanup.",
         "parameters": [
           {
             "name": "id",
@@ -5910,6 +5921,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Save a different address as a new URL.",
             "content": {
               "application/json": {
                 "schema": {

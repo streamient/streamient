@@ -27,7 +27,13 @@ Friendly flags use kebab case and are translated to MCP field names. Repeat arra
 streamient-cli notes create --title 'Launch decision' --content '<p>Approved</p>' --tags decision --tags release
 ```
 
-IDs and search queries accepted by friendly commands can be positional. Other MCP properties use flags.
+IDs and search queries accepted by friendly commands can be positional. Other MCP properties use flags. Give each text or numeric flag a value. For example, `--title` by itself fails before the CLI sends a request.
+
+To search only by tag, supply an empty query explicitly.
+
+```fish
+streamient-cli tools call search_knowledge --query= --tags release
+```
 
 ## JSON, stdin, and files
 
@@ -61,7 +67,10 @@ Successful commands print compact JSON to stdout by default. Diagnostics and str
 streamient-cli notes list --limit 3
 streamient-cli notes list --limit 3 --pretty
 streamient-cli notes list --limit 3 --table
+streamient-cli emails list --limit 5 --table
 ```
+
+The email table shows one row per thread. For more results on version 5, pass the displayed `next_cursor` to `--cursor`, or use `--page` with `next_page` when no cursor appears. Keep the same project and limit.
 
 This makes JSON safe to pipe into tools such as `jq`:
 

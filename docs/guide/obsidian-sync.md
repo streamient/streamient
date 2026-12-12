@@ -40,7 +40,7 @@ tags:
 The free and flexible app for your private thoughts.
 ```
 
-Edit the frontmatter to change the title, URL, or tags. Edit the body to change the saved description. Streamient's extracted page text and optional crawl results are not copied into the file and cannot be overwritten from Obsidian.
+Edit the frontmatter to change the title or tags. Save a different address as a new URL so the extracted text stays with its source. Edit the body to change the saved description. Streamient's extracted page text and optional crawl results are not copied into the file and cannot be overwritten from Obsidian.
 
 ## Install the Plugin
 
@@ -70,6 +70,8 @@ Large scoped manifests are uploaded in ordered batches of 500 entries. The previ
 Changing **Project folder** moves existing synchronized files and history in resumable batches instead of disconnecting the old paths. Each file move and its change record commit together. Repeated moves between the same folders produce distinct revisions. The plugin removes source folders only when they are empty, preserves unrelated content, and requires a fresh review after the move.
 
 Each user can have up to four active vault uploads per account. This limit is separate from mobile document imports.
+
+If Streamient confirms a save with a pending sync warning, keep the saved record. The next vault export retries the change, including moves to trash.
 
 If a linked Markdown edit cannot reach its vault connection, the API reports a conflict. Keep your changes and retry after reconnecting the vault.
 

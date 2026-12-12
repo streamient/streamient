@@ -19,6 +19,8 @@ Click **New URL** or paste a link. Streamient fetches the page and extracts:
 
 You can override the extracted title or description with your own if you prefer.
 
+To change the address, save a new URL. Each address keeps its own extracted text, screenshot and crawled pages. The API returns `409 url_address_change` if you try to replace an existing address.
+
 ### Search
 
 URLs are searchable across four fields: title, description, full text content, and vector embedding. This gives URLs the broadest search surface of all item types — you can find a saved link by anything that appeared on the page.

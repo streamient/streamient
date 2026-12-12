@@ -1274,7 +1274,7 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
@@ -1419,6 +1419,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Emails'],
                 summary: 'Ingest an email (raw or parsed)',
+                description: 'Repeat deliveries preserve the saved message and mailbox. A link_warning means the email was saved but some thread links failed after retry.',
                 requestBody: {
                     required: true,
                     content: {
@@ -1438,6 +1439,7 @@ const swaggerSpec = {
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
                     400: { description: 'Invalid payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'The message already exists in another project or a concurrent import saved it.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -1576,8 +1578,7 @@ const swaggerSpec = {
             put: {
                 tags: ['URLs'],
                 summary: 'Update a URL',
-                description: 'Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.',
-                description: 'When cleanup_pending is true, the edit succeeded. The indexer will retry deleting crawled pages.',
+                description: 'Save a new URL to change the address. Set crawl_enabled to false to stop crawling and remove crawled pages. When cleanup_pending is true, the edit succeeded and the indexer will retry cleanup.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
@@ -1586,6 +1587,7 @@ const swaggerSpec = {
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed when crawling was disabled.' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'Save a different address as a new URL.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
