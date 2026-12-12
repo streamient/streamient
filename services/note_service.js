@@ -60,14 +60,15 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	const linked = await Note.findOne({ _id: noteId, host_id }).select('obsidian_source project').lean();
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
-	if (linked?.obsidian_source?.file_id && data.content !== undefined && data.markdown_content === undefined) {
-		const err = new Error('Obsidian-synced notes must be edited as Markdown');
+	if (linked.obsidian_source?.file_id && (ctx.channel === 'mobile' || (data.content !== undefined && data.markdown_content === undefined))) {
+		const err = new Error(ctx.channel === 'mobile' ? 'Edit this Obsidian-synced note in Obsidian or in the Streamient web app.' : 'Obsidian-synced notes must be edited as Markdown');
 		err.status = 409;
 		err.code = 'markdown_required';
 		throw err;
 	}
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
-		await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content) });
+		const file = await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content) });
+		if (!file) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
 		return getNote(host_id, noteId);
 	}
 	const update = {};
@@ -77,6 +78,10 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	if (data.tags !== undefined) update.tags = data.tags;
 	if (data.project !== undefined) update.project = data.project;
 	update.is_indexed = false;
+	const expectedUpdatedAt = ctx.expected_updated_at ? new Date(ctx.expected_updated_at) : null;
+	// Advance the version even when two mobile requests land in the same millisecond.
+	const advanceVersion = ctx.channel === 'mobile' && expectedUpdatedAt;
+	if (advanceVersion) update.updatedAt = new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
 
 	const before = ctx.user_id ? await Note.findOne({ _id: noteId, host_id }).lean() : null;
 
@@ -86,9 +91,9 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	let note;
 	try {
 		const apply = (session) => Note.findOneAndUpdate(
-			{ _id: noteId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
+			{ _id: noteId, host_id, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt, in_trash: { $ne: true } } : {}), ...(ctx.channel === 'mobile' ? { 'obsidian_source.file_id': null } : {}) },
 			{ $set: update },
-			{ returnDocument: 'after', ...(session ? { session } : {}) },
+			{ returnDocument: 'after', ...(advanceVersion ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
 		note = write ? await write.publish(apply) : await apply();
 	} finally {

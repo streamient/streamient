@@ -150,11 +150,12 @@ router.post('/notes', requireOAuthScopes('knowledge:write'), async (req, res) =>
 
 router.put('/notes/:id', requireOAuthScopes('knowledge:write'), requireObjectId, async (req, res) => {
 	try {
-		if (!await Note.exists({ _id: req.params.id, host_id: req.host_id, in_trash: { $ne: true } })) return res.status(404).json({ error: 'Note not found' });
+		const expected_updated_at = req.body.expected_updated_at;
+		if (typeof expected_updated_at !== 'string' || !Number.isFinite(Date.parse(expected_updated_at))) return res.status(400).json({ error: 'The note version is required. Update the mobile app and reopen the note.', code: 'version_required' });
 		if (req.body.project_id && !await ensureProject(req, req.body.project_id)) return res.status(404).json({ error: 'Project not found' });
 		const content = req.body.content === undefined ? undefined : String(req.body.content);
-		const note = await noteService.updateNote(req.host_id, req.params.id, { title: req.body.title === undefined ? undefined : String(req.body.title).trim().slice(0, 240), content, text_content: req.body.text_content === undefined && content === undefined ? undefined : String(req.body.text_content || plainText(content)), tags: req.body.tags === undefined ? undefined : tags(req.body.tags), project: req.body.project_id }, auditCtx(req));
-		if (!note || note.in_trash) return res.status(404).json({ error: 'Note not found' });
+		const note = await noteService.updateNote(req.host_id, req.params.id, { title: req.body.title === undefined ? undefined : String(req.body.title).trim().slice(0, 240), content, text_content: req.body.text_content === undefined && content === undefined ? undefined : String(req.body.text_content || plainText(content)), tags: req.body.tags === undefined ? undefined : tags(req.body.tags), project: req.body.project_id }, { ...auditCtx(req), expected_updated_at });
+		if (!note) return res.status(409).json({ error: 'This note changed or was deleted after you opened it. Your draft is still on this device.', code: 'stale_record' });
 		res.json({ record: mobileService.normalizeRecord('notes', note) });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile note update error');

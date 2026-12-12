@@ -191,6 +191,7 @@ export async function quickSearchKnowledge(hostId, query, options = {}) {
 		projectId: options.projectId,
 		includeEmails: options.includeEmails !== false,
 		perPage: options.perPage,
+		types: options.types,
 	});
 	const results = normalizeQuickSearchResults(raw, {
 		limit: options.limit,

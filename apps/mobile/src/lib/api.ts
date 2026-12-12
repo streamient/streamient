@@ -163,10 +163,11 @@ export class StreamientApi {
 		return this.request<{ record: RecordDetail }>(`/api/v1/mobile/records/${encodeURIComponent(type)}/${encodeURIComponent(id)}`);
 	}
 
-	search(query: string, options: { projectId?: string; allProjects?: boolean; type?: string } = {}) {
+	search(query: string, options: { projectId?: string; allProjects?: boolean; type?: string; limit?: number } = {}) {
 		const params = new URLSearchParams({ q: query, type: options.type || "all" });
 		if (options.projectId) params.set("project_id", options.projectId);
 		if (options.allProjects) params.set("all_projects", "true");
+		if (options.limit !== undefined) params.set("limit", String(options.limit));
 		return this.request<{ results: SearchResult[]; found: number }>(`/api/v1/mobile/search?${params}`);
 	}
 
@@ -174,7 +175,7 @@ export class StreamientApi {
 		return this.request<{ record: RecordDetail }>("/api/v1/mobile/notes", { method: "POST", body: data });
 	}
 
-	updateNote(id: string, data: { title: string; content: string; text_content: string; tags: string[]; project_id: string }) {
+	updateNote(id: string, data: { title: string; content: string; text_content: string; tags: string[]; project_id: string; expected_updated_at: string }) {
 		return this.request<{ record: RecordDetail }>(`/api/v1/mobile/notes/${encodeURIComponent(id)}`, { method: "PUT", body: data });
 	}
 

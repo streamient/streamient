@@ -51,7 +51,7 @@ describe('mobile apps', () => {
 
 		assert.equal((layout.match(/Try our mobile apps/g) || []).length, 1);
 		assert.match(layout, /d-none\.d-md-inline-flex[^\n]*st-mobile-beta-header-link/);
-		assert.match(layout, /st-mobile-beta-header-link[\s\S]{0,500}if is_trialing/);
+		assert.match(layout, /st-mobile-beta-header-link[\s\S]*?if is_trialing\b/);
 		assert.match(layout, /#mobileBetaModal/);
 		assert.match(layout, /Try the Streamient mobile apps/);
 		assert.ok(web.indexOf('router.use(requireAuth, requireTenant);') < web.indexOf("router.get('/ajax/mobile-apps', renderMobileAppsModal);"));

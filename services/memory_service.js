@@ -84,7 +84,8 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
-		await syncStreamientItem('memory', memoryId, host_id, { markdown: String(data.markdown_content) });
+		const file = await syncStreamientItem('memory', memoryId, host_id, { markdown: String(data.markdown_content) });
+		if (!file) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
 		return getMemory(host_id, memoryId);
 	}
 	const update = {};
