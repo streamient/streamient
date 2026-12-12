@@ -15,6 +15,7 @@ const INTERNAL_OUTPUT_FIELDS = new Set([
 	'og_image',
 	'screenshot',
 	'screenshot_url',
+	'page_project_pending',
 	'crawl_claim',
 	'crawl_claim_expires_at',
 	'crawl_frontier',

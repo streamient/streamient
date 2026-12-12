@@ -2,7 +2,7 @@ import { requireActiveProject, acquireProjectWrite } from './project_service.js'
 import { validatePublicUrl } from '../modules/public_url.js';
 import { Url } from '../model/url.js';
 import { queryForSave } from '../model/mongoose.js';
-import { searchCollection, indexDocument, removeDocument } from '../modules/typesense.js';
+import { searchCollection, indexDocument, removeDocument, syncCrawledPageProject } from '../modules/typesense.js';
 import { extractUrlContent } from '../modules/url_content_extractor.js';
 import { emitToTenant } from '../modules/socket.js';
 import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
@@ -184,7 +184,10 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.description !== undefined) update.description = data.description;
 	if (data.tags !== undefined) update.tags = data.tags;
 	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
-	if (data.project !== undefined) update.project = data.project;
+	if (data.project !== undefined) {
+		update.project = data.project;
+		update.page_project_pending = true;
+	}
 	update.is_indexed = false;
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
@@ -206,6 +209,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 
 	let syncWarning;
 	if (urlDoc) {
+		if (urlDoc.page_project_pending) await syncCrawledPageProject(urlDoc).catch((err) => log.error({ err, urlId }, 'Crawled page move deferred to indexer'));
 		removeDocument(host_id, 'urls', urlId, { claim: urlDoc.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
 		emitToTenant(host_id, 'url:updated', attachScreenshotUrl(urlDoc));
 		invalidateGraphCache(host_id).catch(() => {});

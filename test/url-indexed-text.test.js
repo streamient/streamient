@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import pug from 'pug';
 
 import swaggerSpec from '../swagger.js';
-import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks } from '../modules/typesense.js';
+import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks, toIndexDocs } from '../modules/typesense.js';
 
 function localPath(relativePath) {
 	return fileURLToPath(new URL(`../${relativePath}`, import.meta.url));
@@ -109,6 +109,25 @@ describe('URL indexed text', () => {
 		assert.equal(page.id, 'page-1');
 		assert.equal(page.text_content, original);
 		assert.equal(page.index_complete, true);
+	});
+
+	it('fetches bounded Unicode windows even at the end of a 300-chunk page', async () => {
+		const text = 'a'.repeat(2799) + '🎉' + 'Z'.repeat(837400);
+		const docs = toIndexDocs('pages', { id: 'page', text_content: text });
+		assert.equal(docs.length, 300);
+		let fetched = 0;
+		const client = fakeClient(async (_, { offset, limit }) => {
+			const hits = docs.slice(offset, offset + limit).map((document) => ({ document }));
+			fetched += hits.length;
+			return { found: docs.length, hits };
+		});
+		for (const offset of [0, 2798, 2800, 839999]) {
+			const result = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset, limit: 4000 } });
+			assert.equal(result.text_content, Array.from(text).slice(offset, offset + 4000).join(''));
+			assert.equal(result.total_chars, 840200);
+			assert.equal(result.index_complete, true);
+		}
+		assert.equal(fetched, 8);
 	});
 
 	it('returns null for a missing indexed page and propagates search failures', async () => {

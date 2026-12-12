@@ -5,7 +5,7 @@ import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
 import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
-import { sanitizeDeep } from './text_sanitize.js';
+import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { SearchFilters } from './search_filters.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
@@ -231,15 +231,15 @@ export function getTypesenseClient() {
 	return client;
 }
 
-function chunkString(value) {
-	const text = String(value || '');
+function chunkString(text) {
 	if (!text) return [''];
-	if (text.length <= _chunk_size) return [text];
+	if (text.length <= _chunk_size) return [typeof text === 'string' ? text : text.join('')];
 
 	const chunks = [];
 	const step = _chunk_size - _chunk_overlap;
 	for (let i = 0; i < text.length; i += step) {
-		chunks.push(text.substring(i, i + _chunk_size));
+		const part = text.slice(i, i + _chunk_size);
+		chunks.push(typeof part === 'string' ? part : part.join(''));
 	}
 	return chunks;
 }
@@ -268,7 +268,7 @@ export function mergeIndexedTextChunks(chunks = []) {
 		if (previousIndex === null) {
 			textContent = text;
 		} else if (index === previousIndex + 1) {
-			textContent += text.slice(_chunk_overlap);
+			textContent += Number.isInteger(chunk.total_chars) ? Array.from(text).slice(_chunk_overlap).join('') : text.slice(_chunk_overlap);
 		} else {
 			textContent += `${textContent ? '\n\n' : ''}${text}`;
 		}
@@ -290,11 +290,13 @@ function chunkTypesenseDoc(type, doc, token) {
 	if (!fields?.length) return [sanitizeDeep(doc)];
 
 	const sourceId = doc.source_id || doc.id;
+	// Page ranges use Unicode code points, including the overlap at a chunk boundary.
+	const pageText = type === 'pages' ? Array.from(sanitizeText(String(doc.text_content || ''))) : null;
 	const chunkSpecs = [];
 	for (const field of fields) {
 		const value = String(doc[field] || '');
 		if (!value) continue;
-		const chunks = chunkString(value);
+		const chunks = chunkString(pageText ?? value);
 		for (const chunk of chunks) {
 			chunkSpecs.push({ field, chunk });
 		}
@@ -309,6 +311,7 @@ function chunkTypesenseDoc(type, doc, token) {
 			source_id: sourceId,
 			chunk_index: index,
 			chunk_count: chunkSpecs.length,
+			...(pageText ? { total_chars: pageText.length } : {}),
 			...(token ? { claim: token } : {}),
 		};
 
@@ -668,6 +671,7 @@ const schemas = {
 			{ name: 'text_content', type: 'string' },
 			{ name: 'project_id', type: 'string', facet: true },
 			{ name: 'crawled_at', type: 'int64' },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
 			...chunkMetadataFields(),
 			{
 				name: 'embedding',
@@ -1057,6 +1061,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		} else {
 			await removeLegacyClaimlessChunks(host_id, type, sourceId);
 		}
+		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
 		chunkCounts.set(sourceId, chunks.length);
@@ -1180,6 +1185,23 @@ export async function removeDocumentsBySourceIds(host_id, type, sourceIds, optio
 			}
 		},
 	);
+}
+
+export async function syncCrawledPageProject(url) {
+	const { _id, host_id, project } = url;
+	const collection = buildCollectionName('pages', host_id);
+	const filter_by = `parent_url_id:=${exactFilterValue(String(_id))} && project_id:!=${exactFilterValue(String(project))}`;
+	await withTypesenseResilience(`move crawled pages ${collection}`, async () => {
+		try {
+			await getTypesenseClient().collections(collection).documents().update({ project_id: String(project) }, { filter_by });
+		} catch (err) {
+			if (err.httpStatus !== 404) throw err;
+		}
+	});
+	// A second move can finish while the remote update is in flight. Queue its
+	// current project again if our write could have overwritten that move.
+	const result = await Url.updateOne({ _id, host_id, project }, { $unset: { page_project_pending: 1 } }, { timestamps: false });
+	if (!result.matchedCount) await Url.updateOne({ _id, host_id }, { $set: { page_project_pending: true, is_indexed: false } }, { timestamps: false });
 }
 
 export async function captureCrawledPageIds(host_id, parentId, sourceIds) {
@@ -1375,6 +1397,10 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 		`parent_url_id:=${exactFilterValue(parentUrlId)}`,
 		`source_id:=${exactFilterValue(pageId)}`,
 	);
+	const { range } = deps;
+	const step = _chunk_size - _chunk_overlap;
+	const first = range ? Math.floor(range.offset / step) : 0;
+	const limit = range ? Math.ceil((range.offset % step + range.limit) / step) : 0;
 	const chunks = [];
 	let page = 1;
 	let found = 0;
@@ -1389,10 +1415,9 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 					query_by: 'title',
 					prefix: false,
 					filter_by: filterBy,
-					include_fields: 'id,source_id,url,title,text_content,crawled_at,chunk_index,chunk_count',
+					include_fields: 'id,source_id,url,title,text_content,crawled_at,chunk_index,chunk_count,total_chars,claim',
 					sort_by: 'chunk_index:asc',
-					page,
-					per_page: TYPESENSE_MAX_PAGE_SIZE,
+					...(range ? { offset: Math.min(first, 2147483647), limit } : { page, per_page: TYPESENSE_MAX_PAGE_SIZE }),
 				}),
 			);
 		} catch (err) {
@@ -1403,6 +1428,17 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 
 		found = Math.max(Number(result?.found) || 0, found);
 		const hits = result?.hits || [];
+		if (range && found) {
+			const docs = hits.map((hit) => hit.document);
+			const anchor = docs[0];
+			// Legacy, incomplete or overlapping publications require the full reconstruction path.
+			if (!Number.isInteger(anchor?.total_chars) || docs.length !== Math.min(limit, found - first) || !docs.every((doc, i) => doc.chunk_index === first + i && doc.chunk_count === found && doc.claim === anchor.claim && doc.total_chars === anchor.total_chars)) {
+				return getIndexedPage(host_id, parentUrlId, pageId, { client: ts });
+			}
+			const start = range.offset % step;
+			const text_content = Array.from(mergeIndexedTextChunks(docs).text_content).slice(start, start + range.limit).join('');
+			return { id: pageId, url: anchor.url || '', title: anchor.title || '', crawled_at: anchor.crawled_at || 0, text_content, total_chars: anchor.total_chars, index_complete: true };
+		}
 		if (!hits.length) break;
 		chunks.push(...hits.map((hit) => hit.document).filter(Boolean));
 		page++;

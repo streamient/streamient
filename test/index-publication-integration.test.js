@@ -171,6 +171,16 @@ test('MCP API guards edits and reads only active vault text for this account', i
 		assert.ok(edits.find((res) => res.statusCode === 200).body[resource].updatedAt > read.updatedAt);
 		assert.equal((await request('put', path, item._id, { body: { expected_updated_at: 'invalid' } })).statusCode, 400);
 	}
+	const created = (await request('post', '/notes', '', { userId: owner, body: { title: 'HTML', content: '<p>First &amp; last</p><p>Second</p><script>ignore</script>', project: project._id } })).body.note;
+	assert.equal(created.text_content, 'First & last Second');
+	const editNote = (body) => request('put', '/notes/:id', created._id, { body });
+	assert.equal((await editNote({ markdown_content: '# Silent failure' })).body.code, 'markdown_requires_linked_note');
+	assert.equal((await editNote({ expected_updated_at: created.updatedAt.toISOString() })).body.code, 'empty_note_update');
+	const updated = (await editNote({ content: '<div>New<br>zebranote</div>', expected_updated_at: created.updatedAt.toISOString() })).body.note;
+	assert.equal(updated.text_content, 'New zebranote');
+	assert.ok((await bulkIndexDocuments(hostId, 'notes', [updated]))[0].success);
+	assert.equal((await searchMcp(hostId, { mode: 'keyword', query: 'zebranote' }, { type: 'notes' })).found, 1);
+	assert.equal((await editNote({ content: '<p>Other</p>', text_content: 'Explicit' })).body.note.text_content, 'Explicit');
 	const file = await ObsidianFile.create({ ...base, path: 'folder/test.pdf', modified_at: new Date(), connection: new mongoose.Types.ObjectId(), kind: 'document', extraction_status: 'complete', text_content: 'A🎉BC' });
 	const read = (options) => request('get', '/vault-files/:id', file._id, options);
 	const first = (await read({ query: { limit: '2' } })).body.file;
@@ -181,9 +191,36 @@ test('MCP API guards edits and reads only active vault text for this account', i
 	const last = (await read({ query: { offset: '2' } })).body.file;
 	assert.equal(last.text_content, 'BC');
 	assert.equal(last.next_offset, null);
+	assert.equal((await read({ query: { offset: String(Number.MAX_SAFE_INTEGER) } })).body.file.text_content, '');
 	assert.equal((await read({ host_id: 'other' })).statusCode, 404);
 	assert.equal((await read({ authMethod: 'mcp-bridge', oauthScopes: '' })).statusCode, 403);
 	for (const query of [{ limit: '20001' }, { limit: '0' }, { offset: '-1' }, { offset: ['1', '2'] }]) assert.equal((await read({ query })).statusCode, 400);
 	await ObsidianFile.updateOne({ _id: file._id }, { $set: { in_trash: true } });
 	assert.equal((await read()).statusCode, 404);
+});
+
+test('page windows follow project moves without recrawling or reassigning other parents', integration, async (t) => {
+	const { hostId, owner, project } = await isolatedIndex(t);
+	const { Url } = await import('../model/url.js');
+	const { updateUrl } = await import('../services/url_service.js');
+	const destination = await Project.create({ host_id: hostId, owner, name: 'Destination' });
+	const parent = await Url.create({ host_id: hostId, project: project._id, owner, url: 'https://example.org' });
+	const parentId = String(parent._id);
+	assert.ok((await bulkIndexDocuments(hostId, 'urls', [parent.toObject()]))[0].success);
+	const text = '🎉'.repeat(2799) + 'Boundary' + 'J'.repeat(6000);
+	const page = { id: 'page-a', title: 'Zebrachapter', text_content: text, project_id: String(project._id), parent_url_id: parentId, url: 'https://example.org/chapter', crawled_at: Date.now() };
+	const result = await bulkIndexDocuments(hostId, 'pages', [page, { ...page, id: 'page-b', parent_url_id: String(new mongoose.Types.ObjectId()) }]);
+	assert.ok(result.every((item) => item.success));
+	const lookup = async (project_id) => (await searchMcp(hostId, { query: 'Zebrachapter', mode: 'keyword', project_id: String(project_id), types: ['pages'] })).pages.hits.map((hit) => hit.document.id).sort();
+	assert.deepEqual(await lookup(project._id), ['page-a', 'page-b']);
+	await updateUrl(hostId, parentId, { project: destination._id });
+	assert.deepEqual(await lookup(project._id), ['page-b']);
+	assert.deepEqual(await lookup(destination._id), ['page-a']);
+	const window = await getIndexedPage(hostId, parentId, page.id, { range: { offset: 2800, limit: 7 } });
+	assert.equal(window.text_content, 'oundary');
+	assert.equal(window.total_chars, Array.from(text).length);
+	assert.equal((await getIndexedPage(hostId, parentId, page.id)).text_content, text);
+	const retry = await Url.findOneAndUpdate({ _id: parent._id, host_id: hostId }, { $set: { page_project_pending: true, project: project._id, is_indexed: false } }, { returnDocument: 'after' }).lean();
+	assert.ok((await bulkIndexDocuments(hostId, 'urls', [retry]))[0].success);
+	assert.deepEqual(await lookup(project._id), ['page-a', 'page-b']);
 });

@@ -393,6 +393,7 @@ router.put('/notes/:id', validateVersion, async (req, res) => {
 		if (!note) return res.status(404).json({ error: 'Note not found' });
 		res.json({ note });
 	} catch (error) {
+		if (['empty_note_update', 'markdown_requires_linked_note'].includes(error.code)) return res.status(400).json({ error: error.message, code: error.code });
 		if (['markdown_required', 'obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
@@ -619,6 +620,10 @@ function validateTextRange(req, res, next) {
 }
 
 function textRange(record, { offset, limit }) {
+	if (Number.isInteger(record.total_chars)) {
+		const has_more = offset + limit < record.total_chars;
+		return { ...record, offset, has_more, next_offset: has_more ? offset + limit : null };
+	}
 	const text = record.text_content || '';
 	let total = 0;
 	let start = text.length;
@@ -634,7 +639,13 @@ function textRange(record, { offset, limit }) {
 
 router.get('/vault-files/:id', requireOAuthScopes('mcp:read'), validateTextRange, async (req, res) => {
 	if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid vault file ID' });
-	const file = await ObsidianFile.findOne({ _id: req.params.id, host_id: req.host_id, kind: { $ne: 'markdown' }, projection_detached: { $ne: true }, in_trash: false }).select('project path kind modified_at extraction_status text_content').lean();
+	const { offset, limit } = req.textRange;
+	const text = { $ifNull: ['$text_content', ''] };
+	const file = await ObsidianFile.findOne({ _id: req.params.id, host_id: req.host_id, kind: { $ne: 'markdown' }, projection_detached: { $ne: true }, in_trash: false }).select({
+		project: 1, path: 1, kind: 1, modified_at: 1, extraction_status: 1,
+		text_content: { $substrCP: [text, Math.min(offset, 2147483647), limit] },
+		total_chars: { $strLenCP: text },
+	}).lean();
 	if (!file) return res.status(404).json({ error: 'Vault file not found' });
 	const { _id, project, ...fields } = file;
 	res.json({ file: textRange({ id: _id, project_id: project, ...fields }, req.textRange) });
@@ -642,11 +653,11 @@ router.get('/vault-files/:id', requireOAuthScopes('mcp:read'), validateTextRange
 
 router.get('/urls/:id/pages/:pageId', requireOAuthScopes('mcp:read'), validateTextRange, async (req, res) => {
 	const mcp = req.query?.mcp === 'true';
-	const url = mcp ? await urlService.getUrl(req.host_id, req.params.id, { mcp }) : await urlService.getUrl(req.host_id, req.params.id);
+	const url = mcp ? await Url.exists({ _id: req.params.id, host_id: req.host_id, in_trash: { $ne: true } }) : await urlService.getUrl(req.host_id, req.params.id);
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 
 	try {
-		const page = await getIndexedPage(req.host_id, req.params.id, req.params.pageId);
+		const page = mcp ? await getIndexedPage(req.host_id, req.params.id, req.params.pageId, { range: req.textRange }) : await getIndexedPage(req.host_id, req.params.id, req.params.pageId);
 		if (!page) return res.status(404).json({ error: 'Crawled page not found' });
 		res.json({ page: mcp ? textRange({ ...page, parent_url_id: req.params.id }, req.textRange) : page });
 	} catch (err) {
@@ -1244,7 +1255,11 @@ router.post('/search/knowledge', async (req, res) => {
 	const mcp = req.body.options?.mcp === true;
 	const canSearchEmail = (!mcp || SearchFilters.includesType(filters, 'emails')) && (req.authMethod !== 'mcp-bridge' || hasRequiredScopes(req.oauthScopes, ['mcp:email']));
 	const emailEnabled = canSearchEmail && await getEmailFeatureAccess(req.host_id, req.billingUser, req.isHosted);
-	if (mcp) return res.json({ results: await searchMcp(req.host_id, req.body, { filters, includeEmails: emailEnabled }) });
+	if (mcp) {
+		const pagination = {};
+		const results = await searchMcp(req.host_id, req.body, { filters, includeEmails: emailEnabled, userId: req.userId, pagination });
+		return res.json({ results, ...pagination });
+	}
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });
 		return res.json({ results: data.results, total: data.total, page: data.page, pages: data.pages });
