@@ -2,12 +2,14 @@ import { plainTextFromHtml } from '../modules/html_text.js';
 import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Note } from '../model/note.js';
+import { textWindowProjection } from '../model/mongoose.js';
 import { searchCollection, indexDocument, removeDocument } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
 import { syncStreamientItem } from './obsidian_sync_service.js';
+import { mcpIdempotencyKey, normalizeMcpWriteTags, publishMcpCreate } from './mcp_write_service.js';
 
 const log = createLogger('note');
 
@@ -16,32 +18,42 @@ function noteSearchText(data, ctx) {
 	return data.text_content ?? plainTextFromHtml(data.content);
 }
 
-export async function createNote(userId, host_id, data, ctx = {}) {
+export async function createNote(userId, host_id, data, { idempotency_key, ...ctx } = {}) {
 	ctx.signal?.throwIfAborted();
 	await ctx.assertOwnership?.();
-	const { projectId: project, release, publish } = await acquireProjectWrite(host_id, data.project, ctx);
-	let note;
+	const tags = normalizeMcpWriteTags(data.tags, ctx);
+	const key = mcpIdempotencyKey({ idempotency_key, channel: ctx.channel });
+	const write = await acquireProjectWrite(host_id, data.project, ctx);
+	const project = write.projectId;
+	let result;
 	try {
+		const payload = { ...(ctx.idempotency_id ? { _id: ctx.idempotency_id } : {}), title: data.title, content: data.content || '', text_content: noteSearchText(data, ctx), tags: tags || [], project, owner: userId, host_id, is_indexed: false };
 		const persist = async (session) => {
 			ctx.signal?.throwIfAborted();
 			if (!session) await ctx.assertOwnership?.();
-			const payload = { ...(ctx.idempotency_id ? { _id: ctx.idempotency_id } : {}), title: data.title, content: data.content || '', text_content: noteSearchText(data, ctx), tags: data.tags || [], project, owner: userId, host_id, is_indexed: false };
 			if (ctx.idempotency_id) return Note.findOneAndUpdate({ _id: ctx.idempotency_id, host_id, project }, { $setOnInsert: { ...payload, createdAt: new Date(), updatedAt: new Date() } }, { upsert: true, returnDocument: 'after', session, timestamps: false }).lean();
 			if (session) return (await Note.create([payload], { session }))[0];
 			return Note.create(payload);
 		};
-		note = await publish(persist);
+		result = await publishMcpCreate(Note, write, payload, key, persist);
 	} finally {
-		await release();
+		await write.release();
 	}
 	ctx.signal?.throwIfAborted();
 	await ctx.assertOwnership?.();
 
-	emitToTenant(host_id, 'note:created', attachItemHtml('note', note));
+	const { item: note, duplicate } = result;
+	if (duplicate) return { ...(ctx.compact ? note : attachItemHtml('note', note)), duplicate: true };
+	const value = note.toObject?.() ?? note;
+	const rendered = attachItemHtml('note', { ...value });
+	const response = ctx.compact ? value : rendered;
+	emitToTenant(host_id, 'note:created', rendered);
 	invalidateGraphCache(host_id).catch(() => {});
 	audit.log({ action: 'create', resource: 'note', resource_id: note._id.toString(), user_id: userId, host_id, ...ctx });
-	await syncStreamientItem('note', note._id, host_id, { item: note }).catch((err) => log.error({ err, note_id: note._id }, 'Obsidian note export deferred'));
-	return attachItemHtml('note', note);
+	return syncStreamientItem('note', note._id, host_id, { item: note }).then(() => response).catch((err) => {
+		log.error({ err, note_id: note._id }, 'Obsidian note export deferred');
+		return { ...response, sync_warning: 'The item was saved. Obsidian sync is pending.' };
+	});
 }
 
 export async function listNotes(host_id, projectId, { page = 1, limit = 50, offset, mcp = false } = {}) {
@@ -59,12 +71,17 @@ export async function listNotes(host_id, projectId, { page = 1, limit = 50, offs
 	return mcp ? docs : docs.map((doc) => attachItemHtml('note', doc));
 }
 
-export async function getNote(host_id, noteId, { mcp = false } = {}) {
-	if (mcp) return Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).lean();
+export async function getNote(host_id, noteId, { mcp = false, range } = {}) {
+	if (mcp) {
+		const query = Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } });
+		if (range) query.select({ title: 1, project: 1, tags: 1, updatedAt: 1, createdAt: 1, obsidian_source: 1, ...textWindowProjection('$text_content', range) });
+		return query.lean();
+	}
 	return attachItemHtml('note', await Note.findOne({ _id: noteId, host_id }));
 }
 
 export async function updateNote(host_id, noteId, data, ctx = {}) {
+	const tags = normalizeMcpWriteTags(data.tags, ctx);
 	const textOnly = data.text_content !== undefined && data.content === undefined && data.markdown_content === undefined;
 	const linked = await Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).select(textOnly ? 'obsidian_source project content' : 'obsidian_source project').lean();
 	if (!linked) return null;
@@ -87,7 +104,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	if (data.title !== undefined) update.title = data.title;
 	if (data.content !== undefined) update.content = data.content;
 	if (data.content !== undefined || data.text_content !== undefined) update.text_content = noteSearchText(data, ctx);
-	if (data.tags !== undefined) update.tags = data.tags;
+	if (tags !== undefined) update.tags = tags;
 	if (data.project !== undefined) update.project = data.project;
 	if (!Object.keys(update).length) throw Object.assign(new Error('Provide at least one note field to update.'), { status: 400, code: 'empty_note_update' });
 	update.is_indexed = false;
@@ -112,21 +129,21 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		if (write) await write.release();
 	}
 
-	let syncWarning;
-	if (note) {
-		removeDocument(host_id, 'notes', noteId, { claim: note.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
-		emitToTenant(host_id, 'note:updated', attachItemHtml('note', note));
-		invalidateGraphCache(host_id).catch(() => {});
-		if (ctx.user_id) {
-			const details = audit.diffSnapshot(before, note);
-			audit.log({ action: 'update', resource: 'note', resource_id: noteId, host_id, details, ...ctx });
-		}
-		await syncStreamientItem('note', noteId, host_id, { item: note }).catch((err) => { log.error({ err, item_id: note._id }, 'Obsidian export deferred after saved update'); syncWarning = 'The item was saved; Obsidian sync is pending.'; });
+	if (!note) return note;
+	const value = note.toObject?.() ?? note;
+	const rendered = attachItemHtml('note', { ...value });
+	const response = ctx.compact ? value : rendered;
+	removeDocument(host_id, 'notes', noteId, { claim: note.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
+	emitToTenant(host_id, 'note:updated', rendered);
+	invalidateGraphCache(host_id).catch(() => {});
+	if (ctx.user_id) {
+		const details = audit.diffSnapshot(before, note);
+		audit.log({ action: 'update', resource: 'note', resource_id: noteId, host_id, details, ...ctx });
 	}
-
-	const result = attachItemHtml('note', note);
-	if (syncWarning && result) result.sync_warning = syncWarning;
-	return result;
+	return syncStreamientItem('note', noteId, host_id, { item: note }).then(() => response).catch((err) => {
+		log.error({ err, item_id: note._id }, 'Obsidian export deferred after saved update');
+		return { ...response, sync_warning: 'The item was saved. Obsidian sync is pending.' };
+	});
 }
 
 export async function deleteNote(host_id, noteId, ctx = {}) {
@@ -144,7 +161,7 @@ export async function deleteNote(host_id, noteId, ctx = {}) {
 		if (ctx.user_id) audit.log({ action: 'delete', resource: 'note', resource_id: noteId, host_id, ...ctx });
 		await syncStreamientItem('note', noteId, host_id, { item: note }).catch((err) => { log.error({ err, item_id: note._id }, 'Obsidian trash export deferred after saved deletion'); syncWarning = 'The item was moved to trash; Obsidian sync is pending.'; });
 	}
-	const result = attachItemHtml('note', note);
+	const result = ctx.compact ? note && { ...(note.toObject?.() ?? note) } : attachItemHtml('note', note);
 	if (syncWarning && result) result.sync_warning = syncWarning;
 	return result;
 }
