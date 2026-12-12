@@ -1262,7 +1262,7 @@ it('retries processing a fully uploaded failed import and monitors until complet
 		},
 		setUploads: (fn) => { rows = fn(rows); },
 		updateUpload: (id, session) => { rows = rows.map((row) => row.localId === id ? { ...row, session } : row); },
-		waitForProcessing: async (api, session, onUpdate) => { polls++; assert.equal(session, processing); assert.equal(rows[0].session, processing); onUpdate(complete); return complete; },
+		waitForProcessing: async (api, session, onUpdate) => { polls++; assert.equal(session, processing); assert.equal(rows[0].session, processing); if (polls === 1) throw new TypeError('network'); onUpdate(complete); return complete; },
 		forgetUpload: async () => { cleaned++; }, refreshCounts: noop,
 	});
 	const pending = f.runUpload(item);
@@ -1271,7 +1271,12 @@ it('retries processing a fully uploaded failed import and monitors until complet
 	assert.equal(statusReads, 1);
 	unblockCompletion({ upload: processing });
 	await pending;
-	assert.equal(polls, 1);
+	assert.equal(rows[0].paused, true);
+	assert.equal(rows[0].session.state, 'processing');
+	assert.match(app, /\["uploading", "processing"\]\.includes\(item.session.state\) && item.paused/);
+	await f.runUpload(rows[0]);
+	assert.equal(completions, 1);
+	assert.equal(polls, 2);
 	assert.equal(cleaned, 1);
 	assert.equal(rows.length, 0);
 });
@@ -1378,4 +1383,21 @@ it('reconnect resolves a versionless delete against the record and ignores an ol
 	await originalRequest;
 	assert.equal(rows[0], restored);
 	assert.equal(changeCursor.current, 'new');
+});
+
+it('resolves overlapping page and live records by version in either order', async () => {
+	for (const [pageTime, eventTime] of [[3, 2], [2, 3]]) {
+		let rows = [], release;
+		const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed, applyFeedRecord };', {
+			api: { records: () => new Promise((resolve) => { release = resolve; }) }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 },
+			setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop,
+		});
+		const pending = f.loadFeed('page2');
+		const live = record('one', 'P', new Date(eventTime).toISOString());
+		f.applyFeedRecord(live.key, live);
+		release({ value: { records: [record('one', 'P', new Date(pageTime).toISOString())], next_cursor: null }, offline: false });
+		await pending;
+		assert.equal(rows.length, 1);
+		assert.equal(Date.parse(rows[0].updated_at), 3);
+	}
 });

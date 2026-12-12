@@ -92,7 +92,7 @@ test('saved compact creates preserve Obsidian warnings and normalized tags', asy
 			stored = { _id: 'record', ...payload, updatedAt: new Date() };
 			return [stored];
 		});
-		t.mock.method(Model, 'findOneAndUpdate', () => ({ session() { return this; }, read() { return this; }, lean: async () => stored }));
+		t.mock.method(Model, 'findOneAndUpdate', () => ({ session() { return this; }, read() { return this; }, select(field) { assert.equal(field, '+obsidian_source.export_pending'); return this; }, lean: async () => stored }));
 		const result = await write('user', 'host', { title: 'Saved', content: 'Text', tags: ['tag', ' tag '], url: 'https://example.com' }, ctx);
 		assert.equal(result.html, undefined);
 		assert.deepEqual(result.tags, ['tag']);
@@ -110,6 +110,9 @@ test('note and memory text windows use database projections without selecting th
 		assert.deepEqual(projection.text_content, { $substrCP: [{ $ifNull: [field, ''] }, 5, 1] });
 		assert.deepEqual(projection.total_chars, { $strLenCP: { $ifNull: [field, ''] } });
 		assert.equal(projection.content, undefined);
+		assert.equal(projection.obsidian_source, undefined);
+		assert.equal(projection['obsidian_source.file_id'], 1);
+		assert.equal(projection['obsidian_source.connection_id'], 1);
 		assert.equal(projection.updatedAt, 1);
 		assert.equal(result.text_content, '😀');
 	}

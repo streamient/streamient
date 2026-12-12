@@ -687,7 +687,7 @@ async function* scanMcpEmailDates(query, limit) {
 		{ createdAt: null, updatedAt: { $ne: null } },
 		{ createdAt: null, updatedAt: null },
 	];
-	const cursors = cases.map((filter) => Email.find({ ...query, ...filter }, `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`)
+	const cursors = cases.map((filter) => Email.find({ ...query, ...filter }, EMAIL_THREAD_FIELDS)
 		.sort(MCP_EMAIL_DATE_SORT).lean().cursor({ batchSize: limit }));
 	try {
 		const initial = await Promise.allSettled(cursors.map((cursor) => cursor.next()));
@@ -714,7 +714,7 @@ function mcpEmailListRow(email, fields) {
 	return row;
 }
 
-async function listMcpEmails(query, start, limit, fields = MCP_EMAIL_FIELDS) {
+async function scanMcpThreads(query, start, limit) {
 	const rows = [];
 	const seen = new Set();
 	const candidates = [];
@@ -726,7 +726,7 @@ async function listMcpEmails(query, start, limit, fields = MCP_EMAIL_FIELDS) {
 		for (const member of members) seen.add(stringifyObjectId(member._id));
 		for (const email of collapseEmailsByThread(members)) {
 			if (threads++ < start) continue;
-			rows.push(mcpEmailListRow(email, fields));
+			rows.push(email);
 		}
 		candidates.length = 0;
 	}
@@ -748,7 +748,7 @@ export async function listEmails(host_id, projectId, { page = 1, limit = 50, mai
 	const start = offset === undefined ? (safePage - 1) * safeLimit : Number(offset);
 	if (!Number.isSafeInteger(start) || start < 0) throw Object.assign(new Error('offset must be a nonnegative integer'), { status: 400 });
 	const query = buildEmailListQuery(host_id, projectId, { mailbox, label });
-	if (mcp && !mailbox && !label) return listMcpEmails(query, start, safeLimit);
+	if (mcp && !mailbox && !label) return loadMcpEmailPage(query, await scanMcpThreads(query, start, safeLimit), MCP_EMAIL_FIELDS);
 	const emails = await Email.find(query)
 		.select(EMAIL_THREAD_FIELDS)
 		.sort(EMAIL_DATE_SORT)
@@ -772,6 +772,20 @@ function invalidEmailCursor(status = 409) {
 
 function emailSnapshotRecord(row) {
 	return JSON.stringify(MCP_EMAIL_SNAPSHOT_COLUMNS.map((field) => row[field]));
+}
+
+// Load display fields only for the returned page. Reject edits between selection and hydration.
+async function loadMcpEmailPage(query, rows, fields) {
+	if (!rows.length) return [];
+	if (rows.some((row) => !row)) throw invalidEmailCursor();
+	const ids = rows.map((row) => row._id);
+	const page = await Email.find({ ...query, _id: { $in: ids } }, `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`).lean();
+	const docs = new Map(page.map((row) => [String(row._id), row]));
+	return rows.map((row) => {
+		const doc = docs.get(String(row._id));
+		if (!doc || emailSnapshotRecord(doc) !== emailSnapshotRecord(row)) throw invalidEmailCursor();
+		return mcpEmailListRow(doc, fields);
+	});
 }
 
 async function readEmailListSnapshot(query) {
@@ -822,15 +836,7 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 		const orderedIds = cached?.orderedIds ?? collapseEmailsByThread(snapshot.rows.sort(compareMcpEmailDates)).map(({ _id }) => String(_id));
 		const ids = orderedIds.slice(position, position + limit);
 		const versions = new Map(snapshot.rows.map((row) => [String(row._id), row]));
-		const pageDocs = ids.length ? await Email.find({ ...query, _id: { $in: ids } }, `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`).lean() : [];
-		const docs = new Map(pageDocs.map((row) => [String(row._id), row]));
-		// A move, deletion, edit or new thread edge between the two reads must
-		// invalidate the page instead of mixing versions or skipping a message.
-		emails = ids.map((id) => {
-			const doc = docs.get(id);
-			if (!doc || emailSnapshotRecord(doc) !== emailSnapshotRecord(versions.get(id))) throw invalidEmailCursor();
-			return mcpEmailListRow(doc, MCP_THREAD_FIELDS);
-		});
+		emails = await loadMcpEmailPage(query, ids.map((id) => versions.get(id)), MCP_THREAD_FIELDS);
 		if (cached && cached.expiresAt <= Date.now()) throw invalidEmailCursor();
 		has_more = position + limit < orderedIds.length;
 		if (has_more) {
@@ -841,8 +847,8 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 			if (saved) next_cursor = token;
 		}
 	} else {
-		const rows = await listMcpEmails(query, position, limit + 1, MCP_THREAD_FIELDS);
-		emails = rows.slice(0, limit);
+		const rows = await scanMcpThreads(query, position, limit + 1);
+		emails = await loadMcpEmailPage(query, rows.slice(0, limit), MCP_THREAD_FIELDS);
 		has_more = rows.length > limit;
 	}
 	const next_page = has_more && !next_cursor ? position / limit + 2 : null;

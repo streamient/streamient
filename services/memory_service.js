@@ -80,7 +80,7 @@ export async function listMemories(host_id, projectId, { page = 1, limit = 50, o
 export async function getMemory(host_id, memoryId, { mcp = false, range } = {}) {
 	if (mcp) {
 		const query = Memory.findOne({ _id: memoryId, host_id, in_trash: { $ne: true } });
-		if (range) query.select({ title: 1, project: 1, tags: 1, source: 1, updatedAt: 1, createdAt: 1, obsidian_source: 1, ...textWindowProjection('$content', range) });
+		if (range) query.select({ title: 1, project: 1, tags: 1, source: 1, updatedAt: 1, createdAt: 1, 'obsidian_source.connection_id': 1, 'obsidian_source.file_id': 1, ...textWindowProjection('$content', range) });
 		return query.lean();
 	}
 	return attachItemHtml('memory', await Memory.findOne({ _id: memoryId, host_id }));

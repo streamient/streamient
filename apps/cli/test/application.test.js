@@ -67,7 +67,7 @@ describe('Streamient CLI application', () => {
 
 	it('rejects explicit flag omissions before invoking the tool', async () => {
 		const tool = { name: 'create_note', inputSchema: { type: 'object', properties: { title: { type: 'string' }, limit: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } } } };
-		for (const flag of ['--title', '--limit', '--tags', '--no-title', '--input']) {
+		for (const flag of ['--title', '--limit', '--tags', '--no-title', '--input', '--project-id=', '--project-id=  ', '--server=']) {
 			const { application, client, stderr } = harness({ tools: [tool] });
 			assert.equal(await application.run(['notes', 'create', flag, '--table']), EXIT_CODES.USAGE);
 			assert.equal(client.calls.length, 0);

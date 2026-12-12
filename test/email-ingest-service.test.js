@@ -384,8 +384,13 @@ describe('Email ingest storage service', () => {
 		let snapshotClosed = 0;
 		const scoutQueries = [];
 		Email.find = (filter, projection) => {
+			if (filter._id?.$in) {
+				assert.match(projection, /subject/);
+				assert.ok(filter._id.$in.length <= 5);
+				return { lean: async () => docs.filter((row) => filter._id.$in.includes(row._id)) };
+			}
 			if (!('_id' in filter) && !('createdAt' in filter)) {
-				assert.doesNotMatch(projection, /text_content/);
+				assert.doesNotMatch(projection, /text_content|subject|mailbox/);
 				return { limit(n) { return { lean: () => ({ cursor: () => ({
 					async close() { snapshotClosed++; },
 					async *[Symbol.asyncIterator]() {
@@ -400,7 +405,7 @@ describe('Email ingest storage service', () => {
 				assert.equal(filter.host_id, 'host-1');
 				assert.equal(filter.project, '507f1f77bcf86cd799439011');
 				assert.equal(filter.in_trash, false);
-				assert.doesNotMatch(projection, /text_content/);
+				assert.doesNotMatch(projection, /text_content|subject|mailbox/);
 				const rows = docs.filter((doc) => filter.createdAt ? doc.createdAt : !doc.createdAt && (filter.updatedAt ? doc.updatedAt : !doc.updatedAt));
 				let index = 0;
 				const query = {

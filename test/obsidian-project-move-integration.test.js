@@ -235,6 +235,10 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 				const result = operation === 'update' ? await updateNote(fixture.hostId, id, { title: 'Pending export' }, { compact: true }) : await deleteNote(fixture.hostId, id, { compact: true });
 				assert.match(result.sync_warning, /pending/);
 			} finally { failure.mock.restore(); }
+			const pendingFile = await ObsidianFile.findOne({ host_id: fixture.hostId, note: id, connection: fixture.destination._id, projection_detached: { $ne: true } }).lean();
+			const upload = await fixture.upload(fixture.destination, pendingFile, '# Stale edit');
+			const mutation = { operation: 'update', file_id: pendingFile._id, operation_id: 'pending-' + operation, path: pendingFile.path, upload_id: upload._id, base_revision: pendingFile.revision, modified_at: new Date() };
+			await assert.rejects(applyMutations(fixture.user._id, fixture.hostId, fixture.destination._id, { mutations: [mutation] }), { code: 'projection_changed' });
 			const result = await materializeProjectExports(fixture.hostId, fixture.destination._id);
 			assert.equal(result.actions.length, 1);
 			assert.equal(result.actions[0].action, operation === 'trash' ? 'trash' : 'download');

@@ -349,8 +349,8 @@ function markdownProjection(type) {
 async function removeOtherMarkdownProjections(file, retainedType, session) {
 	for (const projection of MARKDOWN_PROJECTIONS) {
 		if (projection.type === retainedType || !file[projection.field]) continue;
-		const removed = await projection.Model.findOneAndDelete({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, session ? { session } : undefined);
-		if (!removed) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
+		const removed = await projection.Model.findOneAndDelete({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, session ? { session } : undefined);
+		if (!removed) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
 		bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
 		file[projection.field] = null;
 	}
@@ -399,12 +399,12 @@ async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedA
 	if (file[projection.field]) {
 		// Authoritative conditional write-return resolves the projection identity scoped to
 		// file and host, so a stale secondary null can never mint a duplicate projection.
-		record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session });
-		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
+		record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session });
+		if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
 		if (parsed.type === 'url' && new URL(record.url).href !== new URL(parsed.url).href) throw new ObsidianSyncError('Save the new address as a separate URL.', 409, 'url_address_change');
 		if (expectedUpdatedAt && (record.in_trash || record.updatedAt.getTime() !== Date.parse(expectedUpdatedAt))) throw staleRecord();
-		record = await projection.Model.findOneAndUpdate({ _id: record._id, host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, updatedAt: record.updatedAt }, { $set: data }, { returnDocument: 'after', timestamps: false, session });
-		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
+		record = await projection.Model.findOneAndUpdate({ _id: record._id, host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false }, updatedAt: record.updatedAt }, { $set: data }, { returnDocument: 'after', timestamps: false, session });
+		if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
 	} else {
 		record = session ? (await projection.Model.create([data], { session }))[0] : await projection.Model.create(data);
 		file[projection.field] = record._id;
@@ -450,8 +450,9 @@ async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 		file.extraction_error = '';
 		for (const projection of MARKDOWN_PROJECTIONS) {
 			if (!file[projection.field]) continue;
-			const record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $set: { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false }, $unset: { 'obsidian_source.export_pending': '' } }, session ? { session } : undefined);
-			if (record) bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
+			const record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, { $set: { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false } }, session ? { session } : undefined);
+			if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+			bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
 		}
 		file.is_indexed = file.kind === 'markdown';
 		return;

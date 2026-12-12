@@ -239,6 +239,7 @@ test('HTTP returns only known error codes, bounded guidance and retry timing', {
 		[409, 'idempotency_record_unavailable', 'idempotency_record_unavailable'],
 		[400, 'invalid_tags', 'invalid_tags'],
 		[409, 'markdown_required', 'markdown_required'],
+		[400, 'mixed_markdown_update', 'mixed_markdown_update'],
 		[400, 'invalid_cursor', 'invalid_cursor'],
 		[409, 'search_changed', 'search_changed'],
 		[400, 'note_content_required', 'note_content_required'],

@@ -63,7 +63,7 @@ export class CliArgumentParser {
 			}
 			if (VALUE_OPTIONS.has(rawName)) {
 				const value = inlineValue ?? (hasNextValue ? argv[++index] : undefined);
-				if (value === undefined) throw usageError('MISSING_OPTION_VALUE', `--${rawName} requires a value`);
+				if (!value?.trim()) throw usageError('MISSING_OPTION_VALUE', `--${rawName} requires a value`);
 				if (rawName === 'project-id') options.projectId = value;
 				else if (rawName === 'token-env') options.tokenEnv = value;
 				else if (rawName === 'timeout') options.timeout = Number(value);

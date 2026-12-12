@@ -15,6 +15,7 @@ const knownCodes = new Map([
 	['empty_url_update', 'Supply at least one URL field to update.'],
 	['note_content_required', 'Use content to edit an HTML-backed note.'],
 	['markdown_requires_linked_note', 'Only linked Obsidian notes accept markdown_content. Use content for other notes.'],
+	['mixed_markdown_update', 'Send markdown_content alone. Edit the title and tags in its frontmatter.'],
 	['markdown_required', 'Read the original Markdown and send markdown_content with its frontmatter.'],
 	['obsidian_sync_unavailable', 'Obsidian sync is unavailable. Check sync settings before editing.'],
 	['projection_changed', 'The synced record changed. Read it again before editing.'],
