@@ -31,6 +31,52 @@ test('collection setup cache avoids tenant writes, retries failures, and isolate
 	assert.ok(locks > previous.locks);
 });
 
+test('cold setup shares one lock and drains a failed batch before retrying', async (t) => {
+	const ts = await import(`../modules/typesense.js?setup-batch=${Date.now()}`);
+	const pending = Promise.withResolvers();
+	let active = 0;
+	let peak = 0;
+	let started = 0;
+	let releases = 0;
+	let fail = true;
+	const acquire = t.mock.method(accountWork, 'acquire', async () => async () => {
+		assert.equal(active, 0);
+		releases++;
+	});
+	t.mock.method(ts.getTypesenseClient(), 'collections', (name) => ({
+		async retrieve() {
+			active++;
+			started++;
+			peak = Math.max(peak, active);
+			try {
+				await Promise.resolve();
+				if (fail && name === ts.buildCollectionName('notes', 'cold')) throw new Error('schema failed');
+				await pending.promise;
+				return { fields: [] };
+			} finally {
+				active--;
+			}
+		},
+		async update() {},
+	}));
+	const run = () => ts.ensureCollections('cold', { maxAge: 30000 });
+	const requests = Promise.allSettled([run(), run()]);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(peak, 3);
+	assert.equal(releases, 0);
+	pending.resolve();
+	for (const result of await requests) assert.match(result.reason.message, /schema failed/);
+	assert.equal(started, 3);
+	assert.equal(releases, 1);
+	fail = false;
+	await Promise.all([run(), run()]);
+	await run();
+	assert.equal(started, 9);
+	assert.equal(acquire.mock.callCount(), 2);
+	assert.equal(releases, 2);
+	assert.equal(peak, 3);
+});
+
 test('URL purge deletes crawled search pages and crawl state with tenant scope', async (t) => {
 	const original = Typesense.Client;
 	const remove = CrawlState.deleteMany;

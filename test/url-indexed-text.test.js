@@ -111,6 +111,72 @@ describe('URL indexed text', () => {
 		assert.equal(page.index_complete, true);
 	});
 
+	it('reconstructs a single complete publication and keeps its metadata through range fallback', async () => {
+		const build = (title, crawled_at) => toIndexDocs('pages', { id: 'page', title, crawled_at, text_content: title.repeat(3200) }, title);
+		const old = build('A', 1);
+		const recent = build('B', 2);
+		let docs = [recent[0], old[0], old[1]];
+		const client = fakeClient(async (_, { offset = 0, limit }) => ({ found: docs.length, hits: docs.slice(offset, limit ? offset + limit : undefined).map((document) => ({ document })) }));
+		for (const range of [undefined, { offset: 0, limit: 4000 }]) {
+			const page = await getIndexedPage('host', 'parent', 'page', { client, range });
+			assert.equal(page.index_complete, true);
+			assert.equal(page.title, 'A');
+			assert.equal(page.text_content, 'A'.repeat(3200));
+			assert.equal(page.crawled_at, 1);
+		}
+		docs = [old[0], recent[0], old[1], recent[1]];
+		const page = await getIndexedPage('host', 'parent', 'page', { client });
+		assert.equal(page.title, 'B');
+		assert.equal(page.index_complete, true);
+		assert.equal(page.text_content, 'B'.repeat(3200));
+	});
+
+	it('does not fill a missing tail with a different claim even outside the requested window', async () => {
+		const [first, second] = toIndexDocs('pages', { id: 'page', crawled_at: 2, text_content: 'a'.repeat(3200) }, 'a');
+		second.claim = 'b';
+		second.text_content = 'b'.repeat(400);
+		const docs = [first, second];
+		let counts = 0;
+		const client = fakeClient(async (_, { filter_by, offset = 0, limit, per_page }) => {
+			assert.match(filter_by, /parent_url_id:=.parent./);
+			assert.match(filter_by, /source_id:=.page./);
+			if (per_page === 0) {
+				assert.match(filter_by, /claim:=.a./);
+				counts++;
+				return { found: 1, hits: [] };
+			}
+			return { found: docs.length, hits: docs.slice(offset, limit ? offset + limit : undefined).map((document) => ({ document })) };
+		});
+		for (const range of [undefined, { offset: 0, limit: 4000 }, { offset: 0, limit: 10 }]) {
+			const page = await getIndexedPage('host', 'parent', 'page', { client, range });
+			assert.equal(page.index_complete, false);
+			assert.equal(page.text_content, 'a'.repeat(3000));
+		}
+		assert.equal(counts, 1);
+		const legacy = docs.map(({ claim, ...doc }) => ({ ...doc, crawled_at: doc.chunk_index + 1 }));
+		assert.equal(mergeIndexedTextChunks(legacy).index_complete, false);
+		assert.equal(mergeIndexedTextChunks(legacy).text_content, first.text_content);
+	});
+
+	it('checks a complete claimed window with a scoped count and no extra text', async () => {
+		const text = '😀'.repeat(6000);
+		const docs = toIndexDocs('pages', { id: 'page', text_content: text }, 'active');
+		let fetched = 0;
+		const client = fakeClient(async (_, { filter_by, offset, limit, per_page }) => {
+			if (per_page === 0) {
+				assert.match(filter_by, /claim:=.active./);
+				return { found: docs.length };
+			}
+			const hits = docs.slice(offset, offset + limit).map((document) => ({ document }));
+			fetched += hits.length;
+			return { found: docs.length, hits };
+		});
+		const page = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset: 3000, limit: 5 } });
+		assert.equal(page.text_content, '😀'.repeat(5));
+		assert.equal(page.index_complete, true);
+		assert.equal(fetched, 1);
+	});
+
 	it('fetches bounded Unicode windows even at the end of a 300-chunk page', async () => {
 		const text = 'a'.repeat(2799) + '🎉' + 'Z'.repeat(837400);
 		const docs = toIndexDocs('pages', { id: 'page', text_content: text });
