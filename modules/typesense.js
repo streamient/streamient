@@ -233,7 +233,7 @@ export function getTypesenseClient() {
 	return client;
 }
 
-function chunkString(text, isPage) {
+function chunkString(text) {
 	if (!text) return [''];
 	if (text.length <= _chunk_size) return [typeof text === 'string' ? text : text.join('')];
 
@@ -242,7 +242,7 @@ function chunkString(text, isPage) {
 	for (let i = 0; i < text.length; i += step) {
 		const part = text.slice(i, i + _chunk_size);
 		chunks.push(typeof part === 'string' ? part : part.join(''));
-		if (isPage && i + _chunk_size >= text.length) break;
+		if (i + _chunk_size >= text.length) break;
 	}
 	return chunks;
 }
@@ -293,15 +293,16 @@ function chunkTypesenseDoc(type, doc, token) {
 	if (!fields?.length) return [sanitizeDeep(doc)];
 
 	const sourceId = doc.source_id || doc.id;
-	// Page ranges use Unicode code points, including the overlap at a chunk boundary.
-	const isPage = type === 'pages';
-	const sanitized = isPage ? sanitizeText(String(doc.text_content || '')) : '';
-	const pageText = /[\uD800-\uDBFF]/.test(sanitized) ? Array.from(sanitized) : sanitized;
+	// Page reads use the sanitized index. Vault reads use the original Mongo text.
+	const ranged = type === 'pages' || type === 'vault_files';
+	const source = ranged ? String(doc.text_content || '') : '';
+	const text = type === 'pages' ? sanitizeText(source) : source;
+	const characters = /[\uD800-\uDBFF]/.test(text) ? Array.from(text) : text;
 	const chunkSpecs = [];
 	for (const field of fields) {
 		const value = String(doc[field] || '');
 		if (!value) continue;
-		const chunks = chunkString(isPage ? pageText : value, isPage);
+		const chunks = chunkString(ranged ? characters : value);
 		for (const chunk of chunks) {
 			chunkSpecs.push({ field, chunk });
 		}
@@ -316,7 +317,7 @@ function chunkTypesenseDoc(type, doc, token) {
 			source_id: sourceId,
 			chunk_index: index,
 			chunk_count: chunkSpecs.length,
-			...(isPage ? { total_chars: pageText.length } : {}),
+			...(ranged ? { total_chars: characters.length } : {}),
 			...(token ? { claim: token } : {}),
 		};
 
@@ -710,6 +711,7 @@ const schemas = {
 			{ name: 'trashed_at', type: 'int64', optional: true },
 			{ name: 'created_at', type: 'int64' },
 			{ name: 'updated_at', type: 'int64' },
+			{ name: 'total_chars', type: 'int32', optional: true, index: false },
 			...chunkMetadataFields(),
 			{
 				name: 'embedding',
@@ -729,34 +731,43 @@ const schemas = {
 /**
  * Ensure search collections exist for a given host.
  */
-export async function ensureCollections(host_id, { maxAge = 0 } = {}) {
+export async function ensureCollections(host_id, { maxAge = 0, types } = {}) {
 	const generation = collectionSetupGenerations.get(host_id);
+	const requested = types || Object.keys(schemas);
+	const stale = (type) => {
+		const checked = ensuredCollectionHosts.get(host_id)?.get(type);
+		return checked === undefined || (maxAge > 0 && Date.now() - checked >= maxAge);
+	};
 	let setup = collectionSetupPromises.get(host_id);
 	if (!setup) {
-		if (maxAge && Date.now() - ensuredCollectionHosts.get(host_id) < maxAge) return;
-		setup = setupCollections(host_id, generation);
+		const pending = maxAge ? requested.filter(stale) : requested;
+		if (!pending.length) return;
+		setup = setupCollections(host_id, generation, types ? pending : undefined);
 		collectionSetupPromises.set(host_id, setup);
 	}
 	try { await setup; } finally { if (collectionSetupPromises.get(host_id) === setup) collectionSetupPromises.delete(host_id); }
-	if (collectionSetupGenerations.get(host_id) !== generation) return ensureCollections(host_id);
+	// A concurrent call may have ensured a different subset or started a rebuild.
+	if (collectionSetupGenerations.get(host_id) !== generation || requested.some(stale)) return ensureCollections(host_id, { maxAge, types });
 }
 
-async function setupCollections(host_id, generation) {
-	if (ensuredCollectionHosts.has(host_id)) {
+async function setupCollections(host_id, generation, types) {
+	const cached = ensuredCollectionHosts.get(host_id) || new Map();
+	const requested = types || Object.keys(schemas);
+	// Scoped searches must never enumerate the cluster, including on TTL expiry.
+	if (!types && requested.every((type) => cached.has(type))) {
 		const collections = await getTypesenseClient().collections().retrieve();
 		if (collectionSetupGenerations.get(host_id) !== generation) return;
-		if (Object.values(schemas).every((schema) => collections.some((collection) => collection.name === schema(host_id).name))) {
-			ensuredCollectionHosts.set(host_id, Date.now());
+		if (requested.every((type) => collections.some((collection) => collection.name === buildCollectionName(type, host_id)))) {
+			for (const type of requested) cached.set(type, Date.now());
 			return;
 		}
 		ensuredCollectionHosts.delete(host_id);
 	}
 	const releaseAccountWork = await acquireTenantWork(host_id);
 	try {
-		if (ensuredCollectionHosts.has(host_id)) return;
 		const ts = getTypesenseClient();
-		for (const schemaFn of Object.values(schemas)) {
-			const schema = schemaFn(host_id);
+		for (const type of requested) {
+			const schema = schemas[type](host_id);
 			try {
 				const existing = await ts.collections(schema.name).retrieve();
 				const existingFields = new Set((existing.fields || []).map((field) => field.name));
@@ -788,7 +799,10 @@ async function setupCollections(host_id, generation) {
 				}
 			}
 		}
-		if (collectionSetupGenerations.get(host_id) === generation) ensuredCollectionHosts.set(host_id, Date.now());
+		if (collectionSetupGenerations.get(host_id) === generation) {
+			for (const type of requested) cached.set(type, Date.now());
+			ensuredCollectionHosts.set(host_id, cached);
+		}
 	} finally { await releaseAccountWork(); }
 }
 
@@ -908,6 +922,12 @@ export async function indexDocument(host_id, type, doc, options = {}) {
 	return bulkIndexDocuments(host_id, type, [doc], options).then((results) => results[0] || null);
 }
 
+// Any successful index mutation may reorder hits without changing the count.
+// The shared generation must outlive a cursor and be visible across workers.
+function invalidateMcpCursors(hostId) {
+	return cacheSet(`mcp-search-generation:${hostId}`, randomUUID(), 86400).catch((err) => log.warn({ err, hostId }, 'Unable to invalidate MCP cursors'));
+}
+
 /**
  * Batch-import documents into a collection.
  * Uses Typesense's import endpoint which is optimised for bulk operations.
@@ -916,24 +936,26 @@ export async function indexDocument(host_id, type, doc, options = {}) {
 export async function importDocuments(host_id, type, docs, action = 'upsert') {
 	const releaseAccountWork = await acquireTenantWork(host_id);
 	try {
-	const ts = getTypesenseClient();
-	const collectionName = buildCollectionName(type, host_id);
-	try {
-		return await withTypesenseResilience(
-			`import ${collectionName}`,
-			() => ts.collections(collectionName).documents().import(docs, { action, dirty_values: 'coerce_or_drop' }),
-		);
-	} catch (err) {
-		if (Array.isArray(err.importResults) && err.importResults.length) {
-			const failedCount = err.importResults.filter((result) => !result?.success).length;
-			log.error({ errorInfo: summarizeImportError(err), docCount: docs.length, importResultCount: err.importResults.length, failedCount, errorSummary: summarizeImportResultErrors(err.importResults), collection: collectionName }, 'Streamient indexer: import returned partial failures');
-			return err.importResults;
+		const ts = getTypesenseClient();
+		const collectionName = buildCollectionName(type, host_id);
+		let results;
+		try {
+			results = await withTypesenseResilience(
+				`import ${collectionName}`,
+				() => ts.collections(collectionName).documents().import(docs, { action, dirty_values: 'coerce_or_drop' }),
+			);
+		} catch (err) {
+			if (!Array.isArray(err.importResults) || !err.importResults.length) {
+				const error = err?.message || 'Typesense import failed';
+				log.error({ errorInfo: summarizeImportError(err), docCount: docs.length, collection: collectionName }, 'Streamient indexer: import failed');
+				return docs.map(() => ({ success: false, error }));
+			}
+			results = err.importResults;
+			const failedCount = results.filter((result) => !result?.success).length;
+			log.error({ errorInfo: summarizeImportError(err), docCount: docs.length, importResultCount: results.length, failedCount, errorSummary: summarizeImportResultErrors(results), collection: collectionName }, 'Streamient indexer: import returned partial failures');
 		}
-
-		const error = err?.message || 'Typesense import failed';
-		log.error({ errorInfo: summarizeImportError(err), docCount: docs.length, collection: collectionName }, 'Streamient indexer: import failed');
-		return docs.map(() => ({ success: false, error }));
-	}
+		if (results?.some((result) => result?.success)) await invalidateMcpCursors(host_id);
+		return results;
 	} finally { await releaseAccountWork(); }
 }
 
@@ -965,19 +987,7 @@ export async function removeDocument(host_id, type, docId, options = {}) {
 export async function removeDocumentsByIds(host_id, type, ids, options = {}) {
 	const safeIds = [...new Set((ids || []).map((id) => String(id)).filter(Boolean))];
 	if (!safeIds.length) return null;
-	const ts = getTypesenseClient();
-	const collectionName = buildCollectionName(type, host_id);
-	return withTypesenseResilience(
-		`delete by ids ${collectionName} (${safeIds.length})`,
-		async () => {
-			try {
-				return await ts.collections(collectionName).documents().delete({ filter_by: `id:=[${safeIds.map(exactFilterValue).join(',')}]`, batch_size: 250, ...options });
-			} catch (err) {
-				if (err?.httpStatus === 404) return null;
-				throw err;
-			}
-		},
-	);
+	return removeDocumentsByFilter(host_id, type, `id:=[${safeIds.map(exactFilterValue).join(',')}]`, { batch_size: 250, ...options });
 }
 
 /**
@@ -1146,7 +1156,9 @@ export async function removeDocumentsByFilter(host_id, type, filterBy, options =
 		`delete by filter ${collectionName}`,
 		async () => {
 			try {
-				return await ts.collections(collectionName).documents().delete({ filter_by: filterBy, ...options });
+				const result = await ts.collections(collectionName).documents().delete({ filter_by: filterBy, ...options });
+				if (result?.num_deleted) await invalidateMcpCursors(host_id);
+				return result;
 			} catch (err) {
 				if (err?.httpStatus === 404) return null;
 				throw err;
@@ -1174,22 +1186,9 @@ export async function removeDocumentsBySourceIds(host_id, type, sourceIds, optio
 		if (failures.length) throw new AggregateError(failures.map((entry) => entry.reason), 'URL cleanup failed');
 		return outcomes[2].value;
 	}
-	const ts = getTypesenseClient();
-	const collectionName = buildCollectionName(type, host_id);
 	const filters = [`source_id:=[${ids.map(exactFilterValue).join(',')}]`];
 	if (options.claim) filters.push(`claim:=${exactFilterValue(options.claim)}`);
-	const filterBy = filters.join(' && ');
-	return withTypesenseResilience(
-		`bulk delete ${collectionName} (${ids.length} sources)`,
-		async () => {
-			try {
-				return await ts.collections(collectionName).documents().delete({ filter_by: filterBy, batch_size: 250 });
-			} catch (err) {
-				if (err?.httpStatus === 404) return null;
-				throw err;
-			}
-		},
-	);
+	return removeDocumentsByFilter(host_id, type, filters.join(' && '), { batch_size: 250 });
 }
 
 export async function syncCrawledPageProject(url) {
@@ -1198,7 +1197,8 @@ export async function syncCrawledPageProject(url) {
 	const filter_by = `parent_url_id:=${exactFilterValue(String(_id))} && project_id:!=${exactFilterValue(String(project))}`;
 	await withTypesenseResilience(`move crawled pages ${collection}`, async () => {
 		try {
-			await getTypesenseClient().collections(collection).documents().update({ project_id: String(project) }, { filter_by });
+			const result = await getTypesenseClient().collections(collection).documents().update({ project_id: String(project) }, { filter_by });
+			if (result?.num_updated) await invalidateMcpCursors(host_id);
 		} catch (err) {
 			if (err.httpStatus !== 404) throw err;
 		}
@@ -1217,14 +1217,9 @@ export async function captureCrawledPageIds(host_id, parentId, sourceIds) {
 }
 
 export async function removeCrawledPages(host_id, parentIds, options = {}) {
-	const ts = getTypesenseClient();
-	const collection = buildCollectionName('pages', host_id);
 	const filters = [`parent_url_id:=[${parentIds.map(exactFilterValue).join(',')}]`];
 	if (options.claim) filters.push(`claim:=${exactFilterValue(options.claim)}`);
-	return withTypesenseResilience(`delete crawled pages ${collection}`, async () => {
-		try { return await ts.collections(collection).documents().delete({ filter_by: filters.join(' && '), batch_size: 250 }); }
-		catch (err) { if (err.httpStatus !== 404) throw err; return null; }
-	});
+	return removeDocumentsByFilter(host_id, 'pages', filters.join(' && '), { batch_size: 250 });
 }
 
 export async function bulkRemoveDocuments(host_id, type, sourceIds) {
@@ -1739,12 +1734,16 @@ function mcpWindows(results, page, perPage, budget) {
 	return windows;
 }
 
-// A token carries counts only. Rebuild all collection names, filters and
-// permissions from the current request and bind them to the signature.
+// A shared generation catches index changes across workers. Also check the
+// previous boundary, or the previous window when the generation is unavailable.
 const mcpCursorSecret = config.sessionSecret === 'change-me' ? randomUUID() : config.sessionSecret;
 
 function signMcpCursor(scope, payload) {
-	return createHmac('sha256', mcpCursorSecret).update(JSON.stringify(['mcp-search-v1', scope, payload])).digest('base64url');
+	return createHmac('sha256', mcpCursorSecret).update(JSON.stringify(['mcp-search-v2', scope, payload])).digest('base64url');
+}
+
+function mcpBoundary(hits) {
+	return createHash('sha256').update(JSON.stringify(hits.map((hit) => hit.document.id))).digest('base64url');
 }
 
 function invalidMcpCursor() {
@@ -1761,10 +1760,26 @@ function readMcpCursor(scope, cursor) {
 }
 
 function mcpHit(hit, query) {
-	const { content, text_content, attachment_text_content, ...document } = hit.document;
+	const { content, text_content, attachment_text_content, chunk_index, total_chars, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
-	const snippet = fields.map((field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet).find(Boolean);
-	const text = cleanSearchText(String(snippet || content || text_content || attachment_text_content || document.description || document.excerpt || ''));
+	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
+	const highlighted = fields.find(snippet);
+	const attachment = highlighted ? highlighted === 'attachment_text_content' : attachment_text_content && (!text_content || (query && attachment_text_content.toLowerCase().includes(query) && !text_content.toLowerCase().includes(query)));
+	if (attachment) document.match_field = 'attachment_text_content';
+	const evidence = highlighted ? snippet(highlighted) : attachment ? attachment_text_content : content || text_content || document.description || document.excerpt || '';
+	const text = cleanSearchText(String(evidence));
+	// Only code-point chunks carry total_chars. Older indexes use UTF-16 units.
+	if (text_content && Number.isSafeInteger(total_chars) && Number.isSafeInteger(chunk_index) && chunk_index >= 0) {
+		const start = chunk_index * (_chunk_size - _chunk_overlap);
+		if (start < total_chars) {
+			document.match_offset = start;
+			// Sanitizing vault controls can shorten a chunk. Keep the safe start in that case.
+			if (query && query.length <= text_content.length && Array.from(text_content).length === Math.min(_chunk_size, total_chars - start)) {
+				const match = text_content.search(new RegExp(RegExp.escape(query), 'iu'));
+				if (match > 0) document.match_offset += Array.from(text_content.slice(0, match)).length;
+			}
+		}
+	}
 	for (const key of Object.keys(document)) document[key] = boundSearchMetadata(key, document[key]);
 	if (text) {
 		const lower = text.toLowerCase();
@@ -1801,15 +1816,16 @@ async function mcpMultiSearch(hostId, searches) {
 	});
 }
 
-export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input, { strictTypes: true }), includeEmails = true, userId, pagination } = {}) {
+export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input, { strictTypes: true, endpointType: type }), includeEmails = true, userId, pagination } = {}) {
 	const { cursor, per_page: perPage = input.options?.perPage ?? 5, max_results: budget, mode = 'semantic' } = input;
 	let { page = 1 } = input;
 	if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(perPage) || perPage < 1 || perPage > 100 || (budget !== undefined && (!Number.isInteger(budget) || budget < 1 || budget > 100))) throw Object.assign(new Error('Use a positive page and 1–100 results.'), { status: 400 });
 	if (!['semantic', 'keyword'].includes(mode)) throw Object.assign(new Error('Invalid search mode'), { status: 400 });
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((key) => (!type || key === type) && (includeEmails || key !== 'emails') && SearchFilters.includesType(filters, key));
 	const capped = types.length > 1 && budget < perPage * types.length;
-	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage];
 	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
+	const generation = capped && (pagination || cursor !== undefined) ? await cacheGet(`mcp-search-generation:${hostId}`, { l1: false }) : null;
+	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage, generation];
 	const continuation = cursor === undefined ? null : readMcpCursor(scope, cursor);
 	if (continuation) page = continuation.page;
 	if (!types.length) return type ? { found: 0, page, hits: [], has_more: false } : {};
@@ -1826,7 +1842,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			group_by: 'source_id',
 			group_limit: 1,
 			group_missing_values: false,
-			include_fields: fields.include_fields,
+			include_fields: ['pages', 'vault_files'].includes(key) ? fields.include_fields + ',chunk_index,total_chars' : fields.include_fields,
 			...(filterBy ? { filter_by: filterBy } : {}),
 			// A fixed candidate set prevents page size from changing vector ranks.
 			...(semantic ? { vector_query: 'embedding:([], k:1000)' } : { highlight_fields: fields.highlight_fields }),
@@ -1835,14 +1851,14 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 
 	const size = Math.min(perPage, budget ?? perPage);
 	for (let attempt = 0; ; attempt++) {
-		await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS });
+		if (!continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types });
 		try {
 			// Predict the first rotation assuming all collections have hits.
 			// Unallocated collections only need counts. If any run short,
 			// use the actual counts to fill exactly the remaining slots.
 			let results;
 			if (continuation) {
-				results = continuation.counts.map(([found, out_of]) => ({ found, out_of, hits: [] }));
+				results = continuation.counts.map(([found, out_of, overlap, boundary]) => ({ found, out_of, overlap, boundary, hits: [] }));
 			} else if (capped) {
 				const initial = page === 1 ? mcpWindows(types.map(() => ({ found: perPage })), 1, perPage, budget) : [];
 				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })));
@@ -1852,13 +1868,17 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			const windows = capped ? mcpWindows(results, page, perPage, budget) : results.map(() => ({ offset: (page - 1) * size, limit: size }));
 			if (capped) {
 				const indexes = windows.flatMap(({ limit }, index) => limit > results[index].hits.length ? [index] : []);
+				if (continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types: indexes.map((index) => types[index]) });
 				const requests = indexes.map((index) => {
-					const fetched = results[index].hits.length;
+					const previous = results[index];
+					const fetched = previous.hits.length - (previous.overlap || 0);
 					return { ...searches[index], offset: windows[index].offset + fetched, limit: windows[index].limit - fetched };
 				});
 				const slices = requests.length ? await mcpMultiSearch(hostId, requests) : [];
 				indexes.forEach((index, i) => {
-					if (slices[i].found !== results[index].found) {
+					const { boundary, overlap, found } = results[index];
+					if (overlap && mcpBoundary(slices[i].hits.splice(0, overlap)) !== boundary) throw invalidMcpCursor();
+					if (slices[i].found !== found) {
 						if (continuation) throw invalidMcpCursor();
 						throw Object.assign(new Error('Search results changed. Retry the search.'), { status: 409 });
 					}
@@ -1875,7 +1895,12 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			});
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
 				const expires = continuation?.expires ?? Date.now() + 300_000;
-				const payload = Buffer.from(JSON.stringify([expires, page + 1, results.map(({ found, out_of }) => [found, out_of])])).toString('base64url');
+				const counts = results.map(({ found, out_of, hits, overlap, boundary }) => {
+					if (!hits.length) return [found, out_of, overlap, boundary];
+					const previous = generation ? hits.slice(-1) : hits;
+					return [found, out_of, previous.length, mcpBoundary(previous)];
+				});
+				const payload = Buffer.from(JSON.stringify([expires, page + 1, counts])).toString('base64url');
 				pagination.next_cursor = payload + '.' + signMcpCursor(scope, payload);
 			}
 			return type ? output[type] : output;

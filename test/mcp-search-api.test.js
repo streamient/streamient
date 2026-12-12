@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import router from '../routes/api.js';
+import { getCache } from '../modules/cache.js';
 import { accountWork, Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, getTypesenseClient, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, getTypesenseClient, importDocuments, removeDocumentsByIds, searchMcp, toIndexDocs } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
 
 const types = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
@@ -10,12 +11,19 @@ const project = '507f1f77bcf86cd799439011';
 
 function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 	const ts = getTypesenseClient();
+	const cache = new Map();
+	const get = t.mock.method(getCache(), 'get', async (key, options) => {
+		assert.equal(options.l1, false);
+		return cache.get(key) ?? null;
+	});
+	t.mock.method(getCache(), 'set', async (key, value) => cache.set(key, value));
 	const calls = [];
 	const names = types.map((key) => buildCollectionName(key, host));
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	const setup = t.mock.method(ts, 'collections', (name) => ({
 		retrieve: async () => name ? { fields: [] } : names.map((name) => ({ name })),
 		update: async () => {},
+		documents: () => ({ import: async (docs) => docs.map(() => ({ success: true })), delete: async () => ({ num_deleted: 1 }) }),
 	}));
 	const perform = t.mock.method(ts.multiSearch, 'perform', async ({ searches }) => {
 		calls.push(searches);
@@ -43,7 +51,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 		const res = { status(code) { this.statusCode = code; return this; }, json(data) { return data; } };
 		return handler({ host_id: host, body: { options: { mcp: true }, ...body }, ...context }, res);
 	}
-	return { calls, names, setup, perform, request };
+	return { calls, names, setup, perform, request, get };
 }
 
 test('MCP API keeps filtered and unfiltered pages semantic and grouped without web tickets or hydration', async (t) => {
@@ -93,11 +101,12 @@ test('tag-only returns indexed evidence, keyword mode uses highlights, type and 
 	t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ plan: 'free' }) }) }));
 	const authorized = { ...bridge, oauthScopes: 'mcp:read mcp:email' };
 	assert.deepEqual((await request('/search/knowledge', { types: ['emails'] }, { ...authorized, isHosted: true })).results, {});
-	assert.equal((await request('/notes/search', { types: ['emails'] })).results.found, 0);
+	await assert.rejects(request('/notes/search', { types: ['emails'] }), { status: 400 });
 	assert.equal(calls.length, 2);
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, grouped_hits: [{ hits: [{ document: { id: 'mail', text_content: 'unrelated' }, highlight: { attachment_text_content: { snippet: 'a <mark>keyword</mark> hit' } } }] }] }] }));
 	const { results } = await request('/emails/search', { query: 'keyword', mode: 'keyword' }, authorized);
 	assert.equal(results.hits[0].document.excerpt, 'a keyword hit');
+	assert.equal(results.hits[0].document.match_field, 'attachment_text_content');
 });
 
 test('global budgets rotate across six uneven collections without dropping, repeating or starving sources', async (t) => {
@@ -150,25 +159,26 @@ test('legacy fallback preserves requested page, mode and filters, and retries on
 });
 
 test('warm MCP setup avoids schema probes until expiry and repairs a missing collection once', async (t) => {
-	const { setup, perform } = fixture(t, 'warm');
+	const { setup, perform, names } = fixture(t, 'warm');
 	let now = Date.now();
 	t.mock.method(Date, 'now', () => now);
 	const search = () => searchMcp('warm', { types: ['notes'] });
 	await Promise.all([search(), search()]);
 	const initial = setup.mock.callCount();
-	assert.equal(initial, types.length * 2);
+	assert.equal(initial, 2);
 	await search();
 	assert.equal(setup.mock.callCount(), initial);
 	now += 31_000;
 	await search();
-	assert.equal(setup.mock.callCount(), initial + 1);
+	assert.equal(setup.mock.callCount(), initial * 2);
 	const missing = async () => ({ results: [{ code: 404, error: 'collection missing' }] });
 	perform.mock.mockImplementationOnce(missing);
 	await search();
-	assert.equal(setup.mock.callCount(), initial * 2 + 1);
+	assert.equal(setup.mock.callCount(), initial * 3);
 	perform.mock.mockImplementation(missing);
 	await assert.rejects(search(), /collection missing/);
-	assert.equal(setup.mock.callCount(), initial * 3 + 1);
+	assert.equal(setup.mock.callCount(), initial * 4);
+	assert.ok(setup.mock.calls.every((call) => call.arguments[0] === names[0]));
 });
 
 test('inline type filters can narrow MCP types but cannot expand them', async (t) => {
@@ -187,7 +197,7 @@ test('inline type filters can narrow MCP types but cannot expand them', async (t
 
 test('two hits across six collections fetch two full groups then only two cursor windows', async (t) => {
 	const host = 'abundant';
-	const { calls, names } = fixture(t, host, types.map(() => 100));
+	const { calls, names, setup } = fixture(t, host, types.map(() => 100));
 	const input = { query: 'specific', project_id: project, max_results: 2 };
 	const pagination = {};
 	const results = await searchMcp(host, input, { pagination, userId: 'user' });
@@ -196,7 +206,11 @@ test('two hits across six collections fetch two full groups then only two cursor
 	assert.deepEqual(Object.values(results).map((r) => r.found), types.map(() => 100));
 	const cursor = pagination.next_cursor;
 	assert.ok(cursor && cursor.length <= 1024);
+	const now = Date.now();
+	t.mock.method(Date, 'now', () => now + 31_000);
+	setup.mock.resetCalls();
 	const next = await searchMcp(host, { ...input, cursor }, { userId: 'user' });
+	assert.deepEqual(setup.mock.calls.map((call) => call.arguments[0]), [names[2], names[2], names[3], names[3]]);
 	assert.equal(calls.length, 2);
 	assert.deepEqual(calls[1].map((s) => s.collection), names.slice(2, 4));
 	assert.ok(calls[1].every((s) => s.offset === 0 && s.limit === 1 && s.filter_by.includes(project) && s.vector_query === calls[0][0].vector_query));
@@ -251,4 +265,132 @@ test('URL descriptions and metadata stay bounded while preserving evidence near 
 	const hit = urls.hits[0].document;
 	assert.ok(hit.title.length <= 400 && hit.description.length <= 400 && hit.tags.length <= 20);
 	assert.match(hit.excerpt, /find Map<K, V> here/);
+});
+
+test('a restricted knowledge search sets up and queries only its selected collection', async (t) => {
+	const { calls, setup, request, names } = fixture(t, 'restricted');
+	const search = (type) => request('/search/knowledge', { query: 'specific', types: [type], max_results: 1 });
+	await Promise.all([search('notes'), search('memory')]);
+	await search('notes');
+	assert.deepEqual(setup.mock.calls.map((call) => call.arguments[0]), [names[0], names[0], names[1], names[1]]);
+	assert.equal(calls.length, 3);
+	assert.deepEqual(calls.map((batch) => batch.map((search) => search.collection)), [[names[0]], [names[1]], [names[0]]]);
+});
+
+test('blank MCP inputs cannot become a wildcard search, valid tag-only and explicit wildcard queries still work', async (t) => {
+	const { calls, request } = fixture(t, 'blank');
+	for (const input of [{}, { query: '' }, { query: ' \t' }, { query: ' ', tags: [' '] }, { query: 'word', tags: ['ok', ''] }, { query: 'tag:"   "' }, { query: '*', types: [] }, { query: 'word', project_id: ' ' }]) {
+		await assert.rejects(request('/search/knowledge', input), { status: 400 });
+	}
+	await assert.rejects(request('/notes/search', { query: '  ' }), { status: 400 });
+	assert.equal(calls.length, 0);
+	await request('/notes/search', { query: '', tags: [' release '] });
+	assert.match(calls[0][0].filter_by, /tags:=.release./);
+	await request('/notes/search', { query: '*' });
+	assert.equal(calls[1][0].q, '*');
+});
+
+test('keyword code stays literal and inline filters cannot conflict with a typed endpoint', async (t) => {
+	const { request, calls } = fixture(t, 'code');
+	const query = 'interface Z { type: "a" }';
+	await request('/notes/search', { query, mode: 'keyword' });
+	assert.equal(calls[0][0].q, query);
+	await request('/notes/search', { query: query + ' type:note', mode: 'keyword' });
+	assert.equal(calls[1][0].q, query);
+	for (const mode of ['semantic', 'keyword']) {
+		await assert.rejects(request('/notes/search', { query: 'type:memory', mode }), { status: 400 });
+		await assert.rejects(request('/notes/search', { query: 'code type:notes,memory', mode }), { status: 400 });
+	}
+	assert.equal(calls.length, 2);
+});
+
+test('a signed cursor rejects a changed source boundary even when result counts stay equal', async (t) => {
+	const host = 'reordered';
+	const { names, perform } = fixture(t, host);
+	const input = { query: 'specific', types: ['notes', 'memory'], max_results: 1 };
+	const ids = [['A', 'B'], ['C']];
+	perform.mock.mockImplementation(async ({ searches }) => ({ results: searches.map(({ collection, offset = 0, limit, per_page }) => {
+		const group = ids[names.indexOf(collection)];
+		return { found: group.length, hits: group.slice(offset, offset + (limit ?? per_page)).map((id) => ({ document: { id } })) };
+	}) }));
+	const pagination = {};
+	const first = await searchMcp(host, input, { pagination });
+	assert.equal(first.notes.hits[0].document.id, 'A');
+	const second = await searchMcp(host, { ...input, cursor: pagination.next_cursor }, { pagination });
+	assert.equal(second.memory.hits[0].document.id, 'C');
+	const cursor = pagination.next_cursor;
+	const third = await searchMcp(host, { ...input, cursor });
+	assert.equal(third.notes.hits[0].document.id, 'B');
+	ids[0].reverse();
+	await assert.rejects(searchMcp(host, { ...input, cursor }), { status: 400, code: 'invalid_cursor' });
+});
+
+test('search returns code-point offsets for page and vault text and omits unreliable legacy offsets', async (t) => {
+	const host = 'offsets';
+	const { perform } = fixture(t, host);
+	for (const type of ['pages', 'vault_files']) {
+		const text_content = '😀'.repeat(3001) + '  \n🎉Needle';
+		const document = toIndexDocs(type, { id: type, text_content })[1];
+		const search = async (query) => {
+			perform.mock.mockImplementationOnce(async ({ searches }) => {
+				assert.match(searches[0].include_fields, /chunk_index,total_chars/);
+				return { results: [{ found: 1, hits: [{ document }] }] };
+			});
+			const results = await searchMcp(host, { query, types: [type] });
+			return results[type].hits[0].document;
+		};
+		const matched = await search('needle');
+		assert.equal(matched.match_offset, 3005);
+		assert.equal(Array.from(text_content).slice(matched.match_offset).join(''), 'Needle');
+		assert.equal(matched.chunk_index, undefined);
+		assert.equal(matched.total_chars, undefined);
+		assert.equal((await search('semantic')).match_offset, 2800);
+		delete document.total_chars;
+		assert.equal((await search('needle')).match_offset, undefined);
+	}
+});
+
+test('an attachment-only semantic chunk points to attachment text without exposing the raw field', async (t) => {
+	const { perform, request } = fixture(t, 'attachment');
+	const document = toIndexDocs('emails', { id: 'message', text_content: 'body', attachment_text_content: 'relevant PDF' })[1];
+	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, hits: [{ document }] }] }));
+	const { results } = await request('/emails/search', { query: 'evidence' });
+	assert.equal(results.hits[0].document.match_field, 'attachment_text_content');
+	assert.equal(results.hits[0].document.excerpt, 'relevant PDF');
+	assert.equal(results.hits[0].document.attachment_text_content, undefined);
+});
+
+test('a cursor without a shared generation checks the prior window even when its last id stays put', async (t) => {
+	const host = 'same-boundary';
+	const { names, perform } = fixture(t, host);
+	const input = { query: '*', types: ['notes', 'urls'], max_results: 2 };
+	const ids = ['A', 'B', 'C', 'D'];
+	perform.mock.mockImplementation(async ({ searches }) => ({ results: searches.map(({ collection, offset = 0, limit, per_page }) => {
+		const group = collection === names[0] ? ids : [];
+		return { found: group.length, hits: group.slice(offset, offset + (limit ?? per_page)).map((id) => ({ document: { id } })) };
+	}) }));
+	const pagination = {};
+	const first = await searchMcp(host, input, { pagination });
+	assert.deepEqual(first.notes.hits.map((hit) => hit.document.id), ['A', 'B']);
+	[ids[0], ids[2]] = [ids[2], ids[0]];
+	await assert.rejects(searchMcp(host, { ...input, cursor: pagination.next_cursor }), { status: 400, code: 'invalid_cursor' });
+});
+
+test('successful index changes expire signed cursors across workers and a cached continuation overlaps only one hit', async (t) => {
+	const host = 'generation';
+	const { get, calls } = fixture(t, host, [200, 200]);
+	const input = { query: '*', types: ['notes', 'memory'], max_results: 100, per_page: 100 };
+	const pagination = {};
+	await searchMcp(host, { ...input, types: ['notes'] }, { pagination });
+	await searchMcp(host, { ...input, max_results: undefined }, { pagination });
+	assert.equal(get.mock.callCount(), 0);
+	await searchMcp(host, input, { pagination });
+	const resume = () => searchMcp(host, { ...input, cursor: pagination.next_cursor });
+	await importDocuments(host, 'notes', [{ id: 'moved' }]);
+	await assert.rejects(resume(), { code: 'invalid_cursor' });
+	await searchMcp(host, input, { pagination });
+	await resume();
+	assert.deepEqual(calls.at(-1).map(({ offset, limit }) => [offset, limit]), [[49, 51], [49, 51]]);
+	await removeDocumentsByIds(host, 'notes', ['moved']);
+	await assert.rejects(resume(), { code: 'invalid_cursor' });
 });
