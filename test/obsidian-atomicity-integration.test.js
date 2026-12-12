@@ -73,6 +73,13 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.equal(storedFile.revision, 1, 'the file revision advanced once');
 		assert.equal(String(storedFile.note), String(note._id));
 		assert.match(storedNote.content, /After edit/);
+
+		const { updateNote } = await import('../services/note_service.js');
+		const edits = await Promise.allSettled(['# Left', '# Right'].map((markdown_content) => updateNote(hostId, note._id, { markdown_content }, { channel: 'mcp', expected_updated_at: storedNote.updatedAt.toISOString() })));
+		const winner = edits.find((edit) => edit.status === 'fulfilled')?.value;
+		assert.ok(winner?.updatedAt > storedNote.updatedAt);
+		assert.match(winner.markdown_content, /^# (Left|Right)$/);
+		assert.equal(edits.find((edit) => edit.status === 'rejected')?.reason.code, 'stale_record');
 	});
 
 	await t.test('concurrent change allocations produce unique contiguous sequences', async () => {

@@ -149,7 +149,7 @@ async function saveClientScreenshot(rawUrl, dataUrl, host_id) {
 	}
 }
 
-export async function listUrls(host_id, projectId, { page = 1, limit = 50, offset } = {}) {
+export async function listUrls(host_id, projectId, { page = 1, limit = 50, offset, mcp = false } = {}) {
 	const start = offset === undefined ? (page - 1) * limit : Number(offset);
 	if (!Number.isSafeInteger(start) || start < 0) throw Object.assign(new Error('offset must be a nonnegative integer'), { status: 400 });
 	const query = { host_id, in_trash: { $ne: true } };
@@ -161,10 +161,11 @@ export async function listUrls(host_id, projectId, { page = 1, limit = 50, offse
 		.skip(start)
 		.limit(limit)
 		.lean();
-	return attachScreenshotUrls(docs);
+	return mcp ? docs : attachScreenshotUrls(docs);
 }
 
-export async function getUrl(host_id, urlId) {
+export async function getUrl(host_id, urlId, { mcp = false } = {}) {
+	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).lean();
 	const doc = await Url.findOne({ _id: urlId, host_id }).lean();
 	return attachScreenshotUrl(doc);
 }

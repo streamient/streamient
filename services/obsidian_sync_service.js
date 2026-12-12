@@ -356,11 +356,16 @@ async function removeOtherMarkdownProjections(file, retainedType, session) {
 	}
 }
 
-async function projectMarkdownFile(file, raw, ownerId, session) {
+function staleRecord() {
+	return new ObsidianSyncError('Record changed. Read it again before editing.', 409, 'stale_record');
+}
+
+async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt) {
 	if (file.projection_detached) return null;
 	const parsed = parsedMarkdown(raw, file.path);
 	const now = file.modified_at || new Date();
 	const currentProjectionType = file.url ? 'url' : file.memory ? 'memory' : file.note ? 'note' : '';
+	if (expectedUpdatedAt && currentProjectionType !== parsed.type) throw staleRecord();
 	const changesUrlBoundary = Boolean(currentProjectionType) && (currentProjectionType === 'url') !== (parsed.type === 'url');
 	if (changesUrlBoundary) throw new ObsidianSyncError('Create a separate file instead of changing a saved URL record type', 409, 'url_type_change');
 	await removeOtherMarkdownProjections(file, parsed.type, session);
@@ -390,6 +395,7 @@ async function projectMarkdownFile(file, raw, ownerId, session) {
 		// file and host, so a stale secondary null can never mint a duplicate projection.
 		record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session });
 		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
+		if (expectedUpdatedAt && (record.in_trash || record.updatedAt.getTime() !== Date.parse(expectedUpdatedAt))) throw staleRecord();
 		record = await projection.Model.findOneAndUpdate({ _id: record._id, host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, updatedAt: record.updatedAt }, { $set: data }, { returnDocument: 'after', timestamps: false, session });
 		if (!record) throw new ObsidianSyncError('The linked record changed project or vault; synchronize again.', 409, 'projection_changed');
 	} else {
@@ -430,7 +436,7 @@ async function extractFileText(file, blob, signal) {
 	}
 }
 
-async function updateProjection(file, ownerId, session) {
+async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 	if (file.projection_detached) return;
 	if (file.in_trash) {
 		file.extraction_status = 'not_needed';
@@ -447,12 +453,12 @@ async function updateProjection(file, ownerId, session) {
 	if (!blob) return;
 	if (file.kind === 'markdown') {
 		const raw = (await readBlobBuffer(blob, file.host_id)).toString('utf8');
-		await projectMarkdownFile(file, raw, ownerId, session);
+		const record = await projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt);
 		file.text_content = '';
 		file.extraction_status = 'not_needed';
 		file.extraction_error = '';
 		file.is_indexed = true;
-		return;
+		return record;
 	}
 	if (['canvas', 'base', 'document'].includes(file.kind)) {
 		file.text_content = `${path.posix.basename(file.path)}\n${file.path}\n${file.mime_type}`;
@@ -512,6 +518,7 @@ function fileDelta(file) {
 }
 
 async function commitFile(connection, file, operation, options, { session } = {}) {
+	if (options.returnRecord && (file.projection_detached || file.in_trash || String(file[options.itemType]) !== String(options.itemId))) throw staleRecord();
 	const baseRevision = file.revision;
 	const previousSize = file.size || 0;
 	const nextSize = options.blob ? options.blob.total_bytes : previousSize;
@@ -538,12 +545,14 @@ async function commitFile(connection, file, operation, options, { session } = {}
 		file.trashed_at = null;
 	}
 	file.is_indexed = false;
+	let record;
 	if (options.updateRecord === false && file.kind === 'markdown') {
 		file.text_content = '';
 		file.extraction_status = 'not_needed';
 		file.extraction_error = '';
 		file.is_indexed = true;
-	} else await updateProjection(file, connection.owner, session);
+	} else record = await updateProjection(file, connection.owner, session, options.expectedUpdatedAt);
+	if (options.returnRecord && !record) throw staleRecord();
 
 	// Atomic conditional file publication: the observed revision is the fence. A concurrent
 	// writer that already advanced the revision loses here and its whole transaction rolls back.
@@ -572,7 +581,7 @@ async function commitFile(connection, file, operation, options, { session } = {}
 	const change = await recordChange(connection, file, operation, { ...options, losingRevision: options.conflict ? previousRevision?._id : null }, session);
 	bufferedEmit(connection.host_id, 'obsidian:file-changed', publicChange(change));
 	bufferedEmit(connection.host_id, 'counts:refresh', { project: String(connection.project) });
-	return { file, change, storageDelta };
+	return { file, change, storageDelta, record };
 }
 
 // Default transaction opener for a bare publication. Callers holding a project write lease
@@ -1319,10 +1328,12 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 	if (!Model) return null;
 	const item = await Model.findOneAndUpdate({ _id: itemId, host_id: hostId, ...(options.item ? { project: options.item.project, updatedAt: options.item.updatedAt } : {}) }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
 	if (!item || String(item._id) !== String(itemId) || item.host_id !== hostId) return null;
+	if (options.returnRecord && (item.in_trash || !item.obsidian_source?.file_id || (options.expectedUpdatedAt && item.updatedAt.getTime() !== Date.parse(options.expectedUpdatedAt)))) throw staleRecord();
 	await requireActiveProject(hostId, item.project);
 	const connection = await ObsidianConnection.findOne({ project: item.project, host_id: hostId, enabled: true }).lean();
 	let file = item.obsidian_source?.file_id ? await queryForSave(ObsidianFile.findOneAndUpdate({ _id: item.obsidian_source.file_id, host_id: hostId }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' })) : null;
-	const existingRaw = file?.blob ? await getMarkdownContent(hostId, file._id) : '';
+	if (options.returnRecord && (!connection || !file || file.projection_detached || String(file.project) !== String(item.project) || String(file.connection) !== String(connection._id))) throw staleRecord();
+	const existingRaw = typeof options.markdown !== 'string' && file?.blob ? await getMarkdownContent(hostId, file._id) : '';
 	if (item.obsidian_source?.file_id && (!file || file.projection_detached || String(file.project) !== String(item.project) || (connection && String(file.connection) !== String(connection._id)))) {
 		if (file) {
 			const previousConnection = await ObsidianConnection.findOne({ _id: file.connection, host_id: hostId }).lean();
@@ -1350,15 +1361,19 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 	}
 	const raw = typeof options.markdown === 'string' ? options.markdown : itemMarkdown(type, item, existingRaw);
 	const blob = await storeBuffer(hostId, Buffer.from(raw), 'text/markdown');
-	const changeTime = typeof options.markdown === 'string' ? new Date() : item.updatedAt || new Date();
-	await withProjectGate(connection, (publish) => commitFileAtomic(connection, file, file.in_trash ? 'restore' : 'update', {
+	const changeTime = typeof options.markdown === 'string' ? new Date(Math.max(Date.now(), item.updatedAt.getTime() + 1)) : item.updatedAt || new Date();
+	const committed = await withProjectGate(connection, (publish) => commitFileAtomic(connection, file, file.in_trash ? 'restore' : 'update', {
 		blob,
+		expectedUpdatedAt: options.expectedUpdatedAt,
+		returnRecord: options.returnRecord,
+		itemType: type,
+		itemId,
 		modifiedAt: changeTime,
 		source: 'streamient',
 		updateRecord: typeof options.markdown === 'string',
 		operationId: `streamient:${type}:${item._id}:${file._id}:update:${file.revision + 1}`,
 	}, publish));
-	return file;
+	return options.returnRecord ? committed.record : file;
 	} finally { await releaseAccountWork(); }
 }
 

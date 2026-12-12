@@ -38,7 +38,7 @@ export async function createNote(userId, host_id, data, ctx = {}) {
 	return attachItemHtml('note', note);
 }
 
-export async function listNotes(host_id, projectId, { page = 1, limit = 50, offset } = {}) {
+export async function listNotes(host_id, projectId, { page = 1, limit = 50, offset, mcp = false } = {}) {
 	const start = offset === undefined ? (page - 1) * limit : Number(offset);
 	if (!Number.isSafeInteger(start) || start < 0) throw Object.assign(new Error('offset must be a nonnegative integer'), { status: 400 });
 	const query = { host_id, in_trash: { $ne: true } };
@@ -46,13 +46,15 @@ export async function listNotes(host_id, projectId, { page = 1, limit = 50, offs
 
 	const docs = await Note.find(query)
 		.select('-content')
-		.sort({ updatedAt: -1 })
+		.sort({ updatedAt: -1, _id: -1 })
 		.skip(start)
-		.limit(limit);
-	return docs.map((doc) => attachItemHtml('note', doc));
+		.limit(limit)
+		.lean();
+	return mcp ? docs : docs.map((doc) => attachItemHtml('note', doc));
 }
 
-export async function getNote(host_id, noteId) {
+export async function getNote(host_id, noteId, { mcp = false } = {}) {
+	if (mcp) return Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).lean();
 	return attachItemHtml('note', await Note.findOne({ _id: noteId, host_id }));
 }
 
@@ -67,9 +69,10 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		throw err;
 	}
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
-		const file = await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content) });
-		if (!file) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
-		return getNote(host_id, noteId);
+		const record = await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content), returnRecord: true, expectedUpdatedAt: ctx.expected_updated_at });
+		if (!record) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
+		if (ctx.channel === 'mcp') return { ...record.toObject(), markdown_content: String(data.markdown_content) };
+		return attachItemHtml('note', record);
 	}
 	const update = {};
 	if (data.title !== undefined) update.title = data.title;
@@ -79,8 +82,8 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	if (data.project !== undefined) update.project = data.project;
 	update.is_indexed = false;
 	const expectedUpdatedAt = ctx.expected_updated_at ? new Date(ctx.expected_updated_at) : null;
-	// Advance the version even when two mobile requests land in the same millisecond.
-	const advanceVersion = ctx.channel === 'mobile' && expectedUpdatedAt;
+	// Advance the version even when two guarded requests land in the same millisecond.
+	const advanceVersion = expectedUpdatedAt;
 	if (advanceVersion) update.updatedAt = new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
 
 	const before = ctx.user_id ? await Note.findOne({ _id: noteId, host_id }).lean() : null;

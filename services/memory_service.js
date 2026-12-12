@@ -58,7 +58,7 @@ export async function storeMemory(userId, host_id, data, ctx = {}) {
 	return attachItemHtml('memory', mem);
 }
 
-export async function listMemories(host_id, projectId, { page = 1, limit = 50, offset } = {}) {
+export async function listMemories(host_id, projectId, { page = 1, limit = 50, offset, mcp = false } = {}) {
 	const start = offset === undefined ? (page - 1) * limit : Number(offset);
 	if (!Number.isSafeInteger(start) || start < 0) throw Object.assign(new Error('offset must be a nonnegative integer'), { status: 400 });
 	const query = { host_id, in_trash: { $ne: true } };
@@ -67,15 +67,16 @@ export async function listMemories(host_id, projectId, { page = 1, limit = 50, o
 	const docs = await Memory.aggregate([
 		{ $match: query },
 		{ $addFields: { list_date: { $ifNull: ['$git_commit.committed_at', '$updatedAt'] } } },
-		{ $sort: { list_date: -1, updatedAt: -1 } },
+		{ $sort: { list_date: -1, updatedAt: -1, _id: -1 } },
 		{ $skip: start },
 		{ $limit: limit },
 		{ $project: { list_date: 0 } },
 	]);
-	return docs.map((doc) => attachItemHtml('memory', doc));
+	return mcp ? docs : docs.map((doc) => attachItemHtml('memory', doc));
 }
 
-export async function getMemory(host_id, memoryId) {
+export async function getMemory(host_id, memoryId, { mcp = false } = {}) {
+	if (mcp) return Memory.findOne({ _id: memoryId, host_id, in_trash: { $ne: true } }).lean();
 	return attachItemHtml('memory', await Memory.findOne({ _id: memoryId, host_id }));
 }
 
@@ -84,9 +85,10 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
-		const file = await syncStreamientItem('memory', memoryId, host_id, { markdown: String(data.markdown_content) });
-		if (!file) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
-		return getMemory(host_id, memoryId);
+		const record = await syncStreamientItem('memory', memoryId, host_id, { markdown: String(data.markdown_content), returnRecord: true, expectedUpdatedAt: ctx.expected_updated_at });
+		if (!record) throw Object.assign(new Error('The linked Markdown could not be saved. Check the Obsidian connection and try again.'), { status: 409, code: 'obsidian_sync_unavailable' });
+		if (ctx.channel === 'mcp') return { ...record.toObject(), markdown_content: String(data.markdown_content) };
+		return attachItemHtml('memory', record);
 	}
 	const update = {};
 	if (data.title !== undefined) update.title = data.title;
@@ -95,6 +97,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	if (data.source !== undefined) update.source = data.source;
 	if (data.project !== undefined) update.project = data.project;
 	update.is_indexed = false;
+	if (ctx.expected_updated_at) update.updatedAt = new Date(Math.max(Date.now(), Date.parse(ctx.expected_updated_at) + 1));
 
 	const before = ctx.user_id ? await Memory.findOne({ _id: memoryId, host_id }).lean() : null;
 
@@ -106,7 +109,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 		const apply = (session) => Memory.findOneAndUpdate(
 			{ _id: memoryId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
 			{ $set: update },
-			{ returnDocument: 'after', ...(session ? { session } : {}) },
+			{ returnDocument: 'after', ...(ctx.expected_updated_at ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
 		mem = write ? await write.publish(apply) : await apply();
 	} finally {

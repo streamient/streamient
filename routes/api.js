@@ -3,7 +3,7 @@ import { attachItemHtml } from '../modules/item_html.js';
 import { Router } from 'express';
 import { verifySync } from 'otplib';
 import { avatarStyleValues } from '../modules/avatar.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireOAuthScopes } from '../middleware/auth.js';
 import { initializeSessionTenant, requireTenant, Tenant } from '../modules/tenancy.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -345,11 +345,18 @@ router.get('/git-repos/:id/status', requireProjectSettingsAccess, requireGitSync
 
 // ---- Notes ----
 
+function validateVersion(req, res, next) {
+	const version = req.body?.expected_updated_at;
+	if (version !== undefined && (typeof version !== 'string' || !Number.isFinite(Date.parse(version)))) return res.status(400).json({ error: 'expected_updated_at must be a timestamp' });
+	next();
+}
+
 router.get('/notes', async (req, res) => {
 	const notes = await noteService.listNotes(req.host_id, req.query.project, {
 		page: parseInt(req.query.page, 10) || 1,
 		limit: parseInt(req.query.limit, 10) || 50,
 		offset: req.query.offset,
+		mcp: req.query.mcp === 'true',
 	});
 	res.json({ notes });
 });
@@ -360,7 +367,7 @@ router.post('/notes', async (req, res) => {
 });
 
 router.get('/notes/:id', async (req, res) => {
-	const note = await noteService.getNote(req.host_id, req.params.id);
+	const note = await noteService.getNote(req.host_id, req.params.id, { mcp: req.query?.mcp === 'true' });
 	if (!note) return res.status(404).json({ error: 'Note not found' });
 	if (req.query.include_markdown === 'true' && note.obsidian_source?.file_id) {
 		const markdown_content = await getMarkdownContent(req.host_id, note.obsidian_source.file_id);
@@ -369,13 +376,14 @@ router.get('/notes/:id', async (req, res) => {
 	res.json({ note });
 });
 
-router.put('/notes/:id', async (req, res) => {
+router.put('/notes/:id', validateVersion, async (req, res) => {
 	try {
-		const note = await noteService.updateNote(req.host_id, req.params.id, req.body, auditCtx(req));
+		const note = await noteService.updateNote(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: req.body.expected_updated_at });
+		if (!note && req.body.expected_updated_at) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
 		if (!note) return res.status(404).json({ error: 'Note not found' });
 		res.json({ note });
 	} catch (error) {
-		if (['markdown_required', 'obsidian_sync_unavailable'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
+		if (['markdown_required', 'obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
 });
@@ -405,6 +413,7 @@ router.get('/memories', async (req, res) => {
 		page: parseInt(req.query.page, 10) || 1,
 		limit: parseInt(req.query.limit, 10) || 50,
 		offset: req.query.offset,
+		mcp: req.query.mcp === 'true',
 	});
 	res.json({ memories });
 });
@@ -415,18 +424,19 @@ router.post('/memories', async (req, res) => {
 });
 
 router.get('/memories/:id', async (req, res) => {
-	const memory = await memoryService.getMemory(req.host_id, req.params.id);
+	const memory = await memoryService.getMemory(req.host_id, req.params.id, { mcp: req.query?.mcp === 'true' });
 	if (!memory) return res.status(404).json({ error: 'Memory not found' });
 	res.json({ memory });
 });
 
-router.put('/memories/:id', async (req, res) => {
+router.put('/memories/:id', validateVersion, async (req, res) => {
 	try {
-		const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, auditCtx(req));
+		const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: req.body.expected_updated_at });
+		if (!memory && req.body.expected_updated_at) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
 		if (!memory) return res.status(404).json({ error: 'Memory not found' });
 		res.json({ memory });
 	} catch (error) {
-		if (error.code === 'obsidian_sync_unavailable') return res.status(409).json({ error: error.message, code: error.code });
+		if (['obsidian_sync_unavailable', 'stale_record', 'projection_changed'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
 });
@@ -530,6 +540,7 @@ router.get('/urls', async (req, res) => {
 		page: parseInt(req.query.page, 10) || 1,
 		limit: parseInt(req.query.limit, 10) || 50,
 		offset: req.query.offset,
+		mcp: req.query.mcp === 'true',
 	});
 	res.json({ urls });
 });
@@ -546,7 +557,7 @@ router.post('/urls', async (req, res) => {
 });
 
 router.get('/urls/:id', async (req, res) => {
-	const url = await urlService.getUrl(req.host_id, req.params.id);
+	const url = await urlService.getUrl(req.host_id, req.params.id, { mcp: req.query?.mcp === 'true' });
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 	res.json({ url });
 });
@@ -586,14 +597,44 @@ router.get('/urls/:id/pages', async (req, res) => {
 	}
 });
 
-router.get('/urls/:id/pages/:pageId', async (req, res) => {
-	const url = await urlService.getUrl(req.host_id, req.params.id);
+function validateTextRange(req, res, next) {
+	const { offset = '0', limit = '4000' } = req.query || {};
+	if (![offset, limit].every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) || Number(limit) < 1 || Number(limit) > 20000) return res.status(400).json({ error: 'Use offset >= 0 and limit from 1 to 20000.' });
+	req.textRange = { offset: Number(offset), limit: Number(limit) };
+	next();
+}
+
+function textRange(record, { offset, limit }) {
+	const text = record.text_content || '';
+	let total = 0;
+	let start = text.length;
+	let end = text.length;
+	for (let i = 0; i < text.length; total++) {
+		if (total === offset) start = i;
+		if (total === offset + limit) end = i;
+		i += text.codePointAt(i) > 0xffff ? 2 : 1;
+	}
+	const has_more = offset + limit < total;
+	return { ...record, text_content: text.slice(start, end), offset, total_chars: total, has_more, next_offset: has_more ? offset + limit : null };
+}
+
+router.get('/vault-files/:id', requireOAuthScopes('mcp:read'), validateTextRange, async (req, res) => {
+	if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid vault file ID' });
+	const file = await ObsidianFile.findOne({ _id: req.params.id, host_id: req.host_id, kind: { $ne: 'markdown' }, projection_detached: { $ne: true }, in_trash: false }).select('project path kind modified_at extraction_status text_content').lean();
+	if (!file) return res.status(404).json({ error: 'Vault file not found' });
+	const { _id, project, ...fields } = file;
+	res.json({ file: textRange({ id: _id, project_id: project, ...fields }, req.textRange) });
+});
+
+router.get('/urls/:id/pages/:pageId', requireOAuthScopes('mcp:read'), validateTextRange, async (req, res) => {
+	const mcp = req.query?.mcp === 'true';
+	const url = mcp ? await urlService.getUrl(req.host_id, req.params.id, { mcp }) : await urlService.getUrl(req.host_id, req.params.id);
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 
 	try {
 		const page = await getIndexedPage(req.host_id, req.params.id, req.params.pageId);
 		if (!page) return res.status(404).json({ error: 'Crawled page not found' });
-		res.json({ page });
+		res.json({ page: mcp ? textRange({ ...page, parent_url_id: req.params.id }, req.textRange) : page });
 	} catch (err) {
 		log.error({ err }, 'Crawled page text fetch error');
 		res.status(500).json({ error: 'Failed to load indexed page text' });
