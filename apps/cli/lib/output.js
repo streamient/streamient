@@ -20,7 +20,12 @@ export class OutputWriter {
 		if (secret && !this.secrets.includes(secret)) this.secrets.push(secret);
 	}
 
-	write(value, { pretty = false, table = false } = {}) {
+	write(value, { pretty = false, table = false, tool } = {}) {
+		if (table && tool === 'list_emails' && Array.isArray(value?.emails)) {
+			const pagination = Object.entries({ has_more: value.has_more, next_cursor: value.next_cursor, next_page: value.next_page });
+			const details = pagination.filter(([, item]) => item !== null && item !== undefined).map(([key, item]) => `${key}: ${item}`);
+			return this.writeText([this.renderTable(value.emails), ...(details.length ? ['', ...details] : [])].join('\n'));
+		}
 		if (table) return this.writeText(this.renderTable(value));
 		return this.writeText(JSON.stringify(value === undefined ? null : value, null, pretty ? 2 : 0));
 	}

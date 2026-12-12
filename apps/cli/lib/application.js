@@ -136,7 +136,7 @@ export class CliApplication {
 	async callAndWrite(client, tool, args, options) {
 		const result = await client.callTool(tool.name, args);
 		if (result.isError) throw new CliError('TOOL_ERROR', this.resultErrorMessage(result), { exitCode: EXIT_CODES.TOOL, details: result.structuredContent?.data });
-		this.writer.write(this.resultData(result), options);
+		this.writer.write(this.resultData(result), { ...options, tool: tool.name });
 		return EXIT_CODES.SUCCESS;
 	}
 

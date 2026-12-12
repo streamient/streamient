@@ -37,7 +37,7 @@ class FakeClient {
 	async close() {}
 }
 
-const searchTool = { name: 'search_knowledge', title: 'Search knowledge', description: 'Search all knowledge', annotations: { destructiveHint: false }, inputSchema: { type: 'object', properties: { query: { type: 'string' }, per_page: { type: 'integer' } }, required: ['query'] } };
+const searchTool = { name: 'search_knowledge', title: 'Search knowledge', description: 'Search all knowledge', annotations: { destructiveHint: false }, inputSchema: { type: 'object', properties: { query: { type: 'string' }, per_page: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } }, required: ['query'] } };
 const deleteTool = { name: 'delete_note', title: 'Delete note', description: 'Delete a note', annotations: { destructiveHint: true }, inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } };
 const addGitTool = { name: 'add_git_repo', title: 'Add Git repository', description: 'Add a Git repository', annotations: { destructiveHint: false, openWorldHint: true }, inputSchema: { type: 'object', properties: { repo_url: { type: 'string' } }, required: ['repo_url'] } };
 
@@ -55,6 +55,46 @@ describe('Streamient CLI application', () => {
 		assert.equal(await application.run(['knowledge', 'search', 'release decision', '--per-page', '3']), EXIT_CODES.SUCCESS);
 		assert.deepEqual(client.calls, [{ name: 'search_knowledge', args: { query: 'release decision', per_page: 3 } }]);
 		assert.equal(stdout.value, '{"ok":true}\n');
+	});
+
+	it('passes an explicitly empty query through for tag-only searches', async () => {
+		const { application, client } = harness();
+		assert.equal(await application.run(['knowledge', 'search', '', '--tags', 'release']), EXIT_CODES.SUCCESS);
+		assert.equal(await application.run(['tools', 'call', 'search_knowledge', '--query=', '--tags', 'release']), EXIT_CODES.SUCCESS);
+		assert.equal(await application.run(['tools', 'call', 'search_knowledge', '--input', '{"query":"","tags":["release"]}']), EXIT_CODES.SUCCESS);
+		assert.deepEqual(client.calls, Array.from({ length: 3 }, () => ({ name: 'search_knowledge', args: { query: '', tags: ['release'] } })));
+	});
+
+	it('rejects explicit flag omissions before invoking the tool', async () => {
+		const tool = { name: 'create_note', inputSchema: { type: 'object', properties: { title: { type: 'string' }, limit: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } } } };
+		for (const flag of ['--title', '--limit', '--tags', '--no-title', '--input']) {
+			const { application, client, stderr } = harness({ tools: [tool] });
+			assert.equal(await application.run(['notes', 'create', flag, '--table']), EXIT_CODES.USAGE);
+			assert.equal(client.calls.length, 0);
+			assert.match(stderr.value, /MISSING_OPTION_VALUE/);
+		}
+	});
+
+	it('renders v5 email rows in tables with cursor or numeric continuation', async () => {
+		const tool = { name: 'list_emails', inputSchema: { type: 'object', properties: {} } };
+		const emails = [{ id: 'email-1', subject: 'First thread' }, { id: 'email-2', subject: 'Second thread' }];
+		for (const continuation of [{ next_cursor: 'cursor-value', next_page: null }, { next_cursor: null, next_page: 3 }]) {
+			const data = { emails, has_more: true, ...continuation };
+			const { application, stdout } = harness({ tools: [tool], result: { structuredContent: { data } } });
+			assert.equal(await application.run(['emails', 'list', '--table']), EXIT_CODES.SUCCESS);
+			assert.match(stdout.value, /^id\s+subject/);
+			assert.match(stdout.value, /email-1\s+First thread/);
+			assert.match(stdout.value, /email-2\s+Second thread/);
+			assert.match(stdout.value, /has_more: true/);
+			assert.match(stdout.value, continuation.next_cursor ? /next_cursor: cursor-value/ : /next_page: 3/);
+			assert.doesNotMatch(stdout.value, /\[\{|: null/);
+			stdout.value = '';
+			assert.equal(await application.run(['emails', 'list']), EXIT_CODES.SUCCESS);
+			assert.deepEqual(JSON.parse(stdout.value), data);
+		}
+		const { application, stdout } = harness({ tools: [tool], result: { structuredContent: { data: { emails: [], has_more: false, next_cursor: null, next_page: null } } } });
+		assert.equal(await application.run(['tools', 'call', 'list_emails', '--table']), EXIT_CODES.SUCCESS);
+		assert.equal(stdout.value, '(no results)\n\nhas_more: false\n');
 	});
 
 	it('requires explicit confirmation for destructive live tools', async () => {

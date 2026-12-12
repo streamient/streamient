@@ -8,9 +8,13 @@ function read(relativePath) {
 	return fs.readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
 }
 
+class ApiError extends Error {
+	constructor(message, status) { super(message); this.status = status; }
+}
+
 async function compile(src, globals = {}) {
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
-	const context = vm.createContext({ module: { exports: {} }, console, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, setChatting: noop, setError: noop, ...globals });
+	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
 	vm.runInContext(code, context);
 	return { exports: context.module.exports, context };
 }
@@ -20,6 +24,9 @@ const noop = () => {};
 const record = (id, project = 'P', time = '2026-10-23T00:00:00Z') => ({ key: 'notes:' + id, id, project_id: project, type: 'notes', title: id, updated_at: time });
 
 function block(start, end) { return app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start))); }
+
+const feedUpdater = block('function upsertRecord(', '\nfunction relativeTime') + block('const applyFeedRecord = useCallback', '\n\tconst loadFeed');
+const missingRecord = () => { throw new ApiError('Record not found', 404); };
 
 const serverA = { baseUrl: 'https://a.example', resourceUrl: 'https://a.example/api/v1' };
 const serverB = { baseUrl: 'https://b.example', resourceUrl: 'https://b.example/api/v1' };
@@ -197,10 +204,10 @@ describe('Streamient Mobile client regressions', () => {
 		const changeCursor = { current: 'start' };
 		const calls = [];
 		const pages = [
-			{ changes: Array.from({ length: 100 }, (_, id) => ({ action: 'upsert', record: record(String(id)) })), next_cursor: 'page-1', has_more: true },
-			{ changes: [{ action: 'upsert', record: record('last') }], next_cursor: 'page-2', has_more: false },
+			{ changes: Array.from({ length: 100 }, (_, id) => ({ key: 'notes:' + id, action: 'upsert', record: record(String(id)) })), next_cursor: 'page-1', has_more: true },
+			{ changes: [{ key: 'notes:last', action: 'upsert', record: record('last') }], next_cursor: 'page-2', has_more: false },
 		];
-		const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
+		const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
 			api: { changes: async (cursor) => { calls.push(cursor); return pages.shift(); } }, changeCursor, feedLoad: { current: Promise.resolve() }, feedKey: { current: 'P:all' }, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn,
 			setRecords: (fn) => { state.records = fn(state.records); },
 		});
@@ -215,7 +222,7 @@ describe('Streamient Mobile client regressions', () => {
 		let release;
 		const feedLoad = { current: new Promise((resolve) => { release = resolve; }) };
 		const calls = [];
-		const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
+		const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
 			api: { changes: async (cursor) => { calls.push(cursor); return { changes: [], next_cursor: 'next', has_more: false }; } }, changeCursor: { current: 'start' }, feedLoad, feedKey: { current: 'P:all' }, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn, setRecords: noop,
 		});
 		const pending = f.applyChanges();
@@ -231,7 +238,7 @@ describe('Streamient Mobile client regressions', () => {
 		const feedLoad = { current: new Promise((resolve) => { release = resolve; }) };
 		const feedKey = { current: 'P:all' };
 		const calls = [];
-		const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
+		const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
 			api: { changes: async (cursor) => { calls.push(cursor); return { changes: [], next_cursor: 'next', has_more: false }; } }, changeCursor: { current: 'start' }, feedLoad, feedKey, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn, setRecords: () => assert.fail('must not touch records'),
 		});
 		const pending = f.applyChanges();
@@ -555,7 +562,7 @@ describe('Streamient Mobile client regressions', () => {
 		};
 		const start = app.indexOf('realtimeEventHandler.current = (event, payload) => {');
 		const end = app.indexOf('\n\tconst realtimeHostId =', start);
-		const src = app.slice(start, end) + '\nexport { realtimeEventHandler };';
+		const src = feedUpdater + app.slice(start, end) + '\nexport { realtimeEventHandler };';
 
 		let resolveRecord;
 		let setRecordsCalls = 0;
@@ -765,8 +772,8 @@ it('live create and delete wait for the initial snapshot; older reads cannot res
 	let records = [];
 	let reads = 0;
 	const handler = { current: null };
-	await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\n', {
-		api: { record: async () => { reads++; return new Promise((resolve) => { releaseRecord = resolve; }); } },
+	await compile(feedUpdater + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\n', {
+		api: { record: async () => { if (++reads > 1) return missingRecord(); return new Promise((resolve) => { releaseRecord = resolve; }); } },
 		feedLoad, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', realtimeEventHandler: handler,
 		refreshCounts: async () => {}, applyChanges: async () => {}, setUploads: noop,
 		setRecords: (fn) => { records = fn(records); },
@@ -814,7 +821,7 @@ it('live creation lands after the snapshot without replacing its other records',
 	let release;
 	let records = [];
 	const handler = { current: null };
-	await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId'), {
+	await compile(feedUpdater + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId'), {
 		api: { record: async () => ({ record: record('live') }) },
 		feedLoad: { current: new Promise((resolve) => { release = resolve; }) }, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', realtimeEventHandler: handler,
 		refreshCounts: async () => {}, applyChanges: async () => {}, setUploads: noop, setRecords: (fn) => { records = fn(records); },
@@ -859,8 +866,8 @@ it('catch-up cannot resurrect a record deleted live while its response waits', a
 	let release;
 	let records = [record('deleted')];
 	const handler = { current: null };
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const applyChanges = useCallback', '\n\tconst realtimeHostId') + '\nexport { applyChanges };', {
-		api: { changes: () => new Promise((resolve) => { release = resolve; }) },
+	const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\tconst realtimeHostId') + '\nexport { applyChanges };', {
+		api: { record: missingRecord, changes: () => new Promise((resolve) => { release = resolve; }) },
 		changeCursor: { current: 'start' }, sessionEpoch: { current: 0 }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn, realtimeEventHandler: handler,
 		refreshCounts: async () => {}, setUploads: noop, setRecords: (fn) => { records = fn(records); },
 	});
@@ -868,7 +875,7 @@ it('catch-up cannot resurrect a record deleted live while its response waits', a
 	await new Promise((resolve) => setImmediate(resolve));
 	handler.current('note:deleted', { id: 'deleted' });
 	await new Promise((resolve) => setImmediate(resolve));
-	release({ changes: [{ key: 'notes:deleted', action: 'update', record: record('deleted') }], next_cursor: 'next', has_more: false });
+	release({ changes: [{ key: 'notes:deleted', action: 'upsert', record: record('deleted') }], next_cursor: 'next', has_more: false });
 	await pending;
 	assert.equal(records.length, 0);
 });
@@ -897,8 +904,8 @@ it('pending feed pages preserve live deletions and updates even after their live
 	let rows = [record('first'), record('updated')];
 	let release;
 	const handler = { current: null };
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\nexport { loadFeed };', {
-		api: { records: () => new Promise((resolve) => { release = resolve; }), record: async () => ({ record: { ...record('updated'), title: 'new title' } }) }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, useCallback: (fn) => fn,
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\nexport { loadFeed };', {
+		api: { records: () => new Promise((resolve) => { release = resolve; }), record: async (type, id) => id === 'deleted' ? missingRecord() : { record: { ...record('updated'), title: 'new title' } } }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, useCallback: (fn) => fn,
 		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop, realtimeEventHandler: handler, refreshCounts: async () => {}, setUploads: noop,
 	});
 	const pending = f.loadFeed('page2');
@@ -915,7 +922,7 @@ it('pending feed pages preserve live deletions and updates even after their live
 it('catch-up waits for a same-project refresh before applying changes and advancing its cursor', async () => {
 	let rows = [record('moved')], releaseChanges, releaseFeed;
 	const changeCursor = { current: 'start' };
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
 		api: { records: () => new Promise((resolve) => { releaseFeed = resolve; }), changes: () => new Promise((resolve) => { releaseChanges = resolve; }) }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, changeCursor, useCallback: (fn) => fn,
 		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop,
 	});
@@ -934,8 +941,8 @@ it('catch-up waits for a same-project refresh before applying changes and advanc
 it('later cached pages retain earlier live deletion and move protection within the feed', async () => {
 	let rows = [record('first')], release;
 	const handler = { current: null };
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\nexport { loadFeed };', {
-		api: { records: () => new Promise((resolve) => { release = resolve; }), record: async () => ({ record: record('moved', 'OTHER') }) }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, useCallback: (fn) => fn,
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\nexport { loadFeed };', {
+		api: { records: () => new Promise((resolve) => { release = resolve; }), record: async (type, id) => id === 'deleted' ? missingRecord() : { record: record('moved', 'OTHER') } }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, useCallback: (fn) => fn,
 		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop, realtimeEventHandler: handler, refreshCounts: async () => {}, setUploads: noop,
 	});
 	const second = f.loadFeed('page2');
@@ -953,9 +960,10 @@ it('later cached pages retain earlier live deletion and move protection within t
 it('cached first-page refresh replays prior catch-up deletions, updates and moves', async () => {
 	let rows = [record('deleted'), record('updated'), record('moved')];
 	let offline = true;
-	const fresh = { ...record('deleted'), title: 'restored online' };
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
+	const fresh = { ...record('deleted', 'P', '2026-10-24T00:00:00Z'), title: 'restored online' };
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
 		api: {
+			record: missingRecord,
 			records: async () => ({ value: { records: offline ? [record('deleted'), record('updated'), record('moved')] : [fresh], next_cursor: null }, offline }),
 			changes: async () => ({ changes: [{ key: 'notes:deleted', action: 'delete' }, { key: 'notes:updated', action: 'upsert', record: { ...record('updated'), title: 'new title' } }, { key: 'notes:moved', action: 'upsert', record: record('moved', 'OTHER') }], next_cursor: 'advanced', has_more: false }),
 		}, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, changeCursor: { current: 'start' }, useCallback: (fn) => fn,
@@ -1000,8 +1008,8 @@ it('tenant-wide catch-up removes moved-out records on every continuation and pro
 	let rows = [record('moved')];
 	let release;
 	let calls = 0;
-	const { exports: f } = await compile(block('function upsertRecord(', '\nfunction relativeTime') + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
-		api: { records: () => new Promise((resolve) => { release = resolve; }), changes: async (...args) => { assert.equal(args.length, 1); calls++; return { changes: [{ key: 'notes:moved', action: 'update', record: record('moved', 'OTHER') }], next_cursor: `page${calls}`, has_more: calls === 1 }; } }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, changeCursor: { current: 'start' }, useCallback: (fn) => fn,
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges };', {
+		api: { records: () => new Promise((resolve) => { release = resolve; }), changes: async (...args) => { assert.equal(args.length, 1); calls++; return { changes: [{ key: 'notes:moved', action: 'upsert', record: record('moved', 'OTHER') }], next_cursor: `page${calls}`, has_more: calls === 1 }; } }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 }, changeCursor: { current: 'start' }, useCallback: (fn) => fn,
 		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop,
 	});
 	const pending = f.loadFeed('page2');
@@ -1088,10 +1096,10 @@ it('complete cleanup retry never cancels the completed import', async () => {
 
 it('a completed import stays complete when native cleanup or count refresh fails', async () => {
 	let item = { localId: 'done', source: new Blob(['file']), session: { id: 'u', state: 'complete' } };
-	const { exports: f } = await compile(block('async function runUpload(', '\n\tuseEffect(() => {\n\t\tif (!api || !online)') + '\nexport { runUpload };', {
-		api: {}, online: true, AbortController, sessionEpoch: { current: 0 }, uploadNamespaceRef: { current: 'ns' }, uploadControllers: { current: new Map() },
+	const { exports: f } = await compile(block('const refreshCounts = useCallback', '\n\tconst applyChanges') + block('async function runUpload(', '\n\tuseEffect(() => {\n\t\tif (!api || !online)') + '\nexport { runUpload };', {
+		api: { projectCounts: async () => { throw new Error('offline'); } }, online: true, AbortController, sessionEpoch: { current: 0 }, uploadNamespaceRef: { current: 'ns' }, uploadControllers: { current: new Map() },
 		setUploads: (fn) => { item = fn([item])[0]; }, updateUpload: (id, session) => { item.session = session; },
-		forgetUpload: async () => { throw new Error('copy busy'); }, refreshCounts: async () => { throw new Error('offline'); },
+		forgetUpload: async () => { throw new Error('copy busy'); },
 	});
 	await f.runUpload(item);
 	assert.equal(item.session.state, 'complete');
@@ -1238,4 +1246,136 @@ it('bypasses Capacitor patched fetch for both binary transfers while retaining a
 	assert.equal(sent[1].headers.get('content-type'), 'application/offset+octet-stream');
 	assert.equal(sent[1].headers.get('upload-checksum'), 'sha256 checksum');
 	assert.strictEqual(sent[1].signal, signal);
+});
+
+it('retries processing a fully uploaded failed import and monitors until completion', async () => {
+	const failed = { id: 'u', state: 'failed', upload_offset: 10, upload_length: 10 };
+	const processing = { ...failed, state: 'processing' };
+	const complete = { ...failed, state: 'complete' };
+	const item = { localId: 'local', session: failed, source: null };
+	let rows = [item], unblockCompletion, statusReads = 0, completions = 0, polls = 0, cleaned = 0;
+	const { exports: f } = await compile(block('async function runUpload(', '\n\tuseEffect(() => {\n\t\tif (!api || !online)') + '\nexport { runUpload };', {
+		online: true, AbortController, sessionEpoch: { current: 0 }, uploadControllers: { current: new Map() }, uploadNamespaceRef: { current: 'ns' },
+		api: {
+			uploadStatus: async (id) => { assert.equal(id, 'u'); statusReads++; return failed; },
+			completeUpload: (id) => { assert.equal(id, 'u'); completions++; return new Promise((resolve) => { unblockCompletion = resolve; }); },
+		},
+		setUploads: (fn) => { rows = fn(rows); },
+		updateUpload: (id, session) => { rows = rows.map((row) => row.localId === id ? { ...row, session } : row); },
+		waitForProcessing: async (api, session, onUpdate) => { polls++; assert.equal(session, processing); assert.equal(rows[0].session, processing); onUpdate(complete); return complete; },
+		forgetUpload: async () => { cleaned++; }, refreshCounts: noop,
+	});
+	const pending = f.runUpload(item);
+	await f.runUpload(item);
+	assert.equal(completions, 1);
+	assert.equal(statusReads, 1);
+	unblockCompletion({ upload: processing });
+	await pending;
+	assert.equal(polls, 1);
+	assert.equal(cleaned, 1);
+	assert.equal(rows.length, 0);
+});
+
+it('successful note, email and URL saves stay successful when project counts fail', async () => {
+	const saved = [], dialogs = [], errors = [];
+	let closed = 0;
+	const { exports: f } = await compile(block('const refreshCounts = useCallback', '\n\tconst applyChanges') + block('async function saveNote()', '\n\tconst updateUpload') + '\nexport { saveNote, saveEmail, saveUrl };', {
+		api: {
+			createNote: async () => ({ record: record('note') }),
+			importEmailText: async () => ({ record: { ...record('email'), key: 'emails:email' } }),
+			createUrl: async () => ({ record: { ...record('url'), key: 'urls:url' }, duplicate: true }),
+			projectCounts: async () => { throw new Error('offline'); },
+		},
+		noteDraft: { title: 'Note', tags: '', projectId: 'P' }, emailDraft: { projectId: 'P' }, urlDraft: { projectId: 'P' },
+		sessionEpoch: { current: 0 }, displayedShare: { current: null }, online: true, saving: false, setSaving: noop,
+		server: serverA, bootstrap: null, draftKey: noop, clearDraft: noop, setDetail: noop,
+		applyFeedRecord: (key) => saved.push(key), closeAdd: async () => { closed++; }, setError: (message) => errors.push(message),
+		Swal: { fire: (dialog) => dialogs.push(dialog) },
+	});
+	await f.saveNote();
+	await f.saveEmail();
+	await f.saveUrl();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(closed, 3);
+	assert.deepEqual(saved, ['notes:note', 'emails:email', 'urls:url']);
+	assert.deepEqual(dialogs.map((dialog) => dialog.title), ['Already saved']);
+	assert.equal(errors.length, 3);
+	assert.ok(errors.every((message) => message.includes('Could not refresh project counts')));
+});
+
+it('reconciles versionless deletes, rejects old versions and preserves restored records during concurrent reads', async () => {
+	const original = record('n');
+	const restored = { ...record('n', 'P', '2026-10-24T00:00:00Z'), title: 'restored' };
+	const handler = { current: null };
+	const reads = [], errors = [];
+	let rows = [original];
+	const { exports: f } = await compile(feedUpdater + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId') + '\nexport { applyFeedRecord };', {
+		api: { record: () => new Promise((resolve, reject) => reads.push({ resolve, reject })) },
+		sessionEpoch: { current: 0 }, realtimeEventHandler: handler, refreshCounts: noop,
+		setRecords: (fn) => { rows = fn(rows); }, setError: (message) => errors.push(message),
+	});
+	f.applyFeedRecord(original.key, original);
+	handler.current('note:updated', { id: original.id, updatedAt: restored.updated_at });
+	await new Promise((resolve) => setImmediate(resolve));
+	handler.current('note:deleted', { id: original.id, updatedAt: '2026-10-23T01:00:00Z' });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(reads.length, 1);
+	reads[0].resolve({ record: restored });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows[0], restored);
+
+	handler.current('note:deleted', { id: original.id, updatedAt: '2026-10-23T01:00:00Z' });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(reads.length, 1);
+	handler.current('note:deleted', { id: original.id });
+	await new Promise((resolve) => setImmediate(resolve));
+	reads[1].resolve({ record: restored });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows[0], restored);
+
+	handler.current('note:deleted', { id: original.id });
+	await new Promise((resolve) => setImmediate(resolve));
+	reads[2].reject(new ApiError('Server error', 503));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows[0], restored);
+	assert.match(errors[0], /Server error/);
+
+	handler.current('note:deleted', { id: original.id });
+	await new Promise((resolve) => setImmediate(resolve));
+	const saved = record('n', 'P', '2026-10-25T00:00:00Z');
+	f.applyFeedRecord(saved.key, saved);
+	reads[3].reject(new ApiError('Record not found', 404));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows[0], saved);
+
+	handler.current('note:deleted', { id: original.id });
+	await new Promise((resolve) => setImmediate(resolve));
+	reads[4].reject(new ApiError('Record not found', 404));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows.length, 0);
+});
+
+it('reconnect resolves a versionless delete against the record and ignores an older overlapping page', async () => {
+	const original = record('n');
+	const restored = record('n', 'P', '2026-10-24T00:00:00Z');
+	let rows = [original];
+	const changeCursor = { current: 'start' };
+	const pendingPages = [];
+	const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges };', {
+		api: {
+			record: async () => ({ record: restored }),
+			changes: () => new Promise((resolve) => pendingPages.push(resolve)),
+		},
+		changeCursor, activeProjectId: 'P', filter: 'all', sessionEpoch: { current: 0 },
+		setRecords: (fn) => { rows = fn(rows); },
+	});
+	const originalRequest = f.applyChanges();
+	const overlappingRequest = f.applyChanges();
+	await new Promise((resolve) => setImmediate(resolve));
+	pendingPages[1]({ changes: [{ key: original.key, action: 'delete' }], has_more: false, next_cursor: 'new' });
+	await overlappingRequest;
+	pendingPages[0]({ changes: [{ key: original.key, action: 'upsert', record: original }], has_more: false, next_cursor: 'old' });
+	await originalRequest;
+	assert.equal(rows[0], restored);
+	assert.equal(changeCursor.current, 'new');
 });

@@ -166,6 +166,7 @@ export async function uploadWithResume(api: StreamientApi, session: UploadSessio
 		session = { ...session, upload_offset: offset, state: "uploading", updated_at: new Date().toISOString() };
 		onUpdate(session);
 	}
+	signal?.throwIfAborted();
 	session = (await api.completeUpload(session.id)).upload;
 	onUpdate(session);
 	return session;
@@ -175,6 +176,7 @@ export async function waitForProcessing(api: StreamientApi, session: UploadSessi
 	while (["uploading", "processing"].includes(session.state)) {
 		if (signal?.aborted) throw new DOMException("Monitoring paused", "AbortError");
 		await new Promise((resolve) => window.setTimeout(resolve, 1500));
+		signal?.throwIfAborted();
 		session = await api.uploadStatus(session.id);
 		onUpdate(session);
 	}

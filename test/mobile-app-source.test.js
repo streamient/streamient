@@ -12,11 +12,11 @@ describe('Streamient Mobile source contracts', () => {
 		const realtimeBlock = app.slice(app.indexOf('realtimeEventHandler.current ='), app.indexOf('function openSharedContent'));
 
 		assert.match(app, /function upsertRecord\(/);
-		assert.match(app, /setRecords\(\(current\) => upsertRecord\(current, result\.record, activeProjectId, filter\)\)/);
-		assert.match(realtimeBlock, /setRecords\(\(current\) => \(epoch === sessionEpoch\.current \? upsertRecord\(current, record, activeProjectId, filter\) : current\)\)/);
+		assert.match(app, /applyFeedRecord\(result\.record\.key, result\.record\)/);
+		assert.match(realtimeBlock, /applyFeedRecord\(key, record,/);
 		assert.match(app, /filter !== "all" && record\.type !== filter/);
 		assert.match(realtimeBlock, /event === "counts:refresh"[\s\S]*refreshCounts\(\)/);
-		assert.match(realtimeBlock, /api\.record\(type, id\)[\s\S]*refreshCounts\(\)/);
+		assert.match(realtimeBlock, /readFeedRecord\(api, type, id\)[\s\S]*refreshCounts\(\)/);
 		assert.doesNotMatch(realtimeBlock, /loadFeed\(|location\.reload|window\.location|navigate/);
 		assert.doesNotMatch(app, /location\.reload/);
 	});

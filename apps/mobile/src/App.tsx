@@ -9,7 +9,7 @@ import { Icon } from "./components/Icon";
 import { LoginScreen } from "./components/LoginScreen";
 import { RichTextEditor } from "./components/RichTextEditor";
 import { Sheet } from "./components/Sheet";
-import { StreamientApi } from "./lib/api";
+import { ApiError, StreamientApi } from "./lib/api";
 import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
 import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
@@ -53,6 +53,15 @@ function upsertRecord(items: RecordSummary[], record: RecordSummary, activeProje
 	const without = items.filter((item) => item.key !== record.key);
 	if (record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) return without;
 	return [record, ...without].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id));
+}
+
+async function readFeedRecord(api: StreamientApi, type: string, id: string) {
+	try {
+		return (await api.record(type, id)).record;
+	} catch (error) {
+		if (error instanceof ApiError && error.status === 404) return null;
+		throw error;
+	}
 }
 
 function relativeTime(value: string) {
@@ -129,9 +138,10 @@ export function App() {
 	const [historyDrawer, setHistoryDrawer] = useState(false);
 	const [appearance, setAppearance] = useState(localStorage.getItem("streamient_appearance") || "system");
 	const sessionApi = useRef<StreamientApi | null>(null);
-	const liveEvents = useRef(new Map<string, object>());
+	const liveEvents = useRef(new Map<string, { version: number }>());
 	const catchupEvents = useRef(new Set<Set<string>>());
-	const feedEvents = useRef(new Map<string, RecordSummary | null | undefined>());
+	const feedEvents = useRef(new Map<string, RecordSummary | null>());
+	const feedVersions = useRef(new Map<string, number>());
 	const uploadControllers = useRef(new Map<string, AbortController>());
 	const displayedShare = useRef<SharePayload | null>(null);
 	const closingShare = useRef(false);
@@ -157,6 +167,9 @@ export function App() {
 		chatSeq.current++;
 		setChatting(false);
 		feedEvents.current.clear();
+		feedVersions.current.clear();
+		feedKey.current = "";
+		liveEvents.current.clear();
 		for (const controller of uploadControllers.current.values()) controller.abort();
 		uploadControllers.current.clear();
 		sessionApi.current?.clearCache();
@@ -328,6 +341,22 @@ export function App() {
 		return () => { canceled = true; };
 	}, [api, applyBootstrap]);
 
+	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version = Date.parse(record?.updated_at || "")) => {
+		const latest = feedVersions.current.get(key);
+		const previous = feedEvents.current.get(key);
+		if (latest !== undefined && (version < latest || (version === latest && record && previous === null))) return;
+		if (Number.isFinite(version)) feedVersions.current.set(key, version);
+		for (const pending of catchupEvents.current) pending.add(key);
+		feedEvents.current.set(key, record);
+		const scope = feedKey.current;
+		const epoch = sessionEpoch.current;
+		const [projectId, type] = scope.split(":");
+		setRecords((items) => {
+			if (epoch !== sessionEpoch.current || scope !== feedKey.current) return items;
+			return record ? upsertRecord(items, record, projectId, type as FeedFilter) : items.filter((item) => item.key !== key);
+		});
+	}, []);
+
 	const loadFeed = useCallback(async (cursor = "", manual = false, projectId = activeProjectId) => {
 		if (!api || !projectId) return;
 		const requestId = ++feedSeq.current;
@@ -340,12 +369,28 @@ export function App() {
 			const result = await api.records({ projectId, type: filter, cursor: cursor || undefined });
 			if (requestId !== feedSeq.current) return;
 			if (manual && result.offline) { setOffline(true); throw new Error("You are offline. Connect to refresh data."); }
-			if (!result.offline) for (const record of result.value.records) if (feedEvents.current.has(record.key) && !intervening.has(record.key)) feedEvents.current.set(record.key, record);
+			const superseded = new Set<string>();
+			if (!result.offline) for (const record of result.value.records) {
+				const version = Date.parse(record.updated_at);
+				const known = feedVersions.current.get(record.key);
+				if (known !== undefined && (version < known || (version === known && feedEvents.current.get(record.key) === null))) {
+					superseded.add(record.key);
+					intervening.add(record.key);
+				} else if (!intervening.has(record.key)) {
+					if (Number.isFinite(version)) feedVersions.current.set(record.key, version);
+					if (feedEvents.current.has(record.key)) feedEvents.current.set(record.key, record);
+				}
+			}
 			setRecords((current) => {
-				let items = cursor ? [...current, ...result.value.records.filter((record) => !current.some((item) => item.key === record.key))] : result.value.records;
+				const page = result.value.records.flatMap((record) => {
+					if (!superseded.has(record.key)) return [record];
+					const known = current.find((item) => item.key === record.key && item.project_id === projectId);
+					return known ? [known] : [];
+				});
+				let items = cursor ? [...current, ...page.filter((record) => !current.some((item) => item.key === record.key))] : page;
 				for (const [key, record] of feedEvents.current) {
 					if (!result.offline && !intervening.has(key)) continue;
-					items = record === null ? items.filter((item) => item.key !== key) : record ? upsertRecord(items, record, projectId, filter) : items;
+					items = record === null ? items.filter((item) => item.key !== key) : upsertRecord(items, record, projectId, filter);
 				}
 				return items;
 			});
@@ -370,41 +415,50 @@ export function App() {
 	const refreshCounts = useCallback(async () => {
 		if (!api) return;
 		const epoch = sessionEpoch.current;
-		const result = await api.projectCounts();
-		if (epoch !== sessionEpoch.current) return;
-		setBootstrap((current) => (epoch === sessionEpoch.current && current) ? { ...current, projects: result.projects } : current);
+		try {
+			const result = await api.projectCounts();
+			if (epoch !== sessionEpoch.current) return;
+			setBootstrap((current) => (epoch === sessionEpoch.current && current) ? { ...current, projects: result.projects } : current);
+		} catch (error) {
+			if (epoch === sessionEpoch.current) setError(`Could not refresh project counts. ${String(error)}`);
+		}
 	}, [api]);
 
 	const applyChanges = useCallback(async () => {
 		if (!api || !activeProjectId || !changeCursor.current) return;
 		const epoch = sessionEpoch.current;
-		// Apply changes only after the first-page snapshot lands, or that older snapshot would overwrite them.
-		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-		// A project or filter switch during any await makes this catch-up obsolete; the new feed load covers it.
+		// A project or filter switch makes this catch-up obsolete; the new feed load covers it.
 		const current = () => epoch === sessionEpoch.current && feedKey.current === `${activeProjectId}:${filter}`;
+		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 		if (!current()) return;
-		const intervening = new Set<string>();
-		catchupEvents.current.add(intervening);
-		try {
-			let result = await api.changes(changeCursor.current);
-			while (true) {
+		while (true) {
+			const cursor = changeCursor.current;
+			const intervening = new Set<string>();
+			catchupEvents.current.add(intervening);
+			let result;
+			let changes;
+			try {
+				result = await api.changes(cursor);
+				// Older servers omit delete versions. Also verify changes for rows already removed locally.
+				changes = await Promise.all(result.changes.map(async (change) => {
+					if (change.action === "upsert" && feedEvents.current.get(change.key) !== null) return { key: change.key, record: change.record };
+					const [type, id] = change.key.split(":");
+					return { key: change.key, record: await readFeedRecord(api, type, id) };
+				}));
 				for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-				if (!current()) return;
-				const changes = result.changes;
-				for (const change of changes) if (!intervening.has(change.key)) feedEvents.current.set(change.key, change.action === "delete" ? null : change.record);
-				for (const change of changes) for (const pending of catchupEvents.current) if (pending !== intervening) pending.add(change.key);
-				setRecords((current) => changes.reduce((items, change) => intervening.has(change.key) ? items : change.action === "delete" ? items.filter((item) => item.key !== change.key) : upsertRecord(items, change.record, activeProjectId, filter), current));
-				changeCursor.current = result.next_cursor;
-				if (!result.has_more) break;
-				result = await api.changes(changeCursor.current);
-			}
-		} finally { catchupEvents.current.delete(intervening); }
-	}, [api, activeProjectId, filter]);
+			} finally { catchupEvents.current.delete(intervening); }
+			if (!current() || changeCursor.current !== cursor) return;
+			for (const change of changes) if (!intervening.has(change.key)) applyFeedRecord(change.key, change.record);
+			changeCursor.current = result.next_cursor;
+			if (!result.has_more) break;
+		}
+	}, [api, activeProjectId, filter, applyFeedRecord]);
 
 	realtimeEventHandler.current = (event, payload) => {
 		if (!api) return;
-		if (event === "counts:refresh") { void refreshCounts().catch((error) => setError(String(error))); return; }
-		if (event === "connection:reconnected") { void applyChanges().catch((error) => setError(String(error))); return; }
+		const epoch = sessionEpoch.current;
+		if (event === "counts:refresh") { void refreshCounts(); return; }
+		if (event === "connection:reconnected") { void applyChanges().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); }); return; }
 		if (event.startsWith("note-import:")) {
 			const id = String(payload.id || "");
 			setUploads((current) => current.map((item) => item.session.id === id ? { ...item, session: payload as unknown as UploadSession } : item));
@@ -414,25 +468,27 @@ export function App() {
 		if (!match) return;
 		const type = ({ note: "notes", memory: "memories", url: "urls", email: "emails" } as const)[match[1] as "note" | "memory" | "url" | "email"];
 		const id = String(payload._id || payload.id || "");
-		const epoch = sessionEpoch.current;
+		if (!id) return;
 		const key = `${type}:${id}`;
-			if (!feedEvents.current.has(key)) feedEvents.current.set(key, undefined);
-		const version = {};
-		liveEvents.current.set(key, version);
-		for (const pending of catchupEvents.current) pending.add(key);
+		const deleted = match[2] === "deleted";
+		const version = Date.parse(String(payload.updatedAt || payload.updated_at || ""));
+		const pendingVersion = liveEvents.current.get(key)?.version;
+		if (version < (pendingVersion ?? -Infinity) || (deleted && version < (feedVersions.current.get(key) ?? -Infinity))) return;
+		const ticket = { version };
+		liveEvents.current.set(key, ticket);
+		const current = () => epoch === sessionEpoch.current && liveEvents.current.get(key) === ticket;
 		void (async () => {
 			for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-			if (epoch !== sessionEpoch.current || feedKey.current !== `${activeProjectId}:${filter}`) return;
-				if (match[2] === "deleted") { feedEvents.current.set(key, null); setRecords((current) => current.filter((item) => item.key !== key)); }
-			else if (id) {
-				const { record } = await api.record(type, id);
-					for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-				if (epoch !== sessionEpoch.current || liveEvents.current.get(key) !== version || feedKey.current !== `${activeProjectId}:${filter}`) return;
-					feedEvents.current.set(key, record);
-				setRecords((current) => (epoch === sessionEpoch.current ? upsertRecord(current, record, activeProjectId, filter) : current));
-			}
-		})().catch((error) => setError(String(error))).finally(() => { if (liveEvents.current.get(key) === version) liveEvents.current.delete(key); });
-		void refreshCounts().catch((error) => setError(String(error)));
+			if (!current()) return;
+			const latest = feedVersions.current.get(key);
+			if (deleted && latest !== undefined && version < latest) return;
+			const previous = feedEvents.current.get(key);
+			const record = await readFeedRecord(api, type, id);
+			for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
+			if (!current() || (!record && (feedEvents.current.get(key) !== previous || feedVersions.current.get(key) !== latest))) return;
+			applyFeedRecord(key, record, record ? undefined : version);
+		})().catch((error) => { if (current()) setError(String(error)); }).finally(() => { if (current()) liveEvents.current.delete(key); });
+		void refreshCounts();
 	};
 
 	const realtimeHostId = bootstrap?.account.host_id || "";
@@ -518,11 +574,12 @@ export function App() {
 			if (noteDraft.id && !expectedUpdatedAt) throw new Error("This draft was created before version checks were available. Copy your changes, then reopen the note to start a fresh edit.");
 			const result = noteDraft.id && expectedUpdatedAt ? await apiRef.updateNote(noteDraft.id, { ...payload, expected_updated_at: expectedUpdatedAt }) : await apiRef.createNote(payload);
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			if (!displayedShare.current) clearDraft(draftKey(server, bootstrap?.user._id || "", noteDraft.id));
 			await closeAdd();
+			if (epoch !== sessionEpoch.current) return;
 			setDetail(null);
-			await refreshCounts();
+			void refreshCounts();
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
 			void Swal.fire({ icon: "error", title: "Note not saved", text: saveError instanceof Error ? saveError.message : "Try again." });
@@ -539,25 +596,27 @@ export function App() {
 				? await api.importEmailFile(emailDraft.projectId, emailDraft.file.uri)
 				: await api.importEmailText(emailDraft.projectId, emailDraft.subject, emailDraft.body, shareId);
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			await closeAdd();
-			await refreshCounts();
+			if (epoch !== sessionEpoch.current) return;
+			void refreshCounts();
 		} catch (error) {
 			if (epoch === sessionEpoch.current) void Swal.fire({ icon: "error", title: "Email not imported", text: error instanceof Error ? error.message : "Try again." });
 		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
 	}
 
 	async function saveUrl() {
-		if (!api || !urlDraft.projectId || !online) return;
+		if (!api || !urlDraft.projectId || !online || saving) return;
 		const epoch = sessionEpoch.current;
 		const apiRef = api;
 		setSaving(true);
 		try {
 			const result = await apiRef.createUrl({ url: urlDraft.url, title: urlDraft.title, project_id: urlDraft.projectId });
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			await closeAdd();
-			await refreshCounts();
+			if (epoch !== sessionEpoch.current) return;
+			void refreshCounts();
 			if (result.duplicate) void Swal.fire({ icon: "info", title: "Already saved", text: "That URL is already in this project." });
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
@@ -586,7 +645,7 @@ export function App() {
 	}
 
 	async function runUpload(item: UploadUi) {
-		if (!api || !item.source || !online) return;
+		if (!api || !online || uploadControllers.current.has(item.localId)) return;
 		const source = item.source;
 		const epoch = sessionEpoch.current;
 		const namespace = uploadNamespaceRef.current;
@@ -595,9 +654,22 @@ export function App() {
 		setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: false, manualPause: false } : currentItem));
 		try {
 			let session = item.session;
-			if (session.state === "failed") session = await api.uploadStatus(session.id);
-			if (session.state === "uploading") session = await uploadWithResume(api, session, source, (next) => { if (epoch === sessionEpoch.current) updateUpload(item.localId, next); }, controller.signal);
-			if (session.state === "processing") session = await waitForProcessing(api, session, (next) => { if (epoch === sessionEpoch.current) updateUpload(item.localId, next); }, controller.signal);
+			const onUpdate = (next: UploadSession) => { if (epoch === sessionEpoch.current && !controller.signal.aborted) updateUpload(item.localId, next); };
+			if (session.state === "failed") {
+				session = await api.uploadStatus(session.id);
+				controller.signal.throwIfAborted();
+				if (session.state === "failed" && session.upload_offset === session.upload_length) session = (await api.completeUpload(session.id)).upload;
+			}
+			if (session.state === "uploading") {
+				if (source) session = await uploadWithResume(api, session, source, onUpdate, controller.signal);
+				else if (session.upload_offset === session.upload_length) session = (await api.completeUpload(session.id)).upload;
+				else throw new Error("The original file is unavailable.");
+			}
+			if (session.state === "processing") {
+				onUpdate(session);
+				session = await waitForProcessing(api, session, onUpdate, controller.signal);
+			}
+			controller.signal.throwIfAborted();
 			if (epoch !== sessionEpoch.current) return;
 			updateUpload(item.localId, session);
 			if (session.state === "complete") {
@@ -605,20 +677,21 @@ export function App() {
 					await forgetUpload(namespace, item.localId);
 					if (epoch === sessionEpoch.current) setUploads((current) => current.filter((value) => value.localId !== item.localId));
 				} catch (error) { if (epoch === sessionEpoch.current) setError(String(error)); }
-				await refreshCounts().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); });
+				void refreshCounts();
 			}
 		} catch (uploadError) {
 			if (epoch !== sessionEpoch.current) return;
 			if ((uploadError as Error).name === "AbortError") setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: true } : currentItem));
 			else if (uploadError instanceof TypeError) setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: true, manualPause: true } : currentItem));
 			else setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, session: { ...currentItem.session, state: "failed", error: uploadError instanceof Error ? uploadError.message : "Upload failed" }, paused: false } : currentItem));
-		} finally { uploadControllers.current.delete(item.localId); }
+		} finally { if (uploadControllers.current.get(item.localId) === controller) uploadControllers.current.delete(item.localId); }
 	}
 
 	useEffect(() => {
 		if (!api || !online) return;
 		for (const item of uploads) {
-			if (item.source && item.paused && !item.manualPause && ["uploading", "processing"].includes(item.session.state) && !uploadControllers.current.has(item.localId)) void runUpload(item);
+			const resumable = item.session.state === "processing" || (item.session.state === "uploading" && (item.source || item.session.upload_offset === item.session.upload_length));
+			if (resumable && item.paused && !item.manualPause && !uploadControllers.current.has(item.localId)) void runUpload(item);
 		}
 	}, [api, online, uploads]);
 
