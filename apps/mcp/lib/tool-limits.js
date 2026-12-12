@@ -1,3 +1,5 @@
+import { toolError } from './errors.js';
+
 const READ_ONLY_RETRIEVAL_TOOL_NAMES = new Set([
 	'search_knowledge',
 	'search_notes',
@@ -29,14 +31,13 @@ export function isHeavyToolName(toolName) {
 	return HEAVY_TOOL_NAMES.has(toolName) || HEAVY_TOOL_PATTERNS.some((pattern) => pattern.test(toolName));
 }
 
-export function buildToolLimitResult(toolName, error) {
-	return {
-		content: [{
-			type: 'text',
-			text: JSON.stringify({ success: false, error, tool: toolName }, null, 2),
-		}],
-		isError: true,
-	};
+export function buildToolLimitResult(tool, code, retryMs = 1000) {
+	const message = {
+		rate_limited: 'Rate limit exceeded. Wait before retrying.',
+		concurrency_limited: 'Too many concurrent MCP tool calls. Wait for an active call to finish before retrying.',
+		concurrency_unavailable: 'MCP concurrency service unavailable. Wait before retrying.',
+	}[code];
+	return toolError(tool, code, message, { retryAfter: Math.max(1, Math.ceil(retryMs / 1000)) });
 }
 
 export function getBooleanEnv(name, fallback) {
@@ -87,9 +88,9 @@ export function createStdioLimiter() {
 				resetAt = now + windowMs;
 				heavyCalls = 0;
 			}
-			if (++heavyCalls > heavyLimit) return buildToolLimitResult(toolName, 'Rate limit exceeded. Please slow down and try again later.');
+			if (++heavyCalls > heavyLimit) return buildToolLimitResult(toolName, 'rate_limited', resetAt - now);
 		}
-		if (active[bucket] >= limits[bucket]) return buildToolLimitResult(toolName, 'Too many concurrent MCP tool calls. Please wait and try again.');
+		if (active[bucket] >= limits[bucket]) return buildToolLimitResult(toolName, 'concurrency_limited');
 		active[bucket]++;
 		try {
 			return await run();

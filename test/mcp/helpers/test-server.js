@@ -53,9 +53,9 @@ export async function startTestServer(api, { authorize = null } = {}) {
  * Create an MCP client connected to the given test server URL.
  * Returns the connected Client instance.
  */
-export async function createTestClient(serverUrl) {
+export async function createTestClient(serverUrl, options) {
     const client = new Client({ name: 'test-client', version: '0.0.1' });
-    const transport = new StreamableHTTPClientTransport(new URL(serverUrl));
+    const transport = new StreamableHTTPClientTransport(new URL(serverUrl), options);
     await client.connect(transport);
     return client;
 }

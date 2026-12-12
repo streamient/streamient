@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { ApiError, toolError } from './errors.js';
 import { createMcpToolCatalog } from '../tools/catalog.js';
 import { MCP_TOOL_PROFILES } from '../tools/profile.js';
 import { buildInstructions } from '../instructions.js';
@@ -18,6 +19,25 @@ export function needsDefaultProject(request) {
 	return request?.method === 'tools/call' && defaultProjectTools.has(request.params?.name) && !request.params?.arguments?.project_id;
 }
 
+function requiredRetrievalVersion(name, params = {}) {
+	if (params.cursor !== undefined || (name === 'read_email' && (params.include_attachment_text || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
+	if (params.expected_updated_at || name === 'read_page' || name === 'read_vault_file') return 1;
+	const search = name.startsWith('search_') || name === 'recall_memory';
+	if (search && (params.mode || params.page || params.tags || params.types || params.max_results || (params.project_id && name !== 'search_knowledge'))) return 1;
+	return 0;
+}
+
+const baseline = { emailFeatureEnabled: false, gitSyncFeatureEnabled: false, retrievalVersion: 0, cacheHit: false };
+
+// A single tool with no flags, default lookup or version negotiation can
+// authenticate at its own API endpoint. Never reuse a previous grant.
+export function directToolOptions(body, toolProfile) {
+	if (body?.method !== 'tools/call' || body.id == null || needsDefaultProject(body)) return;
+	const name = body.params?.name;
+	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;
+	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return baseline;
+}
+
 function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true }) {
 	if (!Object.values(MCP_TOOL_PROFILES).includes(toolProfile)) throw new Error('Invalid tool profile');
 	const key = toolProfile === MCP_TOOL_PROFILES.APP ? toolProfile : [toolProfile, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled)].join(':');
@@ -25,7 +45,7 @@ function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnab
 		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled });
 		const entries = Object.entries(tools).map(([name, { handler, inputSchema, outputSchema, _meta, ...metadata }]) => {
 			const securitySchemes = [{ type: 'oauth2', scopes: getRequiredScopesForTool(name) }];
-			const config = { ...metadata, inputSchema: z.object(inputSchema), outputSchema: z.object(outputSchema), _meta: { ..._meta, securitySchemes } };
+			const config = { ...metadata, inputSchema: z.strictObject(inputSchema), outputSchema: z.object(outputSchema), _meta: { ..._meta, securitySchemes } };
 			return { name, handler, config };
 		});
 		definitions.set(key, { entries, instructions: buildInstructions(tools) });
@@ -34,15 +54,26 @@ function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnab
 }
 
 export function buildMcpServer(api, options = {}) {
-	const { defaultProjectId, wrapHandler, serverInfo = { name: 'streamient', version: '0.1.0' } } = options;
+	const { defaultProjectId, retrievalVersion = 2, wrapHandler, serverInfo = { name: 'streamient', version: '0.1.0' } } = options;
 	const { entries, instructions } = getDefinitions(options);
-	const server = new McpServer(serverInfo, { instructions });
+	const capabilities = { experimental: { 'streamient/retrieval': { version: retrievalVersion } } };
+	const server = new McpServer(serverInfo, { instructions, capabilities });
 	for (const { name, handler, config } of entries) {
 		const run = (params, extra) => {
 			if (defaultProjectId && defaultProjectTools.has(name) && !params?.project_id) params = { ...params, project_id: defaultProjectId };
 			return currentApi.run(api, handler, params, extra);
 		};
-		server.registerTool(name, config, wrapHandler ? wrapHandler(name, run, server) : run);
+		const invoke = wrapHandler ? wrapHandler(name, run, server) : run;
+		server.registerTool(name, config, async (params, extra) => {
+			const required = requiredRetrievalVersion(name, params);
+			if (required > retrievalVersion) return toolError(name, 'unsupported_retrieval_version', `This operation requires an updated Streamient API (retrieval v${required}, connected v${retrievalVersion}). Upgrade the server and reconnect.`);
+			try {
+				return await invoke(params, extra);
+			} catch (err) {
+				if (err instanceof ApiError) return toolError(name, err.code, err.message, err);
+				return toolError(name, 'tool_failed', 'Streamient could not complete this operation.');
+			}
+		});
 	}
 	return server;
 }

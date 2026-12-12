@@ -32,6 +32,7 @@ test('request errors keep rate limits distinct from server failures', () => {
     assert.equal(send({ status: 401 }).status, 401);
     const limited = send({ status: 429, retryAfter: '30' });
     assert.equal(limited.status, 429);
+    assert.equal(limited.body.retry_after_seconds, 30);
     assert.equal(limited.headers['Retry-After'], '30');
     assert.equal(send({ status: 503 }).status, 500);
     assert.equal(send(new Error('boom')).body.error, 'Internal server error');
@@ -80,13 +81,18 @@ test('stdio enforces local concurrency, releases on failure and resets heavy cal
     const invoke = (run = () => 'ok', toolName = 'delete_note') => limit({ toolName, run });
     const { promise, resolve } = Promise.withResolvers();
     const first = invoke(() => promise);
-    assert.match((await invoke()).content[0].text, /Too many concurrent/);
+    const concurrent = JSON.parse((await invoke()).content[0].text);
+    assert.match(concurrent.error, /Too many concurrent/);
+    assert.equal(concurrent.retry_after_seconds, 1);
     assert.equal(await invoke(undefined, 'search_notes'), 'ok');
     resolve();
     await first;
     await assert.rejects(invoke(() => { throw new Error('failed'); }), /failed/);
     for (let n = 3; n < 30; n++) assert.equal(await invoke(), 'ok');
-    assert.match((await invoke()).content[0].text, /Rate limit exceeded/);
+    t.mock.timers.tick(12345);
+    const limited = JSON.parse((await invoke()).content[0].text);
+    assert.match(limited.error, /Rate limit exceeded/);
+    assert.equal(limited.retry_after_seconds, 48);
     t.mock.timers.tick(60000);
     assert.equal(await invoke(), 'ok');
 });
@@ -95,12 +101,12 @@ test('older APIs resolve the default separately but an explicit null stays autho
     const resolve = createBootstrap();
     const lookup = await resolve({ get: async path => path === '/projects' ? { projects: [{ _id: 'old', is_default: true }] } : { features: {} } });
     assert.equal(lookup.defaultProjectId, 'old');
-    assert.equal(lookup.supportsRetrieval, false);
+    assert.equal(lookup.retrievalVersion, 0);
     await assert.rejects(resolve({ get: async path => {
         assert.equal(path, '/features?default_project=1');
         return { default_project_id: null };
     } }), /No default project/);
-    assert.equal((await resolve({ get: async () => ({ mcp_retrieval_version: 1 }) }, { needsProject: false })).supportsRetrieval, true);
+    assert.equal((await resolve({ get: async () => ({ mcp_retrieval_version: 1 }) }, { needsProject: false })).retrievalVersion, 1);
 });
 
 test('stdio honors explicit local limit settings', t => {

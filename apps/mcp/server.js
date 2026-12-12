@@ -1,13 +1,14 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import express from 'express';
 
 import mcpConfig from './config.js';
 import { ApiClient } from './lib/api-client.js';
 import { authenticateHttpRequest, checkRequestScopes, isAppRestrictedToken, sessionBindingKeyForContext } from './lib/http-auth.js';
 import { createBootstrap, sendRequestError } from './lib/bootstrap.js';
-import { buildMcpServer, needsDefaultProject } from './lib/registration.js';
+import { buildMcpServer, directToolOptions, needsDefaultProject } from './lib/registration.js';
 import { createStdioLimiter } from './lib/tool-limits.js';
 import { clientInfo } from './lib/client-info.js';
 import { MCP_TOOL_PROFILES } from './tools/profile.js';
@@ -68,10 +69,10 @@ function logMcpRequest(event) {
   log[level]({ event: 'mcp_request', ...event }, `mcp ${event?.transport || 'http'} ${event?.method || ''}`.trim());
 }
 
-async function createServer(apiAuth, { projectId, claims, userAgent, transport, cacheKey, needsProject, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey, clientIp } = {}) {
+async function createServer(apiAuth, { projectId, claims, userAgent, transport, cacheKey, needsProject, direct, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey, clientIp } = {}) {
   const api = new ApiClient(API_BASE_URL, apiAuth, clientIp);
   const bootstrapStart = performance.now();
-  const bootstrap = await resolveBootstrap(api, { projectId, cacheKey, needsProject });
+  const bootstrap = direct || await resolveBootstrap(api, { projectId, cacheKey, needsProject });
   const bootstrapMs = performance.now() - bootstrapStart;
   const registrationStart = performance.now();
 
@@ -91,11 +92,6 @@ async function createServer(apiAuth, { projectId, claims, userAgent, transport, 
         requested_per_page: params?.per_page ?? params?.limit ?? null,
       };
       try {
-        if (!bootstrap.supportsRetrieval) {
-          const search = name.startsWith('search_') || name === 'recall_memory';
-          const advanced = params?.mode || params?.page || params?.tags || params?.types || params?.max_results || (params?.project_id && name !== 'search_knowledge');
-          if (params?.expected_updated_at || name === 'read_page' || name === 'read_vault_file' || (search && advanced)) throw new Error('This operation requires an updated Streamient API. Upgrade the server and reconnect.');
-        }
         const result = await McpRateLimit.runToolWithLimits({ product: MCP_PRODUCT, rateLimitKey, toolName: name, run: () => run(params, extra) });
         logToolTelemetry({
           ...metrics,
@@ -113,7 +109,7 @@ async function createServer(apiAuth, { projectId, claims, userAgent, transport, 
   }
 
   const server = buildMcpServer(api, { ...bootstrap, toolProfile, wrapHandler });
-  return { server, api, bootstrapMs, bootstrapCacheHit: bootstrap.cacheHit, registrationMs: performance.now() - registrationStart };
+  return { server, api, bootstrap, bootstrapMs, bootstrapCacheHit: bootstrap.cacheHit, registrationMs: performance.now() - registrationStart };
 }
 
 if (stdio) {
@@ -183,11 +179,12 @@ if (stdio) {
       if (scopeResponse) return sendAuthResponse(res, scopeResponse);
       const authKey = sessionBindingKeyForContext(authContext);
       const rateLimitKey = McpRateLimit.getAuthContextRateLimitKey(MCP_PRODUCT, req, authContext);
-      const { server, api } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, transport: 'sse', claims: authContext.tokenClaims, cacheKey: authKey, rateLimitKey, toolProfile: resolveToolProfile(authContext) });
+      const { server, api, bootstrap } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, transport: 'sse', claims: authContext.tokenClaims, cacheKey: authKey, rateLimitKey, toolProfile: resolveToolProfile(authContext) });
       const transport = new SSEServerTransport('/messages', res);
       sseTransports.set(transport.sessionId, {
 		server,
 		api,
+		bootstrap,
 		transport,
 		authKey,
 		mode: authContext.mode,
@@ -226,7 +223,10 @@ if (stdio) {
       // identity so long-lived SSE sessions never reuse a stale credential.
       if (authContext.mode === 'oauth') session.api.setAuth(authContext.apiAuth);
       // Recheck membership and token revocation even for tools/list and ping.
-      await session.api.get('/features');
+      const current = await resolveBootstrap(session.api, { needsProject: false });
+      if (['retrievalVersion', 'emailFeatureEnabled', 'gitSyncFeatureEnabled'].some(key => current[key] !== session.bootstrap[key])) {
+        return res.status(409).json({ error: 'Streamient capabilities changed. Reconnect before continuing.' });
+      }
       // express.json() has already consumed the request stream, so the parsed
       // body must be handed to the transport explicitly; otherwise it falls back
       // to getRawBody and fails with "stream is not readable".
@@ -260,12 +260,24 @@ if (stdio) {
       const claims = authContext.tokenClaims;
       const userAgent = req.headers['user-agent'];
       metrics.tool_profile = effectiveProfile;
-      const { server, bootstrapMs, bootstrapCacheHit, registrationMs } = await createServer(authContext.apiAuth, {
+      const direct = req.method === 'POST' && directToolOptions(req.body, effectiveProfile);
+      const { server, api, bootstrapMs, bootstrapCacheHit, registrationMs } = await createServer(authContext.apiAuth, {
         clientIp: McpRateLimit.getClientIp(req), projectId, claims, userAgent, cacheKey, toolProfile: effectiveProfile, rateLimitKey,
-        needsProject: needsDefaultProject(req.body), transport: metrics.transport,
+        direct, needsProject: needsDefaultProject(req.body), transport: metrics.transport,
       });
       const version = method === 'initialize' ? req.body.params?.clientInfo : null;
       Object.assign(metrics, clientInfo({ claims, userAgent, version }), { bootstrap_ms: bootstrapMs, bootstrap_cache_hit: bootstrapCacheHit, registration_ms: registrationMs });
+      if (direct) {
+        // Defer committing HTTP headers until the authenticated endpoint replies.
+        // Local rejections (including SDK validation and limits) still need auth.
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+        await server.connect(transport);
+        const request = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
+        const response = await transport.handleRequest(request, { parsedBody: req.body });
+        if (!api.lastStatus) await api.get('/features');
+        if ([401, 403].includes(api.lastStatus)) return sendRequestError(res, { status: api.lastStatus });
+        return res.status(response.status).set(Object.fromEntries(response.headers)).send(Buffer.from(await response.arrayBuffer()));
+      }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);

@@ -124,13 +124,13 @@ describe('ApiClient', () => {
         );
     });
 
-    it('includes response body in error message', async () => {
+    it('omits response bodies and paths from errors', async () => {
         const api = new ApiClient(backendUrl, 'tok');
         await assert.rejects(
             () => api.get('/fail-500'),
             (err) => {
                 assert.ok(err.message.includes('500'));
-                assert.ok(err.message.includes('Internal error'));
+                assert.doesNotMatch(err.message, /Internal error|fail-500/);
                 return true;
             },
         );

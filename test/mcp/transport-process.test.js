@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import express from 'express';
+import { createTestClient } from './helpers/test-server.js';
 import { getMcpAppEndpointUrl, signMcpAccessToken } from '../../modules/oauth.js';
 
 const id = '507f1f77bcf86cd799439011';
@@ -18,13 +19,21 @@ async function backend(t) {
 	app.use(express.json());
 	app.use('/api/v1', (req, res, next) => {
 		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
+		if (app.failure && !req.url.startsWith('/features')) {
+			const { status, code, retry, message = 'sensitive-backend-message' } = app.failure;
+			if (retry) res.set('Retry-After', retry);
+			return res.status(status).json({ error: message, code });
+		}
+		if (app.revoked) return res.status(401).send('sensitive-backend-message');
 		next();
 	});
 	app.get('/api/v1/features', (req, res) => {
-		if (app.revoked) return res.status(401).send('sensitive-backend-message');
 		const projectId = req.headers.authorization === 'Token second-token' ? otherId : id;
-		res.json({ features: { email_ingest: false, git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
+		res.json({ mcp_retrieval_version: app.retrievalVersion, features: { email_ingest: Boolean(app.email), git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
 	});
+	app.post('/api/v1/search/knowledge', (_req, res) => res.json({ results: { notes: { hits: [], found: 2, page: 2 } }, next_cursor: 'third' }));
+	app.get('/api/v1/emails/:id', (_req, res) => res.json({ email: { _id: id } }));
+	app.put('/api/v1/notes/:id', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.post('/api/v1/notes', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.delete('/api/v1/notes/:id', (_req, res) => res.json({ ok: true }));
 	app.get('/api/v1/counts', (_req, res) => res.json({ notes: 1 }));
@@ -67,7 +76,10 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	assert.ok(!tools.some(tool => /email|git_repo/.test(tool.name)));
 	assert.equal((await invoke(call('create_note', { title: 'sensitive-title' }))).structuredContent.data.project_id, id);
 	assert.equal((await invoke(call('delete_note', { id }))).isError, undefined);
-	assert.equal((await invoke(call('read_note', { id }))).isError, true);
+	const missing = await invoke(call('read_note', { id }));
+	assert.equal(missing.isError, true);
+	assert.equal(JSON.parse(missing.content[0].text).status, 404);
+	assert.doesNotMatch(missing.content[0].text, /sensitive-|notes\//);
 	// The mock API predates guarded edits and scoped retrieval. Neither
 	// operation may be sent to a server that silently ignores the option.
 	for (const request of [call('update_note', { id, expected_updated_at: new Date().toISOString() }), call('search_urls', { query: 'example', project_id: id })]) {
@@ -86,12 +98,12 @@ test('stdio launch needs only a token and API URL, including heavy calls, and re
 	assert.doesNotMatch(logs(), /local-token|sensitive-|MongoDB|Memcached/);
 });
 
-test('HTTP validates warm calls and grants, isolates clients, and logs only bounded attribution and timings', { timeout: 20000 }, async t => {
+async function startHttp(t, settings = {}) {
 	const { app, requests, url } = await backend(t);
 	const env = {
 		API_BASE_URL: url, USE_PINO_LOGGER: 'true', LOG_STDERR: 'true', MCP_RATE_LIMIT_ENABLED: 'false',
 		MCP_RATE_LIMIT_WINDOW_MS: '60000', MCP_IP_FLOOD_PER_MINUTE: '300', MCP_UNAUTH_PER_MINUTE: '30', MCP_AUTH_PER_MINUTE: '120',
-		MCP_HEAVY_TOOL_PER_MINUTE: '30', MCP_SSE_OPEN_PER_MINUTE: '20', MCP_TOOL_CONCURRENCY: '3', MCP_HEAVY_TOOL_CONCURRENCY: '1',
+		MCP_HEAVY_TOOL_PER_MINUTE: '30', MCP_SSE_OPEN_PER_MINUTE: '20', MCP_TOOL_CONCURRENCY: '3', MCP_HEAVY_TOOL_CONCURRENCY: '1', ...settings,
 	};
 	for (const key of ['APP_URL', 'MCP_BASE_URL', 'JWT_SECRET']) if (process.env[key]) env[key] = process.env[key];
 	const { child, logs } = start(t, ['--http'], env, ['--import', new URL('./helpers/http-preload.js', import.meta.url).href]);
@@ -104,8 +116,13 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 		});
 		const text = await response.text();
 		if (!response.ok) return response.status;
-		return JSON.parse(text.split('data: ')[1]).result;
+		return JSON.parse(response.headers.get('content-type').includes('application/json') ? text : text.split('data: ')[1]).result;
 	};
+	return { app, requests, invoke, child, logs, port };
+}
+
+test('HTTP validates warm calls and grants, isolates clients, and logs only bounded attribution and timings', { timeout: 20000 }, async t => {
+	const { app, requests, invoke, child, logs, port } = await startHttp(t);
 	const auth = 'Bearer ' + signMcpAccessToken({ userId: 'user', tenantId: 'tenant', host_id: 'host', clientId: 'registered', scopes: ['mcp:read'], audience: getMcpAppEndpointUrl() });
 	for (const result of [await invoke(init, auth), await invoke(init, undefined, '/mcp/app')]) {
 		assert.match(result.instructions, /search_notes/);
@@ -114,10 +131,13 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 	assert.ok(!(await invoke({ method: 'tools/list' }, auth)).tools.some(tool => tool.name === 'search_knowledge'));
 	assert.equal(await invoke(call('create_note', { title: 'denied' }), auth), 403);
 	assert.deepEqual(requests.map(item => item.url), ['/features', '/features', '/features']);
-	await invoke(call('get_project_counts'), auth);
+	assert.equal((await invoke(call('get_project_counts'), auth)).structuredContent.data.notes, 1);
+	assert.deepEqual(requests.slice(3).map(item => item.url), ['/counts']);
 	assert.equal(requests.at(-1).client, 'registered');
-	await invoke(init);
+	const before = requests.length;
+	assert.equal((await invoke(init)).capabilities.experimental['streamient/retrieval'].version, 0);
 	await invoke(call('get_project_counts'));
+	assert.deepEqual(requests.slice(before).map(item => item.url), ['/features', '/counts']);
 	assert.equal(requests.at(-1).client, 'unknown');
 	const create = call('create_note', { title: 'sensitive-title' });
 	for (const expected of ['/features?default_project=1', '/features']) {
@@ -129,8 +149,13 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 	for (const req of requests.filter(req => req.url === '/notes')) {
 		assert.equal(req.auth, req.body.project === id ? 'Token shared-token' : 'Token second-token');
 	}
+	const explicit = requests.length;
 	assert.equal((await invoke(call('create_note', { title: 'override', project_id: otherId }))).structuredContent.data.project_id, otherId);
-	assert.equal(requests.at(-2).url, '/features');
+	assert.deepEqual(requests.slice(explicit).map(r => r.url), ['/notes']);
+	for (const request of [call('get_project_counts', { typo: true }), call('read_email', { id }), call('unknown')]) {
+		assert.equal((await invoke(request)).isError, true);
+		assert.equal(requests.at(-1).url, '/features');
+	}
 	const sse = await fetch(`http://127.0.0.1:${port}/sse`, { headers: { authorization: 'Token shared-token' } });
 	assert.equal(sse.status, 200);
 	const stream = sse.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -145,9 +170,18 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 		body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...init }),
 	});
 	assert.equal((await post()).status, 202);
+	app.retrievalVersion = 2;
+	assert.equal((await post()).status, 409);
+	app.retrievalVersion = 0;
+	app.email = true;
+	assert.equal((await post()).status, 409);
 	app.revoked = true;
 	assert.equal((await post()).status, 401);
 	await stream.cancel();
+	assert.equal(await invoke(call('get_project_counts')), 401);
+	assert.equal(requests.at(-1).url, '/counts');
+	assert.equal(await invoke(call('get_project_counts', { typo: true })), 401);
+	assert.equal(requests.at(-1).url, '/features');
 	assert.equal(await invoke(create), 401);
 	assert.equal(requests.at(-1).url, '/features');
 	const closed = once(child, 'close');
@@ -159,4 +193,83 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 	assert.ok(events.some(event => event.method === 'initialize' && event.client_source === 'reported' && event.client === 'local-client/1.0'));
 	assert.ok(events.some(event => event.client_hint === 'codex_cli_rs' && event.client === 'unknown'));
 	assert.doesNotMatch(logs(), /shared-token|second-token|spoof|sensitive-/);
+});
+
+test('HTTP returns only known error codes, bounded guidance and retry timing', { timeout: 15000 }, async t => {
+	const { app, invoke, logs } = await startHttp(t);
+	for (const [status, code, expected, retry, message] of [
+		[409, 'stale_record', 'stale_record'],
+		[409, 'markdown_required', 'markdown_required'],
+		[400, 'invalid_cursor', 'invalid_cursor'],
+		[409, 'sensitive-internal-code', 'conflict'],
+		[409, 'stale_record', 'conflict', null, 'sensitive-'.repeat(5000)],
+		[500, 'sensitive-internal-code', 'api_error'],
+		[429, 'sensitive-internal-code', 'rate_limited', '27'],
+	]) {
+		app.failure = { status, code, retry, message };
+		const reply = await invoke(call('read_note', { id }));
+		assert.equal(reply.isError, true);
+		assert.doesNotMatch(reply.content[0].text, /sensitive-|notes\//);
+		assert.ok(reply.content[0].text.length < 400);
+		const payload = JSON.parse(reply.content[0].text);
+		assert.equal(payload.status, status);
+		assert.equal(payload.code, expected);
+		if (retry) assert.equal(payload.retry_after_seconds, 27);
+	}
+	assert.doesNotMatch(logs(), /sensitive-/);
+});
+
+test('HTTP negotiates retrieval v1 and v2 per call and rechecks feature access', { timeout: 15000 }, async t => {
+	const { app, invoke, requests } = await startHttp(t);
+	app.email = true;
+	app.retrievalVersion = 1;
+	assert.equal((await invoke(init)).capabilities.experimental['streamient/retrieval'].version, 1);
+	assert.equal((await invoke(call('update_note', { id, expected_updated_at: new Date().toISOString(), title: 'updated' }))).structuredContent.data.title, 'updated');
+	const search = call('search_knowledge', { query: 'release', max_results: 2 });
+	assert.ok((await invoke(search)).structuredContent);
+	const cursor = call('search_knowledge', { ...search.params.arguments, cursor: 'second' });
+	const attachments = call('read_email', { id, include_attachment_text: true, attachment_offset: 0, attachment_limit: 2 });
+	const beforeUnsupported = requests.length;
+	for (const request of [cursor, attachments, call('read_email', { id, attachment_offset: 0 }), call('read_email', { id, attachment_limit: 1 })]) {
+		const reply = await invoke(request);
+		assert.equal(reply.isError, true);
+		assert.match(reply.content[0].text, /retrieval v2, connected v1/);
+	}
+	assert.deepEqual(requests.slice(beforeUnsupported).map(r => r.url), ['/features', '/features', '/features', '/features']);
+	app.retrievalVersion = 2;
+	assert.equal((await invoke(init)).capabilities.experimental['streamient/retrieval'].version, 2);
+	assert.equal((await invoke(cursor)).structuredContent.data.next_cursor, 'third');
+	assert.equal(requests.at(-1).body.cursor, 'second');
+	assert.equal((await invoke(attachments)).structuredContent.data.id, id);
+	assert.match(requests.at(-1).url, /include_attachment_text=true&attachment_offset=0&attachment_limit=2/);
+	app.email = false;
+	assert.equal((await invoke(attachments)).isError, true);
+	assert.equal(requests.at(-1).url, '/features');
+});
+
+test('SDK discovery validates every request and baseline tools need only their target endpoint', { timeout: 15000 }, async t => {
+	const { port, requests, app } = await startHttp(t);
+	const client = await createTestClient(`http://127.0.0.1:${port}/mcp`, { requestInit: { headers: { authorization: 'Token sdk-client' } } });
+	t.after(() => client.close());
+	await client.listTools();
+	// The SDK also opens a GET event stream in the background.
+	await t.waitFor(() => assert.equal(requests.length, 4));
+	assert.deepEqual(requests.map(r => r.url), ['/features', '/features', '/features', '/features']);
+	for (let i = 0; i < 2; i++) {
+		const result = await client.callTool({ name: 'get_project_counts', arguments: {} });
+		assert.equal(result.structuredContent.data.notes, 1);
+	}
+	assert.deepEqual(requests.slice(4).map(r => r.url), ['/counts', '/counts']);
+	app.revoked = true;
+	await assert.rejects(client.callTool({ name: 'get_project_counts', arguments: {} }), /401|Invalid access token/);
+});
+
+test('locally limited HTTP calls still authenticate before returning retry guidance', { timeout: 15000 }, async t => {
+	const { invoke, app, requests } = await startHttp(t, { MCP_RATE_LIMIT_ENABLED: 'true', MCP_TOOL_CONCURRENCY: '0' });
+	const limited = await invoke(call('get_project_counts'));
+	assert.equal(limited.isError, true);
+	assert.equal(JSON.parse(limited.content[0].text).retry_after_seconds, 1);
+	app.revoked = true;
+	assert.equal(await invoke(call('get_project_counts')), 401);
+	assert.deepEqual(requests.map(r => r.url), ['/features', '/features']);
 });

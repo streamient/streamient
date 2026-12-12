@@ -499,6 +499,7 @@ describe('MCP rate-limit helpers', () => {
 			const payload = JSON.parse(second.content[0].text);
 			assert.match(payload.error, /Too many concurrent MCP tool calls/);
 			assert.equal(payload.tool, 'chat');
+			assert.equal(payload.retry_after_seconds, 1);
 		} finally {
 			releaseFirst.resolve();
 		}
@@ -506,6 +507,15 @@ describe('MCP rate-limit helpers', () => {
 		const firstResult = await first;
 		assert.equal(firstResult?.isError, undefined);
 		assert.equal(firstResult.content[0].text, 'first heavy');
+	});
+
+	it('returns a full retry window when the shared heavy-tool limit is exhausted', async () => {
+		setEnv({ ...MCP_RATE_LIMIT_ENV, MCP_HEAVY_TOOL_PER_MINUTE: '0', MCP_RATE_LIMIT_WINDOW_MS: '7500' });
+		const result = await McpRateLimit.runToolWithLimits({ product: 'streamient-heavy-limit', toolName: 'chat', run: () => assert.fail('unexpected call') });
+		assert.equal(result.isError, true);
+		const payload = JSON.parse(result.content[0].text);
+		assert.equal(payload.code, 'rate_limited');
+		assert.equal(payload.retry_after_seconds, 8);
 	});
 
 	it('fails closed when the MongoDB heavy-tool semaphore is unavailable', async () => {
@@ -563,6 +573,8 @@ describe('MCP rate-limit helpers', () => {
 			const body = await second.json();
 			assert.equal(body.success, false);
 			assert.match(body.error, /Rate limit exceeded/);
+			assert.ok(body.retry_after_seconds > 0);
+			assert.equal(Number(second.headers.get('retry-after')), body.retry_after_seconds);
 		} finally {
 			await closeServer(server);
 		}

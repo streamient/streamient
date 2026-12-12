@@ -8,6 +8,9 @@ registerHooks({
 		if (url === new URL('../../../db.js', import.meta.url).href) {
 			return { shortCircuit: true, format: 'module', source: 'export default {}; export async function connectDB() {}' };
 		}
+		if (url === new URL('../../../modules/cache.js', import.meta.url).href) {
+			return { shortCircuit: true, format: 'module', source: 'export function getRateLimitStore() {} export function getCache() {} export function getMongoCoordinator() {}' };
+		}
 		return next(url, context);
 	},
 });

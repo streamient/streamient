@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { retryAfterSeconds } from './errors.js';
 
 // Cache only an ID. Never cache credential validation or feature access.
 export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_BOOTSTRAP_TTL_MS) || 600_000 } = {}) {
@@ -25,7 +26,7 @@ export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_B
 			}
 			cache.set(key, { id: defaultProjectId, expires: now + ttlMs });
 		}
-		return { defaultProjectId, supportsRetrieval: mcp_retrieval_version >= 1, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
+		return { defaultProjectId, retrievalVersion: Number.isInteger(mcp_retrieval_version) ? Math.min(2, Math.max(0, mcp_retrieval_version)) : 0, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
 	};
 }
 
@@ -33,6 +34,7 @@ export function sendRequestError(res, err) {
 	if (err.status === 401) return res.status(401).json({ error: 'Invalid access token' });
 	if (err.status === 403) return res.status(403).json({ error: 'Access denied' });
 	if (err.status !== 429) return res.status(500).json({ error: 'Internal server error' });
-	if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
-	return res.status(429).json({ error: 'Rate limit exceeded. Please slow down and try again later.' });
+	const delay = retryAfterSeconds(err.retryAfter);
+	res.setHeader('Retry-After', String(delay));
+	return res.status(429).json({ error: 'Rate limit exceeded. Wait before retrying.', code: 'rate_limited', retry_after_seconds: delay });
 }
