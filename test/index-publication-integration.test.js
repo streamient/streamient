@@ -6,7 +6,7 @@ import config from '../config.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, getTypesenseClient } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, getTypesenseClient, reindexHost } from '../modules/typesense.js';
 
 test('real Mongo and Typesense preserve a fresh publication after a delayed stale import', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);
@@ -62,6 +62,17 @@ test('real Mongo and Typesense preserve a fresh publication after a delayed stal
 		await Note.updateOne({ _id: old._id }, { $set: { index_claim: null, is_indexed: false } }, { timestamps: false });
 		assert.equal((await bulkIndexDocuments(hostId, 'notes', [fresh]))[0].success, true);
 		assert.ok((await search()).every((doc) => doc.claim && doc.id !== String(old._id)));
+
+		// A previous publication lost its cleanup, then the source was permanently deleted.
+		const current = await search();
+		assert.ok(current.length > 0);
+		await originalImport.call(documents, [hits[0]], { action: 'upsert' });
+		assert.equal((await search()).length, current.length + 1);
+		await reindexHost(hostId, { Note });
+		assert.deepEqual((await search()).map(doc => doc.id).sort(), current.map(doc => doc.id).sort());
+		await Note.deleteOne({ _id: old._id });
+		await reindexHost(hostId, { Note });
+		assert.deepEqual(await search(), []);
 	} finally {
 		release();
 		if (stale) await stale.catch(() => {});
