@@ -32,14 +32,21 @@ export function emailTools(api, defaultProjectId) {
 		},
 
 		read_email: {
-			description: 'Read an email by ID',
+			description: 'Read an email by ID. Optionally page through extracted attachment text.',
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
 				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Email ID'),
+				include_attachment_text: z.boolean().optional().describe('Include a page of extracted attachment text (default: false)'),
+				attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Attachment text offset in Unicode code points (default: 0)'),
+				attachment_limit: z.number().int().min(1).max(20000).optional().describe('Maximum attachment text code points (default: 4000)'),
 			},
 			handler: async (args) => {
-				const { email } = await api.get(`/emails/${args.id}`);
+				const params = new URLSearchParams({ mcp: 'true' });
+				if (args.include_attachment_text !== undefined) params.set('include_attachment_text', args.include_attachment_text);
+				if (args.attachment_offset !== undefined) params.set('attachment_offset', args.attachment_offset);
+				if (args.attachment_limit !== undefined) params.set('attachment_limit', args.attachment_limit);
+				const { email } = await api.get(`/emails/${args.id}?${params}`);
 				return mcpJson(email);
 			},
 		},

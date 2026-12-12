@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { SearchFilters } from '../modules/search_filters.js';
 
 function loadService(name, dependencies) {
 	const source = readFileSync(new URL('../services/' + name + '_service.js', import.meta.url), 'utf8');
-	const context = vm.createContext({ createLogger: () => ({ warn() {} }), ...dependencies });
+	const context = vm.createContext({ createLogger: () => ({ warn() {}, error() {} }), createHash, SearchFilters, ...dependencies });
 	vm.runInContext(source.replace(/^import .*$/gm, '').replace(/^export /gm, ''), context);
 	return context;
 }
@@ -66,13 +67,13 @@ test('graph cache respects each threshold, including zero', async () => {
 	const graphService = loadService('graph', {
 		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
 		cacheGet: async key => cache.get(key), cacheSet: async (key, value) => cache.set(key, value),
-		listDocuments: async (host, type) => ({ hits: type === 'notes' ? ['a', 'b'].map(id => ({ document: { id, title: id } })) : [] }),
+		listDocuments: async (host, type) => ({ hits: type === 'notes' ? ['a', 'b'].map(id => ({ document: { id, title: id, project_id: 'p1' } })) : [] }),
 		searchCollection: async (host, type, query) => ({ hits: [{ document: { id: query === 'a' ? 'b' : 'a' }, vector_distance: 0.4 }] }),
 	});
 	const source = readFileSync(new URL('../routes/api.js', import.meta.url), 'utf8');
 	const start = source.indexOf("router.get('/graph',");
 	let get;
-	vm.runInNewContext(source.slice(start, source.indexOf('\n});', start) + 4), { router: { get: (_, handler) => { get = handler; } }, graphService });
+	vm.runInNewContext(source.slice(start, source.indexOf('\n});', start) + 4), { router: { get: (_, handler) => { get = handler; } }, graphService, log: { error() {} } });
 	const res = { status(status) { this.code = status; return this; }, json(data) { this.result = data; } };
 	for (const [threshold, count] of [['0.5', 1], ['0.9', 0], ['0', 1], [undefined, 0]]) {
 		await get({ host_id: 'h', query: { include_tags: 'false', include_semantic: 'true', semantic_threshold: threshold } }, res);
@@ -80,4 +81,73 @@ test('graph cache respects each threshold, including zero', async () => {
 	}
 	await get({ host_id: 'h', query: { semantic_threshold: '1.5' } }, res);
 	assert.equal(res.code, 400);
+});
+
+test('graph splits the 500 node cap fairly and reports inference limits', async () => {
+	const calls = [];
+	const graphService = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
+		cacheGet: async () => undefined, cacheSet: async () => {},
+		listDocuments: async (_host, type, { perPage, page = 1, strict }) => {
+			assert.equal(strict, true);
+			calls.push(type);
+			const found = type === 'notes' ? 600 : type === 'memory' ? 300 : 4;
+			const hits = Array.from({ length: Math.min(perPage, found - ((page - 1) * perPage)) }, (_, index) => ({ document: { id: `${type}-${page}-${index}`, tags: ['tag'], project_id: 'p1' } }));
+			return { found, hits };
+		},
+		searchCollection: async (_host, _type, _query, { strict, filter_by }) => {
+			assert.equal(strict, true);
+			assert.match(filter_by, /^project_id:=.*p1/);
+			return { hits: [] };
+		},
+	});
+	const { nodes, metadata } = await graphService.getGraphData('host', { includeSemantic: true });
+	assert.equal(nodes.length, 500);
+	assert.deepEqual(Array.from(nodes.slice(0, 4), node => node.type), ['notes', 'memory', 'urls', 'notes']);
+	assert.equal(nodes.filter(node => node.type === 'notes').length, 248);
+	assert.equal(nodes.filter(node => node.type === 'memory').length, 248);
+	assert.equal(calls.length, 5);
+	assert.deepEqual(structuredClone(metadata), {
+		partial: false, failed_sources: [], truncated: true, node_limit: 500, total_nodes: 904,
+		nodes_truncated: true, tags_truncated: true, semantic_truncated: true,
+	});
+});
+
+test('graph preserves healthy sources through partial failure and scopes inferred edges to a project', async () => {
+	const cache = new Map();
+	let urlFails = true;
+	let semanticFails = true;
+	const docs = {
+		notes: [{ id: 'n1', title: 'n1', tags: ['shared'], project_id: 'p1' }, { id: 'n2', title: 'n2', tags: ['shared'], project_id: 'p2' }, { id: 'n3', title: 'n3', tags: ['shared'], project_id: 'p1' }],
+		memory: [{ id: 'm1', title: 'm1', tags: ['shared'], project_id: 'p1' }],
+		urls: [{ id: 'u1', title: 'u1', tags: ['shared'], project_id: 'p1' }],
+	};
+	const graphService = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {},
+		GraphLink: { find: () => ({ lean: async () => [{ _id: 'manual', source_id: 'n1', source_type: 'notes', target_id: 'n2', target_type: 'notes' }] }) },
+		cacheGet: async (key) => cache.get(key), cacheSet: async (key, value) => cache.set(key, value),
+		listDocuments: async (_host, type) => {
+			if (type === 'urls' && urlFails) throw Error('unavailable');
+			return { found: docs[type].length, hits: docs[type].map(document => ({ document })) };
+		},
+		searchCollection: async (_host, type) => {
+			if (type === 'memory' && semanticFails) throw Error('timeout');
+			return { hits: docs[type].map(document => ({ document, vector_distance: 0.1 })) };
+		},
+	});
+	const first = await graphService.getGraphData('host', { includeSemantic: true });
+	assert.deepEqual(Array.from(first.metadata.failed_sources), ['urls', 'semantic:memory']);
+	assert.equal(first.metadata.partial, true);
+	assert.equal(first.metadata.total_nodes, null);
+	assert.equal(first.nodes.length, 4);
+	assert.equal(first.edges.filter(edge => edge.source === 'n2' || edge.target === 'n2').length, 1);
+	assert.ok(first.edges.some(edge => edge.edge_type === 'semantic' && edge.source === 'n1' && edge.target === 'n3'));
+	semanticFails = false;
+	const retry = await graphService.getGraphData('host', { includeSemantic: true });
+	assert.deepEqual(Array.from(retry.metadata.failed_sources), ['urls']);
+	urlFails = false;
+	const repaired = await graphService.getGraphData('host', { includeSemantic: true });
+	assert.equal(repaired.metadata.partial, false);
+	assert.equal(repaired.metadata.total_nodes, 5);
+	assert.ok(repaired.edges.some(edge => edge.edge_type === 'tag' && (edge.source === 'u1' || edge.target === 'u1')));
 });
