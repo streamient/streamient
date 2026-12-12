@@ -125,10 +125,10 @@ async function classifyIntent(hostId, query) {
 function parseMoveCommand(query) {
 	const text = String(query || '').trim();
 	if (/[?\n]|\b(?:no|none|not|never|unless|if|except|only|don['’]t)\b/i.test(text)) return null;
-	const match = text.match(/^(?:please\s+)?move\s+(.+?)\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|(.+?)\s+project)[.!]?$/i);
+	const match = text.match(/^(?:please\s+)?move\s+(.+)\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|(.+?)\s+project)[.!]?$/i);
 	if (!match) return null;
 	const projectName = (match[2] || match[3]).trim();
-	if (!projectName || /\s+(?:to|into)\s+/i.test(projectName)) return null;
+	if (!projectName) return null;
 	return { text, subject: match[1], projectName };
 }
 

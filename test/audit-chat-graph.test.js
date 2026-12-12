@@ -15,7 +15,7 @@ function chatFixture() {
 	const writes = [];
 	const projects = [{ _id: 'p1', name: 'Default' }, { _id: 'p2', name: 'Archive' }];
 	const chat = loadService('ai_chat', {
-		SearchFilters, hasLlmApiKey: async () => true,
+		SearchFilters, searchAll: async () => ({}), hasLlmApiKey: async () => true,
 		nlSearchCompletion: async () => JSON.stringify({ intent: 'action', action_type: 'move_to_project', params: { project_name: 'Default', project_id: 'p1', item_type: 'notes' } }),
 		conversationSearch: async () => ({ results: {}, conversation: { answer: 'No change.' } }),
 		listProjects: async () => projects,
