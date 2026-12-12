@@ -73,7 +73,7 @@ describe('MCP Tools — Memory', () => {
 
     it('recall_memory — requests lean searchable body fields for excerpts', async () => {
         await tools.recall_memory.handler({ query: 'important' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id,created_at,updated_at');
+        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id');
         assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
     });
 
@@ -92,7 +92,7 @@ describe('MCP Tools — Memory', () => {
 
     it('search_memory — requests lean searchable body fields for excerpts', async () => {
         await tools.search_memory.handler({ query: 'facts' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id,created_at,updated_at');
+        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id');
         assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
     });
 
@@ -164,11 +164,12 @@ describe('MCP Tools — Memory', () => {
     it('search_knowledge — requests lean searchable body fields for excerpts', async () => {
         await tools.search_knowledge.handler({ query: 'test' });
         assert.deepEqual(api.lastCall.body.options.include_fields, {
-            notes: 'id,source_id,title,text_content,tags,project_id,created_at,updated_at',
-            memory: 'id,source_id,title,content,source,tags,project_id,created_at,updated_at',
-            urls: 'id,source_id,title,url,description,text_content,project_id,created_at,updated_at',
-            emails: 'id,source_id,subject,from,to,cc,bcc,from_emails,to_emails,cc_emails,bcc_emails,participant_emails,mailbox,labels,text_content,attachment_text_content,project_id,created_at,updated_at',
-            pages: 'id,source_id,title,url,parent_url_id,text_content,project_id,crawled_at',
+            notes: 'id,source_id,title,text_content,tags,project_id',
+            memory: 'id,source_id,title,content,source,tags,project_id',
+            urls: 'id,source_id,title,url,description,text_content,tags,project_id',
+            emails: 'id,source_id,subject,from,to,cc,bcc,mailbox,labels,text_content,attachment_text_content,project_id',
+            pages: 'id,source_id,title,url,parent_url_id,text_content,project_id',
+            vault_files: 'id,source_id,title,path,kind,mime_type,size,text_content,project_id',
         });
         assert.deepEqual(api.lastCall.body.options.exclude_fields, {
             notes: 'embedding',
@@ -176,6 +177,7 @@ describe('MCP Tools — Memory', () => {
             urls: 'embedding',
             emails: 'embedding',
             pages: 'embedding',
+            vault_files: 'embedding',
         });
     });
 

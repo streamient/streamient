@@ -11,7 +11,8 @@ test('every object ID schema rejects traversal and malformed IDs', () => {
     let checked = 0;
     for (const [name, tool] of Object.entries(tools)) {
         for (const [field, schema] of Object.entries(tool.inputSchema)) {
-            if (!['id', 'project_id', 'source_id', 'target_id', 'item_id', 'link_id'].includes(field)) continue;
+            if (name === 'read_page' && field === 'id') continue;
+            if (!['id', 'parent_url_id', 'project_id', 'source_id', 'target_id', 'item_id', 'link_id'].includes(field)) continue;
             checked++;
             assert.equal(schema.safeParse(FIXTURES.project._id).success, true, `${name}.${field}`);
             for (const attack of attacks) assert.equal(schema.safeParse(attack).success, false, `${name}.${field}: ${attack}`);

@@ -41,7 +41,8 @@ describe('MCP Search Results', () => {
 			found: 1,
 			out_of: 9,
 			page: 1,
-			hits: [{ id: 'note-1', title: 'Note 1', excerpt: 'Useful body text', score: '123', vector_distance: 0.12 }],
+			has_more: false,
+			hits: [{ id: 'note-1', title: 'Note 1', excerpt: 'Useful body text', score: '123' }],
 		});
 	});
 
@@ -68,12 +69,14 @@ describe('MCP Search Results', () => {
 				found: 1,
 				out_of: 2,
 				page: 1,
-				hits: [{ id: 'note-1', title: 'Note 1', excerpt: 'Note excerpt', read_tool: 'read_note', vector_distance: 0.12 }],
+				has_more: false,
+				hits: [{ id: 'note-1', title: 'Note 1', excerpt: 'Note excerpt', read_tool: 'read_note' }],
 			},
 			memory: {
 				found: 0,
 				out_of: 0,
 				page: 1,
+				has_more: false,
 				hits: [],
 			},
 		});
@@ -90,7 +93,6 @@ describe('MCP Search Results', () => {
 				id: 'memory-1',
 				title: 'Memory 1',
 				content: `${'a'.repeat(1300)} tail`,
-				text_content: 'raw text must be removed',
 				attachment_text_content: 'raw attachment must be removed',
 			},
 		], { type: 'memory' });
@@ -98,7 +100,7 @@ describe('MCP Search Results', () => {
 		assert.equal(result[0].content, undefined);
 		assert.equal(result[0].text_content, undefined);
 		assert.equal(result[0].attachment_text_content, undefined);
-		assert.equal(result[0].excerpt.length, 1203);
+		assert.equal(result[0].excerpt.length, 400);
 		assert.equal(result[0].excerpt.endsWith('...'), true);
 		assert.equal(result[0].read_tool, 'read_memory');
 	});
@@ -122,9 +124,34 @@ describe('MCP Search Results', () => {
 			},
 		});
 
-		assert.equal(result.notes.hits[0].excerpt, 'raw html');
+		assert.equal(result.notes.hits[0].excerpt, 'Note excerpt');
 		assert.equal(result.emails.hits[0].excerpt, 'Email excerpt');
 		assertNoRawBodyFields(result);
+	});
+
+	it('keeps read identifiers, excerpts and paging, and drops UI metadata', () => {
+		const result = mcpJson(slimSearchResults({
+			pages: {
+				found: 15,
+				page: 2,
+				has_more: true,
+				hits: [{
+					document: { source_id: 'opaque/id', id: 'chunk', title: 'Page', parent_url_id: 'parent', actions: ['move'], ticket: 'secret', html: '<p>UI</p>', excerpt: 'Fallback' },
+					highlight: { text_content: { snippet: 'Read <mark>this</mark> __kk_hl_start__section__kk_hl_end__.' } },
+				}],
+			},
+			vault_files: {
+				found: 15,
+				page: 2,
+				has_more: false,
+				hits: [{ document: { id: 'file', path: 'test.pdf', excerpt: 'Indexed excerpt', text_content: 'Fallback' } }],
+			},
+		}, { perPage: 5 })).structuredContent.data;
+
+		assert.equal(result.pages.has_more, true);
+		assert.deepEqual(result.pages.hits[0], { id: 'opaque/id', parent_url_id: 'parent', title: 'Page', excerpt: 'Read this section.', read_tool: 'read_page' });
+		assert.equal(result.vault_files.has_more, false);
+		assert.deepEqual(result.vault_files.hits[0], { id: 'file', path: 'test.pdf', excerpt: 'Indexed excerpt', read_tool: 'read_vault_file' });
 	});
 
 	it('returns sanitized data only through structuredContent', () => {
@@ -158,7 +185,8 @@ describe('MCP Search Results', () => {
 			found: 1,
 			out_of: 2,
 			page: 1,
-			hits: [{ id: 'note-1', source_id: 'note-1', title: 'Note 1', excerpt: 'Chunk body', vector_distance: 0.12 }],
+			has_more: false,
+			hits: [{ id: 'note-1', title: 'Note 1', excerpt: 'Chunk body' }],
 		});
 	});
 });

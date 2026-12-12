@@ -1,10 +1,7 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_PER_PAGE_SCHEMA, mcpPerPage } from './retrieval.js';
-import { slimSearchResults } from './search-results.js';
+import { mcpSearchTool } from './retrieval.js';
 
-const MCP_EMAIL_SEARCH_EXCLUDE_FIELDS = 'embedding';
-const MCP_EMAIL_SEARCH_INCLUDE_FIELDS = 'id,source_id,subject,from,to,cc,bcc,from_emails,to_emails,cc_emails,bcc_emails,participant_emails,mailbox,labels,text_content,attachment_text_content,project_id,created_at,updated_at';
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
@@ -66,26 +63,7 @@ export function emailTools(api, defaultProjectId) {
 			},
 		},
 
-		search_emails: {
-			description: 'Search emails using semantic/text search. per_page defaults to 5; read relevant records and refine weak results.',
-			annotations: READ_ONLY,
-			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
-			inputSchema: {
-				query: z.string().describe('Search query'),
-				per_page: MCP_PER_PAGE_SCHEMA,
-			},
-			handler: async (args) => {
-				const { results } = await api.post('/emails/search', {
-					query: args.query,
-					options: {
-						perPage: mcpPerPage(args),
-						include_fields: MCP_EMAIL_SEARCH_INCLUDE_FIELDS,
-						exclude_fields: MCP_EMAIL_SEARCH_EXCLUDE_FIELDS,
-					},
-				});
-				return mcpJson(slimSearchResults(results, { type: 'emails' }));
-			},
-		},
+		search_emails: mcpSearchTool(api, '/emails/search', 'Search emails. per_page defaults to 5. Read relevant records and refine weak results.', 'emails'),
 
 		get_email_thread: {
 			description: 'Get the message thread linked by message_id/references',

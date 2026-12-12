@@ -1,10 +1,7 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_PER_PAGE_SCHEMA, MCP_SEARCH_FILTER_SCHEMA, mcpPerPage } from './retrieval.js';
-import { slimSearchResults } from './search-results.js';
+import { MCP_READ_WINDOW_SCHEMA, mcpSearchTool } from './retrieval.js';
 
-const MCP_URL_SEARCH_EXCLUDE_FIELDS = 'embedding';
-const MCP_URL_SEARCH_INCLUDE_FIELDS = 'id,source_id,title,url,description,text_content,tags,project_id,created_at,updated_at';
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
@@ -44,7 +41,7 @@ export function urlTools(api, defaultProjectId) {
         limit: z.number().optional(),
       },
       handler: async (args) => {
-        const params = new URLSearchParams();
+        const params = new URLSearchParams({ mcp: 'true' });
         if (args.project_id) params.set('project', args.project_id);
         if (args.page) params.set('page', args.page);
         if (args.limit) params.set('limit', args.limit);
@@ -53,31 +50,7 @@ export function urlTools(api, defaultProjectId) {
       },
     },
 
-    search_urls: {
-      description: 'Search saved URLs using semantic/text search. per_page defaults to 5; read relevant records and refine weak results.',
-      annotations: READ_ONLY,
-      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
-      inputSchema: {
-        ...MCP_SEARCH_FILTER_SCHEMA,
-        query: z.string().describe('Search query'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Filter by project'),
-        per_page: MCP_PER_PAGE_SCHEMA,
-      },
-      handler: async (args) => {
-        const { results } = await api.post('/urls/search', {
-          query: args.query,
-          project_id: args.project_id,
-          tags: args.tags,
-          page: args.page,
-          options: {
-            perPage: mcpPerPage(args),
-            include_fields: MCP_URL_SEARCH_INCLUDE_FIELDS,
-            exclude_fields: MCP_URL_SEARCH_EXCLUDE_FIELDS,
-          },
-        });
-        return mcpJson(slimSearchResults(results, { type: 'urls' }));
-      },
-    },
+    search_urls: mcpSearchTool(api, '/urls/search', 'Search saved URLs. per_page defaults to 5. Read relevant records and refine weak results.', 'urls'),
 
     read_url: {
       description: 'Read a saved URL by ID',
@@ -87,8 +60,23 @@ export function urlTools(api, defaultProjectId) {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('URL ID'),
       },
       handler: async (args) => {
-        const { url } = await api.get(`/urls/${args.id}`);
+        const { url } = await api.get(`/urls/${args.id}?mcp=true`);
         return mcpJson(url);
+      },
+    },
+
+    read_page: {
+      description: 'Read text from a crawled page using its id and parent_url_id from search. Continue with next_offset while has_more is true.',
+      annotations: READ_ONLY,
+      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+      inputSchema: {
+        id: z.string().min(1).refine((value) => value !== '.' && value !== '..').describe('Crawled page ID from search'),
+        parent_url_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Parent URL ID from search'),
+        ...MCP_READ_WINDOW_SCHEMA,
+      },
+      handler: async ({ id, parent_url_id, offset = 0, limit = 4000 }) => {
+        const { page } = await api.get(`/urls/${parent_url_id}/pages/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}&mcp=true`);
+        return mcpJson(page);
       },
     },
 

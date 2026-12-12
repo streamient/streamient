@@ -45,9 +45,9 @@ describe('MCP Server — Streamable HTTP transport', () => {
     });
 
     describe('tools/list', () => {
-        it('should list all 44 tools', async () => {
+        it('should list all 46 tools', async () => {
             const { tools } = await client.listTools();
-            assert.equal(tools.length, 44);
+            assert.equal(tools.length, 46);
         });
 
         it('should list the app-profile tools at /mcp/app', async () => {
@@ -77,6 +77,8 @@ describe('MCP Server — Streamable HTTP transport', () => {
                 'update_project',
                 'update_url',
                 'read_url',
+                'read_page',
+                'read_vault_file',
                 'read_email',
                 'save_url',
                 'create_link',
@@ -97,7 +99,7 @@ describe('MCP Server — Streamable HTTP transport', () => {
                 'create_note', 'read_note', 'update_note', 'delete_note', 'list_notes', 'search_notes',
                 'store_memory', 'recall_memory', 'search_memory', 'read_memory', 'update_memory', 'delete_memory',
                 'suggest_memory_tags', 'search_knowledge', 'chat',
-                'save_url', 'list_urls', 'search_urls', 'read_url', 'update_url', 'delete_url',
+                'save_url', 'list_urls', 'search_urls', 'read_url', 'read_page', 'update_url', 'delete_url', 'read_vault_file',
                 'ingest_email', 'read_email', 'list_emails', 'search_emails', 'get_email_thread', 'delete_email',
                 'list_projects', 'get_project', 'create_project', 'update_project', 'delete_project', 'get_project_counts',
                 'create_link', 'get_links', 'get_graph', 'traverse_graph', 'delete_link',
