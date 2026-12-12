@@ -1,13 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { noteTools } from '../../apps/mcp/tools/notes.js';
-import { memoryTools } from '../../apps/mcp/tools/memory.js';
-import { urlTools } from '../../apps/mcp/tools/urls.js';
-import { emailTools } from '../../apps/mcp/tools/emails.js';
-import { projectTools } from '../../apps/mcp/tools/projects.js';
-import { graphTools } from '../../apps/mcp/tools/graph.js';
-import { gitSyncTools } from '../../apps/mcp/tools/git_sync.js';
+import { createMcpToolCatalog } from '../../apps/mcp/tools/catalog.js';
 import { applyPublicAppToolProfile, PUBLIC_APP_ALLOWED_TOOLS } from '../../apps/mcp/tools/profile.js';
 import { createMockApi } from './helpers/mock-api.js';
 import { FIXTURES } from './helpers/fixtures.js';
@@ -16,15 +10,7 @@ describe('MCP public app tool profile', () => {
 	function buildTools() {
 		const api = createMockApi();
 		const defaultProjectId = FIXTURES.project._id;
-		return {
-			...noteTools(api, defaultProjectId),
-			...memoryTools(api, defaultProjectId),
-			...urlTools(api, defaultProjectId),
-			...emailTools(api, defaultProjectId),
-			...projectTools(api),
-			...graphTools(api),
-			...gitSyncTools(api, defaultProjectId),
-		};
+		return createMcpToolCatalog(api, { defaultProjectId });
 	}
 
 	it('exposes exactly the strict public app allowlist', () => {
@@ -33,7 +19,7 @@ describe('MCP public app tool profile', () => {
 		const names = Object.keys(profiledTools).sort();
 		const expectedNames = [...PUBLIC_APP_ALLOWED_TOOLS].sort();
 
-		assert.equal(Object.keys(tools).length, 44);
+		assert.equal(Object.keys(tools).length, 46);
 		assert.deepEqual(names, expectedNames);
 	});
 
@@ -45,6 +31,8 @@ describe('MCP public app tool profile', () => {
 			'list_urls',
 			'search_urls',
 			'read_url',
+			'read_page',
+			'read_vault_file',
 			'ingest_email',
 			'read_email',
 			'list_emails',

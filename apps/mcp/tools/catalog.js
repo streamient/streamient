@@ -6,6 +6,7 @@ import { noteTools } from './notes.js';
 import { applyToolProfile, MCP_TOOL_PROFILES } from './profile.js';
 import { projectTools } from './projects.js';
 import { urlTools } from './urls.js';
+import { vaultFileTools } from './vault-files.js';
 
 /**
  * Build the single Streamient MCP tool catalog used by every transport profile.
@@ -22,6 +23,7 @@ export function createMcpToolCatalog(api, {
 		...noteTools(api, defaultProjectId),
 		...memoryTools(api, defaultProjectId),
 		...urlTools(api, defaultProjectId),
+		...vaultFileTools(api),
 		...(emailFeatureEnabled ? emailTools(api, defaultProjectId) : {}),
 		...projectTools(api),
 		...graphTools(api),

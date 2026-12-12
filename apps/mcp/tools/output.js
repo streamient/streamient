@@ -7,6 +7,18 @@ export const MCP_JSON_OUTPUT_SCHEMA = {
 
 const INTERNAL_OUTPUT_FIELDS = new Set([
 	'__v',
+	'actions',
+	'html',
+	'index_claim',
+	'ticket',
+	'normalized_url',
+	'og_image',
+	'screenshot',
+	'screenshot_url',
+	'crawl_claim',
+	'crawl_claim_expires_at',
+	'crawl_frontier',
+	'crawl_visited',
 	'host_id',
 	'owner',
 	'is_active',
@@ -19,7 +31,6 @@ const INTERNAL_OUTPUT_FIELDS = new Set([
 	'attachment_text_content',
 	'message_id',
 	'in_reply_to',
-	'parent_url_id',
 	'chunk_count',
 	'chunk_index',
 	'vector_distance',
@@ -43,29 +54,36 @@ function normalizeId(value) {
 	return value;
 }
 
-export function sanitizeMcpOutput(value) {
-	if (Array.isArray(value)) return value.map(sanitizeMcpOutput);
+export function sanitizeMcpOutput(value, { versioned = false } = {}) {
+	if (Array.isArray(value)) return value.map((item) => sanitizeMcpOutput(item, { versioned }));
 	if (!isPlainObject(value)) return sanitizeDeep(value);
 
 	const out = {};
 	for (const [key, val] of Object.entries(value)) {
 		if (key === '_id') {
-			if (out.id === undefined) out.id = normalizeId(val);
+			if (out.id === undefined) out.id = sanitizeDeep(normalizeId(val));
 			continue;
 		}
 		if (key === 'project') {
-			out.project_id = normalizeId(val?._id || val);
+			out.project_id = sanitizeDeep(normalizeId(val?._id || val));
 			continue;
 		}
 		if (INTERNAL_OUTPUT_FIELDS.has(key)) continue;
 		out[key] = sanitizeMcpOutput(val);
 	}
-	return sanitizeDeep(out);
+	if (versioned) {
+		const updated = value.updatedAt ?? value.updated_at;
+		if (typeof updated === 'string' || updated instanceof Date) {
+			const date = new Date(updated);
+			if (Number.isFinite(date.getTime())) out.updated_at = date.toISOString();
+		}
+	}
+	return out;
 }
 
-export function mcpJson(value) {
+export function mcpJson(value, options) {
 	const structuredContent = {
-		data: sanitizeMcpOutput(value),
+		data: sanitizeMcpOutput(value, options),
 	};
 	return { content: [], structuredContent };
 }

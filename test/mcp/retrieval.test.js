@@ -3,37 +3,131 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMcpToolCatalog } from '../../apps/mcp/tools/catalog.js';
 import { MCP_SERVER_INSTRUCTIONS } from '../../apps/mcp/instructions.js';
+import { FIXTURES } from './helpers/fixtures.js';
 import { createMockApi } from './helpers/mock-api.js';
 
 const searchNames = ['search_knowledge', 'search_notes', 'recall_memory', 'search_memory', 'search_urls', 'search_emails'];
 
 for (const name of searchNames) {
 	test(`${name}: defaults, overrides and scoped pagination preserve the search contract`, async () => {
-		const api = createMockApi({ post: async () => ({ results: { found: 8, out_of: 8, page: 2, hits: [{ document: { id: 'record-a', project_id: 'project-a', content: 'Evidence' } }] } }) });
+		const api = createMockApi({ post: async () => ({ results: { found: 16, out_of: 16, page: 2, hits: [{ document: { id: 'record-a', project_id: 'project-a', content: 'Evidence' } }] } }) });
 		const tool = createMcpToolCatalog(api)[name];
 		assert.equal(tool.inputSchema.per_page.parse(undefined), 5);
 		assert.match(tool.description, /defaults to 5/);
+		assert.equal(tool.inputSchema.per_page.safeParse(100).success, true);
+		assert.equal(tool.inputSchema.per_page.safeParse(101).success, false);
+		assert.equal(tool.inputSchema.mode.safeParse('keyword').success, true);
+		assert.equal(tool.inputSchema.mode.safeParse('semantic').success, true);
+		assert.equal(tool.inputSchema.mode.safeParse('invalid').success, false);
 		for (const limit of [undefined, 1, 9]) {
-			const result = await tool.handler({ query: 'release', project_id: 'project-a', page: 2, tags: ['build'], ...(limit === undefined ? {} : { per_page: limit }) });
+			const result = await tool.handler({ query: 'release', project_id: 'project-a', page: 2, tags: ['build'], mode: 'keyword', ...(limit === undefined ? {} : { per_page: limit }) });
 			assert.equal(api.lastCall.body.per_page ?? api.lastCall.body.options.perPage, limit ?? 5);
-			if (tool.inputSchema.project_id) {
-				assert.equal(api.lastCall.body.project_id, 'project-a');
-				assert.equal(api.lastCall.body.page, 2);
-				assert.deepEqual(api.lastCall.body.tags, ['build']);
-			}
+			assert.equal(api.lastCall.body.options.mcp, true);
+			assert.equal(api.lastCall.body.project_id, 'project-a');
+			assert.equal(api.lastCall.body.page, 2);
+			assert.equal(api.lastCall.body.mode, 'keyword');
+			assert.deepEqual(api.lastCall.body.tags, ['build']);
 			assert.deepEqual(result.content, []);
 			assert.equal(result.structuredContent.data.page, 2);
+			assert.equal(result.structuredContent.data.has_more, 2 * (limit ?? 5) < 16);
 			assert.equal(result.structuredContent.data.hits[0].excerpt, 'Evidence');
 			assert.equal(result.structuredContent.data.hits[0].content, undefined);
 		}
-		if (tool.inputSchema.project_id) {
-			await tool.handler({ query: 'release', project_id: 'project-b' });
-			assert.equal(api.lastCall.body.project_id, 'project-b');
-			await tool.handler({ query: 'release' });
-			assert.equal(api.lastCall.body.project_id, undefined);
-		}
+		await tool.handler({ query: 'release', project_id: 'project-b' });
+		assert.equal(api.lastCall.body.project_id, 'project-b');
+		await tool.handler({ query: 'release' });
+		assert.equal(api.lastCall.body.project_id, undefined);
 	});
 }
+
+test('knowledge search alone accepts type filters and a total result cap', async () => {
+	const api = createMockApi({ post: async () => ({ results: {} }) });
+	const tools = createMcpToolCatalog(api);
+	const { inputSchema, handler } = tools.search_knowledge;
+	const types = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
+	assert.deepEqual(inputSchema.types.parse(types), types);
+	assert.equal(inputSchema.types.safeParse(['wrong']).success, false);
+	assert.equal(inputSchema.max_results.safeParse(100).success, true);
+	assert.equal(inputSchema.max_results.safeParse(101).success, false);
+	await handler({ query: 'release', types, max_results: 3 });
+	assert.deepEqual(api.lastCall.body.types, types);
+	assert.equal(api.lastCall.body.max_results, 3);
+	for (const name of searchNames.filter((name) => name !== 'search_knowledge')) {
+		assert.equal(tools[name].inputSchema.types, undefined);
+		assert.equal(tools[name].inputSchema.max_results, undefined);
+	}
+	assert.equal(tools.recall_memory.handler, tools.search_memory.handler);
+});
+
+test('follow-up tools read bounded text windows and preserve the next offset', async () => {
+	const data = { id: 'item', text_content: 'Useful text', offset: 0, total_chars: 4001, next_offset: 4000, has_more: true };
+	const api = createMockApi({ get: async (path) => path.startsWith('/urls/') ? { page: data } : { file: data } });
+	const { read_page, read_vault_file } = createMcpToolCatalog(api);
+	const parent_url_id = FIXTURES.url._id;
+	const opaqueId = 'path/name?part#2';
+	assert.equal(read_page.inputSchema.id.parse(opaqueId), opaqueId);
+	assert.equal(read_page.inputSchema.id.safeParse('..').success, false);
+	const page = await read_page.handler({ id: opaqueId, parent_url_id });
+	assert.equal(api.lastCall.path, `/urls/${parent_url_id}/pages/path%2Fname%3Fpart%232?offset=0&limit=4000&mcp=true`);
+	assert.deepEqual(page.structuredContent.data, data);
+	const file = await read_vault_file.handler({ id: parent_url_id, offset: 4000, limit: 1 });
+	assert.equal(api.lastCall.path, `/vault-files/${parent_url_id}?offset=4000&limit=1`);
+	assert.deepEqual(file.structuredContent.data, data);
+	for (const { inputSchema } of [read_page, read_vault_file]) {
+		assert.equal(inputSchema.offset.parse(undefined), 0);
+		assert.equal(inputSchema.limit.parse(undefined), 4000);
+		assert.equal(inputSchema.offset.safeParse(-1).success, false);
+		assert.equal(inputSchema.limit.safeParse(20000).success, true);
+		assert.equal(inputSchema.limit.safeParse(20001).success, false);
+	}
+});
+
+test('note and memory reads supply exact versions and updates forward them', async () => {
+	const updatedAt = '2026-11-18T12:30:08.429Z';
+	const updatedVersion = '2026-11-18T12:30:08.430Z';
+	for (const type of ['note', 'memory']) {
+		const id = FIXTURES[type]._id;
+		const initial = { ...FIXTURES[type], updatedAt, html: '<li>UI row</li>' };
+		const api = createMockApi({
+			get: async () => ({ [type]: initial }),
+			put: async () => ({ [type]: { ...initial, updatedAt: updatedVersion } }),
+		});
+		const catalog = createMcpToolCatalog(api);
+		const readTool = catalog[`read_${type}`];
+		const update = catalog[`update_${type}`];
+		const read = (await readTool.handler({ id })).structuredContent.data;
+		assert.match(api.lastCall.path, /\?mcp=true/);
+		assert.equal(read.updated_at, updatedAt);
+		assert.equal(read.updatedAt, undefined);
+		assert.equal(read.html, undefined);
+		assert.equal(read.content, initial.content);
+		assert.equal(read.text_content, undefined);
+		assert.equal(update.inputSchema.expected_updated_at.safeParse('yesterday').success, false);
+		const saved = await update.handler({ id, title: 'Edited', expected_updated_at: read.updated_at });
+		assert.equal(api.lastCall.body.expected_updated_at, updatedAt);
+		assert.equal(saved.structuredContent.data.updated_at, updatedVersion);
+	}
+});
+
+test('linked notes use a single Markdown representation, including empty Markdown', async () => {
+	const { _id: id } = FIXTURES.note;
+	for (const markdown_content of ['---\ntitle: Keep\n---\n# Text', '']) {
+		const note = { ...FIXTURES.note, markdown_content, html: '<p>Rendered row</p>' };
+		const api = createMockApi({
+			get: async (path) => path.startsWith('/notes?') ? { notes: [note] } : { note },
+			put: async () => ({ note }),
+		});
+		const { read_note, update_note, list_notes } = createMcpToolCatalog(api);
+		for (const result of [await read_note.handler({ id }), await update_note.handler({ id, markdown_content }), await list_notes.handler({})]) {
+			const data = [].concat(result.structuredContent.data)[0];
+			assert.equal(data.markdown_content, markdown_content);
+			assert.equal(data.content, undefined);
+			assert.equal(data.text_content, undefined);
+			assert.equal(data.html, undefined);
+		}
+		assert.equal(api.lastCall.path, '/notes?mcp=true');
+	}
+});
 
 test('server guidance requires evidence, correction and useful context', () => {
 	for (const instructions of [MCP_SERVER_INSTRUCTIONS]) {

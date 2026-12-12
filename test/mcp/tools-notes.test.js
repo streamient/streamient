@@ -83,9 +83,9 @@ describe('MCP Tools — Notes', () => {
 
     it('read_note requests original Markdown by default and permits HTML-only reads', async () => {
         await tools.read_note.handler({ id: FIXTURES.note._id });
-        assert.equal(api.lastCall.path, `/notes/${FIXTURES.note._id}?include_markdown=true`);
+        assert.equal(api.lastCall.path, `/notes/${FIXTURES.note._id}?mcp=true&include_markdown=true`);
         await tools.read_note.handler({ id: FIXTURES.note._id, include_markdown: false });
-        assert.equal(api.lastCall.path, `/notes/${FIXTURES.note._id}`);
+        assert.equal(api.lastCall.path, `/notes/${FIXTURES.note._id}?mcp=true`);
     });
 
     it('update_note forwards full Markdown and preserves explicit empty content', async () => {
@@ -147,7 +147,7 @@ describe('MCP Tools — Notes', () => {
 
     it('search_notes — requests lean searchable body fields for excerpts', async () => {
         await tools.search_notes.handler({ query: 'hello' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,text_content,tags,project_id,created_at,updated_at');
+        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,text_content,tags,project_id');
         assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
     });
 });
