@@ -1826,7 +1826,8 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const capped = types.length > 1 && budget < perPage * types.length;
 	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
 	const checkRevision = capped && (pagination || cursor !== undefined);
-	const generation = checkRevision ? (await Tenant.findOne({ host_id: hostId }).select('index_revision').lean())?.index_revision : null;
+	const revision = async () => (await Tenant.findOne({ host_id: hostId }).select('index_revision').lean())?.index_revision;
+	const generation = checkRevision ? await revision() : null;
 	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage, generation];
 	const continuation = cursor === undefined ? null : readMcpCursor(scope, cursor);
 	if (continuation) page = continuation.page;
@@ -1899,6 +1900,8 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, query));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
+			// A publication may complete while the continuation or refill is in flight.
+			if (checkRevision && generation !== await revision()) throw invalidMcpCursor();
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
 				const expires = continuation?.expires ?? Date.now() + 300_000;
 				// Without a revision, keep verification inside one Typesense window.

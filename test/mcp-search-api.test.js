@@ -420,3 +420,18 @@ test('legacy cursor checks stay bounded and leave numbered paging available', as
 	assert.equal(calls.at(-1)[0].limit, 200);
 	assert.equal((await searchMcp(host, { ...input, page: 3 })).notes.hits[0].document.id, 'notes200');
 });
+
+test('a publication during the final cursor request invalidates the page even when the boundary ID matches', async (t) => {
+	const host = 'interleaved';
+	const { perform } = fixture(t, host, [4, 0]);
+	const input = { query: '*', types: ['notes', 'memory'], max_results: 2 };
+	await importDocuments(host, 'notes', [{ id: 'first' }]);
+	const pagination = {};
+	await searchMcp(host, input, { pagination });
+	perform.mock.mockImplementationOnce(async () => {
+		await removeDocumentsByIds(host, 'notes', ['changed']);
+		const hits = ['notes1', 'notes0', 'notes3'].map((id) => ({ document: { id } }));
+		return { results: [{ found: 4, hits }] };
+	});
+	await assert.rejects(searchMcp(host, { ...input, cursor: pagination.next_cursor }), { code: 'invalid_cursor' });
+});
