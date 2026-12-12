@@ -19,6 +19,8 @@ const memorySchema = new mongoose.Schema(
 			file_path: { type: String },
 			last_sha: { type: String },
 			last_synced_at: { type: Date },
+			updated_at: { type: Date }, // Last imported Git history date
+			synced_version: { type: Date }, // Record updatedAt represented by last_sha
 			origin: { type: String, enum: ['import', 'push'] },
 		},
 		obsidian_source: {

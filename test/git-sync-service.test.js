@@ -17,7 +17,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 
-import { syncRepo, backfillGitSyncMode, updateGitRepo, runScheduledSync } from '../services/git_sync_service.js';
+import { createGitRepo, syncRepo, backfillGitSyncMode, updateGitRepo, runScheduledSync } from '../services/git_sync_service.js';
+import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { getMongoCoordinator } from '../modules/cache.js';
 import { AuditLog } from '../model/audit_log.js';
@@ -60,6 +61,8 @@ function setValue(obj, key, value) {
 }
 
 function sameValue(actual, expected) {
+	if (expected === null) return actual == null;
+	if (actual instanceof Date && expected instanceof Date) return actual.getTime() === expected.getTime();
 	if (actual?.toString && expected?.toString) return actual.toString() === expected.toString();
 	return actual === expected;
 }
@@ -138,8 +141,9 @@ function installModelMocks(state) {
 			return Object.assign(Promise.resolve(result), { lean: async () => result.map((doc) => ({ ...doc, git_source: doc.git_source && { ...doc.git_source } })) });
 		};
 		Model.countDocuments = async (query) => collection.filter((doc) => matches(doc, query)).length;
-		Model.create = async (data) => {
+		Model.create = async (data, options) => {
 			if (Array.isArray(data)) data = data[0];
+			if (data.git_source) assert.equal(options.timestamps, false, 'Mongoose otherwise resets updatedAt to createdAt on insert');
 			const doc = makeDoc({ _id: oid(`${Model.modelName.toLowerCase()}-${collection.length + 1}`), ...data });
 			collection.push(doc);
 			return doc;
@@ -293,10 +297,12 @@ test('imports markdown notes, memories, and recent commit memories', async (t) =
 	assert.equal(state.memories.find((memory) => memory.title === 'Recent Memory').updatedAt.toISOString(), gitDate(recentCreatedDate).toISOString());
 
 	const recentNote = state.notes.find((note) => note.title === 'Recent Note');
-	recentNote.updatedAt = now(5000);
+	const touched = now(5000);
+	recentNote.updatedAt = touched;
 	recentNote.is_indexed = true;
 	await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
-	assert.equal(recentNote.updatedAt.toISOString(), gitDate(recentUpdatedDate).toISOString());
+	assert.equal(recentNote.git_source.updated_at.toISOString(), gitDate(recentUpdatedDate).toISOString());
+	assert.equal(recentNote.updatedAt, touched);
 
 	for (const memory of state.memories.filter((candidate) => candidate.git_commit?.sha)) {
 		assert.equal(memory.createdAt.toISOString(), memory.git_commit.committed_at.toISOString());
@@ -485,7 +491,7 @@ test('backfillGitSyncMode sets read_write only on repos missing sync_mode', asyn
 });
 
 test('rejects unsafe configuration before creating or updating records', async () => {
-	for (const unsafe of ['../outside', 'notes/../../outside', '/tmp/outside', 'notes\\outside', 'C:/outside', 'notes/./outside', 'bad\0path']) {
+	for (const unsafe of ['.hidden', 'folder/.hidden', '../outside', 'notes/../../outside', '/tmp/outside', 'notes\\outside', 'C:/outside', 'notes/./outside', 'bad\0path']) {
 		for (const field of ['sync_path', 'notes_path', 'memories_path']) await assert.rejects(updateGitRepo('host-1', 'repo-1', { [field]: unsafe }), /Unsafe Git repository path/);
 	}
 });
@@ -638,7 +644,181 @@ test('tagless note and memory updates retain fallback tags and match imported co
 	await git(remote.work, ['push']);
 	const summary = await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
 	assert.equal(summary.imported_files, 2);
-	for (const doc of [...state.notes, ...state.memories]) { assert.deepEqual(doc.tags, ['git-sync']); doc.updatedAt = now(5000); }
+	const touched = now(5000);
+	for (const doc of [...state.notes, ...state.memories]) { assert.deepEqual(doc.tags, ['git-sync']); doc.updatedAt = touched; }
 	await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
-	for (const doc of [...state.notes, ...state.memories]) assert.equal(doc.updatedAt.toISOString(), gitDate(date).toISOString());
+	for (const doc of [...state.notes, ...state.memories]) {
+		assert.equal(doc.git_source.updated_at.toISOString(), gitDate(date).toISOString());
+		assert.equal(doc.updatedAt, touched);
+		assert.equal(doc.git_source.synced_version, touched);
+	}
+});
+
+test('Git repo creation masks the saved credential without exposing the document', async (t) => {
+	const key = config.gitEncryptionKey;
+	config.gitEncryptionKey = crypto.randomBytes(32).toString('hex');
+	t.after(() => { config.gitEncryptionKey = key; });
+	let saved;
+	t.mock.method(GitRepo, 'create', async ([data]) => {
+		saved = new GitRepo({ ...data, project: new mongoose.Types.ObjectId(), owner: new mongoose.Types.ObjectId() });
+		return [saved];
+	});
+	t.mock.method(AuditLog, 'create', async () => ({}));
+	const repo = await createGitRepo('user', 'host', { project: 'project-1', repo_url: 'https://example.com/test.git', auth_token: 'test-credential' });
+	assert.equal(repo.auth_token, '••••••••');
+	assert.ok(saved.auth_token && saved.auth_token !== repo.auth_token);
+	assert.equal(JSON.stringify(repo).includes(saved.auth_token), false);
+	assert.equal(JSON.stringify(repo).includes('test-credential'), false);
+});
+
+async function syncFixture(t, options = {}) {
+	const remote = await createRemoteRepo();
+	const repo = makeRepo(remote, { commit_sync_enabled: false, ...options });
+	t.after(() => { cleanupClone(repo.host_id); fs.rmSync(remote.root, { recursive: true, force: true }); });
+	const state = { repos: [repo], notes: [], memories: [] };
+	installModelMocks(state);
+	const sync = () => syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
+	const local = (title, fields) => makeDoc({ _id: oid(title), host_id: repo.host_id, project: repo.project, title, ...fields });
+	const publish = async (message, date) => { await commitAll(remote.work, message, date); await git(remote.work, ['push']); };
+	const read = async (file) => (await git(remote.bare, ['show', 'main:' + file])).stdout;
+	return { ...state, remote, repo, sync, local, publish, read };
+}
+
+test('exports plain notes and literal frontmatter, filters ignored files and protects legacy links', async (t) => {
+	const { notes, memories, remote, repo, sync, local, publish, read } = await syncFixture(t, { sync_path: 'sub' });
+	fs.writeFileSync(path.join(remote.work, '.gitignore'), 'sub/notes/ignored*.md\n');
+	await publish('exclude note');
+	const body = '---\ntitle: literal text\n---\nA < B & C';
+	const note = local('.plain', { content: '', text_content: body });
+	const memory = local('.memory', { content: body });
+	const ignored = local('ignored new', { text_content: 'keep me' });
+	notes.push(note, ignored);
+	memories.push(memory);
+	const first = await sync();
+	assert.equal(first.exported_files, 2);
+	assert.equal(first.conflicts, 1);
+	assert.equal(ignored.git_source, undefined);
+	assert.equal(note.git_source.file_path, 'notes/_plain.md');
+	assert.equal(memory.git_source.file_path, 'memories/_memory.md');
+	for (const row of [note, memory]) assert.ok((await read('sub/' + row.git_source.file_path)).endsWith(body + '\n'));
+	for (const file_path of ['notes/ignored legacy.md', 'notes/.hidden.md']) {
+		notes.push(local(file_path, { git_source: { repo_id: repo._id, origin: 'push', file_path, last_synced_at: now(5000) } }));
+	}
+	const second = await sync();
+	assert.equal(second.trashed_items, 0);
+	assert.equal(second.exported_files, 0);
+	assert.equal(second.conflicts, 3);
+	assert.equal(ignored.git_source, undefined);
+	assert.equal(notes.length, 4);
+	assert.equal(memories.length, 1);
+});
+
+test('a full pull and push retries new and linked records edited while Git was pushing', async (t) => {
+	const { notes, memories, remote, sync, local, publish, read } = await syncFixture(t);
+	fs.mkdirSync(path.join(remote.work, 'memories'));
+	fs.writeFileSync(path.join(remote.work, 'memories/a.md'), 'Original\n');
+	await publish('original');
+	await sync();
+	const memory = memories[0];
+	memory.content = 'snapshot A';
+	memory.updatedAt = new Date(memory.git_source.last_synced_at.getTime() + 1);
+	const note = local('First', { text_content: 'snapshot A' });
+	notes.push(note);
+	for (const [Model, item, field] of [[Note, note, 'text_content'], [Memory, memory, 'content']]) {
+		// Deliver a concurrent edit immediately before the first post-push database write.
+		const apply = Model.findOneAndUpdate;
+		Model.findOneAndUpdate = (...args) => {
+			Model.findOneAndUpdate = apply;
+			item[field] = 'new local B';
+			item.updatedAt = new Date(item.updatedAt.getTime() + 1);
+			return apply(...args);
+		};
+	}
+	const first = await sync();
+	assert.equal(first.exported_files, 0);
+	assert.equal(memory.git_source.origin, 'import');
+	assert.equal(note.git_source.origin, undefined);
+	for (const item of [note, memory]) {
+		assert.equal(item.updatedAt.getTime() - item.git_source.synced_version.getTime(), 1);
+		const raw = await read(item.git_source.file_path);
+		assert.match(raw, /snapshot A/);
+		assert.equal(item.git_source.last_sha, crypto.createHash('sha1').update(raw).digest('hex'));
+	}
+	const next = await sync();
+	assert.equal(next.conflicts, 0);
+	assert.equal(next.imported_files, 0);
+	assert.equal(next.exported_files, 2);
+	assert.equal(notes.length, 1);
+	assert.equal(memories.length, 1);
+	for (const item of [note, memory]) {
+		assert.match(await read(item.git_source.file_path), /new local B/);
+		assert.equal(item.git_source.synced_version, item.updatedAt);
+	}
+	const last = await sync();
+	assert.equal(last.conflicts, 0);
+	assert.equal(last.exported_files, 0);
+	for (const item of [note, memory]) assert.equal(item.git_source.synced_version, item.updatedAt);
+});
+
+test('same-dated and backdated Git imports advance both edit versions and reject stale writes', async (t) => {
+	const { notes, memories, remote, sync, publish } = await syncFixture(t);
+	const date = gitDate(now(-86400000));
+	for (const folder of ['notes', 'memories']) fs.mkdirSync(path.join(remote.work, folder));
+	for (const [body, commitDate] of [['original', date], ['changed', date], ['older', new Date(date.getTime() - 10000)]]) {
+		const versions = [...notes, ...memories].map((row) => row.updatedAt);
+		for (const folder of ['notes', 'memories']) fs.writeFileSync(path.join(remote.work, folder, 'a.md'), body);
+		await publish(body, commitDate);
+		assert.equal((await sync()).imported_files, 2);
+		assert.equal((await sync()).imported_files, 0);
+		for (const [index, item] of [notes[0], memories[0]].entries()) {
+			assert.equal(item.createdAt.getTime(), date.getTime());
+			assert.equal(item.git_source.updated_at.getTime(), commitDate.getTime());
+			assert.equal(item.git_source.synced_version.getTime(), item.updatedAt.getTime());
+			if (!versions.length) continue;
+			assert.ok(item.updatedAt > versions[index]);
+			const Model = index ? Memory : Note;
+			assert.equal(await Model.findOneAndUpdate({ _id: item._id, updatedAt: versions[index] }, { $set: { content: 'stale' } }), null);
+		}
+	}
+});
+
+test('a type switch in either direction cannot create a second owner or overwrite the remote', async (t) => {
+	const { notes, memories, remote, sync, publish, read } = await syncFixture(t);
+	for (const type of ['note', 'memory']) fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntype: ' + type + '\n---\noriginal');
+	await publish('create both');
+	await sync();
+	for (const type of ['note', 'memory']) fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntype: ' + (type === 'memory' ? 'note' : 'memory') + '\n---\nswitched');
+	await publish('switch both');
+	for (let i = 0; i < 2; i++) {
+		const summary = await sync();
+		assert.equal(summary.conflicts, 2);
+		assert.equal(summary.imported_files + summary.exported_files + summary.trashed_items, 0);
+		assert.equal(notes.length, 1);
+		assert.equal(memories.length, 1);
+		for (const row of [notes[0], memories[0]]) {
+			assert.match(row.content, /original/);
+			assert.match(await read(row.git_source.file_path), /switched/);
+		}
+	}
+});
+
+test('an edit one millisecond after legacy sync protects a note from overwrite and a memory from trash', async (t) => {
+	const { notes, memories, remote, sync, publish } = await syncFixture(t);
+	fs.writeFileSync(path.join(remote.work, 'a.md'), 'Original');
+	fs.writeFileSync(path.join(remote.work, 'b.md'), '---\ntype: memory\n---\nOriginal');
+	await publish('original');
+	await sync();
+	for (const item of [notes[0], memories[0]]) {
+		delete item.git_source.synced_version;
+		item.updatedAt = new Date(item.git_source.last_synced_at.getTime() + 1);
+		item.content = 'local change';
+	}
+	fs.writeFileSync(path.join(remote.work, 'a.md'), 'Remote change');
+	fs.unlinkSync(path.join(remote.work, 'b.md'));
+	await publish('change and delete');
+	const summary = await sync();
+	assert.equal(summary.conflicts, 2);
+	assert.equal(summary.trashed_items + summary.imported_files + summary.exported_files, 0);
+	assert.equal(notes[0].content, 'local change');
+	assert.equal(memories[0].content, 'local change');
 });
