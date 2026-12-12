@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMcpToolCatalog } from '../../apps/mcp/tools/catalog.js';
-import { MCP_SERVER_INSTRUCTIONS } from '../../apps/mcp/instructions.js';
+import { buildInstructions, MCP_SERVER_INSTRUCTIONS } from '../../apps/mcp/instructions.js';
 import { FIXTURES } from './helpers/fixtures.js';
 import { createMockApi } from './helpers/mock-api.js';
 
@@ -163,4 +163,11 @@ test('only search_knowledge accepts a bounded continuation and exposes it alongs
 	assert.equal(api.lastCall.body.page, undefined);
 	assert.equal(result.structuredContent.data.next_cursor, 'third');
 	assert.equal(result.structuredContent.data.notes.page, 2);
+});
+
+test('instructions explain efficient searches and recovery within each profile', () => {
+	for (const text of ['keyword', 'per_page 2', 'semantic', 'next_cursor', 'next_offset', 'retry_after_seconds', 'three independent records', 'retrieval version']) assert.ok(MCP_SERVER_INSTRUCTIONS.includes(text));
+	const app = buildInstructions({ search_notes: true, recall_memory: true });
+	assert.doesNotMatch(app, /search_knowledge|next_cursor|next_offset|max_results|create_link|email/);
+	assert.match(app, /has_more/);
 });

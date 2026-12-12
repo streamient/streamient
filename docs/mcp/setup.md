@@ -12,6 +12,12 @@ Most MCP clients can be connected in about a minute. Use Cloud for the fastest p
 - A running Streamient instance
 - For stdio only: a personal access token (generate in **Settings → Access Tokens**)
 
+## Check the connected tools
+
+In Codex or Claude, reconnect after upgrading Streamient. Check `tools/list` for the parameters available on the selected endpoint. Use the exact field names, such as `project_id` and `expected_updated_at`. The server rejects unknown fields.
+
+The initialization response includes `capabilities.experimental["streamient/retrieval"].version`. Version 1 supports scoped search options, page and vault reads, and guarded edits. Version 2 adds search cursors and email attachment windows. On an older connection, use only the fields it advertises and supports. Upgrade the API and MCP server together if you see `unsupported_retrieval_version`.
+
 ## Authentication
 
 Streamient supports two ways to authenticate. **OAuth 2.1 is recommended** — use a personal access token only for stdio setups, scripts, or clients that don't support OAuth.

@@ -25,7 +25,7 @@ export function noteTools(api, defaultProjectId) {
       inputSchema: {
         title: z.string().describe('Note title'),
         content: z.string().optional().describe('Note content (HTML)'),
-        text_content: z.string().optional().describe('Plain text content for search'),
+        text_content: z.string().optional().describe('Search text, derived from HTML if omitted'),
         tags: z.array(z.string()).optional().describe('Tags'),
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
       },
@@ -51,7 +51,7 @@ export function noteTools(api, defaultProjectId) {
     },
 
     update_note: {
-      description: 'Update a note. For Obsidian-synced content, read_note first and send the full markdown_content, preserving frontmatter; HTML content alone is rejected. Metadata-only updates remain supported.',
+      description: 'Change at least one field. Use content for ordinary notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone.',
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {

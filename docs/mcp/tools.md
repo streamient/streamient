@@ -12,7 +12,7 @@ The full profile lists 46 tools when email and Git sync are enabled. The public 
 Start with `search_knowledge` and a specific query. Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.
 
 ```json
-{"query":"getIndexedPage","project_id":"0123456789abcdef01234567","types":["notes","memory"],"mode":"keyword","max_results":4}
+{"query":"getIndexedPage","project_id":"0123456789abcdef01234567","types":["notes","memory"],"mode":"keyword","per_page":2}
 ```
 
 All search tools accept the following options. Omit `project_id` to search across projects. For a tag-only search, pass an empty `query`.
@@ -25,7 +25,13 @@ All search tools accept the following options. Omit `project_id` to search acros
 | `per_page` | Results per collection, from 1 to 100. The default is 5. |
 | `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
 
-Use `has_more` to decide whether to continue. Semantic search considers up to 1,000 candidate chunks per collection. Use the indicated `read_tool` for the full source. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+Use semantic search for decisions and concepts. Limit `types` to the collections you need. Inline `type:` filters cannot expand that selection. Use `max_results` to cap hits across collections.
+
+For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor`. When there is no cursor, check `has_more` and increment `page`.
+
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Semantic search considers up to 1,000 candidate chunks per collection. Use the indicated `read_tool` for the full source. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+
+Read up to three independent records at once. Run heavy searches one at a time. If the server returns a rate limit, wait for `retry_after_seconds` before retrying. Check `isError` and read the JSON in `content[0].text` for the error code and recovery instructions.
 
 When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
@@ -34,7 +40,7 @@ Lists return metadata. Use a read tool for the body. List pages start at 1 and a
 ## Notes
 
 ### `create_note`
-Create a new note in a project.
+Create a new note in a project. On creation or edit, Streamient derives search text from HTML when you omit `text_content`.
 
 | Parameter      | Type   | Required | Description                |
 | -------------- | ------ | -------- | -------------------------- |
@@ -55,7 +61,7 @@ Read a note by ID. Original Markdown and frontmatter are included as `markdown_c
 | `include_markdown` | boolean | no (default: true) |
 
 ### `update_note`
-Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Ordinary notes continue to use `content` (HTML).
+Update a note. For synced content, send the full `markdown_content` from `read_note` with your edits. Preserve unrelated frontmatter. Put title/tag changes in that frontmatter when editing Markdown; separate metadata-only updates remain supported. HTML-only edits to synced notes return `409 markdown_required`. Use `content` (HTML) for ordinary notes. They reject `markdown_content`. Include at least one field to change.
 
 | Parameter      | Type   | Required |
 | -------------- | ------ | -------- |
@@ -161,6 +167,7 @@ Returns lean hits with metadata and bounded `excerpt` fields where searchable bo
 | `per_page`   | number | no       |
 | `types` | array of `notes`, `memory`, `urls`, `pages`, `vault_files` or `emails` | no |
 | `max_results` | integer from 1 to 100 | no |
+| `cursor` | string from `next_cursor` | no |
 
 ### `read_vault_file`
 Pass the `id` from a `vault_files` hit to read extracted text. Check `extraction_status` if the text is incomplete. This tool returns no file bytes.
@@ -246,11 +253,14 @@ Ingest an email into the knowledge base from raw RFC822 content or a parsed emai
 | `parsed_email` | object | no       | Pre-parsed email payload        |
 
 ### `read_email`
-Read an email by ID.
+Read an email by ID. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+| `include_attachment_text` | boolean | no |
+| `attachment_offset` | integer starting at 0 | no |
+| `attachment_limit` | integer from 1 to 20,000, default 4,000 | no |
 
 ### `list_emails`
 List emails, optionally filtered by project.
@@ -346,7 +356,7 @@ Get all links for a specific item.
 | `item_id` | string | yes      |
 
 ### `get_graph`
-Get full knowledge graph with nodes and edges.
+Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph.
 
 | Parameter            | Type    | Required | Description                        |
 | -------------------- | ------- | -------- | ---------------------------------- |

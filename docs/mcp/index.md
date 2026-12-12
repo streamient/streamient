@@ -9,6 +9,8 @@ Connect your AI tools to Streamient with the Model Context Protocol (MCP) — an
 
 Instead of copying context between tools, your assistant reads and writes the same shared memory layer your team already trusts — across sessions, projects, and clients.
 
+For coding tasks, start with a [scoped keyword search](./tools#search-and-follow-up-reads) for a function or command. Use semantic search to find earlier decisions. [Check the connected tools](./setup#check-the-connected-tools) before using new options in Codex or Claude.
+
 ## What is MCP?
 
 MCP is an open standard, developed by Anthropic, that creates a universal bridge between AI assistants and external tools. With the Streamient MCP server, your assistant can search and update your knowledge base directly — securely, and with your permission — without you leaving the chat.
@@ -26,7 +28,7 @@ With Streamient MCP, your AI assistant can:
 - **Organize by project** — work within the right project automatically
 - **Ask in natural language** — use AI chat to search, create, and analyze
 
-The server exposes **46 tools** across notes, memories, URLs, emails, projects, graph, git sync, and search. See the [Tools reference](./tools) for the full list.
+The full server profile with email and Git sync enabled exposes **46 tools** across notes, memories, URLs, emails, projects, graph, git sync, and search. See the [Tools reference](./tools) for the full list.
 
 The [Streamient CLI](/cli/) exposes the same live catalog to shells, scripts, CI jobs, and coding agents without duplicating the REST implementation.
 

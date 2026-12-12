@@ -366,6 +366,7 @@ const swaggerSpec = {
                     html_content: { type: 'string', description: 'Sanitized HTML email body. Remote image URLs are stored on data-st-remote-src until explicitly loaded by a client.' },
                     html_content_has_remote_images: { type: 'boolean' },
                     attachment_text_content: { type: 'string' },
+                    attachment_text: { type: 'object', properties: { text: { type: 'string' }, offset: { type: 'integer' }, total_chars: { type: 'integer' }, has_more: { type: 'boolean' }, next_offset: { type: 'integer', nullable: true } } },
                     excerpt: { type: 'string', description: 'Compact list excerpt. Typesense-backed list rows return this without Mongo hydration.' },
                     display_date: { type: 'string', format: 'date-time', nullable: true, description: 'Message display date using createdAt before updatedAt fallback.' },
                     thread_latest: { type: 'object', nullable: true, additionalProperties: true, description: 'Newest non-trash email in this connected thread when included by list responses for display sender/date/excerpt.' },
@@ -1453,9 +1454,16 @@ const swaggerSpec = {
 	            get: {
 	                tags: ['Emails'],
                 summary: 'Get an email',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Omit raw attachment text.' },
+                    { name: 'include_attachment_text', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return a window of extracted attachment text.' },
+                    { name: 'attachment_offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Requires include_attachment_text. Counts Unicode code points.' },
+                    { name: 'attachment_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 }, description: 'Requires include_attachment_text.' },
+                ],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
+                    400: { description: 'Invalid attachment window' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1775,13 +1783,14 @@ const swaggerSpec = {
         '/search/knowledge': {
             post: {
                 tags: ['Search'],
-                summary: 'Search knowledge (notes + memories + URLs + emails + pages)',
+                summary: 'Search notes, memories, URLs, emails, pages and vault files',
+                description: 'Set options.mcp to true for compact results, mode, max_results and cursor. Inline types cannot expand explicit MCP types. For capped searches across collections, send next_cursor as cursor with the same filters and limits instead of page. Restart after five minutes.',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, project_id: { type: 'string', description: 'Filter by project (optional)' }, per_page: { type: 'integer', description: 'Results per collection (default 5)' }, options: { type: 'object' } }, required: ['query'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, project_id: { type: 'string', description: 'Filter by project (optional)' }, per_page: { type: 'integer', description: 'Results per collection (default 5)' }, mode: { type: 'string', enum: ['keyword', 'semantic'] }, max_results: { type: 'integer', minimum: 1, maximum: 100 }, cursor: { type: 'string', maxLength: 1024 }, options: { type: 'object', properties: { mcp: { type: 'boolean' } } } }, required: ['query'] } } },
                 },
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { results: { type: 'object' } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { results: { type: 'object' }, next_cursor: { type: 'string' } } } } } },
                 },
             },
         },
@@ -2458,7 +2467,7 @@ const swaggerSpec = {
                     { name: 'semantic_threshold', in: 'query', schema: { type: 'number', default: 0.7 }, description: 'Semantic similarity threshold' },
                 ],
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } }, metadata: { type: 'object', properties: { partial: { type: 'boolean' }, failed_sources: { type: 'array', items: { type: 'string' } }, truncated: { type: 'boolean' }, node_limit: { type: 'integer' }, total_nodes: { type: 'integer', nullable: true }, nodes_truncated: { type: 'boolean' }, tags_truncated: { type: 'boolean' }, semantic_truncated: { type: 'boolean' } } } } } } } },
                 },
             },
         },

@@ -13,6 +13,10 @@ const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', ti
 
 async function isolatedIndex(t) {
 	assert.ok(process.env.MONGO_URI);
+	// Do not share the process-wide Mongo emitter across disposable databases.
+	const adapter = config.socketIO.adapter;
+	config.socketIO.adapter = 'memory';
+	t.after(() => { config.socketIO.adapter = adapter; });
 	const dbName = `streamient_index_claim_test_${crypto.randomUUID().replaceAll('-', '')}`;
 	const hostId = crypto.randomBytes(12).toString('hex');
 	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
