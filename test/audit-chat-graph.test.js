@@ -68,7 +68,7 @@ test('graph cache respects each threshold, including zero', async () => {
 		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
 		cacheGet: async key => cache.get(key), cacheSet: async (key, value) => cache.set(key, value),
 		listDocuments: async (host, type) => ({ hits: type === 'notes' ? ['a', 'b'].map(id => ({ document: { id, title: id, project_id: 'p1' } })) : [] }),
-		searchCollection: async (host, type, query) => ({ hits: [{ document: { id: query === 'a' ? 'b' : 'a' }, vector_distance: 0.4 }] }),
+		searchGraphSimilarity: async (_host, nodes) => nodes.map(({ name }) => ({ result: { hits: [{ document: { id: name === 'a' ? 'b' : 'a' }, vector_distance: 0.4 }] } })),
 	});
 	const source = readFileSync(new URL('../routes/api.js', import.meta.url), 'utf8');
 	const start = source.indexOf("router.get('/graph',");
@@ -95,10 +95,10 @@ test('graph splits the 500 node cap fairly and reports inference limits', async 
 			const hits = Array.from({ length: Math.min(perPage, found - ((page - 1) * perPage)) }, (_, index) => ({ document: { id: `${type}-${page}-${index}`, tags: ['tag'], project_id: 'p1' } }));
 			return { found, hits };
 		},
-		searchCollection: async (_host, _type, _query, { strict, filter_by }) => {
-			assert.equal(strict, true);
-			assert.match(filter_by, /^project_id:=.*p1/);
-			return { hits: [] };
+		searchGraphSimilarity: async (_host, nodes) => {
+			assert.equal(nodes.length, 50);
+			assert.ok(nodes.every((node) => node.project_id === 'p1'));
+			return nodes.map(() => ({ result: { hits: [] } }));
 		},
 	});
 	const { nodes, metadata } = await graphService.getGraphData('host', { includeSemantic: true });
@@ -130,10 +130,9 @@ test('graph preserves healthy sources through partial failure and scopes inferre
 			if (type === 'urls' && urlFails) throw Error('unavailable');
 			return { found: docs[type].length, hits: docs[type].map(document => ({ document })) };
 		},
-		searchCollection: async (_host, type) => {
-			if (type === 'memory' && semanticFails) throw Error('timeout');
-			return { hits: docs[type].map(document => ({ document, vector_distance: 0.1 })) };
-		},
+		searchGraphSimilarity: async (_host, nodes) => nodes.map(({ type }) => type === 'memory' && semanticFails
+			? { error: Error('timeout') }
+			: { result: { hits: docs[type].map(document => ({ document, vector_distance: 0.1 })) } }),
 	});
 	const first = await graphService.getGraphData('host', { includeSemantic: true });
 	assert.deepEqual(Array.from(first.metadata.failed_sources), ['urls', 'semantic:memory']);
@@ -158,14 +157,44 @@ test('semantic graph reports omitted candidates even below the node sample cap',
 		Note: {}, Memory: {}, Url: {}, Email: {}, GraphLink: { find: () => ({ lean: async () => [] }) },
 		cacheGet: async () => undefined, cacheSet: async () => {},
 		listDocuments: async (_host, type) => ({ hits: type === 'notes' ? hits : [] }),
-		searchCollection: async (_host, _type, _name, { perPage, paginate }) => {
-			assert.equal(paginate, true);
-			return { found: hits.length, hits: hits.slice(0, perPage) };
-		},
+		searchGraphSimilarity: async (_host, nodes) => nodes.map(() => ({ result: { found: hits.length, hits: hits.slice(0, 4) } })),
 	});
 	const { metadata } = await graph.getGraphData('host', { includeSemantic: true });
 	assert.equal(metadata.nodes_truncated, false);
 	assert.equal(metadata.semantic_truncated, true);
 	assert.equal(metadata.truncated, true);
+	assert.equal(metadata.partial, false);
+});
+
+test('MCP graph bounds node queries and edges and keeps manual links first', async () => {
+	const calls = [];
+	const graph = loadService('graph', {
+		Note: {}, Memory: {}, Url: {}, Email: {},
+		GraphLink: { find(filter) {
+			assert.equal(filter.host_id, 'host');
+			assert.equal(filter.$and[0].$or[0].source_type, 'notes');
+			const query = {
+				select: () => query, sort: () => query, limit: (limit) => { assert.equal(limit, 3); return query; },
+				lean: async () => [{ _id: 'manual', source_id: 'notes-0', source_type: 'notes', target_id: 'memory-0', target_type: 'memory' }],
+			};
+			return query;
+		} },
+		cacheGet: async () => undefined, cacheSet: async () => {},
+		listDocuments: async (_host, type, { perPage }) => {
+			calls.push(perPage);
+			return { found: 100, hits: Array.from({ length: perPage }, (_, index) => ({ document: { id: `${type}-${index}`, project_id: 'p1', tags: ['shared'] } })) };
+		},
+	});
+	const { nodes, edges, metadata } = await graph.getGraphData('host', { mcp: true, node_limit: 4, edge_limit: 2 });
+	assert.deepEqual(calls, [4, 4, 4]);
+	assert.deepEqual(Array.from(nodes, (node) => node.id), ['notes-0', 'memory-0', 'urls-0', 'notes-1']);
+	assert.equal(edges.length, 2);
+	assert.equal(edges[0].id, 'manual');
+	assert.ok(edges.every((edge) => nodes.some((node) => node.id === edge.source) && nodes.some((node) => node.id === edge.target)));
+	assert.equal(metadata.edge_limit, 2);
+	assert.equal(metadata.total_nodes, 300);
+	assert.equal(metadata.truncated, true);
+	assert.equal(metadata.nodes_truncated, true);
+	assert.equal(metadata.edges_truncated, true);
 	assert.equal(metadata.partial, false);
 });

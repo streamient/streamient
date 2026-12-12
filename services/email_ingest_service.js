@@ -25,10 +25,13 @@ const log = createLogger('email-ingest');
 
 const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
 const EMAIL_DATE_SORT = { createdAt: -1, updatedAt: -1 };
+const MCP_EMAIL_DATE_SORT = { ...EMAIL_DATE_SORT, _id: -1 };
 const EMAIL_THREAD_FIELDS = '_id message_id references in_reply_to createdAt updatedAt';
 const MAX_EMAIL_LIST_LIMIT = 100;
+const MAX_MCP_THREAD_LIMIT = 50;
 const THREAD_MESSAGE_ID_BATCH_SIZE = 250;
 const MCP_EMAIL_FIELDS = 'project subject from to labels mailbox';
+const MCP_THREAD_FIELDS = `${MCP_EMAIL_FIELDS} createdAt updatedAt`;
 const VALID_MAILBOXES = new Set(['inbox', 'archived', 'sent', 'spam']);
 
 function emailIndexOptions(ctx = {}) {
@@ -350,6 +353,13 @@ function emailSortTime(email = {}) {
 	const value = email.createdAt || email.updatedAt;
 	const time = value ? new Date(value).getTime() : 0;
 	return Number.isFinite(time) ? time : 0;
+}
+
+function compareMcpEmailDates(a, b) {
+	return emailSortTime(b) - emailSortTime(a)
+		|| (b.createdAt ?? -Infinity) - (a.createdAt ?? -Infinity)
+		|| (b.updatedAt ?? -Infinity) - (a.updatedAt ?? -Infinity)
+		|| stringifyObjectId(b._id).localeCompare(stringifyObjectId(a._id));
 }
 
 // Union-find over shared thread identifiers keeps grouping near-linear even when bridge messages merge large groups.
@@ -675,16 +685,36 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 	};
 }
 
-async function listMcpEmails(query, start, limit) {
-	// Sort by the same timestamp fallback as the thread list. The cursor only
-	// transfers a page-sized batch at a time and carries neither body field.
-	const cursor = Email.aggregate([
-		{ $match: Email.find(query).cast(Email) },
-		{ $project: Object.fromEntries(`${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`.split(' ').map((field) => [field, 1])) },
-		{ $set: { display_sort: { $ifNull: ['$createdAt', '$updatedAt', new Date(0)] } } },
-		{ $sort: { display_sort: -1, createdAt: -1, updatedAt: -1, _id: -1 } },
-	]).allowDiskUse(true).cursor({ batchSize: limit });
+async function* scanMcpEmailDates(query, limit) {
+	// Each date case uses the same compound index sort. Merge the indexed
+	// cursors to preserve the timestamp fallback for existing emails.
+	const cases = [
+		{ createdAt: { $ne: null } },
+		{ createdAt: null, updatedAt: { $ne: null } },
+		{ createdAt: null, updatedAt: null },
+	];
+	const cursors = cases.map((filter) => Email.find({ ...query, ...filter }, `${MCP_EMAIL_FIELDS} ${EMAIL_THREAD_FIELDS}`)
+		.sort(MCP_EMAIL_DATE_SORT).lean().cursor({ batchSize: limit }));
+	try {
+		const initial = await Promise.allSettled(cursors.map((cursor) => cursor.next()));
+		const failure = initial.find(({ status }) => status === 'rejected');
+		if (failure) throw failure.reason;
+		const heads = initial.map(({ value }) => value);
+		while (true) {
+			let best = -1;
+			for (const [index, email] of heads.entries()) {
+				if (email && (best === -1 || compareMcpEmailDates(email, heads[best]) < 0)) best = index;
+			}
+			if (best === -1) break;
+			yield heads[best];
+			heads[best] = await cursors[best].next();
+		}
+	} finally {
+		await Promise.allSettled(cursors.map((cursor) => cursor.close()));
+	}
+}
 
+async function listMcpEmails(query, start, limit) {
 	const rows = [];
 	const seen = new Set();
 	const candidates = [];
@@ -692,7 +722,7 @@ async function listMcpEmails(query, start, limit) {
 
 	async function appendThreads() {
 		// Include bridges older than this page before selecting the next thread.
-		const members = await collectThreadEmails(query, candidates, EMAIL_THREAD_FIELDS);
+		const members = await collectThreadEmails(query, candidates, { projection: EMAIL_THREAD_FIELDS });
 		for (const member of members) seen.add(stringifyObjectId(member._id));
 		for (const email of collapseEmailsByThread(members)) {
 			if (threads++ < start) continue;
@@ -703,18 +733,14 @@ async function listMcpEmails(query, start, limit) {
 		candidates.length = 0;
 	}
 
-	try {
-		for await (const email of cursor) {
-			if (seen.has(stringifyObjectId(email._id))) continue;
-			candidates.push(email);
-			if (candidates.length < limit - rows.length) continue;
-			await appendThreads();
-			if (rows.length === limit) break;
-		}
-		if (candidates.length) await appendThreads();
-	} finally {
-		await cursor.close();
+	for await (const email of scanMcpEmailDates(query, limit)) {
+		if (seen.has(stringifyObjectId(email._id))) continue;
+		candidates.push(email);
+		if (candidates.length < limit - rows.length) continue;
+		await appendThreads();
+		if (rows.length === limit) break;
 	}
+	if (candidates.length) await appendThreads();
 	return rows;
 }
 
@@ -852,9 +878,10 @@ export async function countEmails(host_id) {
 	return Email.countDocuments({ host_id, in_trash: { $ne: true } });
 }
 
-async function collectThreadEmails(query, roots, projection) {
-	const threadDocs = [...roots];
+async function collectThreadEmails(query, roots, { projection, compact = false } = {}) {
+	const threadDocs = compact ? roots.map(compactThreadSortFields) : [...roots];
 	const seenIds = new Set(roots.map((doc) => stringifyObjectId(doc._id)));
+	const compactExclusions = compact ? [...seenIds] : null;
 	const seenMessageIds = new Set();
 	const queue = [];
 
@@ -867,13 +894,22 @@ async function collectThreadEmails(query, roots, projection) {
 		}
 	}
 
+	function visit(doc) {
+		const id = stringifyObjectId(doc._id);
+		if (seenIds.has(id)) return;
+		seenIds.add(id);
+		if (compactExclusions?.length < THREAD_MESSAGE_ID_BATCH_SIZE) compactExclusions.push(id);
+		threadDocs.push(compact ? compactThreadSortFields(doc) : doc);
+		enqueueIdentifiers(doc);
+	}
+
 	for (const root of roots) enqueueIdentifiers(root);
 	for (let next = 0; next < queue.length;) {
 		const batch = queue.slice(next, next + THREAD_MESSAGE_ID_BATCH_SIZE);
 		next += batch.length;
 		const linkedQuery = Email.find({
 			...query,
-			_id: { $nin: [...seenIds] },
+			_id: { $nin: compactExclusions || [...seenIds] },
 			$or: [
 				{ message_id: { $in: batch, $type: 'string', $gt: '' } },
 				{ references: { $in: batch } },
@@ -881,24 +917,42 @@ async function collectThreadEmails(query, roots, projection) {
 			],
 		});
 		if (projection) linkedQuery.select(projection);
+		if (compact) {
+			const cursor = linkedQuery.lean().cursor({ batchSize: THREAD_MESSAGE_ID_BATCH_SIZE });
+			for await (const doc of cursor) visit(doc);
+			continue;
+		}
 		const linked = await linkedQuery.lean();
 
 		// Date ties retain the previous first-matching message ID priority.
 		const positions = new Map(batch.map((id, index) => [id, index]));
 		const firstPosition = (doc) => [doc.message_id, ...(doc.references || []), doc.in_reply_to]
 			.reduce((first, id) => Math.min(first, positions.get(id) ?? Infinity), Infinity);
-		for (const { doc } of linked.map((doc) => ({ doc, position: firstPosition(doc) })).sort((a, b) => a.position - b.position)) {
-			seenIds.add(stringifyObjectId(doc._id));
-			threadDocs.push(doc);
-			enqueueIdentifiers(doc);
-		}
+		for (const { doc } of linked.map((doc) => ({ doc, position: firstPosition(doc) })).sort((a, b) => a.position - b.position)) visit(doc);
 	}
 
 	return threadDocs;
 }
 
-export async function getEmailThread(host_id, emailId, { order = 'asc' } = {}) {
+function compactThreadSortFields({ _id, createdAt, updatedAt }) {
+	return { _id, createdAt, updatedAt };
+}
+
+export async function getEmailThread(host_id, emailId, { order = 'asc', mcp = false, page = 1, limit = 20 } = {}) {
 	const query = { host_id, in_trash: { $ne: true } };
+	if (mcp) {
+		const start = (page - 1) * limit;
+		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_MCP_THREAD_LIMIT) throw Object.assign(new Error('Use a positive thread page and 1–50 messages.'), { status: 400 });
+		const root = await Email.findOne({ ...query, _id: emailId }, EMAIL_THREAD_FIELDS).lean();
+		const threadDocs = root ? await collectThreadEmails(query, [root], { projection: EMAIL_THREAD_FIELDS, compact: true }) : [];
+		threadDocs.sort((a, b) => (order === 'desc' ? compareMcpEmailDates(a, b) : compareMcpEmailDates(b, a)));
+		const ids = threadDocs.slice(start, start + limit).map(({ _id }) => _id);
+		const docs = ids.length ? await Email.find({ ...query, _id: { $in: ids } }, MCP_THREAD_FIELDS).lean() : [];
+		const docsById = new Map(docs.map((doc) => [stringifyObjectId(doc._id), doc]));
+		const emails = ids.map((id) => docsById.get(stringifyObjectId(id))).filter(Boolean);
+		return { emails, page, limit, total: threadDocs.length, has_more: start + limit < threadDocs.length };
+	}
+
 	const root = await Email.findOne({ ...query, _id: emailId }).lean();
 	if (!root) return [];
 

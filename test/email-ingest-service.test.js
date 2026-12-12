@@ -288,37 +288,41 @@ describe('Email ingest storage service', () => {
 		assert.deepEqual(await getEmailThread('host-1', 'trashed'), []);
 	});
 
-	it('MCP consumes only the requested thread page with metadata only and respects older bridges', async (t) => {
-		const docs = Array.from({ length: 1000 }, (_, index) => ({ _id: `doc-${index}`, subject: `Email ${index}`, message_id: `m${index}`, text_content: 'private body', attachment_text_content: 'private attachment' }));
+	it('MCP merges indexed mailbox cursors and stops at the requested page across older bridges', async () => {
+		const docs = Array.from({ length: 1000 }, (_, index) => ({ _id: `doc-${index}`, subject: `Email ${index}`, message_id: `m${index}`, createdAt: new Date(1000 - index), text_content: 'private body', attachment_text_content: 'private attachment' }));
 		docs[0].references = ['missing-root'];
 		docs[1].references = ['other-root'];
 		docs[999].references = ['missing-root', 'other-root'];
+		docs[3].updatedAt = docs[3].createdAt;
+		delete docs[3].createdAt;
 		let consumed = 0;
 		let closed = 0;
 		const scoutQueries = [];
-		t.mock.method(Email, 'aggregate', (pipeline) => {
-			assert.deepEqual(pipeline[0].$match, { host_id: 'host-1', in_trash: false, project: Email.schema.path('project').cast('507f1f77bcf86cd799439011') });
-			const fields = Object.keys(pipeline[1].$project);
-			assert.ok(!fields.includes('text_content') && !fields.includes('attachment_text_content'));
-			const aggregate = {
-				allowDiskUse: () => aggregate,
-				cursor: ({ batchSize }) => {
-					assert.equal(batchSize, 5);
-					return {
-						async close() { closed++; },
-						async *[Symbol.asyncIterator]() {
-							for (const doc of docs) {
-								consumed++;
-								yield doc;
-							}
-						},
-					};
-				},
-			};
-			return aggregate;
-		});
-		Email.find = (filter) => {
-			if (!filter._id) return originalEmailFind.call(Email, filter);
+		Email.find = (filter, projection) => {
+			if (!filter._id) {
+				assert.equal(filter.host_id, 'host-1');
+				assert.equal(filter.project, '507f1f77bcf86cd799439011');
+				assert.equal(filter.in_trash, false);
+				assert.doesNotMatch(projection, /text_content/);
+				const rows = docs.filter((doc) => filter.createdAt ? doc.createdAt : !doc.createdAt && (filter.updatedAt ? doc.updatedAt : !doc.updatedAt));
+				let index = 0;
+				const query = {
+					sort(sort) { assert.deepEqual(sort, { createdAt: -1, updatedAt: -1, _id: -1 }); return query; },
+					lean: () => query,
+					cursor: ({ batchSize }) => {
+						assert.equal(batchSize, 5);
+						return {
+							async close() { closed++; },
+							async next() {
+								const doc = rows[index++];
+								if (doc) consumed++;
+								return doc;
+							},
+						};
+					},
+				};
+				return query;
+			}
 			const matches = docs.filter((doc) => !filter._id.$nin.includes(doc._id)
 				&& filter.$or.some((clause) => Object.entries(clause).some(([key, criteria]) => [doc[key]].flat().some((value) => criteria.$in.includes(value)))));
 			const query = { select(fields) { scoutQueries.push(fields); return query; }, lean: async () => matches };
@@ -329,11 +333,53 @@ describe('Email ingest storage service', () => {
 		assert.deepEqual(first.map((email) => email._id), ['doc-0', 'doc-2', 'doc-3', 'doc-4', 'doc-5']);
 		assert.ok(first.every((email) => email.thread_latest_id === email._id && !Object.hasOwn(email, 'text_content') && !Object.hasOwn(email, 'attachment_text_content')));
 		assert.equal(consumed, 6);
-		assert.equal(closed, 1);
+		assert.equal(closed, 3);
 		assert.equal(scoutQueries.length, 3);
 		const second = await listEmails('host-1', project, { mcp: true, limit: 5, page: 2 });
 		assert.deepEqual(second.map((email) => email._id), ['doc-6', 'doc-7', 'doc-8', 'doc-9', 'doc-10']);
 		assert.ok(scoutQueries.every((fields) => !fields.includes('text_content')));
+	});
+
+	it('MCP discovers a full thread on slim metadata and loads only the requested message page', async () => {
+		const docs = Array.from({ length: 41 }, (_, index) => ({
+			_id: `m-${String(index).padStart(2, '0')}`,
+			message_id: `message-${index}`,
+			in_reply_to: index ? `message-${index - 1}` : '',
+			subject: 'Subject',
+			updatedAt: new Date(Math.floor(index / 2) * 1000),
+			text_content: 'Private body',
+			attachment_text_content: 'Private attachment',
+		}));
+		const projectFields = (doc, projection) => Object.fromEntries(Object.entries(doc).filter(([field]) => field === '_id' || projection.split(' ').includes(field)));
+		Email.findOne = (query, projection) => ({ lean: async () => {
+			assert.equal(query.host_id, 'host-1');
+			assert.deepEqual(query.in_trash, { $ne: true });
+			assert.doesNotMatch(projection, /text_content|subject/);
+			const doc = docs.find((candidate) => candidate._id === query._id);
+			return doc ? projectFields(doc, projection) : null;
+		} });
+		Email.find = (query, projection) => {
+			if (query._id.$in) {
+				assert.doesNotMatch(projection, /text_content|references|in_reply_to/);
+				assert.deepEqual(query._id.$in, ['m-08', 'm-07', 'm-06', 'm-05']);
+				return { lean: async () => docs.filter((doc) => query._id.$in.includes(doc._id)).map((doc) => projectFields(doc, projection)) };
+			}
+			let linked;
+			let selected;
+			const lookup = { select(fields) {
+				assert.doesNotMatch(fields, /text_content|subject/);
+				selected = fields;
+				linked = docs.filter((doc) => !query._id.$nin.includes(doc._id) && query.$or.some((clause) => Object.entries(clause).some(([field, criteria]) => criteria.$in.includes(doc[field]))));
+				return lookup;
+			}, lean: () => ({ cursor: () => ({ async *[Symbol.asyncIterator]() { yield* linked.map((doc) => projectFields(doc, selected)); } }) }) };
+			return lookup;
+		};
+		const page = await getEmailThread('host-1', 'm-00', { mcp: true, page: 9, limit: 4, order: 'desc' });
+		assert.deepEqual(page.emails.map((email) => email._id), ['m-08', 'm-07', 'm-06', 'm-05']);
+		assert.ok(page.emails.every((email) => email.subject === 'Subject' && !('text_content' in email) && !('in_reply_to' in email)));
+		assert.deepEqual({ page: page.page, limit: page.limit, total: page.total, has_more: page.has_more }, { page: 9, limit: 4, total: 41, has_more: true });
+		assert.deepEqual(await getEmailThread('host-1', 'missing', { mcp: true }), { emails: [], page: 1, limit: 20, total: 0, has_more: false });
+		await assert.rejects(getEmailThread('host-1', 'm-00', { mcp: true, limit: 51 }), { status: 400 });
 	});
 
 });
