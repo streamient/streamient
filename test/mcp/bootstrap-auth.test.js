@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
+import { createBootstrap, sendRequestError } from '../../apps/mcp/lib/bootstrap.js';
+import { needsDefaultProject } from '../../apps/mcp/lib/registration.js';
+import { createStdioLimiter } from '../../apps/mcp/lib/tool-limits.js';
 
-const source = readFileSync(new URL('../../apps/mcp/server.js', import.meta.url), 'utf8');
-const start = source.indexOf('async function resolveDefaultProjectId');
-const end = source.indexOf('\nfunction logMcpRequest', start);
-const context = vm.createContext({ bootstrapCache: new Map(), BOOTSTRAP_TTL_MS: 600000, BOOTSTRAP_CACHE_LIMIT: 2 });
-vm.runInContext(source.slice(start, end), context);
+const resolveBootstrap = createBootstrap();
 
 test('bootstrap validates credentials even with project overrides and a warm cache', async () => {
     let rejected = false;
@@ -17,20 +14,19 @@ test('bootstrap validates credentials even with project overrides and a warm cac
         return { features: { email_ingest: false } };
     } };
     const options = { projectId: '507f1f77bcf86cd799439011', cacheKey: 'token' };
-    const first = await context.resolveBootstrap(api, options);
+    const first = await resolveBootstrap(api, options);
     assert.equal(first.emailFeatureEnabled, false);
-    assert.equal((await context.resolveBootstrap(api, options)).cacheHit, false);
-    assert.equal(context.bootstrapCache.size, 0);
+    assert.equal((await resolveBootstrap(api, options)).cacheHit, false);
     rejected = true;
-    await assert.rejects(context.resolveBootstrap(api, options), { status: 401 });
-    for (let i = 0; i < 3; i++) await assert.rejects(context.resolveBootstrap(api, { ...options, cacheKey: `invalid-${i}` }), { status: 401 });
+    await assert.rejects(resolveBootstrap(api, options), { status: 401 });
+    for (let i = 0; i < 3; i++) await assert.rejects(resolveBootstrap(api, { ...options, cacheKey: `invalid-${i}` }), { status: 401 });
 });
 
 test('request errors keep rate limits distinct from server failures', () => {
     const send = (err) => {
         const reply = { headers: {} };
         const res = { setHeader: (name, value) => { reply.headers[name] = value; }, status: (code) => { reply.status = code; return res; }, json: (body) => { reply.body = body; return res; } };
-        context.sendRequestError(res, err);
+        sendRequestError(res, err);
         return reply;
     };
     assert.equal(send({ status: 401 }).status, 401);
@@ -42,24 +38,55 @@ test('request errors keep rate limits distinct from server failures', () => {
 });
 
 
-test('default project cache evicts oldest and expired entries while revalidating every request', async () => {
-    let checks = 0;
-    let projects = 0;
-    const api = { get: async (path) => {
-        if (path === '/features') { checks++; return { features: {} }; }
-        assert.equal(path, '/projects');
-        projects++;
-        return { projects: [{ is_default: true, _id: 'default' }] };
+test('validate once per request and never cache access grants or feature flags', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const resolve = createBootstrap({ limit: 2, ttlMs: 1000 });
+    const paths = [];
+    const api = { get: async path => {
+        paths.push(path);
+        return { features: { email_ingest: paths.length === 1 }, default_project_id: path.includes('?') ? 'default' : undefined };
     } };
-    const get = (cacheKey) => context.resolveBootstrap(api, { cacheKey });
-    await get('a');
-    assert.equal((await get('a')).cacheHit, true);
+    const get = (cacheKey) => resolve(api, { cacheKey });
+    assert.equal((await get('a')).emailFeatureEnabled, true);
+    const second = await get('a');
+    assert.equal(second.cacheHit, true);
+    assert.equal(second.defaultProjectId, 'default');
+    assert.equal(second.emailFeatureEnabled, false);
+    await assert.rejects(resolve({ get: async () => { throw Object.assign(new Error(), { status: 401 }); } }, { cacheKey: 'a' }), { status: 401 });
     await get('b');
     await get('c');
-    assert.deepEqual([...context.bootstrapCache.keys()], ['b', 'c']);
-    for (const entry of context.bootstrapCache.values()) entry.expires = 0;
-    await get('d');
-    assert.deepEqual([...context.bootstrapCache.keys()], ['d']);
-    assert.equal(checks, 5);
-    assert.equal(projects, 4);
+    assert.equal((await get('a')).cacheHit, false);
+    t.mock.timers.tick(1001);
+    assert.equal((await get('a')).cacheHit, false);
+    await resolve(api, { needsProject: false, cacheKey: 'b' });
+    const lookup = '/features?default_project=1';
+    assert.deepEqual(paths, [lookup, '/features', lookup, lookup, lookup, lookup, '/features']);
+    await assert.rejects(resolve({ get: async () => ({ features: {} }) }), /No default project/);
+});
+
+test('only tools which use a missing default require project resolution', () => {
+    const call = (name, project_id) => ({ method: 'tools/call', params: { name, arguments: { project_id } } });
+    for (const name of ['store_memory', 'create_note', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']) {
+        assert.equal(needsDefaultProject(call(name)), true);
+        assert.equal(needsDefaultProject(call(name, 'override')), false);
+    }
+    assert.equal(needsDefaultProject([call('search_notes'), call('search_knowledge'), { method: 'initialize' }]), false);
+    assert.equal(needsDefaultProject([call('search_memory'), call('store_memory')]), true);
+});
+
+test('stdio enforces local concurrency, releases on failure and resets heavy calls each minute', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const limit = createStdioLimiter();
+    const invoke = (run = () => 'ok', toolName = 'delete_note') => limit({ toolName, run });
+    const { promise, resolve } = Promise.withResolvers();
+    const first = invoke(() => promise);
+    assert.match((await invoke()).content[0].text, /Too many concurrent/);
+    assert.equal(await invoke(undefined, 'search_notes'), 'ok');
+    resolve();
+    await first;
+    await assert.rejects(invoke(() => { throw new Error('failed'); }), /failed/);
+    for (let n = 3; n < 30; n++) assert.equal(await invoke(), 'ok');
+    assert.match((await invoke()).content[0].text, /Rate limit exceeded/);
+    t.mock.timers.tick(60000);
+    assert.equal(await invoke(), 'ok');
 });

@@ -243,6 +243,24 @@ describe('Project settings API', () => {
 		}
 	});
 
+	it('resolves only the active tenant default ID on explicit feature requests', async () => {
+		const server = await createServer();
+		try {
+			const calls = [];
+			Project.findOne = query => ({ select: fields => ({ lean: async () => {
+				calls.push({ query, fields });
+				return projects[0];
+			} }) });
+			const features = await (await request(server, 'GET', '/features')).json();
+			assert.equal(calls.length, 0);
+			const bootstrap = await (await request(server, 'GET', '/features?default_project=1')).json();
+			assert.deepEqual(calls, [{ query: { host_id: 'host-1', is_active: true, is_default: true }, fields: '_id' }]);
+			assert.deepEqual(bootstrap, { ...features, default_project_id: 'project-1' });
+		} finally {
+			await new Promise(resolve => server.close(resolve));
+		}
+	});
+
 	it('reports Obsidian access with the same hosted and self-hosted matrix as Git Sync', async () => {
 		const server = await createServer();
 		try {

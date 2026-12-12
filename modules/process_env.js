@@ -5,9 +5,6 @@
 
 // REMEMBER THAT VALUES ARE ALWAYS STRINGS !!!
 
-
-console.log('--- Loading environment variables ---')
-
 process.env.CRAWLEE_PERSIST_STORAGE = 'false';
 
 // General warning when run in desktop mode
