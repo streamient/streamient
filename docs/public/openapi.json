@@ -2973,6 +2973,16 @@
           "Projects"
         ],
         "summary": "List projects",
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return only active project IDs, names, colors and default status."
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -3063,6 +3073,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return only active project IDs, names, colors and default status."
           }
         ],
         "responses": {
@@ -4098,6 +4116,19 @@
             }
           }
         },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
+          }
+        ],
         "responses": {
           "201": {
             "description": "Created",
@@ -4183,6 +4214,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
           }
         ],
         "requestBody": {
@@ -4477,6 +4519,19 @@
             }
           }
         },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
+          }
+        ],
         "responses": {
           "201": {
             "description": "Created",
@@ -4553,6 +4608,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
           }
         ],
         "requestBody": {
@@ -5051,6 +5117,14 @@
               "default": 4000
             },
             "description": "Requires include_attachment_text."
+          },
+          {
+            "name": "attachment_only",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Requires include_attachment_text. Returns only IDs and the attachment section."
           }
         ],
         "responses": {
@@ -5291,6 +5365,14 @@
               "maximum": 50,
               "default": 20
             }
+          },
+          {
+            "name": "thread_snapshot",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "With mcp=true, reuse a validated thread order when available."
           }
         ],
         "responses": {
@@ -5617,7 +5699,7 @@
           "URLs"
         ],
         "summary": "Update a URL",
-        "description": "Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.",
+        "description": "When cleanup_pending is true, the edit succeeded. The indexer will retry deleting crawled pages.",
         "parameters": [
           {
             "name": "id",
@@ -6696,6 +6778,9 @@
           },
           "400": {
             "description": "Invalid search filters"
+          },
+          "409": {
+            "description": "Search changed or returned an incomplete page. Restart at page 1."
           }
         }
       }
@@ -8377,7 +8462,7 @@
         "tags": [
           "Graph"
         ],
-        "summary": "Get all links for an item",
+        "summary": "Get direct links for an item",
         "parameters": [
           {
             "name": "itemId",
@@ -8386,6 +8471,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return one page of links, newest first."
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page number when mcp=true."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "description": "Page size when mcp=true."
           }
         ],
         "responses": {

@@ -7,7 +7,7 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 The full profile lists 46 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
 
-Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 3 adds limits for saved URL text, email threads and graphs. Reconnect after a server upgrade to refresh the tool list.
+Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Reconnect after a server upgrade to refresh the tool list.
 
 ## Search and follow-up reads
 
@@ -29,13 +29,15 @@ All search tools accept the following options. Omit `project_id` to search acros
 
 Use semantic search for decisions and concepts. Choose `types` first to reduce the number of collections searched. For example, to find a command in vault files, use `{"query":"pnpm build","types":["vault_files"],"mode":"keyword","per_page":2}` with your project ID. Use `max_results` to cap the combined response. Each selected collection can still require a search.
 
-Use `type:note` for an inline filter. In keyword mode, code such as `type: "draft"` keeps the space after the colon and stays part of the query. Inline filters must agree with the tool and the selected types. Supply a query, a type or a nonblank tag. Use `*` to request all matching records explicitly.
+Use `type:note` for an inline filter. In keyword mode, code such as `type: "draft"` or `tag: "release"` keeps the space after the colon and stays part of the query. Inline filters must agree with the tool and the selected types. Supply a query, a type or a nonblank tag. Use `*` to request all matching records explicitly.
 
-For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
+For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor` or `search_changed`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
 
-Search previews show up to 400 characters per text field and up to 20 entries per metadata list. In version 3, `metadata_truncated` flags shortened fields in URL results and email thread summaries. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page and vault hits can include a character offset for the matching passage. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, URL lists and email thread summaries. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
 
 Read up to three independent records at once. Run heavy searches one at a time. If the server returns a rate limit, wait for `retry_after_seconds` before retrying. Check `isError` and read the JSON in `content[0].text` for the error code and recovery instructions.
+
+In version 4, note and memory writes return a short receipt with the ID, project, title, edit timestamp and any warnings. Set `return_full` to `true` when you need the body back. Hosted MCP accepts JSON requests up to 2 MiB, including the tool arguments. For a larger linked Markdown file, edit the original file in the vault. Sending only the first part would replace the full file.
 
 After a write, `search_pending: true` means the record is saved and indexing is still in progress. Keep the returned ID. Use the saved result or read by ID if you need to verify it immediately. Avoid repeating the write when search has no match yet.
 
@@ -55,6 +57,7 @@ Create a new note in a project. When you supply HTML, Streamient derives search 
 | `text_content` | string | no       | Plain text version         |
 | `tags`         | array  | no       | List of tags               |
 | `project_id`   | string | no       | Project ID (default: auto) |
+| `return_full` | boolean | no | Include the saved body |
 
 ### `read_note`
 Use `include_markdown: false` to request HTML instead of Markdown for linked notes. Each response contains one body format.
@@ -78,6 +81,7 @@ Update a note. For synced content, send the full `markdown_content` from `read_n
 | `text_content` | string | no       |
 | `tags`         | array  | no       |
 | `expected_updated_at` | ISO timestamp | no |
+| `return_full` | boolean | no |
 
 ### `delete_note`
 Delete a note by ID.
@@ -116,6 +120,7 @@ Store a new memory — persist conversation context, decisions, or learnings.
 | `tags`       | array  | no       | List of tags                  |
 | `source`     | string | no       | Source attribution             |
 | `project_id` | string | no       | Project ID (default: auto)    |
+| `return_full` | boolean | no | Include the saved body |
 
 ### `recall_memory`
 Search memories semantically for prior decisions, debugging history, user preferences, task outcomes, or agent-scoped learnings.
@@ -151,6 +156,7 @@ Update an existing memory.
 | `content` | string | no       |
 | `tags`    | array  | no       |
 | `expected_updated_at` | ISO timestamp | no |
+| `return_full` | boolean | no |
 
 ### `delete_memory`
 Delete a memory by ID.
@@ -233,7 +239,7 @@ Read a saved URL by ID. Version 3 returns up to 4,000 characters by default. Con
 | `limit`   | number | no (1 to 20,000) |
 
 ### `update_url`
-Update a saved URL.
+Update a saved URL. If `cleanup_pending` is true, the URL was saved and the indexer will retry removing crawled pages. Keep the saved result and avoid repeating the edit.
 
 | Parameter       | Type    | Required |
 | --------------- | ------- | -------- |
@@ -261,12 +267,13 @@ Ingest an email into the knowledge base from raw RFC822 content or a parsed emai
 | `parsed_email` | object | no       | Pre-parsed email payload        |
 
 ### `read_email`
-Read an email by ID. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default.
+Read an email by ID. Set `include_attachment_text` to `true` to get extracted text in `attachment_text.text`. Use `attachment_text.next_offset` for the next window while `has_more` is true. Offsets count Unicode code points. The server omits attachment text by default. To read the next attachment section without repeating the message body, set both `include_attachment_text` and `attachment_only` to true.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
 | `include_attachment_text` | boolean | no |
+| `attachment_only` | boolean | no |
 | `attachment_offset` | integer starting at 0 | no |
 | `attachment_limit` | integer from 1 to 20,000, default 4,000 | no |
 
@@ -359,11 +366,13 @@ Create a link between two items.
 | `label`       | string | no       | Optional link label       |
 
 ### `get_links`
-Get all links for a specific item.
+Version 4 returns one page of direct links. Increase `page` while `has_more` is true. Earlier versions return an array of all links.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `item_id` | string | yes      |
+| `page` | integer starting at 1 | no |
+| `limit` | integer from 1 to 100, default 50 | no |
 
 ### `get_graph`
 Get nodes and edges across notes, memories and URLs. Check `metadata.partial` and `metadata.failed_sources` for unavailable sources. Check `metadata.truncated` and the node, tag and semantic flags before drawing conclusions from missing links. Use a project filter to narrow the graph. In version 3, check `metadata.edges_truncated` before treating the returned connections as complete. Use `get_links` for one item.
@@ -378,11 +387,14 @@ Get nodes and edges across notes, memories and URLs. Check `metadata.partial` an
 | `edge_limit` | number | no | Maximum connections (default and maximum 200) |
 
 ### `traverse_graph`
-Get item and all its direct connections in the knowledge graph.
+Version 4 returns one page of direct links for the starting record. Request `include_connected_ids` to also list the distinct connected IDs on this page.
 
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `item_id` | string | yes      |
+| `page` | integer starting at 1 | no |
+| `limit` | integer from 1 to 100, default 50 | no |
+| `include_connected_ids` | boolean, default false | no |
 
 ### `delete_link`
 Delete a link between two items.

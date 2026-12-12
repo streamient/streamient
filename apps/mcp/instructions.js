@@ -13,6 +13,7 @@ export function buildInstructions(tools, retrievalVersion = MCP_RETRIEVAL_VERSIO
 	const readArgs = tools.read_page || tools.read_vault_file || (retrievalVersion >= 2 && tools.read_email) ? ' Use `read_args` when a search hit provides them.' : '';
 	const guardedEdits = scoped && (tools.update_note || tools.update_memory) ? '\n- Before editing a note or memory, read it and pass its `updated_at` as `expected_updated_at`.' : '';
 	const writeVisibility = retrievalVersion >= 3 ? '\n- A write with `search_pending: true` can be read by ID while search indexing is pending.' : '';
+	const receipts = retrievalVersion >= 4 ? ' Note and memory writes return receipts. Set \`return_full\` only if you need the saved body.' : '';
 	const correction = tools.update_memory && tools.create_link
 		? 'Update an existing record to correct it. Lead with the correction, name what it supersedes and use `create_link` for evidence and any required completion record.'
 		: 'This profile cannot update or link records. If a correction is required, identify the superseded record and explain the correction in the new record.';
@@ -30,7 +31,7 @@ export function buildInstructions(tools, retrievalVersion = MCP_RETRIEVAL_VERSIO
 - Record the reusable lesson first. Include the reason, project, and supporting commit, chat, or test. Distinguish **user decision**, **verified outcome**, and **unverified inference**.
 - ${correction}${guardedEdits}
 - Preserve the session's completion-memory requirement, including concise records for trivial turns. Avoid inventing conventions. Use \`suggest_memory_tags\` before creating tags. Pass the selected \`project_id\` explicitly when creating records.
-- Include unfinished acceptance checks, failed or skipped tests, and unverified deployment or user-facing behavior in the final reply, not only in saved memories.${writeVisibility}`;
+- Include unfinished acceptance checks, failed or skipped tests, and unverified deployment or user-facing behavior in the final reply, not only in saved memories.${writeVisibility}${receipts}`;
 }
 
 export const MCP_SERVER_INSTRUCTIONS = buildInstructions({ search_knowledge: true, update_memory: true, create_link: true, search_emails: true, read_page: true, read_vault_file: true, read_url: true, read_email: true });

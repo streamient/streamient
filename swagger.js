@@ -4,6 +4,8 @@ const textRangeParameters = [
     { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 } },
 ];
 const compactWrite = { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return saved URL metadata without extracted text or rendered HTML.' };
+const publicProjects = { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Return only active project IDs, names, colors and default status.' };
+const writeReceipt = { name: 'mcp', in: 'query', schema: { type: 'string', enum: ['compact'] }, description: 'Use compact to get a write receipt without the record body.' };
 const swaggerSpec = {
     openapi: '3.0.3',
     info: {
@@ -807,6 +809,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Projects'],
                 summary: 'List projects',
+                parameters: [publicProjects],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { projects: { type: 'array', items: { $ref: '#/components/schemas/Project' } } } } } } },
                 },
@@ -828,7 +831,7 @@ const swaggerSpec = {
 	            get: {
                 tags: ['Projects'],
                 summary: 'Get a project',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, publicProjects],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { project: { $ref: '#/components/schemas/Project' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1249,6 +1252,7 @@ const swaggerSpec = {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } }, required: ['title'] } } },
                 },
+                parameters: [writeReceipt],
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
                 },
@@ -1267,7 +1271,7 @@ const swaggerSpec = {
             put: {
                 tags: ['Notes'],
                 summary: 'Update a note',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
@@ -1324,6 +1328,7 @@ const swaggerSpec = {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } }, required: ['title'] } } },
                 },
+                parameters: [writeReceipt],
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { memory: { $ref: '#/components/schemas/Memory' } } } } } },
                 },
@@ -1342,7 +1347,7 @@ const swaggerSpec = {
             put: {
                 tags: ['Memories'],
                 summary: 'Update a memory',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
@@ -1461,6 +1466,7 @@ const swaggerSpec = {
                     { name: 'include_attachment_text', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return a window of extracted attachment text.' },
                     { name: 'attachment_offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Requires include_attachment_text. Counts Unicode code points.' },
                     { name: 'attachment_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 }, description: 'Requires include_attachment_text.' },
+                    { name: 'attachment_only', in: 'query', schema: { type: 'boolean' }, description: 'Requires include_attachment_text. Returns only IDs and the attachment section.' },
                 ],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
@@ -1503,6 +1509,7 @@ const swaggerSpec = {
                     { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return one page of message summaries.' },
                     { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
                     { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+                    { name: 'thread_snapshot', in: 'query', schema: { type: 'boolean' }, description: 'With mcp=true, reuse a validated thread order when available.' },
                 ],
                 responses: {
                     200: { description: 'Full conversation or a page of summaries with mcp=true', content: { 'application/json': { schema: { type: 'object', properties: { thread: { oneOf: [
@@ -1570,6 +1577,7 @@ const swaggerSpec = {
                 tags: ['URLs'],
                 summary: 'Update a URL',
                 description: 'Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.',
+                description: 'When cleanup_pending is true, the edit succeeded. The indexer will retry deleting crawled pages.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
@@ -1799,6 +1807,7 @@ const swaggerSpec = {
                     content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, project_id: { type: 'string', description: 'Filter by project (optional)' }, per_page: { type: 'integer', description: 'Results per collection (default 5)' }, mode: { type: 'string', enum: ['keyword', 'semantic'] }, max_results: { type: 'integer', minimum: 1, maximum: 100 }, cursor: { type: 'string', maxLength: 1024 }, options: { type: 'object', properties: { mcp: { type: 'boolean' } } } }, required: ['query'] } } },
                 },
                 responses: {
+                    409: { description: 'Search changed or returned an incomplete page. Restart at page 1.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { results: { type: 'object' }, next_cursor: { type: 'string' } } } } } },
                 },
             },
@@ -2458,8 +2467,13 @@ const swaggerSpec = {
         '/links/{itemId}': {
             get: {
                 tags: ['Graph'],
-                summary: 'Get all links for an item',
-                parameters: [{ name: 'itemId', in: 'path', required: true, schema: { type: 'string' } }],
+                summary: 'Get direct links for an item',
+                parameters: [
+                    { name: 'itemId', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Return one page of links, newest first.' },
+                    { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, description: 'Page number when mcp=true.' },
+                    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 }, description: 'Page size when mcp=true.' },
+                ],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { links: { type: 'array', items: { $ref: '#/components/schemas/GraphLink' } } } } } } },
                 },

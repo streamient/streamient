@@ -33,7 +33,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 				return {};
 			},
 			post: async (path, body) => {
-				if (path === '/memories') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
+				if (path === '/memories?mcp=compact') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
 				if (path === '/search/knowledge') return { results: { notes: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }] } };
 				if (path.endsWith('/git-repos')) return { repo: { _id: '507f1f77bcf86cd799439066', repo_url: body.repo_url } };
 				return {};

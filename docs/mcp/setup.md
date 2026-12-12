@@ -16,7 +16,7 @@ Most MCP clients can be connected in about a minute. Use Cloud for the fastest p
 
 In Codex or Claude, reconnect after upgrading Streamient. Check `tools/list` for the parameters available on the selected endpoint. Use the exact field names, such as `project_id` and `expected_updated_at`. The server rejects unknown fields.
 
-The initialization response includes `capabilities.experimental["streamient/retrieval"].version`. Version 1 supports scoped search options, page and vault reads, and guarded edits. Version 2 adds search cursors and email attachment windows. On an older connection, use only the fields it advertises and supports. Upgrade the API and MCP server together if you see `unsupported_retrieval_version`.
+The initialization response includes `capabilities.experimental["streamient/retrieval"].version`. Version 1 supports scoped search options, page and vault reads, and guarded edits. Version 2 adds search cursors and email attachment windows. Version 3 adds limits for URL text, threads and graphs. Version 4 supports attachment-only reads, paginated links and compact write receipts. After device or server changes, check for `attachment_only` on `read_email` or `return_full` on `create_note`. On an older connection, use only the fields it advertises and supports. Upgrade the API and MCP server together if you see `unsupported_retrieval_version`.
 
 ## Authentication
 
