@@ -19,6 +19,7 @@ import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { sanitizeEmailHtml } from '../modules/email_html_sanitizer.js';
 import { indexEmailNow, indexEmailsNow } from './email_index_service.js';
+import { cacheGet, cacheSet } from '../modules/cache.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('email-ingest');
@@ -30,6 +31,9 @@ const EMAIL_THREAD_FIELDS = '_id message_id references in_reply_to createdAt upd
 const MAX_EMAIL_LIST_LIMIT = 100;
 const MAX_MCP_THREAD_LIMIT = 50;
 const THREAD_MESSAGE_ID_BATCH_SIZE = 250;
+const MAX_THREAD_SNAPSHOT_ROWS = 512;
+const MAX_THREAD_SNAPSHOT_BYTES = 64 * 1024;
+const THREAD_SNAPSHOT_TTL_SECONDS = 120;
 const MCP_EMAIL_FIELDS = 'project subject from to labels mailbox';
 const MCP_THREAD_FIELDS = `${MCP_EMAIL_FIELDS} createdAt updatedAt`;
 const VALID_MAILBOXES = new Set(['inbox', 'archived', 'sent', 'spam']);
@@ -776,13 +780,13 @@ export async function listEmailIds(host_id, projectId, { mailbox, label } = {}) 
 	return collapseEmailsByThread(emails).map((email) => stringifyObjectId(email._id)).filter(Boolean);
 }
 
-export async function getEmail(host_id, emailId, { mcp = false, range } = {}) {
+export async function getEmail(host_id, emailId, { mcp = false, range, attachmentOnly = false } = {}) {
 	const query = { _id: emailId, host_id, ...(mcp ? { in_trash: { $ne: true } } : {}) };
 	if (!range) return Email.findOne(query, mcp ? '-attachment_text_content' : undefined).lean();
+	const attachment_text = textWindowProjection('$attachment_text_content', range);
 	const [email] = await Email.aggregate([
 		{ $match: Email.findOne(query).cast(Email) },
-		{ $set: { attachment_text: textWindowProjection('$attachment_text_content', range) } },
-		{ $unset: 'attachment_text_content' },
+		...(attachmentOnly ? [{ $project: { _id: 1, project: 1, attachment_text } }] : [{ $set: { attachment_text } }, { $unset: 'attachment_text_content' }]),
 	]);
 	return email;
 }
@@ -878,7 +882,15 @@ export async function countEmails(host_id) {
 	return Email.countDocuments({ host_id, in_trash: { $ne: true } });
 }
 
-async function collectThreadEmails(query, roots, { projection, compact = false } = {}) {
+function threadMessageMatches(ids) {
+	return [
+		{ message_id: { $in: ids, $type: 'string', $gt: '' } },
+		{ references: { $in: ids } },
+		{ in_reply_to: { $in: ids } },
+	];
+}
+
+async function collectThreadEmails(query, roots, { projection, compact = false, observe } = {}) {
 	const threadDocs = compact ? roots.map(compactThreadSortFields) : [...roots];
 	const seenIds = new Set(roots.map((doc) => stringifyObjectId(doc._id)));
 	const compactExclusions = compact ? [...seenIds] : null;
@@ -901,20 +913,20 @@ async function collectThreadEmails(query, roots, { projection, compact = false }
 		if (compactExclusions?.length < THREAD_MESSAGE_ID_BATCH_SIZE) compactExclusions.push(id);
 		threadDocs.push(compact ? compactThreadSortFields(doc) : doc);
 		enqueueIdentifiers(doc);
+		observe?.(doc);
 	}
 
-	for (const root of roots) enqueueIdentifiers(root);
+	for (const root of roots) {
+		enqueueIdentifiers(root);
+		observe?.(root);
+	}
 	for (let next = 0; next < queue.length;) {
 		const batch = queue.slice(next, next + THREAD_MESSAGE_ID_BATCH_SIZE);
 		next += batch.length;
 		const linkedQuery = Email.find({
 			...query,
 			_id: { $nin: compactExclusions || [...seenIds] },
-			$or: [
-				{ message_id: { $in: batch, $type: 'string', $gt: '' } },
-				{ references: { $in: batch } },
-				{ in_reply_to: { $in: batch } },
-			],
+			$or: threadMessageMatches(batch),
 		});
 		if (projection) linkedQuery.select(projection);
 		if (compact) {
@@ -938,19 +950,66 @@ function compactThreadSortFields({ _id, createdAt, updatedAt }) {
 	return { _id, createdAt, updatedAt };
 }
 
-export async function getEmailThread(host_id, emailId, { order = 'asc', mcp = false, page = 1, limit = 20 } = {}) {
+async function findMcpThreadIds(query, emailId, limit, reuseSnapshot) {
+	const cacheKey = reuseSnapshot ? `email-thread:v4:${crypto.createHash('sha256').update(JSON.stringify([query.host_id, String(emailId)])).digest('hex')}` : null;
+	const snapshot = cacheKey ? await cacheGet(cacheKey).catch(() => null) : null;
+	if (snapshot) {
+		// An unchanged connected component has exactly the same rows when we look up all
+		// its known identifiers in one query. Compare edges as well as IDs so removing
+		// a bridge or replacing a member cannot pass validation with an equal row count.
+		const { orderedIds, identifiers, records } = snapshot;
+		const filter = { ...query, $or: [{ _id: emailId }, ...threadMessageMatches(identifiers)] };
+		const [result] = await Email.aggregate([
+			{ $match: Email.findOne(filter).cast(Email) },
+			{ $limit: records.length + 1 },
+			{ $group: { _id: null, rows: { $push: [
+				{ $toString: '$_id' }, { $ifNull: ['$message_id', ''] }, { $ifNull: ['$references', []] }, { $ifNull: ['$in_reply_to', ''] },
+				{ $convert: { input: '$createdAt', to: 'long', onError: null } }, { $convert: { input: '$updatedAt', to: 'long', onError: null } },
+			] } } },
+			{ $project: { _id: 0, current: { $setEquals: ['$rows', { $literal: records }] } } },
+		]);
+		if (result?.current) return orderedIds;
+	}
+
+	const root = await Email.findOne({ ...query, _id: emailId }, EMAIL_THREAD_FIELDS).lean();
+	if (!root) return [];
+	const records = [];
+	const identifiers = new Set();
+	let recordsBytes = 0;
+	const observe = cacheKey ? (doc) => {
+		if (records.length === MAX_THREAD_SNAPSHOT_ROWS || identifiers.size > THREAD_MESSAGE_ID_BATCH_SIZE || recordsBytes > MAX_THREAD_SNAPSHOT_BYTES) return;
+		const { _id, message_id = '', references = [], in_reply_to = '', createdAt, updatedAt } = doc;
+		const record = [String(_id), message_id ?? '', references ?? [], in_reply_to ?? '', createdAt == null ? null : Number(createdAt), updatedAt == null ? null : Number(updatedAt)];
+		recordsBytes += Buffer.byteLength(JSON.stringify(record));
+		if (recordsBytes > MAX_THREAD_SNAPSHOT_BYTES) return;
+		records.push(record);
+		for (const value of [message_id, ...(references || []), in_reply_to]) {
+			const id = canonicalMessageId(value);
+			if (id) identifiers.add(id);
+			if (identifiers.size > THREAD_MESSAGE_ID_BATCH_SIZE) break;
+		}
+	} : undefined;
+	const threadDocs = await collectThreadEmails(query, [root], { projection: EMAIL_THREAD_FIELDS, compact: true, observe });
+	const orderedIds = threadDocs.sort((a, b) => compareMcpEmailDates(b, a)).map(({ _id }) => _id);
+	if (cacheKey && orderedIds.length > limit && orderedIds.length === records.length && identifiers.size <= THREAD_MESSAGE_ID_BATCH_SIZE) {
+		const value = { orderedIds: orderedIds.map(String), identifiers: [...identifiers], records };
+		if (Buffer.byteLength(JSON.stringify(value)) <= MAX_THREAD_SNAPSHOT_BYTES) await cacheSet(cacheKey, value, THREAD_SNAPSHOT_TTL_SECONDS).catch(() => {});
+	}
+	return orderedIds;
+}
+
+export async function getEmailThread(host_id, emailId, { order = 'asc', mcp = false, page = 1, limit = 20, reuseSnapshot = false } = {}) {
 	const query = { host_id, in_trash: { $ne: true } };
 	if (mcp) {
 		const start = (page - 1) * limit;
 		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_MCP_THREAD_LIMIT) throw Object.assign(new Error('Use a positive thread page and 1–50 messages.'), { status: 400 });
-		const root = await Email.findOne({ ...query, _id: emailId }, EMAIL_THREAD_FIELDS).lean();
-		const threadDocs = root ? await collectThreadEmails(query, [root], { projection: EMAIL_THREAD_FIELDS, compact: true }) : [];
-		threadDocs.sort((a, b) => (order === 'desc' ? compareMcpEmailDates(a, b) : compareMcpEmailDates(b, a)));
-		const ids = threadDocs.slice(start, start + limit).map(({ _id }) => _id);
+		const orderedIds = await findMcpThreadIds(query, emailId, limit, reuseSnapshot);
+		const end = Math.max(0, orderedIds.length - start);
+		const ids = order === 'desc' ? orderedIds.slice(Math.max(0, end - limit), end).reverse() : orderedIds.slice(start, start + limit);
 		const docs = ids.length ? await Email.find({ ...query, _id: { $in: ids } }, MCP_THREAD_FIELDS).lean() : [];
 		const docsById = new Map(docs.map((doc) => [stringifyObjectId(doc._id), doc]));
 		const emails = ids.map((id) => docsById.get(stringifyObjectId(id))).filter(Boolean);
-		return { emails, page, limit, total: threadDocs.length, has_more: start + limit < threadDocs.length };
+		return { emails, page, limit, total: orderedIds.length, has_more: start + limit < orderedIds.length };
 	}
 
 	const root = await Email.findOne({ ...query, _id: emailId }).lean();

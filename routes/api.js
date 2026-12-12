@@ -522,20 +522,22 @@ router.post('/emails', async (req, res) => {
 });
 
 router.get('/emails/:id', requireOAuthScopes('mcp:read', 'mcp:email'), async (req, res) => {
-	const { include_attachment_text: includeText, attachment_offset: offset, attachment_limit: limit } = req.query;
+	const { include_attachment_text: includeText, attachment_only: attachmentOnly, attachment_offset: offset, attachment_limit: limit } = req.query;
 	if (includeText !== undefined && !['true', 'false'].includes(includeText)) return res.status(400).json({ code: 'invalid_attachment_window', error: 'include_attachment_text must be true or false.' });
+	if (attachmentOnly !== undefined && !['true', 'false'].includes(attachmentOnly)) return res.status(400).json({ code: 'invalid_attachment_window', error: 'attachment_only must be true or false.' });
+	if (attachmentOnly === 'true' && includeText !== 'true') return res.status(400).json({ code: 'invalid_attachment_window', error: 'Set include_attachment_text to true to read only attachment text.' });
 	if (includeText !== 'true' && (offset !== undefined || limit !== undefined)) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Set include_attachment_text to true to page attachment text.' });
 	const range = includeText === 'true' ? parseTextRange(offset, limit) : null;
 	if (includeText === 'true' && !range) return res.status(400).json({ code: 'invalid_attachment_window', error: 'Use attachment_offset >= 0 and attachment_limit from 1 to 20000.' });
 
 	const mcp = req.query.mcp === 'true';
-	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range });
+	const email = await emailIngestService.getEmail(req.host_id, req.params.id, { mcp, range, attachmentOnly: attachmentOnly === 'true' });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
 	if (!range) return res.json({ email: decorateEmailForClient(email) });
 
 	const { attachment_text, ...fields } = email;
 	const { text_content: text, ...pagination } = textRange(attachment_text, range);
-	res.json({ email: { ...decorateEmailForClient(fields), attachment_text: { text, ...pagination } } });
+	res.json({ email: { ...(attachmentOnly === 'true' ? fields : decorateEmailForClient(fields)), attachment_text: { text, ...pagination } } });
 });
 
 router.get('/emails/:id/thread', async (req, res) => {
@@ -543,7 +545,7 @@ router.get('/emails/:id/thread', async (req, res) => {
 	if (req.query.mcp === 'true') {
 		const { page = '1', limit = '20' } = req.query;
 		if (!validMcpLimit(limit, 50) || !validMcpLimit(page, Math.floor(Number.MAX_SAFE_INTEGER / Number(limit)))) return res.status(400).json({ error: 'Use a positive page and a limit from 1 to 50.' });
-		const thread = await emailIngestService.getEmailThread(req.host_id, req.params.id, { order, mcp: true, page: Number(page), limit: Number(limit) });
+		const thread = await emailIngestService.getEmailThread(req.host_id, req.params.id, { order, mcp: true, page: Number(page), limit: Number(limit), reuseSnapshot: req.query.thread_snapshot === 'true' });
 		return res.json({ thread: { ...thread, emails: thread.emails.map(compactMetadata) } });
 	}
 	const thread = await emailIngestService.getEmailThread(req.host_id, req.params.id, { order });
