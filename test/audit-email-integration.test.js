@@ -47,6 +47,16 @@ test('isolated Mongo email pages respect tenant, project, trash, transitive thre
 		message('older-bridge', 5, { references: ['missing-b', 'missing-a'] }),
 		{ ...base, message_id: 'legacy', updatedAt: new Date(9000) },
 	]);
+	await Email.createIndexes();
+	const indexedSort = { createdAt: -1, updatedAt: -1, _id: -1 };
+	const dateCases = [{ createdAt: { $ne: null } }, { createdAt: null, updatedAt: { $ne: null } }, { createdAt: null, updatedAt: null }];
+	for (const projectScope of [{}, { project }]) {
+		for (const dateCase of dateCases) {
+			const index = { host_id: 1, in_trash: 1, ...(projectScope.project ? { project: 1 } : {}), ...indexedSort };
+			const plan = await Email.find({ host_id: 'host-a', in_trash: false, ...projectScope, ...dateCase }).sort(indexedSort).hint(index).explain();
+			assert.doesNotMatch(JSON.stringify(plan.queryPlanner.winningPlan), /"stage":"SORT"/);
+		}
+	}
 	const page = await listEmails('host-a', project.toString(), { mcp: true, limit: 2 });
 	assert.deepEqual(page.map((email) => String(email._id)), [String(insertedIds[0]), String(insertedIds[2])]);
 	assert.ok(page.every((email) => email.thread_latest_id === email._id && !Object.hasOwn(email, 'text_content') && !Object.hasOwn(email, 'attachment_text_content')));
@@ -62,4 +72,9 @@ test('isolated Mongo email pages respect tenant, project, trash, transitive thre
 	assert.equal((await getEmail('host-a', insertedIds[0])).attachment_text_content, 'a🎉b');
 	const thread = await getEmailThread('host-a', insertedIds[0]);
 	assert.deepEqual(thread.map((doc) => doc.message_id), ['older-bridge', 'sibling', 'newest']);
+	const threadPage = await getEmailThread('host-a', insertedIds[0], { mcp: true, page: 2, limit: 1 });
+	assert.deepEqual(threadPage.emails.map((doc) => String(doc._id)), [String(insertedIds[1])]);
+	assert.ok(threadPage.emails.every((doc) => !Object.hasOwn(doc, 'text_content') && !Object.hasOwn(doc, 'references')));
+	assert.equal(threadPage.total, 3);
+	assert.equal(threadPage.has_more, true);
 });

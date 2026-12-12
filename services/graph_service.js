@@ -5,7 +5,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
-import { searchCollection, listDocuments } from '../modules/typesense.js';
+import { searchGraphSimilarity, listDocuments } from '../modules/typesense.js';
 import { cacheGet, cacheInvalidateScope, cacheSet } from '../modules/cache.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
@@ -20,6 +20,8 @@ const MODEL_MAP = {
 };
 
 const MAX_NODES = 500;
+const MAX_MCP_NODES = 100;
+const MAX_MCP_EDGES = 200;
 const GRAPH_NODE_TYPES = ['notes', 'memory', 'urls'];
 const SEMANTIC_SAMPLE_SIZE = 50;
 const SEMANTIC_THRESHOLD = 0.7;
@@ -139,9 +141,9 @@ export async function removeLinksForItem(hostId, itemId) {
 
 // ---- Graph Data Assembly ----
 
-async function listGraphNodes(hostId, type, projectId) {
+async function listGraphNodes(hostId, type, projectId, nodeLimit) {
 	const listOpts = {
-		perPage: 250,
+		perPage: Math.min(250, nodeLimit),
 		strict: true,
 		filter_by: projectId ? `project_id:=${SearchFilters.exact(projectId)}` : undefined,
 		include_fields: `id,title,tags,project_id,created_at${type === 'urls' ? ',url' : ''}`,
@@ -151,7 +153,7 @@ async function listGraphNodes(hostId, type, projectId) {
 	const total = first.found ?? hits.length;
 	let failed = false;
 
-	if (hits.length === listOpts.perPage && total > hits.length) {
+	if (hits.length === listOpts.perPage && total > hits.length && nodeLimit > hits.length) {
 		try {
 			const second = await listDocuments(hostId, type, { ...listOpts, page: 2 });
 			hits.push(...(second.hits || []));
@@ -166,11 +168,13 @@ async function listGraphNodes(hostId, type, projectId) {
 }
 
 export async function getGraphData(hostId, options = {}) {
-	const { projectId, includeTags = true, includeSemantic = false, semanticThreshold = SEMANTIC_THRESHOLD } = options;
+	const { projectId, includeTags = true, includeSemantic = false, semanticThreshold = SEMANTIC_THRESHOLD, mcp = false } = options;
+	const nodeLimit = mcp ? Math.min(MAX_MCP_NODES, Math.max(1, Math.trunc(options.node_limit) || MAX_MCP_NODES)) : MAX_NODES;
+	const edgeLimit = mcp ? Math.min(MAX_MCP_EDGES, Math.max(1, Math.trunc(options.edge_limit) || MAX_MCP_EDGES)) : Infinity;
 	const failedSources = new Set();
 	const collections = await Promise.all(GRAPH_NODE_TYPES.map(async (type) => {
 		try {
-			return await listGraphNodes(hostId, type, projectId);
+			return await listGraphNodes(hostId, type, projectId, nodeLimit);
 		} catch (err) {
 			log.error({ err, collection: type }, 'Graph node listing failed');
 			return { nodes: [], total: 0, failed: true };
@@ -181,29 +185,45 @@ export async function getGraphData(hostId, options = {}) {
 	}
 
 	const nodes = [];
-	for (let index = 0; index < MAX_NODES && nodes.length < MAX_NODES; index++) {
+	for (let index = 0; index < nodeLimit && nodes.length < nodeLimit; index++) {
 		let added = false;
 		for (const collection of collections) {
 			if (!collection.nodes[index]) continue;
 			nodes.push(collection.nodes[index]);
 			added = true;
-			if (nodes.length === MAX_NODES) break;
+			if (nodes.length === nodeLimit) break;
 		}
 		if (!added) break;
 	}
 
 	const edges = [];
+	let edgesTruncated = false;
+	function appendEdges(batch) {
+		const remaining = edgeLimit - edges.length;
+		if (batch.length > remaining) edgesTruncated = true;
+		for (const edge of batch.slice(0, remaining)) edges.push(edge);
+	}
+
 	const nodesById = new Map(nodes.map((node) => [node.id, node]));
 	if (nodes.length) {
 		const ids = [...nodesById.keys()];
 		try {
-			const links = await GraphLink.find({ host_id: hostId, source_id: { $in: ids }, target_id: { $in: ids } }).lean();
-			for (const link of links) {
+			const filter = { host_id: hostId, source_id: { $in: ids }, target_id: { $in: ids } };
+			if (mcp) {
+				const types = GRAPH_NODE_TYPES.map((type) => ({ type, ids: nodes.filter((node) => node.type === type).map((node) => node.id) }));
+				filter.$and = ['source', 'target'].map((end) => ({
+					$or: types.filter((group) => group.ids.length).map(({ type, ids }) => ({ [`${end}_type`]: type, [`${end}_id`]: { $in: ids } })),
+				}));
+			}
+			const query = GraphLink.find(filter);
+			if (mcp) query.select('source_id source_type target_id target_type label').sort({ source_id: 1, target_id: 1 }).limit(edgeLimit + 1);
+			const links = await query.lean();
+			appendEdges(links.flatMap((link) => {
 				const source = link.source_id.toString();
 				const target = link.target_id.toString();
-				if (nodesById.get(source)?.type !== link.source_type || nodesById.get(target)?.type !== link.target_type) continue;
-				edges.push({ id: link._id.toString(), source, target, source_type: link.source_type, target_type: link.target_type, label: link.label || '', edge_type: 'manual' });
-			}
+				if (nodesById.get(source)?.type !== link.source_type || nodesById.get(target)?.type !== link.target_type) return [];
+				return [{ id: link._id.toString(), source, target, source_type: link.source_type, target_type: link.target_type, label: link.label || '', edge_type: 'manual' }];
+			}));
 		} catch (err) {
 			failedSources.add('manual_links');
 			log.error({ err }, 'Graph link listing failed');
@@ -211,20 +231,21 @@ export async function getGraphData(hostId, options = {}) {
 	}
 
 	const knownTotal = collections.reduce((total, collection) => total + collection.total, 0);
-	const nodesTruncated = knownTotal > MAX_NODES;
+	const nodesTruncated = knownTotal > nodeLimit;
 	const totalNodes = collections.some((collection) => collection.failed) ? null : knownTotal;
 	let tagsTruncated = false;
 	let semanticTruncated = false;
 	const scope = `graph:${hostId}`;
 	const nodeKey = createHash('sha256').update(JSON.stringify(nodes)).digest('hex');
 	if (includeTags && nodes.length) {
-		const cacheKey = `graph:tags:${hostId}:${nodeKey}`;
+		const cacheKey = `graph:tags:${hostId}:${nodeKey}${mcp ? ':' + edgeLimit : ''}`;
 		let tags = await cacheGet(cacheKey, { scope });
 		if (!tags) {
-			tags = computeTagEdges(nodes);
+			tags = computeTagEdges(nodes, edgeLimit);
 			await cacheSet(cacheKey, tags, CACHE_TTL, { scope });
 		}
-		edges.push(...tags.edges);
+		appendEdges(tags.edges);
+		edgesTruncated ||= Boolean(tags.edgeCapReached);
 		tagsTruncated = tags.truncated;
 	}
 	if (includeSemantic && nodes.length) {
@@ -235,7 +256,7 @@ export async function getGraphData(hostId, options = {}) {
 			if (!semantic.failures.length) await cacheSet(cacheKey, semantic, CACHE_TTL, { scope });
 		}
 		for (const failure of semantic.failures) failedSources.add(failure);
-		edges.push(...semantic.edges);
+		appendEdges(semantic.edges);
 		semanticTruncated = semantic.truncated;
 	}
 
@@ -245,19 +266,20 @@ export async function getGraphData(hostId, options = {}) {
 		metadata: {
 			partial: failedSources.size > 0,
 			failed_sources: [...failedSources],
-			truncated: nodesTruncated || tagsTruncated || semanticTruncated,
-			node_limit: MAX_NODES,
+			truncated: nodesTruncated || tagsTruncated || semanticTruncated || edgesTruncated,
+			node_limit: nodeLimit,
 			total_nodes: totalNodes,
 			nodes_truncated: nodesTruncated,
 			tags_truncated: tagsTruncated,
 			semantic_truncated: semanticTruncated,
+			...(mcp ? { edge_limit: edgeLimit, edges_truncated: edgesTruncated } : {}),
 		},
 	};
 }
 
 // ---- Tag edge computation ----
 
-function computeTagEdges(nodes) {
+function computeTagEdges(nodes, edgeLimit) {
 	const tagMap = new Map();
 	for (const node of nodes) {
 		if (!node.project_id) continue;
@@ -271,15 +293,15 @@ function computeTagEdges(nodes) {
 
 	const edges = [];
 	const seen = new Set();
-	let truncated = false;
+	const truncated = [...tagMap.values()].some(({ ids }) => ids.length > 20);
 	for (const { tag, ids } of tagMap.values()) {
 		// Bound the number of nodes participating in each project's tag.
 		const maxNodes = Math.min(ids.length, 20);
-		if (ids.length > maxNodes) truncated = true;
 		for (let i = 0; i < maxNodes; i++) {
 			for (let j = i + 1; j < maxNodes; j++) {
 				const key = [ids[i], ids[j]].sort().join('-');
 				if (seen.has(key)) continue;
+				if (edges.length === edgeLimit) return { edges, truncated, edgeCapReached: true };
 				seen.add(key);
 				edges.push({ source: ids[i], target: ids[j], label: tag, edge_type: 'tag' });
 			}
@@ -299,16 +321,12 @@ async function computeSemanticEdges(hostId, nodes, nodesById, threshold) {
 	// A search returns at most four candidates. Limit the number of searches.
 	const eligible = nodes.filter((node) => node.project_id);
 	let truncated = eligible.length > SEMANTIC_SAMPLE_SIZE;
-	for (const node of eligible.slice(0, SEMANTIC_SAMPLE_SIZE)) {
+	const sample = eligible.slice(0, SEMANTIC_SAMPLE_SIZE);
+	const outcomes = await searchGraphSimilarity(hostId, sample);
+	for (const [index, node] of sample.entries()) {
 		try {
-			const results = await searchCollection(hostId, node.type, node.name, {
-				queryBy: 'embedding',
-				perPage: 4,
-				paginate: true,
-				include_fields: 'id',
-				filter_by: `project_id:=${SearchFilters.exact(node.project_id)}`,
-				strict: true,
-			});
+			const { result: results, error } = outcomes[index];
+			if (error) throw error;
 
 			if (results.found > results.hits?.length) truncated = true;
 			for (const hit of (results.hits || [])) {

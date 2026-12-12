@@ -1271,6 +1271,46 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	);
 }
 
+// Keep semantic lookups small while preserving the order and independent outcome
+// of each search in a batch.
+export async function searchGraphSimilarity(host_id, nodes, { client } = {}) {
+	const batchSize = 10;
+	const searches = nodes.map(({ type, name, project_id }) => ({
+		collection: buildCollectionName(type, host_id),
+		q: name,
+		query_by: 'embedding',
+		prefix: false,
+		per_page: 4,
+		page: 1,
+		group_by: 'source_id',
+		group_limit: 1,
+		include_fields: 'id,source_id',
+		filter_by: applyActiveTrashFilter(type, `project_id:=${SearchFilters.exact(project_id)}`),
+	}));
+	const outcomes = [];
+	for (let start = 0; start < searches.length; start += batchSize) {
+		const batch = searches.slice(start, start + batchSize);
+		const results = await withTypesenseResilience(`graph multi-search host ${host_id}`, async () => {
+			const response = await (client || getTypesenseClient()).multiSearch.perform({ searches: batch }, {});
+			if (response?.error) throw Object.assign(new Error(response.error), { httpStatus: Number(response.code || 500) });
+			return response?.results;
+		}, { fallback: (error) => batch.map(() => ({ error })) });
+		batch.forEach((_search, index) => {
+			const result = results?.[index];
+			const normalized = normalizeGroupedSearchResult(result);
+			if (result?.error) {
+				const error = result.error instanceof Error ? result.error : Object.assign(new Error(result.error), { httpStatus: Number(result.code || 500) });
+				outcomes.push({ error });
+			} else if (result?.search_cutoff || !Array.isArray(normalized?.hits) || normalized.hits.some((hit) => !hit?.document?.id)) {
+				outcomes.push({ error: new Error('Incomplete Typesense graph search result') });
+			} else {
+				outcomes.push({ result: normalized });
+			}
+		});
+	}
+	return outcomes;
+}
+
 /**
  * List documents from a collection with minimal fields.
  * Uses q=* with title query_by to avoid embedding computation.
