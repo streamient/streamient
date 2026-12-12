@@ -112,15 +112,13 @@ Members can still create and manage projects, notes, memories, URLs, and MCP/API
 
 Owners and admins can rebuild the search index from this section.
 
-Rebuild your search indexes. Click **Reindex All Data** to rebuild all search collections (notes, memories, URLs) from the database.
-
-Use this if search results seem incomplete or out of sync. Requires confirmation before executing.
+If results look incomplete, click **Reindex All My Data** and confirm. You can keep searching while Streamient updates the index. Results may be incomplete until the update finishes. Previously crawled pages stay available.
 
 ## Export
 
 Owners and admins can start account exports from **Settings > Export**. Exports include active notes, memories, URLs, and emails; records in trash are excluded.
 
-Ready exports remain available to download from Settings while valid. If the notification email cannot be delivered, Streamient retries delivery; an email failure does not remove the downloadable export.
+Download your export from Settings within 24 hours of completion. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first.
 
 ## Usage
 

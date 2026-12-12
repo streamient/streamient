@@ -13,6 +13,12 @@ Notes are rich-text documents for capturing ideas, meeting notes, research, or a
 
 Click **New Note** to open the editor. Notes support rich-text formatting — headings, lists, bold, italic, code blocks, and more. Give each note a title and start writing.
 
+### Editing on mobile
+
+If another person saves or deletes the note while you edit, Streamient keeps your draft on the device. Copy your changes before reopening the latest version. Update the mobile app if it asks for a note version when you save.
+
+Notes linked to Obsidian are read-only on mobile. Edit the original Markdown in Obsidian to preserve its formatting and metadata.
+
 ### Tags
 
 Add tags to organize and group your notes. Tags are also used by the [Knowledge Graph](/guide/graph) to automatically discover connections between items that share the same tags.
@@ -38,6 +44,8 @@ These manual links show up in the [Knowledge Graph](/guide/graph) alongside tag-
 ### Batch Operations
 
 Select multiple notes using the checkboxes to move them between projects or send them to trash in bulk.
+
+**Empty Trash** permanently removes items that were in the trash when you started. Items trashed during cleanup stay in the trash, including items you restored and trashed again.
 
 ### Browser Extension
 

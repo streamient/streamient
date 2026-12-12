@@ -47,7 +47,11 @@ Request summaries, comparisons, or deeper analysis across your stored knowledge.
 
 Move items between projects or delete them. Destructive actions (like delete) require confirmation before executing.
 
-> "Move that note to the Work project"
+To move the results on screen, use a direct command and the exact name of one project.
+
+> "Move these results to the Work project"
+
+If the name matches more than one project or none at all, chat asks for clarification. If only some records move, the remaining failed records stay available for retry.
 
 > "Delete the memory about the old server"
 

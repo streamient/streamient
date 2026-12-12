@@ -22,6 +22,7 @@ const log = createLogger('export');
 export const EXPORT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'export');
 export const EXPORT_QUEUE = 'account-export';
 const EXPIRY_MS = 24 * 60 * 60 * 1000;
+const MAX_EMAIL_ATTEMPTS = 8;
 const ACTIVE_STATUSES = ['pending', 'processing'];
 
 async function enqueueExport(doc, { recover = false } = {}) {
@@ -42,7 +43,9 @@ export async function startExport(userId, hostId, userEmail, userName) {
 }
 
 export async function recoverExports() {
-	for await (const doc of Export.find({ $or: [{ status: { $in: ACTIVE_STATUSES } }, { status: 'ready', email_sent_at: null }] }).lean().cursor()) {
+	const now = new Date();
+	const due = { status: 'ready', email_sent_at: null, expires_at: { $gt: now }, $or: [{ email_retry_at: null }, { email_retry_at: { $lte: now } }], $nor: [{ email_attempts: { $gte: MAX_EMAIL_ATTEMPTS } }] };
+	for await (const doc of Export.find({ $or: [{ status: { $in: ACTIVE_STATUSES } }, due] }).lean().cursor()) {
 		try {
 			// A ready-but-unsent export must resurrect a completed or failed job so its notification is attempted.
 			await enqueueExport(doc, { recover: doc.status === 'ready' });
@@ -109,15 +112,23 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			}
 			signal?.throwIfAborted();
 			await assertOwnership?.();
-			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: new Date(Date.now() + EXPIRY_MS), error: '' } }, { session }));
+			doc.expires_at = new Date(Date.now() + EXPIRY_MS);
+			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: doc.expires_at, error: '' } }, { session }));
 			if (!result.matchedCount) throw new Error('Export publication changed');
 			published = true;
 		}
-		if (!doc.email_sent_at) {
+		if (!doc.email_sent_at && (doc.email_attempts || 0) < MAX_EMAIL_ATTEMPTS && !(doc.email_retry_at > new Date())) {
 			const user = doc.user_email ? null : await User.findById(doc.owner).select('email name').lean();
 			signal?.throwIfAborted();
 			await assertOwnership?.();
-			await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			if (!doc.expires_at || doc.expires_at <= new Date()) return;
+			try {
+				await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			} catch (err) {
+				const retryAt = new Date(Date.now() + 60_000 * 2 ** (doc.email_attempts || 0));
+				await withOwnership((session) => Export.updateOne({ _id: doc._id, email_sent_at: null }, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
+				throw err;
+			}
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));
 		}
 	} catch (err) {

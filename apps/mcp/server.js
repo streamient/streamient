@@ -25,6 +25,7 @@ const log = createLogger('mcp');
 // short enough that spaced-out calls always missed and re-paid the two upstream
 // API lookups every time.
 const BOOTSTRAP_TTL_MS = Number(process.env.MCP_BOOTSTRAP_TTL_MS) || 600_000;
+const BOOTSTRAP_CACHE_LIMIT = 1024;
 const bootstrapCache = new Map();
 
 function estimateTokens(value) {
@@ -66,8 +67,7 @@ function sendAuthResponse(res, response) {
   return res.status(response?.status || 401).json(response?.body || { error: 'Authentication required' });
 }
 
-async function resolveDefaultProjectId(api, projectIdOverride) {
-  if (projectIdOverride) return projectIdOverride;
+async function resolveDefaultProjectId(api) {
   const { projects } = await api.get('/projects');
   const def = projects?.find((p) => p.is_default);
   if (!def) throw new Error('No default project found — pass X-Project-Id header or create a default project');
@@ -79,15 +79,23 @@ async function resolveBootstrap(api, { projectId, cacheKey }) {
   const { features } = await api.get('/features');
   const emailFeatureEnabled = features?.email_ingest !== false;
   const gitSyncFeatureEnabled = features?.git_sync !== false;
+  if (projectId) return { defaultProjectId: projectId, emailFeatureEnabled, gitSyncFeatureEnabled, cacheHit: false };
   const now = Date.now();
   if (cacheKey) {
     const cached = bootstrapCache.get(cacheKey);
     if (cached && cached.expires > now) return { ...cached.value, emailFeatureEnabled, gitSyncFeatureEnabled, cacheHit: true };
   }
-  const defaultProjectId = await resolveDefaultProjectId(api, projectId);
+  const defaultProjectId = await resolveDefaultProjectId(api);
   const value = { defaultProjectId, emailFeatureEnabled, gitSyncFeatureEnabled };
   if (cacheKey) {
-    bootstrapCache.set(cacheKey, { value, expires: now + BOOTSTRAP_TTL_MS });
+    // All entries use one TTL. Reinsert refreshed keys at the end to keep expiration order.
+    const insertedAt = Date.now();
+    bootstrapCache.delete(cacheKey);
+    for (const [key, entry] of bootstrapCache) {
+      if (entry.expires > insertedAt && bootstrapCache.size < BOOTSTRAP_CACHE_LIMIT) break;
+      bootstrapCache.delete(key);
+    }
+    bootstrapCache.set(cacheKey, { value, expires: insertedAt + BOOTSTRAP_TTL_MS });
   }
   return { ...value, cacheHit: false };
 }
@@ -252,7 +260,7 @@ if (transportArg === '--stdio' || !transportArg) {
       const oauthClientId = authContext.tokenClaims?.client_name || authContext.tokenClaims?.client_id || null;
       const authKey = sessionBindingKeyForContext(authContext);
       const rateLimitKey = McpRateLimit.getAuthContextRateLimitKey(MCP_PRODUCT, req, authContext);
-      const cacheKey = `${authKey}:${projectId || ''}`;
+      const cacheKey = authKey;
       const { server, api } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, oauthClientId, cacheKey, rateLimitKey, toolProfile: resolveToolProfile(authContext) });
       const transport = new SSEServerTransport('/messages', res);
       sseTransports.set(transport.sessionId, {
@@ -325,7 +333,7 @@ if (transportArg === '--stdio' || !transportArg) {
       const projectId = req.headers['x-project-id'] || null;
       const oauthClientId = authContext.tokenClaims?.client_name || authContext.tokenClaims?.client_id || null;
       const effectiveProfile = resolveToolProfile(authContext, toolProfile);
-      const cacheKey = `${sessionBindingKeyForContext(authContext)}:${projectId || ''}`;
+      const cacheKey = sessionBindingKeyForContext(authContext);
       const { server, bootstrapMs, bootstrapCacheHit } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, oauthClientId, cacheKey, toolProfile: effectiveProfile, rateLimitKey });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);

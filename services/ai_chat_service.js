@@ -105,17 +105,10 @@ async function classifyIntent(hostId, query) {
 		}
 
 		if (parsed?.intent) {
-			if (fallbackIntent && parsed.intent !== 'action') return fallbackIntent;
-			if (fallbackIntent && parsed.intent === 'action' && parsed.action_type === 'move_to_project') {
-				return {
-					...parsed,
-					query: parsed.query || fallbackIntent.query,
-					params: {
-						...fallbackIntent.params,
-						...(parsed.params || {}),
-						project_name: parsed.params?.project_name || fallbackIntent.params.project_name,
-					},
-				};
+			if (parsed.intent === 'action' && parsed.action_type === 'move_to_project') {
+				if (!fallbackIntent) return { intent: 'conversation', query };
+				// Keep the destination as entered, even when the model guesses another name.
+				parsed.params = { ...parsed.params, project_id: null, project_name: fallbackIntent.params.project_name };
 			}
 			return parsed;
 		}
@@ -131,37 +124,11 @@ async function classifyIntent(hostId, query) {
 
 export function inferActionIntent(query = '') {
 	const text = String(query || '').trim();
-	if (!text) return null;
-
-	if (/\bmove\b/i.test(text) && /\b(to|into)\b/i.test(text) && /\bproject\b/i.test(text)) {
-		return {
-			intent: 'action',
-			query: text,
-			action_type: 'move_to_project',
-			params: {
-				item_type: 'records',
-				project_name: extractMoveProjectName(text),
-			},
-		};
-	}
-
-	return null;
-}
-
-function extractMoveProjectName(query = '') {
-	const patterns = [
-		/\b(?:to|into)\s+(?:the\s+)?((?:(?!\b(?:to|into)\b).)+?)\s+project\b/i,
-		/\b(?:to|into)\s+(?:the\s+)?project\s+(.+?)(?:[.!?]|$)/i,
-	];
-
-	for (const pattern of patterns) {
-		const match = String(query || '').match(pattern);
-		if (match?.[1]) {
-			return match[1].trim().replace(/^(?:a|an|the)\s+/i, '');
-		}
-	}
-
-	return '';
+	if (!/^(?:please\s+)?move\s+/i.test(text) || /[?\n]|\b(?:not|never|unless|if|except|don['’]t)\b/i.test(text)) return null;
+	const match = text.match(/\s+(?:to|into)\s+(?:the\s+)?(?:project\s+(.+?)|((?:(?!\s+(?:to|into)\s+).)+?)\s+project)[.!]?$/i);
+	const projectName = (match?.[1] || match?.[2] || '').trim();
+	if (!projectName) return null;
+	return { intent: 'action', query: text, action_type: 'move_to_project', params: { item_type: 'records', project_name: projectName } };
 }
 
 export function isEmailOnlyIntent(intent = {}) {
@@ -529,7 +496,8 @@ function normalizeProjectName(name = '') {
 function findProjectByName(projects, name) {
 	const normalized = normalizeProjectName(name);
 	if (!normalized) return null;
-	return projects.find((project) => normalizeProjectName(project.name) === normalized) || null;
+	const matches = projects.filter((project) => normalizeProjectName(project.name) === normalized);
+	return matches.length === 1 ? matches[0] : null;
 }
 
 async function resolveActionProject(hostId, params = {}, selectedProjectId = null) {
@@ -546,7 +514,7 @@ async function resolveActionProject(hostId, params = {}, selectedProjectId = nul
 		const project = findProjectByName(projects, params.project_name);
 		if (project) return { projectId: project._id.toString(), project };
 	}
-	if (selectedProjectId) {
+	if (!candidate && !params.project_name && selectedProjectId) {
 		const project = projects.find((p) => p._id.toString() === String(selectedProjectId));
 		if (project) return { projectId: project._id.toString(), project };
 	}
@@ -606,22 +574,24 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 	}
 
 	const movedByType = {};
-	let moved = 0;
-
+	const failedItems = [];
 	for (const item of items) {
 		const updateFn = getMoveUpdateFn(item.type, includeEmails);
-		if (!updateFn) continue;
-		const result = await updateFn(hostId, item.id, { project: finalProjectId }, ctx).catch(() => null);
-		if (!result) continue;
-		moved += 1;
-		movedByType[item.type] = (movedByType[item.type] || 0) + 1;
+		const result = updateFn && await updateFn(hostId, item.id, { project: finalProjectId }, ctx).catch((err) => {
+			log.warn({ err, host_id: hostId, item_id: item.id, type: item.type }, 'Chat move failed');
+			return null;
+		});
+		if (!result) failedItems.push(item);
+		else movedByType[item.type] = (movedByType[item.type] || 0) + 1;
 	}
 
-	const target = resolvedProject.project?.name || 'project';
+	const target = resolvedProject.project.name;
+	const failed = failedItems.length;
+	const moved = items.length - failed;
 	return {
-		answer: `Moved ${moved} record${moved === 1 ? '' : 's'} to ${target}.`,
+		answer: failed ? `Moved ${moved} of ${items.length} records to ${target}. ${failed} failed. You can retry the failed records.` : `Moved ${moved} record${moved === 1 ? '' : 's'} to ${target}.`,
 		results: [],
-		action: { type: 'move_to_project', completed: true, moved, moved_by_type: movedByType },
+		action: { type: 'move_to_project', completed: failed === 0, attempted: items.length, moved, failed, failed_items: failedItems, moved_by_type: movedByType },
 		displayIn: 'chat',
 	};
 }
@@ -639,7 +609,10 @@ async function handleAction({ hostId, userId, query, conversationId, projectId, 
 	const params = intent.params || {};
 
 	// Resolve project — use explicit param, or chat projectId, or ask user
-	const resolvedProject = await resolveActionProject(hostId, params, projectId);
+	const resolvedProject = await resolveActionProject(hostId, params, actionType === 'move_to_project' ? null : projectId);
+	if (!resolvedProject.projectId && (params.project_id || params.project_name)) {
+		return { answer: 'I could not identify a single matching project. Please specify the exact project name.', results: [], action: null, conversationId, displayIn: 'chat' };
+	}
 	if (resolvedProject.projectId) params.project_id = resolvedProject.projectId;
 
 	const effectiveProjectId = params.project_id || null;
@@ -730,7 +703,7 @@ async function handleAction({ hostId, userId, query, conversationId, projectId, 
 					};
 				}
 				const itemType = normalizeActionItemType(params.item_type);
-				if (!params.item_ids?.length) {
+				if (!params.item_ids?.length || resultReferenceMoveRequest(query)) {
 					if (resultReferenceMoveRequest(query) && contextResults?.length) {
 						const result = await moveContextResultsToProject({
 							hostId,
@@ -778,19 +751,9 @@ async function handleAction({ hostId, userId, query, conversationId, projectId, 
 						displayIn: 'chat',
 					};
 				}
-				const updateFn = getMoveUpdateFn(itemType, includeEmails);
-				if (!updateFn) {
-					return { answer: `Unknown item type: ${itemType}`, results: [], action: null, conversationId, displayIn: 'chat' };
-				}
-				const results = await Promise.all(params.item_ids.map((id) => updateFn(hostId, id, { project: finalProjectId }, ctx).catch(() => null)));
-				const moved = results.filter(Boolean).length;
-				return {
-					answer: `Moved ${moved} ${itemType} to ${resolvedProject.project?.name || 'project'}.`,
-					results: [],
-					action: { type: 'move_to_project', completed: true, moved },
-					conversationId,
-					displayIn: 'chat',
-				};
+				const items = params.item_ids.map((id) => ({ id, type: itemType }));
+				const result = await moveContextResultsToProject({ hostId, finalProjectId, resolvedProject, contextResults: items, itemType, includeEmails, ctx });
+				return { ...result, conversationId };
 			}
 
 			case 'delete': {

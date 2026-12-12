@@ -3472,7 +3472,8 @@
                   },
                   "email": {
                     "type": "string",
-                    "format": "email"
+                    "format": "email",
+                    "description": "Requests a single-use confirmation link at the new address. The current address stays active until confirmed within 15 minutes."
                   },
                   "timezone": {
                     "type": "string",
@@ -3539,6 +3540,9 @@
                   "properties": {
                     "user": {
                       "$ref": "#/components/schemas/UserProfile"
+                    },
+                    "email_change_pending": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -9654,6 +9658,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 50
+            }
           }
         ],
         "responses": {
@@ -9821,7 +9835,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "expected_updated_at"
+                ],
+                "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Original updated_at from the note detail."
+                  },
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "text_content": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -9846,8 +9888,8 @@
           "403": {
             "description": "Insufficient OAuth scope or tenant access"
           },
-          "404": {
-            "description": "Note not found"
+          "409": {
+            "description": "Note changed, was deleted, or requires Markdown editing"
           }
         }
       }

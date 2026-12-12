@@ -241,29 +241,9 @@ services:
     networks:
       - hmnet16
 
-  email-worker:
-    extends:
-      file: ./compose.base.yml
-      service: base
-    command: ["pnpm", "run", "start"]
-    environment:
-      <<: *env
-      STREAMIENT_APP: email-worker
-      SERVER_MODE: email-worker
-    restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    networks:
-      - hmnet16
-
 volumes:
   node_modules:
   pnpm_store:
-  mongo_data:
-  typesense_data:
-  caddy_data:
-  caddy_config:
 
 networks:
   hmnet16:

@@ -10,6 +10,8 @@ const exportSchema = new mongoose.Schema(
 		user_email: { type: String, default: '' },
 		user_name: { type: String, default: '' },
 		email_sent_at: { type: Date, default: null },
+		email_attempts: { type: Number, default: 0 },
+		email_retry_at: { type: Date, default: null },
 		status: { type: String, enum: ['pending', 'processing', 'ready', 'failed'], default: 'pending' },
 		expires_at: { type: Date, default: null },
 		error: { type: String, default: '' },

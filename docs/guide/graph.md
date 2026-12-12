@@ -27,7 +27,7 @@ Computed automatically from shared tags. If a note and a memory both have the ta
 
 Discovered through vector similarity. Streamient uses Typesense embeddings to find items that are about similar topics even if they don't share tags or explicit links. These connections surface relationships based on meaning, not just keywords.
 
-Semantic links are calculated on demand and cached for performance.
+The API and MCP tool accept a similarity threshold from 0 to 1. The default is 0.7. A higher value shows closer matches. Streamient caches results separately for each threshold.
 
 ## Using the Graph
 

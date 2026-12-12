@@ -16,7 +16,7 @@ function extract(name) {
 }
 
 function load(names, globals) {
-	const context = vm.createContext({ Date, Number, String, Math, Set, Map, Error, Buffer, crypto, path, fs, structuredClone, ...globals });
+	const context = vm.createContext({ MAX_EMAIL_ATTEMPTS: 8, Date, Number, String, Math, Set, Map, Error, Buffer, crypto, path, fs, structuredClone, ...globals });
 	vm.runInContext(names.map(extract).join('\n'), context);
 	return context;
 }
@@ -31,7 +31,7 @@ function setValue(obj, key, value) {
 }
 
 test('export email failure propagates to the worker and a retry delivers the notification', async () => {
-	const row = { _id: 'export', host_id: 'host', token: 'token', owner: 'owner', user_email: 'synthetic@example.invalid', file_path: '/virtual/archive.zip', status: 'ready', email_sent_at: null };
+	const row = { _id: 'export', host_id: 'host', token: 'token', owner: 'owner', user_email: 'synthetic@example.invalid', file_path: '/virtual/archive.zip', status: 'ready', expires_at: new Date(Date.now() + 60_000), email_sent_at: null };
 	let emails = 0;
 	let failFirst = true;
 	const context = load(['processExport'], {
@@ -41,6 +41,7 @@ test('export email failure propagates to the worker and a retry delivers the not
 			updateOne: async (filter, update) => {
 				const statusFilter = filter?.status;
 				if (statusFilter?.$in && !statusFilter.$in.includes(row.status)) return { matchedCount: 0 };
+				for (const [key, value] of Object.entries(update.$inc || {})) row[key] = (row[key] || 0) + value;
 				for (const [key, value] of Object.entries(update.$set || {})) setValue(row, key, value);
 				return { matchedCount: 1 };
 			},
@@ -56,6 +57,11 @@ test('export email failure propagates to the worker and a retry delivers the not
 	assert.equal(row.email_sent_at, null);
 	assert.equal(row.status, 'ready');
 	assert.equal(emails, 1);
+	assert.equal(row.email_attempts, 1);
+	assert.ok(row.email_retry_at > new Date());
+	await context.processExport('export', 'host');
+	assert.equal(emails, 1);
+	row.email_retry_at = new Date(0);
 
 	await context.processExport('export', 'host');
 	assert.equal(emails, 2);
@@ -63,7 +69,7 @@ test('export email failure propagates to the worker and a retry delivers the not
 });
 
 test('recovery requeues a completed ready-but-unsent export job', async () => {
-	const row = { _id: 'export', host_id: 'host', status: 'ready', email_sent_at: null };
+	const row = { _id: 'export', host_id: 'host', status: 'ready', expires_at: new Date(Date.now() + 60_000), email_sent_at: null };
 	let addOptions;
 	const context = load(['enqueueExport', 'recoverExports'], {
 		ACTIVE_STATUSES: ['pending', 'processing'], EXPORT_QUEUE: 'account-export',
@@ -89,4 +95,18 @@ test('recovery does not force-requeue an active export job', async () => {
 	assert.equal(addOptions.requeueCompleted, undefined);
 	assert.equal(addOptions.requeueFailed, undefined);
 	assert.deepEqual(failed, ['failed']);
+});
+
+test('expired and exhausted exports cannot send even when a job was already queued', async () => {
+	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(0) };
+	let sent = 0;
+	const context = load(['processExport'], {
+		ACTIVE_STATUSES: ['pending', 'processing'], Export: { findOneAndUpdate: () => query(row), updateOne: async () => {} },
+		sendExportReadyEmail: async () => { sent++; }, fs: { promises: { rm: async () => {} } },
+	});
+	await context.processExport('id', 'host');
+	row.expires_at = new Date(Date.now() + 60_000);
+	row.email_attempts = 8;
+	await context.processExport('id', 'host');
+	assert.equal(sent, 0);
 });

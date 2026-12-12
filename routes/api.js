@@ -375,7 +375,7 @@ router.put('/notes/:id', async (req, res) => {
 		if (!note) return res.status(404).json({ error: 'Note not found' });
 		res.json({ note });
 	} catch (error) {
-		if (error.code === 'markdown_required') return res.status(409).json({ error: error.message, code: error.code });
+		if (['markdown_required', 'obsidian_sync_unavailable'].includes(error.code)) return res.status(409).json({ error: error.message, code: error.code });
 		throw error;
 	}
 });
@@ -421,9 +421,14 @@ router.get('/memories/:id', async (req, res) => {
 });
 
 router.put('/memories/:id', async (req, res) => {
-	const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, auditCtx(req));
-	if (!memory) return res.status(404).json({ error: 'Memory not found' });
-	res.json({ memory });
+	try {
+		const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, auditCtx(req));
+		if (!memory) return res.status(404).json({ error: 'Memory not found' });
+		res.json({ memory });
+	} catch (error) {
+		if (error.code === 'obsidian_sync_unavailable') return res.status(409).json({ error: error.message, code: error.code });
+		throw error;
+	}
 });
 
 router.delete('/memories/:id', async (req, res) => {
@@ -912,11 +917,14 @@ router.get('/connections/:itemId', async (req, res) => {
 
 router.get('/graph', async (req, res) => {
 	try {
+		const threshold = req.query.semantic_threshold;
+		const semanticThreshold = threshold === undefined ? 0.7 : Number(threshold);
+		if (threshold !== undefined && (typeof threshold !== 'string' || !threshold.trim() || !Number.isFinite(semanticThreshold) || semanticThreshold < 0 || semanticThreshold > 1)) return res.status(400).json({ error: 'semantic_threshold must be between 0 and 1' });
 		const data = await graphService.getGraphData(req.host_id, {
 			projectId: req.query.project_id || null,
 			includeTags: req.query.include_tags !== 'false',
 			includeSemantic: req.query.include_semantic === 'true',
-			semanticThreshold: parseFloat(req.query.semantic_threshold) || 0.7,
+			semanticThreshold,
 		});
 		res.json(data);
 	} catch (err) {

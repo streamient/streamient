@@ -209,7 +209,7 @@ export async function getGraphData(hostId, options = {}) {
 
 	// Step D: Semantic similarity edges
 	if (includeSemantic && nodes.length > 0) {
-		const cacheKey = `graph:semantic:${hostId}:${projectId || 'all'}`;
+		const cacheKey = `graph:semantic:${hostId}:${projectId || 'all'}:${semanticThreshold}`;
 		let semanticEdges = await cacheGet(cacheKey, { scope: `graph:${hostId}` });
 		if (!semanticEdges) {
 			semanticEdges = await computeSemanticEdges(hostId, nodes, semanticThreshold);

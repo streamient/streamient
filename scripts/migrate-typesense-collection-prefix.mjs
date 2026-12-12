@@ -1,6 +1,6 @@
 // One-off migration: move this product's Typesense collections to the prefixed
 // naming scheme (st_*) so streamient, mailtwine, and managani can share one
-// cluster. For every tenant host: reindexHost() drops/creates the prefixed
+// cluster. For every tenant host: reindexHost() ensures the prefixed
 // collections and queues all docs for the scheduler indexer, then the legacy
 // unprefixed collections are deleted (404-tolerant — another product may have
 // already removed a contested name).

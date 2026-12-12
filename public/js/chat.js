@@ -270,6 +270,13 @@ function initChat() {
 								} else if (data.results?.length && data.display_in === 'panel') {
 									renderResults(data.results, resultsList, resultsPanel);
 								}
+								if (data.action?.type === 'move_to_project' && data.action.failed_items?.length) {
+									const failed = new Set(data.action.failed_items.map((item) => `${item.type}:${item.id}`));
+									for (const card of resultsList.querySelectorAll('.chat-result-card')) {
+										if (!failed.has(card.dataset.recordKey)) card.remove();
+									}
+									currentChatResults = data.action.failed_items;
+								}
 								if (data.action?.completed) {
 									if (data.action.type === 'move_to_project') {
 										currentChatResults = [];
@@ -415,6 +422,8 @@ function renderResults(results, listEl, panelEl) {
 	results.forEach((item) => {
 		const card = document.createElement('div');
 		card.className = 'card mb-2 chat-result-card';
+		const ref = chatResultRef(item);
+		if (ref) card.dataset.recordKey = `${ref.type}:${ref.id}`;
 		card.style.cursor = 'pointer';
 		card.addEventListener('click', () => openResultModal(item));
 

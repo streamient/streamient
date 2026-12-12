@@ -50,11 +50,15 @@ Choose a project and review the item before saving.
 
 Mobile imports send pieces of up to 4 MB to limit memory use. The server also accepts pieces of up to 20 MB from older clients. Each piece must match its SHA-256 checksum and the current upload offset. Interrupted uploads resume from the server's confirmed offset.
 
+You can have up to four active document imports per account user. Streamient checks that the server has enough space to assemble the file. If storage is low, free up space on the server before retrying.
+
 After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. Failed jobs keep their three-attempt limit; select retry to start a new attempt.
 
 Streamient removes its copied shared file after an import completes or you cancel it. Paused and failed imports keep their copy for retry. Your original file stays in place.
 
 Renewing your sign-in keeps the current feed, connection, pending share, and draft open. Signing out clears the session's cached records.
+
+If a large Word document reaches the extraction limit, the imported note includes a warning. Keep the original document for the complete text.
 
 ## Tips
 
