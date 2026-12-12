@@ -11,7 +11,7 @@ Codex and Claude discover tools and parameters when they connect. Use the schema
 
 ## Search and follow-up reads
 
-Start with `search_knowledge` and a specific query. Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.
+On the full profile, start with `search_knowledge` and a specific query. On the public app profile, use [the note and memory tools](/mcp/agents#find-a-symbol). Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.
 
 ```json
 {"query":"getIndexedPage","project_id":"0123456789abcdef01234567","types":["notes","memory"],"mode":"keyword","per_page":2}
@@ -27,13 +27,27 @@ All search tools accept the following options. Omit `project_id` to search acros
 | `per_page` | Results per collection, from 1 to 100. The default is 5. |
 | `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
 
-Use semantic search for decisions and concepts. Choose `types` first to reduce the number of collections searched. For example, to find a command in vault files, use `{"query":"pnpm build","types":["vault_files"],"mode":"keyword","per_page":2}` with your project ID. Use `max_results` to cap the combined response. Each selected collection can still require a search.
+Only `search_knowledge` accepts `types`, `max_results` and `cursor`. Choose from `notes`, `memory`, `urls`, `emails`, `pages` and `vault_files`. Email results require email access. With all six collections enabled, the default can return up to 30 hits. A `max_results` of 3 limits the response to three hits across those collections. It can still search all six. A `types` value of `["notes"]` limits the work to one collection.
+
+Use semantic search for decisions and concepts. Choose `types` first to reduce the number of collections searched. For example, to find a command in vault files, use `{"query":"pnpm build","types":["vault_files"],"mode":"keyword","per_page":2}` with your project ID.
 
 Use `type:note` for an inline filter. In keyword mode, code such as `type: "draft"` or `tag: "release"` keeps the space after the colon and stays part of the query. Inline filters must agree with the tool and the selected types. Supply a query, a type or a nonblank tag. Use `*` to request all matching records explicitly.
 
 For a capped search across several collections, look for `structuredContent.data.next_cursor`. To continue, copy it into `cursor`, omit `page` and repeat the same query, filters, mode and limits. The cursor expires five minutes after the first page. Restart at page 1 after `invalid_cursor` or `search_changed`. This can happen when indexed records change between requests. Discard the previous pages before restarting. When there is no cursor, check `has_more` and increment `page`.
 
 Search previews show up to 400 characters per text field and up to 20 entries per metadata list. Check `metadata_truncated` for shortened fields in search previews, URL lists and email thread summaries. URL results omit addresses longer than 2,048 characters and retain the record ID. Semantic search considers up to 1,000 candidate chunks per collection. Call the indicated `read_tool` with `read_args` when supplied. Page, vault, saved URL and attachment hits can include a character offset for the matching passage. Copy the returned arguments directly into the read tool. Older indexes may omit it until the source is indexed again. For a match in attachment text, the read arguments request that text explicitly. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+
+### Read a matching passage
+
+For a saved URL, call `read_url` with the `id` and `offset` returned in `read_args`. For an attachment match, call `read_email`. This example reads 800 characters starting at the offset supplied by search.
+
+```json
+{"id":"507f1f77bcf86cd799439011","include_attachment_text":true,"attachment_only":true,"attachment_offset":12200,"attachment_limit":800}
+```
+
+Read `structuredContent.data.attachment_text.text`. While `attachment_text.has_more` is true, copy `attachment_text.next_offset` into `attachment_offset` to continue. For text before the match, reduce the starting offset without going below zero. A match in the message subject may have no attachment arguments.
+
+### Handle errors and writes
 
 Read up to three independent records at once. Run heavy searches one at a time. If the server returns a rate limit, wait for `retry_after_seconds` before retrying. Check `isError` and read the JSON in `content[0].text` for the error code and recovery instructions.
 

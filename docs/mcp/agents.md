@@ -1,6 +1,6 @@
 ---
 title: Configure AI Agents with Streamient MCP
-description: "Configure AI coding agents to search Streamient before work, store durable learnings, create structured notes, and connect related knowledge through MCP."
+description: "Configure Codex and Claude to search Streamient by project, choose keyword or semantic search, read matching passages and save decisions with MCP."
 ---
 
 # Agent Configuration
@@ -59,6 +59,43 @@ See **[Cursor (IDE)](./cursor-ide)** for:
 - Paste-ready **global User Rules** (every repository on your machine)
 - How **`alwaysApply`** project rules complement `AGENTS.md`
 - MCP server safety in Cursor (server name `streamient` on `https://mcp.streamient.com/mcp`, never localhost)
+
+## Choose a query in Codex or Claude
+
+Check the tools the client shows after it connects. If the tool list changed, reconnect before testing a new argument. The examples below use retrieval version 4. Replace the sample ID with your project ID.
+
+### Find a symbol
+
+To find where a project documents `getIndexedPage`, call `search_knowledge` once. This request searches only notes and memories. It asks for at most two hits from each collection and three in total.
+
+```json
+{
+  "project_id": "0123456789abcdef01234567",
+  "query": "getIndexedPage",
+  "mode": "keyword",
+  "types": ["notes", "memory"],
+  "per_page": 2,
+  "max_results": 3
+}
+```
+
+If the client lists only the public app tools, use `search_notes` and `recall_memory` for those two collections. Send each tool the following arguments. `search_memory` is an alias for `recall_memory`, so calling both repeats the search.
+
+```json
+{"project_id":"0123456789abcdef01234567","query":"getIndexedPage","mode":"keyword","per_page":2}
+```
+
+### Find a decision
+
+For a question about intent, search by meaning. For example, call `search_knowledge` with this request to find a design decision even if the author used different words.
+
+```json
+{"project_id":"0123456789abcdef01234567","query":"Why did we change how we index long documents?","mode":"semantic","types":["notes","memory"],"per_page":2}
+```
+
+Read the relevant hits in `structuredContent.data`. Use the hit's `read_tool` and pass `read_args` if present. Otherwise pass the record ID to the matching read tool. Check the source before treating a summary as a decision. If you already have the record ID, read it directly.
+
+For paging, attachment windows and retries, see [Search and follow-up reads](/mcp/tools#search-and-follow-up-reads).
 
 ## Evaluation
 

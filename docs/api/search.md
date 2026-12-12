@@ -1,40 +1,36 @@
 ---
 title: Streamient Knowledge Search API
-description: "Search notes, memories, URLs, emails, and crawled pages through Streamient's combined knowledge, semantic, and type-specific REST API endpoints."
+description: "Search Streamient notes, memories, URLs, email, pages and vault files. Filter by project, limit MCP results and continue a search with a cursor."
 ---
 
 # Search API
 
 ## Combined Knowledge Search
 
-The recommended search endpoint searches across **all data types** in a single request.
-
-```
-POST /api/v1/search/knowledge
-```
+Use `POST /api/v1/search/knowledge` for a combined search. Replace the sample project ID with your own. Omit `project_id` to search the whole account.
 
 ```json
 {
-    "query": "search term",
-    "project_id": "optional-project-id",
-    "tags": ["typerelay"],
-    "types": ["notes", "memory"],
-    "page": 1,
-    "per_page": 10
+  "query": "search term",
+  "project_id": "0123456789abcdef01234567",
+  "tags": ["typerelay"],
+  "types": ["notes", "memory"],
+  "page": 1,
+  "per_page": 10
 }
 ```
 
-**Response:**
+For this filtered request, a search with no matches returns the following response.
 
 ```json
 {
-    "success": true,
-    "results": {
-        "notes": { "found": 5, "page": 1, "hits": [] },
-        "memory": { "found": 3, "page": 1, "hits": [] }
-    },
-    "total": 8,
-    "page": 1
+  "results": {
+    "notes": { "found": 0, "page": 1, "hits": [] },
+    "memory": { "found": 0, "page": 1, "hits": [] }
+  },
+  "total": 0,
+  "page": 1,
+  "pages": 1
 }
 ```
 
@@ -47,6 +43,30 @@ This endpoint searches notes, memories, URLs, emails, crawled pages, and vault f
 - Tags apply to notes, memories, and URLs. Emails retain labels; pages and vault files retain their existing fields.
 - Set `query` to `""` for tag-only searches, or use `tag:typerelay` and `tag:"public api"` syntax.
 - `per_page` counts records **per collection**. With `page`, tags, or types, the response includes `total`, `page`, and `pages`. Iterate through `pages` for every match.
+
+## Compact search for MCP clients
+
+To request compact results through REST, send `options.mcp` to `POST /api/v1/search/knowledge`. When calling the MCP tool `search_knowledge` directly, omit `options`. The tool sets up compact retrieval.
+
+```json
+{
+  "query": "getIndexedPage",
+  "project_id": "0123456789abcdef01234567",
+  "mode": "keyword",
+  "types": ["notes", "memory"],
+  "per_page": 2,
+  "max_results": 3,
+  "options": { "mcp": true }
+}
+```
+
+This request searches two indexes and returns up to three hits in total. `keyword` skips embeddings. Use `semantic` for related concepts. Compact searches read the index, including for tag-only queries. If a write returns `search_pending: true`, read the saved record by ID until it appears in search.
+
+- Use a nonempty `types` array or omit it. An inline type can narrow the selection. A conflicting inline type returns HTTP 400.
+- Check `results` and each collection's `has_more`. When the response includes `next_cursor`, send it as `cursor` in the next request and omit `page`. Keep the same account, user, filters, query, mode and limits.
+- Without a cursor, increment `page` if any collection has more results. Discard earlier pages and restart at page 1 on `invalid_cursor` or HTTP 409 `search_changed`. Cursors expire five minutes after the first page.
+
+See [MCP search and follow-up reads](/mcp/tools#search-and-follow-up-reads) for the tool response format.
 
 ## Selectable Results and Bulk Actions
 
@@ -63,8 +83,6 @@ The results form includes a **Types** multi-select alongside Search, Project, an
 Use the exact item references returned by results or selection. Send `filters`, `items`, and `action`; moves also require the destination `project_id`, while tag actions require `tags`. Each item contains `id`, `type`, `version`, and `ticket`.
 
 Tickets bind the account, record version, and filters, including normalized types. Changing the type scope invalidates old selection tickets. Records changed since selection fail individually and remain selected for review; successful records update immediately. Unsupported actions also fail individually. Trash is reversible; this API never permanently deletes records.
-
-MCP and CLI searches accept `project_id`, `mode`, `page` and `per_page`. Use `tags` for notes, memories and URLs. An empty query with tags finds records that match every tag. With `search_knowledge` you can restrict `types` and set a combined `max_results`. For REST requests with `options.mcp` set to `true`, a capped search across collections can return `next_cursor` alongside `results`. Copy it to `cursor` and omit `page` to continue. Keep the user, project, query, filters, mode and limits unchanged. Choose the needed collections before setting a result cap. Discard previous pages and restart on HTTP 409 `search_changed`. Restart from page 1 if the cursor expires after five minutes or the server rejects it because the index changed. See the [search and follow-up reads guide](/mcp/tools#search-and-follow-up-reads).
 
 ## Type-Specific Search
 
