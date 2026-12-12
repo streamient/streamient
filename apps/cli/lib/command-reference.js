@@ -13,7 +13,7 @@ export class CommandReferenceRenderer {
 		});
 		return `---
 title: Streamient CLI Command Reference
-description: "Reference all 44 Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
+description: "Reference all ${rows.length} Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
 ---
 
 # CLI Command Reference

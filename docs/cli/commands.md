@@ -1,11 +1,11 @@
 ---
 title: Streamient CLI Command Reference
-description: "Reference all 44 Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
+description: "Reference all 46 Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
 ---
 
 # CLI Command Reference
 
-This reference is generated from the Streamient CLI alias registry. The 44 friendly commands map one-to-one to the complete MCP tool catalog.
+This reference is generated from the Streamient CLI alias registry. The 46 friendly commands map one-to-one to the complete MCP tool catalog.
 
 Run `streamient-cli <group> <command> --help` with `STREAMIENT_CLI_ACCESS_TOKEN` set to load the current options, required fields, types, and enum values directly from the connected MCP server.
 
@@ -24,11 +24,13 @@ Run `streamient-cli <group> <command> --help` with `STREAMIENT_CLI_ACCESS_TOKEN`
 | `memories` | `update` | `update_memory` | `streamient-cli memories update <id>` | Update a memory |
 | `memories` | `delete` | `delete_memory` | `streamient-cli memories delete <id>` | Delete a memory |
 | `memories` | `tags` | `suggest_memory_tags` | `streamient-cli memories tags` | Suggest existing memory tags |
+| `knowledge` | `read-vault-file` | `read_vault_file` | `streamient-cli knowledge read-vault-file <id>` | Read extracted vault text |
 | `knowledge` | `search` | `search_knowledge` | `streamient-cli knowledge search <query>` | Search across all knowledge |
 | `knowledge` | `chat` | `chat` | `streamient-cli knowledge chat <query>` | Chat with Streamient |
 | `urls` | `save` | `save_url` | `streamient-cli urls save` | Save and extract a URL |
 | `urls` | `list` | `list_urls` | `streamient-cli urls list` | List saved URLs |
 | `urls` | `search` | `search_urls` | `streamient-cli urls search <query>` | Search saved URLs |
+| `urls` | `read-page` | `read_page` | `streamient-cli urls read-page <parent-url-id> <id>` | Read a section of an indexed page |
 | `urls` | `read` | `read_url` | `streamient-cli urls read <id>` | Read one saved URL |
 | `urls` | `update` | `update_url` | `streamient-cli urls update <id>` | Update a saved URL |
 | `urls` | `delete` | `delete_url` | `streamient-cli urls delete <id>` | Delete a saved URL |

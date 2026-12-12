@@ -178,13 +178,15 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 		assert.match(invalid.body.error, /Markdown/);
 		const markdown = before.markdown_content.replace('**Preserve this body**', '**Corrected body**');
 		assert.notEqual(markdown, before.markdown_content);
-		await tools.update_note.handler({ id: String(originalNote.id), markdown_content: markdown });
+		await tools.update_note.handler({ id: String(originalNote.id), markdown_content: markdown, expected_updated_at: before.updated_at });
 		const after = (await tools.read_note.handler({ id: String(originalNote.id) })).structuredContent.data;
 		assert.equal(after.title, before.title);
 		assert.deepEqual(after.tags, before.tags);
 		assert.match(after.markdown_content, /custom: preserve-me/);
 		assert.match(after.markdown_content, /\*\*Corrected body\*\*/);
-		assert.match(after.content, /<strong>Corrected body<\/strong>/);
+		assert.equal(after.content, undefined);
+		const html = (await tools.read_note.handler({ id: String(originalNote.id), include_markdown: false })).structuredContent.data;
+		assert.match(html.content, /<strong>Corrected body<\/strong>/);
 		assert.equal(after.obsidian_source.file_id, before.obsidian_source.file_id);
 		assert.equal((await fixture.noteRequest('get', `/notes/${originalNote.id}?include_markdown=true`, {}, 'other-tenant')).statusCode, 404);
 		assert.equal((await fixture.noteRequest('put', `/notes/${originalNote.id}`, { markdown_content: '# Wrong tenant' }, 'other-tenant')).statusCode, 404);

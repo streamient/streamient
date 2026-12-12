@@ -57,7 +57,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	it('discovers the full catalog and runs note, memory, search, graph, and Git commands', async () => {
 		const tools = await run(['tools', 'list']);
 		assert.equal(tools.code, EXIT_CODES.SUCCESS);
-		assert.equal(JSON.parse(tools.stdout).length, 44);
+		assert.equal(JSON.parse(tools.stdout).length, 46);
 
 		const note = await run(['notes', 'read', '507f1f77bcf86cd799439022']);
 		assert.equal(note.code, EXIT_CODES.SUCCESS);

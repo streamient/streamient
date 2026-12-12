@@ -34,7 +34,7 @@ features:
     - title: AI Chat
       details: Search, analyze, and manage your shared memory system with natural language.
     - title: MCP Server
-      details: 44 tools for Claude Desktop and other LLM clients via Model Context Protocol.
+      details: 46 tools for Claude Desktop and other LLM clients via Model Context Protocol.
     - title: Command-Line Interface
       details: Search, create, link, synchronize, and automate Streamient from shells, scripts, CI, and coding agents.
     - title: Browser Extension

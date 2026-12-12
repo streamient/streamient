@@ -26,7 +26,7 @@ With Streamient MCP, your AI assistant can:
 - **Organize by project** — work within the right project automatically
 - **Ask in natural language** — use AI chat to search, create, and analyze
 
-The server exposes **44 tools** across notes, memories, URLs, emails, projects, graph, git sync, and search. See the [Tools reference](./tools) for the full list.
+The server exposes **46 tools** across notes, memories, URLs, emails, projects, graph, git sync, and search. See the [Tools reference](./tools) for the full list.
 
 The [Streamient CLI](/cli/) exposes the same live catalog to shells, scripts, CI jobs, and coding agents without duplicating the REST implementation.
 
@@ -63,7 +63,7 @@ Streamient MCP works with any MCP-compatible client, including:
 ## Next steps
 
 - **[Setup & Authentication](./setup)** — connect your client with OAuth or a token
-- **[Tools](./tools)** — the full reference for all 44 tools
+- **[Tools](./tools)** — the full reference for all 46 tools
 - **[Streamient CLI](/cli/)** — shell, script, CI, and coding-agent access
 - **[Claude Code](./claude-code)** — hooks for automatic search-before-work and store-after-work
 - **[Cursor (IDE)](./cursor-ide)** — global User Rules and project rules

@@ -25,7 +25,7 @@ export function mcpSearchTool(api, path, description, type) {
 			tags: z.array(z.string()).optional().describe('Exact required tags; a record may have additional tags. Multiple tags require all. Use query "" for tag-only retrieval.'),
 			page: z.number().int().min(1).optional().describe('Page number; use has_more in the results to decide whether to continue'),
 			per_page: z.number().int().min(1).max(100).default(DEFAULT_PER_PAGE).describe('Results per collection (default 5)'),
-			mode: z.enum(['semantic', 'keyword']).optional().describe('Keyword mode finds literal matches without semantic search'),
+			mode: z.enum(['semantic', 'keyword']).optional().describe('Keyword mode uses text matching without embeddings'),
 			...(knowledge ? {
 				types: z.array(z.enum(Object.keys(MCP_SEARCH_FIELDS))).min(1).optional().describe('Limit search to these collections'),
 				max_results: z.number().int().min(1).max(100).optional().describe('Maximum total hits across collections for this page'),

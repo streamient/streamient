@@ -5,7 +5,29 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 # MCP Tools Reference
 
-All 44 tools available in the Streamient MCP server. Use `search_knowledge` first when you want the fastest path to relevant context across notes, memories, URLs, emails, and pages. Search tools default `per_page` to `5` per collection; read relevant full records and refine weak results. Successful tool results are returned once in `structuredContent.data`; text `content` is empty. Parameters marked with `*` are required.
+The full profile lists 46 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
+
+## Search and follow-up reads
+
+Start with `search_knowledge` and a specific query. Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.
+
+```json
+{"query":"getIndexedPage","project_id":"0123456789abcdef01234567","types":["notes","memory"],"mode":"keyword","max_results":4}
+```
+
+All search tools accept the following options. Omit `project_id` to search across projects. For a tag-only search, pass an empty `query`.
+
+| Option | Meaning |
+| --- | --- |
+| `project_id` | Project ID |
+| `tags` | Array of exact tags. Each result must have all listed tags. |
+| `mode` | Use `semantic` for related concepts or `keyword` to skip embeddings. |
+| `per_page` | Results per collection, from 1 to 100. The default is 5. |
+| `page` | Start at 1. Keep the same filters and limits when requesting the next page. |
+
+Use `has_more` to decide whether to continue. Semantic search considers up to 1,000 candidate chunks per collection. Use the indicated `read_tool` for the full source. If a search fails, retry or report the error. A failed search gives no evidence that a record is missing.
+
+When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
 ## Notes
 
@@ -21,6 +43,8 @@ Create a new note in a project.
 | `project_id`   | string | no       | Project ID (default: auto) |
 
 ### `read_note`
+Use `include_markdown: false` to request HTML instead of Markdown for linked notes. Each response contains one body format.
+
 Read a note by ID. Original Markdown and frontmatter are included as `markdown_content` for Obsidian-synced notes by default; use that source when editing.
 
 | Parameter | Type   | Required |
@@ -39,6 +63,7 @@ Update a note. For synced content, send the full `markdown_content` from `read_n
 | `markdown_content` | string | no |
 | `text_content` | string | no       |
 | `tags`         | array  | no       |
+| `expected_updated_at` | ISO timestamp | no |
 
 ### `delete_note`
 Delete a note by ID.
@@ -111,6 +136,7 @@ Update an existing memory.
 | `title`   | string | no       |
 | `content` | string | no       |
 | `tags`    | array  | no       |
+| `expected_updated_at` | ISO timestamp | no |
 
 ### `delete_memory`
 Delete a memory by ID.
@@ -120,10 +146,10 @@ Delete a memory by ID.
 | `id`      | string | yes      |
 
 ### `suggest_memory_tags`
-Get suggested tags based on existing memory tags. No parameters.
+Find existing tags for reuse. Pass `project_id` to choose a project, `query` for a prefix and `limit` to bound the list.
 
 ### `search_knowledge`
-Search across ALL data types (notes, memories, URLs, pages). **Default first retrieval tool.** Use a specific query; `per_page` defaults to `5` per collection. Read relevant full records, refine weak results, and paginate for additional context.
+Search the collections available to your account. Use `types` to skip unrelated collections and `max_results` to cap the combined response across them.
 Returns lean hits with metadata and bounded `excerpt` fields where searchable body text exists; use the matching read tool for full content.
 
 | Parameter    | Type   | Required |
@@ -131,6 +157,16 @@ Returns lean hits with metadata and bounded `excerpt` fields where searchable bo
 | `query`      | string | yes      |
 | `project_id` | string | no       |
 | `per_page`   | number | no       |
+| `types` | array of `notes`, `memory`, `urls`, `pages`, `vault_files` or `emails` | no |
+| `max_results` | integer from 1 to 100 | no |
+
+### `read_vault_file`
+Pass the `id` from a `vault_files` hit to read extracted text. Check `extraction_status` if the text is incomplete. This tool returns no file bytes.
+
+### `read_page`
+Pass both `parent_url_id` and `id` from a `pages` hit to read an indexed page. Keep the parent ID when requesting more text.
+
+Both tools accept `offset` (default 0) and `limit` (default 4,000, maximum 20,000 characters). Read `text_content` and pass `next_offset` as the next `offset` while `has_more` is true. `total_chars` counts Unicode code points.
 
 ### `chat`
 AI chat with intent classification — search, create items, or analyze. Maintains context across messages.

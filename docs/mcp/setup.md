@@ -78,9 +78,11 @@ The client discovers Streamient's OAuth endpoints from this URL automatically, o
 > If a client ever asks for the authorization server manually, it's `https://app.streamient.com/oauth` — but you normally never need to enter it. See [ChatGPT field mapping](#chatgpt-field-mapping) for the full list of manual values.
 
 == Self-Hosted
+Run this command in the configured server environment with MongoDB and rate limiting available.
+
 ```bash
-env 'ACCESS-TOKEN'=your-access-token API_BASE_URL=https://your-instance.com MCP_BASE_URL=https://mcp.your-instance.com \
-node apps/mcp/server.js --transport http --port 3002
+PORT=3002 API_BASE_URL=https://your-instance.com MCP_BASE_URL=https://mcp.your-instance.com \
+node apps/mcp/server.js --http
 ```
 
 The server will listen at `http://localhost:3002/mcp` for Streamable HTTP connections and `http://localhost:3002/sse` for SSE connections.
@@ -209,7 +211,7 @@ When using the HTTP or SSE transport, pass your credentials as headers instead o
 
 ## Default Project
 
-On startup, the MCP server calls `GET /projects` and picks the project with `is_default: true`. Create tools fall back to this project when `project_id` is omitted.
+When you omit `project_id` on a create call, the tool uses your default project. Stdio and SSE resolve it during startup through `GET /features?default_project=1`. HTTP requests skip project lookup when the tool does not need a default.
 
 Set `PROJECT-ID` (passed via `env` for stdio) or the `X-Project-Id` header (HTTP/SSE) to override this behavior.
 
