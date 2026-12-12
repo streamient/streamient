@@ -16,7 +16,7 @@ const call = (name, args = {}) => ({ method: 'tools/call', params: { name, argum
 async function backend(t) {
 	const requests = [];
 	const app = express();
-	app.use(express.json());
+	app.use(express.json({ limit: '25mb' }));
 	app.use('/api/v1', (req, res, next) => {
 		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
 		if (app.failure && !req.url.startsWith('/features')) {
@@ -30,6 +30,12 @@ async function backend(t) {
 	app.get('/api/v1/features', (req, res) => {
 		const projectId = req.headers.authorization === 'Token second-token' ? otherId : id;
 		res.json({ mcp_retrieval_version: app.retrievalVersion, features: { email_ingest: Boolean(app.email), git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
+	});
+	app.post('/api/v1/search/mcp', (req, res) => {
+		if (app.retrievalVersion < 4) return res.sendStatus(404);
+		if (req.body.type === 'emails' && !app.email) return res.sendStatus(403);
+		const result = { hits: [], found: 0, page: 1 };
+		res.json({ mcp_retrieval_version: 4, results: req.body.type ? result : { notes: result }, next_cursor: 'next' });
 	});
 	app.post('/api/v1/search/knowledge', (_req, res) => res.json({ mcp_retrieval_version: app.retrievalVersion, results: { notes: { hits: [], found: 2, page: 2 }, ...(app.retrievalVersion === 3 ? { pages: { hits: [{ document: { id: 'p', parent_url_id: id, match_offset: 321 } }] } } : {}) }, next_cursor: 'third' }));
 	app.get('/api/v1/emails/:id', (_req, res) => res.json({ email: { _id: id } }));
@@ -206,6 +212,7 @@ test('HTTP returns only known error codes, bounded guidance and retry timing', {
 		[409, 'stale_record', 'stale_record'],
 		[409, 'markdown_required', 'markdown_required'],
 		[400, 'invalid_cursor', 'invalid_cursor'],
+		[409, 'search_changed', 'search_changed'],
 		[400, 'note_content_required', 'note_content_required'],
 		[400, 'empty_memory_update', 'empty_memory_update'],
 		[400, 'empty_url_update', 'empty_url_update'],
@@ -332,4 +339,48 @@ test('locally limited HTTP calls still authenticate before returning retry guida
 	app.revoked = true;
 	assert.equal(await invoke(call('get_project_counts')), 401);
 	assert.deepEqual(requests.map(r => r.url), ['/features', '/features']);
+});
+
+test('v4 validates each optimized search in one authenticated call, including after capability changes', { timeout: 15000 }, async t => {
+	const { app, requests, invoke } = await startHttp(t);
+	app.retrievalVersion = 4;
+	app.email = true;
+	await invoke(init);
+	const args = { project_id: id, query: 'symbol', mode: 'keyword', per_page: 2 };
+	const search = call('search_knowledge', { ...args, types: ['notes', 'memory'], max_results: 2, cursor: 'cursor' });
+	const before = requests.length;
+	assert.equal((await invoke(search)).structuredContent.data.next_cursor, 'next');
+	assert.deepEqual(requests.at(-1).body, search.params.arguments);
+	for (const [name, type] of [['search_urls', 'urls'], ['search_notes', 'notes'], ['search_emails', 'emails'], ['recall_memory', 'memory'], ['search_memory', 'memory']]) {
+		assert.equal((await invoke(call(name, args), 'Token second-token')).structuredContent.data.found, 0);
+		assert.equal(requests.at(-1).auth, 'Token second-token');
+		assert.deepEqual(requests.at(-1).body, { ...args, type });
+	}
+	assert.deepEqual(requests.slice(before).map(r => r.url), Array(6).fill('/search/mcp'));
+	app.email = false;
+	assert.equal(await invoke(call('search_emails', args)), 403);
+	assert.equal((await invoke(search, undefined, '/mcp/app')).isError, true);
+	app.revoked = true;
+	assert.equal(await invoke(search), 401);
+	app.revoked = false;
+	app.retrievalVersion = 0;
+	assert.equal((await invoke(search)).isError, true);
+	assert.equal((await invoke(search)).isError, true);
+	assert.deepEqual(requests.slice(-2).map(r => r.url), ['/search/mcp', '/features']);
+});
+
+test('hosted Markdown writes accept 150 KiB, allow a full response and reject requests over 2 MiB', { timeout: 15000 }, async t => {
+	const { app, invoke, requests, port } = await startHttp(t);
+	app.retrievalVersion = 4;
+	await invoke(init);
+	const markdown_content = 'x'.repeat(150 * 1024);
+	const compact = await invoke(call('update_note', { id, markdown_content }));
+	assert.equal(requests.at(-1).body.markdown_content, markdown_content);
+	assert.deepEqual(compact.structuredContent.data, { id });
+	const full = await invoke(call('update_note', { id, markdown_content, return_full: true }));
+	assert.equal(full.structuredContent.data.markdown_content, markdown_content);
+	assert.equal(requests.at(-1).body.return_full, undefined);
+	const res = await fetch('http://127.0.0.1:' + port + '/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', authorization: 'Token shared-token' }, body: JSON.stringify(call('update_note', { id, markdown_content: 'x'.repeat(2 * 1024 * 1024) })) });
+	assert.equal(res.status, 413);
+	assert.equal((await res.json()).code, 'payload_too_large');
 });

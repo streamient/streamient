@@ -237,3 +237,24 @@ test('bare stateless searches recover read hints from older v1 and v2 APIs only 
 		assert.deepEqual(api.calls.map(({ path }) => path), ['/search/knowledge', '/search/knowledge', '/features']);
 	}
 });
+
+test('v4 note and memory receipts keep the version, project, title and warnings without echoing bodies', async () => {
+	for (const type of ['note', 'memory']) {
+		const id = FIXTURES[type]._id;
+		const record = { _id: id, project: id, title: 'Saved', content: 'x'.repeat(40000), is_indexed: false, updatedAt: new Date().toISOString(), sync_warning: 'pending' };
+		const respond = async () => ({ [type]: record });
+		const api = createMockApi({ post: respond, put: respond });
+		for (const name of [type === 'note' ? 'create_note' : 'store_memory', 'update_' + type]) {
+			const tool = createMcpToolCatalog(api)[name];
+			const args = { id, title: record.title, content: record.content };
+			const receipt = (await tool.handler(args)).structuredContent.data;
+			assert.deepEqual(receipt, { id, project_id: id, title: record.title, search_pending: true, updated_at: record.updatedAt, sync_warning: 'pending' });
+			assert.match(api.lastCall.path, /mcp=compact/);
+			assert.equal((await tool.handler({ ...args, return_full: true })).structuredContent.data.content, record.content);
+			assert.equal(api.lastCall.body.return_full, undefined);
+			const legacy = createMcpToolCatalog(api, { retrievalVersion: 3 })[name];
+			assert.equal(legacy.inputSchema.return_full, undefined);
+			assert.equal((await legacy.handler(args)).structuredContent.data.content, record.content);
+		}
+	}
+});

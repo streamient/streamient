@@ -242,6 +242,7 @@ describe('API rate-limit helpers', () => {
 		assert.equal(ApiRateLimit.shouldSkipCommon(request({ method: 'GET', originalUrl: '/api/v1/ping' })), true);
 		assert.equal(ApiRateLimit.shouldSkipCommon(demoRequest), true);
 		assert.equal(ApiRateLimit.isSearchReadApi(request({ method: 'POST', originalUrl: '/api/v1/search/knowledge' })), true);
+		assert.equal(ApiRateLimit.isSearchReadApi(request({ method: 'POST', originalUrl: '/api/v1/search/mcp' })), true);
 		assert.equal(ApiRateLimit.isSearchReadApi(request({ method: 'POST', path: '/notes/search' })), true);
 		assert.equal(ApiRateLimit.isExpensiveApi(request({ method: 'POST', originalUrl: '/api/v1/chat' })), true);
 		assert.equal(ApiRateLimit.isExpensiveApi(request({ method: 'GET', originalUrl: '/api/v1/chat' })), false);

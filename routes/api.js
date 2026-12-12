@@ -1294,7 +1294,7 @@ router.post('/search/quick', async (req, res) => {
 async function sendMcpSearch(req, res, options) {
 	const pagination = {};
 	const results = await searchMcp(req.host_id, req.body, { ...options, userId: req.userId, pagination });
-	res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
+	return res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
 }
 
 // A distinct endpoint keeps a mixed-version rollout from silently dropping filters.
@@ -1302,7 +1302,7 @@ router.post('/search/mcp', requireOAuthScopes('mcp:read'), async (req, res) => {
 	const type = req.body.type;
 	if (type !== undefined && !['notes', 'memory', 'urls', 'emails'].includes(type)) return res.status(400).json({ error: 'Invalid collection' });
 	const filters = SearchFilters.parse(req.body, { strictTypes: true, endpointType: type });
-	const includeEmails = (!type || type === 'emails') && SearchFilters.includesType(filters, 'emails') && await getEmailFeatureAccess(req);
+	const includeEmails = (type === 'emails' || (!type && SearchFilters.includesType(filters, 'emails'))) && await getEmailFeatureAccess(req);
 	if (type === 'emails' && !includeEmails) return res.status(403).json({ error: 'Email access required' });
 	return sendMcpSearch(req, res, { type, filters, includeEmails });
 });

@@ -63,6 +63,7 @@ export function sanitizeMcpOutput(value, { versioned = false } = {}) {
 
 	const out = {};
 	for (const [key, val] of Object.entries(value)) {
+		if (val === undefined) continue;
 		if (key === '_id') {
 			if (out.id === undefined) out.id = sanitizeDeep(normalizeId(val));
 			continue;
@@ -71,7 +72,7 @@ export function sanitizeMcpOutput(value, { versioned = false } = {}) {
 			out.project_id = sanitizeDeep(normalizeId(val?._id || val));
 			continue;
 		}
-		if (val === undefined || INTERNAL_OUTPUT_FIELDS.has(key)) continue;
+		if (INTERNAL_OUTPUT_FIELDS.has(key)) continue;
 		out[key] = sanitizeMcpOutput(val);
 	}
 	if (versioned) {
