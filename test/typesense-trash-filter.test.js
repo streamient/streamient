@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
+import { mockTenantWork } from './helpers/tenant-work.js';
 
 describe('Typesense trash filters', () => {
-	it('filters active content by default and preserves explicit trash filters', async () => {
+	it('filters active content by default and preserves explicit trash filters', async (t) => {
+		t.after(mockTenantWork());
 		const originalClient = Typesense.Client;
 		const collectionSearchCalls = [];
 		const multiSearchCalls = [];
@@ -11,6 +13,8 @@ describe('Typesense trash filters', () => {
 		Typesense.Client = class FakeTypesenseClient {
 			collections(name) {
 				return {
+					retrieve: async () => ({ fields: [] }),
+					update: async () => {},
 					documents: () => ({
 						search: async (params) => {
 							collectionSearchCalls.push({ collection: name, params });

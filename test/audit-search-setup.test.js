@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
+import { getCache } from '../modules/cache.js';
 import { accountWork } from '../modules/tenancy.js';
 import { CrawlPublication } from '../model/crawl_publication.js';
 import { CrawlState } from '../model/crawl_state.js';
@@ -83,7 +84,7 @@ test('publishing a trashed URL deletes only pages captured before claiming', asy
 	assert.ok(deletes.some((call) => call.name === ts.buildCollectionName('pages', 'tenant') && call.filter === 'id:=[`old-page`]'));
 });
 
-test('reindex fences in-flight setup and failed recreation cannot leave a cache hit', async (t) => {
+test('reindex queues records before schema repair and cannot cache a failed setup', async (t) => {
 	let release;
 	let started;
 	const ready = new Promise((resolve) => { started = resolve; });
@@ -91,11 +92,13 @@ test('reindex fences in-flight setup and failed recreation cannot leave a cache 
 	let drops = 0;
 	let blocked = true;
 	let failCreate = true;
+	const writes = [];
+	t.mock.method(getCache(), 'set', async () => {});
 	const names = new Set();
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	const original = Typesense.Client;
 	Typesense.Client = class { collections(name) { return {
-		retrieve: async () => { requests++; if (!name) return [...names].map((name) => ({ name })); names.add(name); if (blocked) { blocked = false; started(); await new Promise((resolve) => { release = resolve; }); } return { fields: [] }; },
+		retrieve: async () => { requests++; if (!name) return [...names].map((name) => ({ name })); if (failCreate && names.has(name)) throw { httpStatus: 404 }; names.add(name); if (blocked) { blocked = false; started(); await new Promise((resolve) => { release = resolve; }); } return { fields: [] }; },
 		update: async () => {}, delete: async () => { drops++; },
 		create: async () => { if (failCreate) throw new Error('rebuild offline'); },
 	}; } };
@@ -104,7 +107,8 @@ test('reindex fences in-flight setup and failed recreation cannot leave a cache 
 	const first = ts.ensureCollections('host');
 	await ready;
 	const second = ts.ensureCollections('host');
-	const rebuilding = ts.reindexHost('host', { Note: {} });
+	const model = { updateMany: async (...args) => { writes.push(args); return { matchedCount: 3 }; } };
+	const rebuilding = ts.reindexHost('host', { Note: model, ObsidianFile: model });
 	assert.equal(drops, 0);
 	const during = ts.ensureCollections('host');
 	const pending = Promise.allSettled([first, second, rebuilding, during]);
@@ -113,10 +117,15 @@ test('reindex fences in-flight setup and failed recreation cannot leave a cache 
 		assert.equal(result.status, 'rejected');
 		assert.match(result.reason.message, /rebuild offline/);
 	}
+	assert.equal(drops, 0);
+	assert.deepEqual(writes, [
+		[{ host_id: 'host' }, { $set: { is_indexed: false } }, { timestamps: false }],
+		[{ host_id: 'host', kind: { $ne: 'markdown' } }, { $set: { is_indexed: false } }, { timestamps: false }],
+	]);
 	const before = requests;
 	failCreate = false;
 	await Promise.all([ts.ensureCollections('host'), ts.ensureCollections('host')]);
-	assert.equal(requests - before, before);
+	assert.ok(requests - before > 1);
 	const after = requests;
 	await ts.ensureCollections('host');
 	assert.equal(requests, after + 1);
@@ -147,32 +156,101 @@ test('a warm process repairs collections destroyed by another process', async (t
 test('warm validation and subsequent callers wait for a superseding rebuild', async (t) => {
  const original = Typesense.Client;
  const names = new Set();
- let releaseProbe, probeStarted, releaseDrop, dropStarted;
+ let releaseProbe, probeStarted, releaseRepair, repairStarted;
  const probing = new Promise((resolve) => { probeStarted = resolve; });
- const dropping = new Promise((resolve) => { dropStarted = resolve; });
+ const repairing = new Promise((resolve) => { repairStarted = resolve; });
  let blockProbe = false;
- let blockDrop = true;
+ let blockRepair = false;
  t.mock.method(accountWork, 'acquire', async () => async () => {});
  Typesense.Client = class { collections(name) { return {
   retrieve: async () => { if (!name) { if (blockProbe) { blockProbe = false; probeStarted(); await new Promise((resolve) => { releaseProbe = resolve; }); return []; } return [...names].map((name) => ({ name })); } names.add(name); return { fields: [] }; },
-  update: async () => {},
-  delete: async () => { if (blockDrop) { blockDrop = false; dropStarted(); await new Promise((resolve) => { releaseDrop = resolve; }); } names.delete(name); },
+  update: async () => { if (blockRepair) { blockRepair = false; repairStarted(); await new Promise((resolve) => { releaseRepair = resolve; }); } },
+  delete: async () => assert.fail('must preserve collections'),
   create: async (schema) => { names.add(schema.name); },
  }; } };
  t.after(() => { Typesense.Client = original; });
  const ts = await import(`../modules/typesense.js?warm-overlap=${Date.now()}`);
  await ts.ensureCollections('host');
  blockProbe = true;
+ blockRepair = true;
  let settled = 0;
  const warm = ts.ensureCollections('host').then(() => { settled++; });
  await probing;
  const rebuild = ts.reindexHost('host', {});
  releaseProbe();
- await dropping;
+ await repairing;
  const next = ts.ensureCollections('host').then(() => { settled++; });
  await new Promise((resolve) => setImmediate(resolve));
  assert.equal(settled, 0);
- releaseDrop();
+ releaseRepair();
  await Promise.all([warm, next, rebuild]);
  assert.equal(settled, 2);
+});
+
+test('reindex updates schemas in place while keeping crawled pages and existing collections', async (t) => {
+	const original = Typesense.Client;
+	const queued = [];
+	const collections = new Map();
+	t.mock.method(accountWork, 'acquire', async () => async () => {});
+	t.mock.method(getCache(), 'set', async () => {});
+	Typesense.Client = class {
+		collections(name) {
+			return {
+				retrieve: async () => {
+					if (!collections.has(name)) throw { httpStatus: 404 };
+					return { fields: [] };
+				},
+				create: async (schema) => { collections.set(schema.name, []); },
+				update: async () => {},
+				delete: async () => { collections.delete(name); },
+			};
+		}
+	};
+	t.after(() => { Typesense.Client = original; });
+	const ts = await import(`../modules/typesense.js?preserve-pages=${Date.now()}`);
+	for (const type of ['pages', 'notes', 'urls']) collections.set(ts.buildCollectionName(type, 'tenant'), [type]);
+	const model = { updateMany: async (query) => { queued.push(query); return { matchedCount: 5, modifiedCount: 2 }; } };
+	assert.deepEqual(await ts.reindexHost('tenant', { Note: model, Url: model }), { notes: { queued: 5 }, urls: { queued: 5 } });
+	assert.deepEqual(queued, [{ host_id: 'tenant' }, { host_id: 'tenant' }]);
+	for (const type of ['pages', 'notes', 'urls']) assert.deepEqual(collections.get(ts.buildCollectionName(type, 'tenant')), [type]);
+	assert.ok(collections.has(ts.buildCollectionName('memory', 'tenant')));
+});
+
+test('one host failing setup or progress reporting cannot block the next host from indexing', async (t) => {
+	const original = Typesense.Client;
+	const imports = [];
+	const counts = [];
+	t.mock.method(accountWork, 'acquire', async () => async () => {});
+	t.mock.method(getCache(), 'get', async () => ({ total_queued: 1 }));
+	t.mock.method(getCache(), 'delete', async () => {});
+	Typesense.Client = class {
+		collections(name) {
+			return {
+				retrieve: async () => {
+					if (name?.endsWith('_broken')) throw new Error('bad schema');
+					return name ? { fields: [] } : [];
+				},
+				update: async () => {},
+				documents: () => ({
+					search: async () => ({ hits: [] }),
+					import: async (docs) => { imports.push(name); return docs.map(() => ({ success: true })); },
+				}),
+			};
+		}
+	};
+	t.after(() => { Typesense.Client = original; });
+	const ts = await import(`../modules/typesense.js?host-isolation=${Date.now()}`);
+	const model = {
+		aggregate: async () => ['broken', 'count-error', 'healthy'].map((_id) => ({ _id })),
+		find: ({ host_id }) => ({ sort() { return this; }, limit() { return this; }, lean: async () => [{ _id: host_id, host_id, title: 'title' }] }),
+		findOneAndUpdate: () => ({ select() { return this; }, lean: async () => ({}) }),
+		countDocuments: async ({ host_id }) => {
+			counts.push(host_id);
+			if (host_id === 'count-error') throw new Error('count unavailable');
+			return 1;
+		},
+	};
+	assert.equal(await ts.runStreamientIndexer({ Note: model }), 2);
+	assert.deepEqual(imports, ['count-error', 'healthy'].map((host) => ts.buildCollectionName('notes', host)));
+	assert.deepEqual([...new Set(counts)], ['count-error', 'healthy']);
 });

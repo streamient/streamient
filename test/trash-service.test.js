@@ -171,7 +171,7 @@ describe('Trash service Typesense bulk writes', () => {
 		const stateUpdates = [];
 		for (const [Model, ids] of [[Note, ['note-1', 'note-2']], [Memory, ['memory-1']], [Url, []], [Email, ['email-1']]]) {
 			t.mock.method(Model, 'findOneAndDelete', async () => ids.length ? { _id: ids.shift() } : null);
-			t.mock.method(Model, 'find', (filter) => ({ lean: async () => Model === Note ? filter._id.$in.filter((id) => id === activeId).map((id) => ({ _id: id })) : [] }));
+			t.mock.method(Model, 'find', (filter) => filter.in_trash ? chainFindIds(ids) : ({ lean: async () => Model === Note ? filter._id.$in.filter((id) => id === activeId).map((id) => ({ _id: id })) : [] }));
 		}
 		t.mock.method(Note, 'updateMany', async (query, update) => stateUpdates.push({ query, update }));
 		const result = await emptyTrash('host-1', {
@@ -189,24 +189,67 @@ describe('Trash service Typesense bulk writes', () => {
 		assert.deepEqual(stateUpdates.map((call) => call.update.$set.is_indexed), [false]);
 	});
 
-	it('empty trash keeps the Typesense row of an item trashed while it runs and batches existence checks', async (t) => {
-		const finds = [];
+	it('snapshots every type before deleting and preserves concurrent restores, re-trash and new trash', async (t) => {
+		const ids = Array.from({ length: 4 }, (_, i) => '507f1f77bcf86cd79943901' + i);
+		const trashed_at = new Date(1);
+		const snapshots = [];
 		const removed = [];
-		let ids = ['note-1', '507f1f77bcf86cd799439012'];
-		t.mock.method(Note, 'findOneAndDelete', async () => ids.length ? { _id: ids.shift() } : null);
-		t.mock.method(Note, 'find', (filter) => { finds.push(filter._id.$in); return { lean: async () => [] }; });
-		for (const Model of [Memory, Url, Email]) t.mock.method(Model, 'findOneAndDelete', async () => null);
-		await emptyTrash('host-1', {
-			// 'late-trashed' is in Typesense as trashed but Mongo trashed it after the delete loop ended.
-			exportTrashDocuments: async (hostId, type) => type === 'notes' ? [{ source_id: 'note-1' }] : [],
-			bulkRemoveDocuments: async (hostId, type, removeIds) => removed.push([type, removeIds]),
+		const repaired = [];
+		const actions = [];
+		const live = new Map([[ids[1], { _id: ids[1], in_trash: false }], [ids[2], { _id: ids[2], in_trash: true, trashed_at: new Date(2) }], [ids[3], { _id: ids[3], in_trash: true, trashed_at: new Date() }]]);
+		for (const Model of [Note, Memory, Url, Email]) {
+			t.mock.method(Model, 'find', (filter) => {
+				if (!filter.in_trash) return { lean: async () => filter._id.$in.map((id) => live.get(id)).filter(Boolean) };
+				assert.equal(filter.host_id, 'host-1');
+				assert.ok(filter.$or[0].trashed_at.$lt instanceof Date);
+				return { select() { return this; }, lean: async () => {
+					snapshots.push(Model.modelName);
+					if (Model === Note) return [{ _id: ids[0], trashed_at }];
+					if (Model === Email) return ids.slice(1, 3).map((_id) => ({ _id, trashed_at }));
+					return [];
+				} };
+			});
+			t.mock.method(Model, 'findOneAndDelete', async (filter) => {
+				assert.equal(snapshots.length, 4);
+				actions.push(filter);
+				return filter._id === ids[0] ? { _id: ids[0] } : null;
+			});
+		}
+		t.mock.method(Email, 'updateMany', async () => {});
+		const outcome = await emptyTrash('host-1', {
+			exportTrashDocuments: async (_hostId, type) => type === 'emails' ? ids.slice(1).map((source_id) => ({ source_id })) : [],
+			bulkRemoveDocuments: async (_hostId, type, removeIds) => removed.push([type, removeIds]),
 			removeGraphLinks: async () => {},
-			bulkIndexDocuments: async () => [],
-			removeDocumentsByFilter: async () => assert.fail('must not remove by broad in_trash filter'),
+			bulkIndexDocuments: async (_hostId, _type, docs) => repaired.push(...docs.map((doc) => doc._id)),
 		});
-		assert.equal(finds.length, 1);
-		assert.deepEqual(removed, [['notes', ['note-1', '507f1f77bcf86cd799439012']]]);
-		assert.equal(removed.flatMap(([, removeIds]) => removeIds).includes('late-trashed'), false);
+		assert.deepEqual(outcome, { deleted: 1 });
+		assert.deepEqual(actions, ids.slice(0, 3).map((_id) => ({ _id, host_id: 'host-1', in_trash: true, trashed_at })));
+		assert.deepEqual(removed, [['notes', [ids[0]]]]);
+		assert.deepEqual(repaired, [ids[1]]);
+	});
+
+	it('batches indexed-only existence checks and matches a legacy missing trash timestamp', async (t) => {
+		const indexed = Array.from({ length: 251 }, (_, i) => ({ source_id: i.toString(16).padStart(24, '0') }));
+		const batches = [];
+		for (const Model of [Note, Memory, Url, Email]) {
+			t.mock.method(Model, 'find', (filter) => {
+				if (filter.in_trash) return chainFindIds(Model === Note ? ['legacy'] : []);
+				batches.push(filter._id.$in.length);
+				return { lean: async () => filter._id.$in.map((_id) => ({ _id, in_trash: true })) };
+			});
+		}
+		t.mock.method(Note, 'findOneAndDelete', async (filter) => {
+			assert.equal(filter.trashed_at, null);
+			return { _id: 'legacy' };
+		});
+		const result = await emptyTrash('host-1', {
+			exportTrashDocuments: async (_hostId, type) => type === 'notes' ? indexed : [],
+			bulkRemoveDocuments: async (_hostId, _type, ids) => assert.deepEqual(ids, ['legacy']),
+			removeGraphLinks: async () => {},
+			bulkIndexDocuments: async () => assert.fail('new trash must be left alone'),
+		});
+		assert.deepEqual(batches, [250, 1]);
+		assert.equal(result.deleted, 1);
 	});
 
 	it('stale permanent-delete repair preserves a concurrent live publication', async (t) => {
@@ -310,7 +353,7 @@ it('empty trash continues all types after graph failures', async (t) => {
 	for (const Model of [Note, Memory, Url, Email]) {
 		let deleted = false;
 		t.mock.method(Model, 'findOneAndDelete', async () => { if (deleted) return null; deleted = true; return { _id: Model.modelName }; });
-		t.mock.method(Model, 'find', () => ({ lean: async () => [] }));
+		t.mock.method(Model, 'find', () => chainFindIds([Model.modelName]));
 	}
 	const removed = [];
 	assert.deepEqual(await emptyTrash('tenant', {
