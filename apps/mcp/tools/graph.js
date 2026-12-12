@@ -15,11 +15,11 @@ export function graphTools(api) {
             annotations: WRITE_INTERNAL,
             outputSchema: MCP_JSON_OUTPUT_SCHEMA,
             inputSchema: {
-                source_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Source item ID'),
-                source_type: z.enum(['notes', 'memory', 'urls', 'emails']).describe('Source item type'),
-                target_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Target item ID'),
-                target_type: z.enum(['notes', 'memory', 'urls', 'emails']).describe('Target item type'),
-                label: z.string().optional().describe('Link label/description'),
+                source_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+                source_type: z.enum(['notes', 'memory', 'urls', 'emails']),
+                target_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+                target_type: z.enum(['notes', 'memory', 'urls', 'emails']),
+                label: z.string().optional(),
             },
             handler: async (args) => {
                 const { link } = await api.post('/links', args);

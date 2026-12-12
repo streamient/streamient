@@ -23,11 +23,11 @@ export function noteTools(api, defaultProjectId) {
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        title: z.string().describe('Note title'),
+        title: z.string(),
         content: z.string().optional().describe('Note content (HTML)'),
         text_content: z.string().optional().describe('Search text, derived from HTML if omitted'),
-        tags: z.array(z.string()).optional().describe('Tags'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
+        tags: z.array(z.string()).optional(),
+        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
       },
       handler: async (args) => {
         const { project_id, ...rest } = args;
@@ -37,11 +37,11 @@ export function noteTools(api, defaultProjectId) {
     },
 
     read_note: {
-      description: 'Read a note by ID, including original Markdown for Obsidian-synced notes by default. Preserve that Markdown and its frontmatter when editing.',
+      description: 'Read a note. Preserve linked Markdown and frontmatter on edit.',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         include_markdown: z.boolean().default(true).describe('Include original Markdown for an Obsidian-synced note'),
       },
       handler: async (args) => {
@@ -55,10 +55,10 @@ export function noteTools(api, defaultProjectId) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         title: z.string().optional(),
         content: z.string().optional().describe('HTML content for notes not synced with Obsidian'),
-        markdown_content: z.string().optional().describe('Full Markdown for an Obsidian-synced note, including preserved frontmatter. Put title/tag changes in frontmatter when editing Markdown.'),
+        markdown_content: z.string().optional().describe('Full linked Markdown. Edit title and tags in frontmatter.'),
         text_content: z.string().optional(),
         expected_updated_at: MCP_EXPECTED_UPDATED_AT,
         tags: z.array(z.string()).optional(),
@@ -75,7 +75,7 @@ export function noteTools(api, defaultProjectId) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         await api.delete(`/notes/${args.id}`);
@@ -88,7 +88,7 @@ export function noteTools(api, defaultProjectId) {
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
+        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
         page: z.number().int().min(1).optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },

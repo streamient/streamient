@@ -26,7 +26,7 @@ export function projectTools(api) {
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         const { project } = await api.get(`/projects/${args.id}`);
@@ -39,7 +39,7 @@ export function projectTools(api) {
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        name: z.string().describe('Project name'),
+        name: z.string(),
         color: z.string().optional().describe('Project color (hex code)'),
       },
       handler: async (args) => {
@@ -53,8 +53,8 @@ export function projectTools(api) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
-        name: z.string().optional().describe('Project name'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        name: z.string().optional(),
         color: z.string().optional().describe('Project color (hex code)'),
       },
       handler: async (args) => {
@@ -69,7 +69,7 @@ export function projectTools(api) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         await api.delete(`/projects/${args.id}`);

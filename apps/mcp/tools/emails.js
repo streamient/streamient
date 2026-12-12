@@ -16,7 +16,7 @@ export function emailTools(api, defaultProjectId) {
 			annotations: WRITE_INTERNAL,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
-				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
+				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
 				raw_email: z.string().optional().describe('Raw RFC822 email content'),
 				parsed_email: z.any().optional().describe('Pre-parsed mailparser-like JSON payload'),
 			},
@@ -32,14 +32,14 @@ export function emailTools(api, defaultProjectId) {
 		},
 
 		read_email: {
-			description: 'Read an email by ID. Optionally page through extracted attachment text.',
+			description: 'Read an email and optional attachment text.',
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
-				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Email ID'),
-				include_attachment_text: z.boolean().optional().describe('Include a page of extracted attachment text (default: false)'),
-				attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Attachment text offset in Unicode code points (default: 0)'),
-				attachment_limit: z.number().int().min(1).max(20000).optional().describe('Maximum attachment text code points (default: 4000)'),
+				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+				include_attachment_text: z.boolean().optional().describe('Include extracted text'),
+				attachment_offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('Code point offset, default 0'),
+				attachment_limit: z.number().int().min(1).max(20000).optional().describe('Code points, default 4000'),
 			},
 			handler: async (args) => {
 				const params = new URLSearchParams({ mcp: 'true' });
@@ -56,7 +56,7 @@ export function emailTools(api, defaultProjectId) {
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
-				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
+				project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
 				page: z.number().int().min(1).optional(),
 				limit: z.number().int().min(1).max(100).optional(),
 			},
@@ -77,7 +77,7 @@ export function emailTools(api, defaultProjectId) {
 			annotations: READ_ONLY,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
-				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Email ID'),
+				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
 			},
 			handler: async (args) => {
 				const { thread } = await api.get(`/emails/${args.id}/thread`);
@@ -90,7 +90,7 @@ export function emailTools(api, defaultProjectId) {
 			annotations: OVERWRITE_INTERNAL,
 			outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 			inputSchema: {
-				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Email ID'),
+				id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
 			},
 			handler: async (args) => {
 				await api.delete(`/emails/${args.id}`);

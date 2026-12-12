@@ -15,15 +15,15 @@ export function memoryTools(api, defaultProjectId) {
 
   return {
     store_memory: {
-      description: 'Store a new memory — use this to persist important conversation context, decisions, or learnings',
+      description: 'Store a decision, lesson or context',
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        title: z.string().describe('Memory title/subject'),
-        content: z.string().describe('Memory content'),
-        tags: z.array(z.string()).optional().describe('Tags for categorization'),
+        title: z.string(),
+        content: z.string(),
+        tags: z.array(z.string()).optional(),
         source: z.string().optional().describe('Where this memory came from'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
+        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
       },
       handler: async (args) => {
         const { project_id, ...rest } = args;
@@ -41,7 +41,7 @@ export function memoryTools(api, defaultProjectId) {
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Memory ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         const { memory } = await api.get(`/memories/${args.id}?mcp=true`);
@@ -54,7 +54,7 @@ export function memoryTools(api, defaultProjectId) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Memory ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         title: z.string().optional(),
         content: z.string().optional(),
         expected_updated_at: MCP_EXPECTED_UPDATED_AT,
@@ -72,7 +72,7 @@ export function memoryTools(api, defaultProjectId) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Memory ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         await api.delete(`/memories/${args.id}`);
@@ -81,12 +81,12 @@ export function memoryTools(api, defaultProjectId) {
     },
 
     suggest_memory_tags: {
-      description: 'Get a bounded list of existing memory tags for reuse. Use query for prefix matching and limit responses to avoid large payloads.',
+      description: 'Find existing memory tags by prefix for reuse.',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        query: z.string().optional().describe('Tag prefix to match'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
+        query: z.string().optional(),
+        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
         limit: z.number().optional().describe('Maximum tags to return (default 50, max 100)'),
       },
       handler: async (args = {}) => {
@@ -106,11 +106,11 @@ export function memoryTools(api, defaultProjectId) {
     search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search notes, memories, URLs, emails, crawled pages, and vault files. Use this first for retrieval. per_page defaults to 5 per collection.'),
 
     chat: {
-      description: 'AI chat with intent classification — search, create items, or get analysis. Maintains conversation context across calls.',
+      description: 'Chat with context. Can search, analyze and create items.',
       annotations: BROAD_CHAT_ACTION,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        query: z.string().describe('User message, search query, or command (e.g. "create a note about X", "remember that Y", "find my notes about Z")'),
+        query: z.string().describe('Message, query or command'),
         conversation_id: z.string().optional().describe('Continue an existing conversation (optional)'),
         project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Scope search/actions to a project (optional)'),
       },
