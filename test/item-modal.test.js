@@ -128,7 +128,7 @@ test('guarded edits and deletes keep the loaded version and preserve a conflicte
 	await modal.open('notes', 'note');
 	const tagInput = modal.element('rm-note-tags');
 	assert.equal(tagInput.value, 'work, "parts, labor", "a \\"quote\\""');
-	tagInput.value += ', "new, tag"';
+	tagInput.value += '  , "new, tag"  ';
 	modal.element('rm-note-title').value = 'My draft';
 	await modal.click('rm-save-btn');
 	assert.equal(modal.hides, 0);
@@ -313,4 +313,27 @@ test('reciprocal links retry only the deletion that failed', async () => {
 	await modal.click('rm-save-btn');
 	assert.deepEqual(modal.writes().map(({ path }) => path), ['/links/note-related', '/links/related-note', '/links/related-note']);
 	assert.equal(modal.hides, 1);
+});
+
+test('opening the rich editor keeps a text-only note unchanged until the first edit', async () => {
+	const modal = setup(({ path }) => {
+		if (path === '/notes/note') return { note: note('note', { text_content: '  indented    text' }) };
+		if (path === '/links') return { link: { _id: 'created-link' } };
+	});
+	modal.run(`window.StreamientEditor = {
+		createEditor(container, { onUpdate }) {
+			const editor = { getHTML: () => '<p>indented text</p>', getText: () => 'indented text', destroy() {} };
+			window.edit = () => onUpdate(editor);
+			return editor;
+		}
+	}`);
+	await modal.open('notes', 'note');
+	await modal.click('rm-note-tab-edit');
+	modal.select('linked');
+	await modal.click('rm-save-btn');
+	assert.deepEqual(modal.writes().map(({ path }) => path), ['/links']);
+	await modal.open('notes', 'note');
+	await modal.click('rm-note-tab-edit');
+	modal.run('window.edit()');
+	assert.equal(modal.run('rmGetEditorContent().content'), '<p>indented text</p>');
 });

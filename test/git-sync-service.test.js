@@ -1291,6 +1291,8 @@ test('Git keeps leading code indentation on import and metadata-only edits and r
 	await git(remote.work, ['pull', '--ff-only']);
 	const malformed = '---\ntags: [broken\n---\n';
 	const unclosed = '---\ntitle: Missing closing delimiter\n';
+	fs.writeFileSync(path.join(remote.work, 'bad-title.md'), '---\ntitle: {en: Hi}\n---\n');
+	fs.writeFileSync(path.join(remote.work, 'bad-tags.md'), '---\ntags: [{name: work}]\n---\n');
 	fs.writeFileSync(path.join(remote.work, 'note.md'), malformed);
 	fs.writeFileSync(path.join(remote.work, 'unclosed.md'), unclosed);
 	fs.writeFileSync(path.join(remote.work, 'z-good.md'), 'Imported after the malformed files');
@@ -1304,7 +1306,7 @@ test('Git keeps leading code indentation on import and metadata-only edits and r
 	assert.equal(result.imported_files, 1);
 	assert.equal(result.exported_files, 0);
 	assert.equal(result.trashed_items, 0);
-	assert.deepEqual(result.conflict_details.map(({ file_path }) => file_path), ['note.md', 'unclosed.md']);
+	assert.deepEqual(result.conflict_details.map(({ file_path }) => file_path), ['bad-tags.md', 'bad-title.md', 'note.md', 'unclosed.md']);
 	assert.equal(notes.some((note) => note.git_source.file_path === 'z-good.md'), true);
 	assert.equal(notes.some((note) => note.git_source.file_path === 'unclosed.md'), false);
 	assert.deepEqual(linked.git_source, previousSource);

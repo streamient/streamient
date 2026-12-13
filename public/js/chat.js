@@ -1240,7 +1240,7 @@ function rmFormatTags(tags) {
 }
 
 function rmReadTags(value) {
-	return [...value.matchAll(/\s*("(?:[^"\\]|\\.)*"|[^,]*)(?:,|$)/g)].map((match) => {
+	return [...value.matchAll(/\s*("(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)/g)].map((match) => {
 		const tag = match[1].trim();
 		if (!tag.startsWith('"') || !tag.endsWith('"')) return tag;
 		try { return JSON.parse(tag); } catch { return tag; }
@@ -1503,7 +1503,7 @@ function rmGetEditorContent() {
 		const id = rmCurrentType === 'notes' ? 'rm-note-markdown' : 'rm-memory-markdown';
 		return { markdown_content: document.getElementById(id)?.value || '' };
 	}
-	if (rmEditor) return { content: rmEditor.getHTML(), text_content: rmEditor.getText() };
+	// Keep the saved body until an actual editor update. Opening Edit can normalize whitespace.
 	return { content: rmContent, text_content: rmTextContent };
 }
 

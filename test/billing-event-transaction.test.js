@@ -146,7 +146,7 @@ test('concurrent project creates cannot exceed the stored limit', { skip: proces
 	const owner = new mongoose.Types.ObjectId();
 	await Tenant.create({ owner, host_id: 'quota-host', name: 'Quota', limit_projects: 2 });
 	const existing = await Project.create({ owner, host_id: 'quota-host', name: 'Existing' });
-	const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createProject(owner, 'quota-host', { name: `Concurrent ${i}` }, {}, { isHosted: true })));
+	const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createProject(owner, 'quota-host', { name: `Concurrent ${i}` }, { channel: 'api' }, { isHosted: true })));
 	assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
 	for (const result of results.filter((r) => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
 	assert.equal(await Project.countDocuments({ host_id: 'quota-host' }), 2);
@@ -163,7 +163,7 @@ test('concurrent team creates enforce quota and roll back new users', { skip: pr
  await Promise.all([User.init(), Tenant.init(), TenantMember.init()]);
  const owner = await User.create({ email: 'owner@example.test', name: 'Owner', password: 'password123', is_active: true });
  await Tenant.create({ owner: owner._id, host_id: 'team-quota', name: 'Quota', limit_users: 2 });
- const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createTeamMember(owner._id, 'team-quota', { email: `member${i}@example.test`, name: `Member ${i}`, password: 'password123' }, {}, { isHosted: true })));
+ const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createTeamMember(owner._id, 'team-quota', { email: `member${i}@example.test`, name: `Member ${i}`, password: 'password123' }, { channel: 'api' }, { isHosted: true })));
  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
  for (const result of results.filter(r => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
  assert.equal(await TenantMember.countDocuments({ host_id: 'team-quota' }), 1);

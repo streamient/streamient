@@ -147,9 +147,12 @@ function resolveType(filePath, gitRepo) {
 function parseMarkdownFile(content) {
 	const { data: frontmatter, content: body, matter: header } = parseFrontmatter(content);
 	if ((header?.trim() && !/\n---[ \t]*(?:\r?\n|$)/.test(content)) || !frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) throw new Error('Invalid Markdown frontmatter');
+	if (frontmatter.title != null && typeof frontmatter.title !== 'string') throw new Error('Invalid Markdown title');
+	if (frontmatter.tags != null && (!Array.isArray(frontmatter.tags) || frontmatter.tags.some(tag => typeof tag !== 'string'))) throw new Error('Invalid Markdown tags');
+	if (frontmatter.type != null && typeof frontmatter.type !== 'string') throw new Error('Invalid Markdown type');
 	return {
-		title: frontmatter.title || '',
-		tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
+		title: frontmatter.title?.trim() || '',
+		tags: frontmatter.tags || [],
 		type: frontmatter.type || '', // 'note' | 'memory' — overrides directory mapping
 		body: body.replace(/\r?\n$/, ''),
 	};
