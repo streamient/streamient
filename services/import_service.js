@@ -10,7 +10,6 @@ const TRUNCATION_WARNING = '[Imported content truncated after bounded extraction
 
 const PDF_TYPES = ['application/pdf'];
 const WORD_TYPES = [
-    'application/msword',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ];
 
@@ -33,6 +32,9 @@ const BINARY_TYPES = new Set([
  */
 export async function extractText(filePath, mimeType, originalName, { signal } = {}) {
     signal?.throwIfAborted();
+    if (mimeType === 'application/x-cfb' || mimeType === 'application/msword') {
+        throw new Error('Legacy Office files are unsupported. Convert Word documents to DOCX or PDF before importing.');
+    }
     // Reject known binary types early with a clear message
     if (BINARY_PREFIXES.some((p) => mimeType.startsWith(p)) || BINARY_TYPES.has(mimeType)) {
         throw new Error('File is binary and cannot be imported as a note');
@@ -100,6 +102,7 @@ async function extractWordContent(filePath, signal) {
 	});
 	const html = result.html.trim();
 	const text = collapseWhitespace(striptags(html, [], ' '));
+	if (!text) return { text: '', html: '', truncated: result.truncated };
 	const warningText = result.truncated ? [text, TRUNCATION_WARNING].filter(Boolean).join('\n\n') : text;
 	const warningHtml = result.truncated ? `<p>${TRUNCATION_WARNING}</p>` : '';
 	return { text: warningText, html: (html || `<p>${escapeHtml(text)}</p>`) + warningHtml, truncated: result.truncated };
@@ -129,6 +132,7 @@ async function extractTextContent(filePath, signal) {
 }
 
 function extractedResult(value, truncated = false) {
+	if (!value?.trim()) return { text: '', html: '', truncated };
 	const suffix = truncated ? `\n\n${TRUNCATION_WARNING}` : '';
 	const raw = `${String(value || '').trim()}${suffix}`;
 	const text = collapseWhitespace(raw);

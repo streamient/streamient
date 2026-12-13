@@ -14,8 +14,10 @@ You can also import emails by forwarding JSON email payloads to Streamient. This
 | Format | Extensions |
 | ------ | ---------- |
 | PDF | `.pdf` |
-| Microsoft Word | `.doc`, `.docx` |
+| Microsoft Word | `.docx` |
 | Plain text | `.txt`, `.md`, `.rtf`, and other text-based files |
+
+Convert older `.doc` files to DOCX or PDF before importing them. If a PDF contains only scanned images, use optical character recognition (OCR) to add searchable text first. Streamient rejects documents without extractable text.
 
 ## How to Import
 
@@ -25,7 +27,7 @@ You can also import emails by forwarding JSON email payloads to Streamient. This
 4. Each file is uploaded, its text content extracted, and a new note is created automatically
 5. The note title is set to the original filename
 
-You can import multiple files at once. Each file becomes a separate note.
+You can import multiple files at once. Each file becomes a separate note. The browser sends one file per request. If you call `POST /api/v1/notes/import` directly, send one non-empty file in the `file` field and the destination project ID in `project`.
 
 ## What Happens During Import
 

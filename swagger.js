@@ -11,6 +11,30 @@ const textRangeParameters = [
 const compactWrite = { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return saved URL metadata without extracted text or rendered HTML.' };
 const publicProjects = { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Return only active project IDs, names, colors and default status.' };
 const writeReceipt = { name: 'mcp', in: 'query', schema: { type: 'string', enum: ['compact'] }, description: 'Use compact to get a write receipt without the record body.' };
+const batchSelection = {
+    count: { type: 'integer', minimum: 0 },
+    selected_at: { type: 'string', format: 'date-time' },
+    selection_token: { type: 'string', description: 'Copy this value and the matching count and timestamp from GET /batch/count.' },
+};
+
+function batchRequest(action) {
+    const properties = {
+        type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] },
+        ids: { type: 'array', items: { type: 'string' }, description: 'Explicit selection. Omit for select-all.' },
+        expected_updated_at: { type: 'object', additionalProperties: recordVersion, description: 'Map each selected ID to the edit timestamp you reviewed. Required for explicit moves and deletions.' },
+        visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Return outcomes for these IDs. Pass an empty array for counts only.' },
+        all: { type: 'boolean', description: 'Set true only for a reviewed selection from GET /batch/count.' },
+        filterProject: { type: 'string', description: 'Pass the same source project used to count items.' },
+        ...batchSelection,
+    };
+    if (action !== 'delete') properties.project = { type: 'string', description: 'Destination project ID' };
+    const oneOf = [
+        { required: action === 'copy' ? ['ids'] : ['ids', 'expected_updated_at'], properties: { all: { type: 'boolean', enum: [false] } } },
+        { required: ['all', ...Object.keys(batchSelection)], properties: { all: { type: 'boolean', enum: [true] } }, not: { required: ['ids'] } },
+    ];
+    return { required: true, content: { 'application/json': { schema: { type: 'object', properties, required: action === 'delete' ? ['type'] : ['type', 'project'], oneOf } } } };
+}
+
 const swaggerSpec = {
     openapi: '3.0.3',
     info: {
@@ -1709,13 +1733,13 @@ const swaggerSpec = {
             get: {
                 tags: ['Batch'],
                 summary: 'Get total item count for select-all',
-                description: 'Returns the total number of items of a given type, optionally filtered by project. Uses Typesense for performance.',
+                description: 'Review active records of one type, optionally within a project. Use the database count, timestamp and selection token together for a select-all action.',
                 parameters: [
                     { name: 'type', in: 'query', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { name: 'project', in: 'query', schema: { type: 'string' }, description: 'Filter by project ID' },
                 ],
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { count: { type: 'integer' } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: batchSelection, required: Object.keys(batchSelection) } } } },
                 },
             },
         },
@@ -1724,11 +1748,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch delete items',
                 description: 'Moves items to trash. Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, but outcomes/success_ids/deleted_ids include only requested visible IDs. failed_count is exact; failed details are capped at 1000 and failures_truncated identifies omitted failures. Saved items with deferred Obsidian synchronization are counted as successes and reported in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, delete all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by project ID when all=true' } }, required: ['type'] } } },
-                },
+                requestBody: batchRequest('delete'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, deleted_ids: { type: 'array', items: { type: 'string' }, description: 'Successfully deleted URL IDs, when type is urls.' } } } } } },
                 },
             },
@@ -1738,11 +1761,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch move items to a project',
                 description: 'Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, while outcomes/success_ids/urls include only requested visible IDs. failed_count is exact; failed details are capped at 1000 with failures_truncated. Saved items with deferred Obsidian synchronization remain successes and appear in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, move all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by source project ID when all=true' }, project: { type: 'string' } }, required: ['type', 'project'] } } },
-                },
+                requestBody: batchRequest('move'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, moved: { type: 'integer' }, urls: { type: 'array', items: { $ref: '#/components/schemas/Url' }, description: 'Successfully moved URLs, when type is urls.' } } } } } },
                 },
             },
@@ -1752,11 +1774,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch copy items to a project',
                 description: 'Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, while outcomes/success_ids/urls include only requested visible IDs. failed_count is exact; failed details are capped at 1000 with failures_truncated. Saved items with deferred Obsidian synchronization remain successes and appear in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, copy all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by source project ID when all=true' }, project: { type: 'string' } }, required: ['type', 'project'] } } },
-                },
+                requestBody: batchRequest('copy'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, copied: { type: 'integer' }, urls: { type: 'array', items: { $ref: '#/components/schemas/Url' }, description: 'Newly copied URLs, when type is urls.' } } } } } },
                 },
             },

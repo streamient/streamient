@@ -35,13 +35,15 @@ Separate tags with commas. Use double quotes to keep a comma inside a tag. For e
 
 Every note belongs to a project. Opening a related note from another project and editing it keeps it in its original project. To move a note, select it in the list and choose **Move**.
 
+When you select all notes, check the project and the total before you move, copy or delete them. New notes stay outside the selection. If someone changes a selected note, review its latest version and select it again before retrying.
+
 ### Search
 
 Notes are indexed in Typesense for both full-text and semantic search. Search by exact keywords or by meaning — asking "deployment strategies" will find notes about "CI/CD pipelines" even if those exact words aren't used.
 
 ### Import Files
 
-Drag and drop PDFs, Word documents, or plain text files onto the Notes page to create notes from existing documents. See the [Import guide](/guide/import) for supported formats.
+Drag and drop PDFs, DOCX documents, or plain text files onto the Notes page to create notes from existing documents. See the [Import guide](/guide/import) for supported formats.
 
 ### Links
 

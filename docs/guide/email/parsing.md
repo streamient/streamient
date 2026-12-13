@@ -26,8 +26,10 @@ HTML is sanitized before storage. Remote image URLs are moved to `data-st-remote
 
 ## Attachments
 
-Attachments up to 50 MB are processed for text extraction when supported. Extracted text is stored on `attachment_text_content` and indexed for search.
+Attachments up to 50 MB are processed for text extraction when supported. If a sender labels a PDF as a generic binary file, Streamient checks the file signature to identify the format. Extracted text is stored on `attachment_text_content` and indexed for search.
 
-## Deduplication And Threads
+## Deduplication and threads
 
 `Message-ID` is the primary dedupe key. Threads are reconstructed from `In-Reply-To` and `References`, and the thread can be read with `GET /api/v1/emails/:id/thread`.
+
+Streamient links replies to their parent messages even when the reply arrives first. If you correct a message reference, Streamient updates the links it created automatically. It preserves manual links and older links whose origin is unknown.

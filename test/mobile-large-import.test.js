@@ -116,7 +116,7 @@ it('PDF extraction requires a clean exit and preserves cancellation and the outp
 	// Simulate Poppler emitting pages before discovering an error or being killed.
 	await writeFile(path.join(directory, 'pdftotext'), `#!${process.execPath}
 const mode = process.argv[3];
-const text = 'PDF <value> & <script>literal</script>';
+const text = mode === 'empty.pdf' ? '  \\f' : 'PDF <value> & <script>literal</script>';
 process.stdout.write(mode === 'large.pdf' ? text + 'x'.repeat(1_500_000) : text, () => {
 	if (mode === 'invalid.pdf') process.exitCode = 1;
 	if (mode === 'killed.pdf') process.kill(process.pid, 'SIGKILL');
@@ -124,6 +124,7 @@ process.stdout.write(mode === 'large.pdf' ? text + 'x'.repeat(1_500_000) : text,
 `, { mode: 0o755 });
 
 	const extract = (file, options) => extractText(file, 'application/pdf', file, options);
+	assert.deepEqual(await extract('empty.pdf'), { text: '', html: '', truncated: false });
 	assert.deepEqual(await extract('good.pdf'), {
 		text: 'PDF <value> & <script>literal</script>',
 		html: '<p>PDF &lt;value&gt; &amp; &lt;script&gt;literal&lt;/script&gt;</p>',

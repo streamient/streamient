@@ -419,7 +419,7 @@ router.put('/notes/:id', validateVersion, async (req, res) => {
 });
 
 router.post('/notes/search', async (req, res) => {
-	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'notes' }) });
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { signal: responseSignal(res), type: 'notes' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['notes']);
@@ -464,7 +464,7 @@ router.put('/memories/:id', validateVersion, async (req, res) => {
 });
 
 router.post('/memories/search', async (req, res) => {
-	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'memory' }) });
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { signal: responseSignal(res), type: 'memory' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['memory']);
@@ -568,7 +568,7 @@ router.put('/emails/:id', async (req, res) => {
 
 router.post('/emails/search', async (req, res) => {
 	if (req.authMethod === 'mcp-bridge' && !hasRequiredScopes(req.oauthScopes, ['mcp:email'])) return res.status(403).json({ error: 'Insufficient OAuth scope', code: 'insufficient_scope' });
-	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'emails' }) });
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { signal: responseSignal(res), type: 'emails' }) });
 	const results = await emailIngestService.searchEmails(req.host_id, req.body.query, req.body.options);
 	res.json({ results });
 });
@@ -793,7 +793,7 @@ for (const [path, label, remove] of [
 }
 
 router.post('/urls/search', async (req, res) => {
-	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { type: 'urls' }) });
+	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { signal: responseSignal(res), type: 'urls' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id).list({ ...filters, page: req.body.page, per_page: req.body.options?.perPage }, ['urls']);
@@ -1329,7 +1329,7 @@ router.post('/search/quick', async (req, res) => {
 
 async function sendMcpSearch(req, res, options) {
 	const pagination = {};
-	const results = await searchMcp(req.host_id, req.body, { ...options, userId: req.userId, pagination });
+	const results = await searchMcp(req.host_id, req.body, { signal: responseSignal(res), ...options, userId: req.userId, pagination });
 	return res.json({ results, ...pagination, mcp_retrieval_version: MCP_RETRIEVAL_VERSION });
 }
 
@@ -1368,14 +1368,15 @@ router.post('/search/knowledge', async (req, res) => {
 // and zero-limit tenants are unlimited. MCP chat proxies here and is covered.
 const aiDailyLimiter = createAiDailyLimiter();
 
-function chatSignal(res) {
+function responseSignal(res) {
 	const controller = new AbortController();
-	res.once('close', () => controller.abort());
+	if (res.destroyed) controller.abort();
+	else res.once('close', () => controller.abort());
 	return controller.signal;
 }
 
 router.post('/chat', aiDailyLimiter, async (req, res) => {
-	const signal = chatSignal(res);
+	const signal = responseSignal(res);
 	try {
 		const { query, conversation_id, project_id, context_results } = req.body;
 		if (!query) return res.status(400).json({ error: 'query required' });
@@ -1422,7 +1423,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 	res.setHeader('X-Accel-Buffering', 'no');
 	res.flushHeaders();
 
-	const signal = chatSignal(res);
+	const signal = responseSignal(res);
 
 	function sendSSE(event, data) {
 		if (signal.aborted) return;
@@ -1521,7 +1522,7 @@ router.delete('/chat/conversations/:id', async (req, res) => {
 router.post('/chat/search', aiDailyLimiter, async (req, res) => {
 	const { query, stream } = req.body;
 	if (!query) return res.status(400).json({ error: 'query required' });
-	const signal = chatSignal(res);
+	const signal = responseSignal(res);
 	try {
 		const includeEmails = await getEmailFeatureAccess(req);
 		const answer = await aiChatSearch(req.host_id, query, { stream: Boolean(stream), includeEmails, signal });
@@ -1724,13 +1725,14 @@ router.put('/profile', async (req, res) => {
 		const body = req.body || {};
 		if (Object.hasOwn(body, 'avatar_style') && !avatarStyleValues.includes(body.avatar_style)) return res.status(400).json({ error: 'Invalid avatar style' });
 		const { name, email, timezone, time_format } = body;
+		if (Object.hasOwn(body, 'name') && (typeof name !== 'string' || !name.trim())) return res.status(400).json({ error: 'Invalid name' });
 		const hasTimezone = Object.hasOwn(body, 'timezone');
 		const hasTimeFormat = Object.hasOwn(body, 'time_format');
 		const timezoneValue = typeof timezone === 'string' ? timezone.trim() : '';
 		if (hasTimezone && !isSupportedTimezone(timezoneValue)) return res.status(400).json({ error: 'Invalid timezone' });
 		if (hasTimeFormat && !['12-hour', '24-hour'].includes(time_format)) return res.status(400).json({ error: 'Invalid time format' });
 
-		const user = await queryForSave(User.findById(req.userId));
+		const user = await queryForSave(User.findById(req.userId, '+pending_email_token'));
 		if (!user) return res.status(404).json({ error: 'User not found' });
 
 		const emailValue = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -1986,6 +1988,8 @@ if (!fs.existsSync(IMPORT_DIR)) fs.mkdirSync(IMPORT_DIR, { recursive: true });
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
 
 router.post('/notes/import', async (req, res) => {
+	const paths = new Set();
+	let fileCount = 0;
 	try {
 		const form = formidable({
 			uploadDir: IMPORT_DIR,
@@ -1993,25 +1997,17 @@ router.post('/notes/import', async (req, res) => {
 			maxFileSize: MAX_FILE_SIZE,
 			allowEmptyFiles: true,
 			minFileSize: 0,
-			multiples: true,
+			// FilePond submits one document per request. Discard extra parts before writing them.
+			filter: ({ name }) => ++fileCount === 1 && name === 'file',
 			filename: (name, ext) => `${crypto.randomUUID()}${ext}`,
 		});
 
+		form.on('fileBegin', (_name, file) => paths.add(file.filepath));
 		const [fields, files] = await form.parse(req);
 		const project = (fields.project && fields.project[0]) || req.query.project;
 
-		// formidable v3 wraps files in arrays
-		const fileList = files.file ? (Array.isArray(files.file) ? files.file : [files.file]) : [];
-		const nonEmptyFiles = fileList.filter((file) => {
-			const size = typeof file?.size === 'number' ? file.size : 0;
-			return Boolean(file?.filepath) && size > 0;
-		});
-		if (!nonEmptyFiles.length) {
-			return res.status(400).type('text').send('No files uploaded');
-		}
-
-		// FilePond sends one file per request — handle accordingly
-		const f = nonEmptyFiles[0];
+		const f = files.file?.[0];
+		if (fileCount !== 1 || !f?.filepath || !f.size) return res.status(400).type('text').send('Upload one non-empty file per request');
 		const originalName = f.originalFilename || 'Untitled';
 		const ext = path.extname(originalName).toLowerCase();
 		const title = path.basename(originalName, ext) || 'Untitled';
@@ -2038,8 +2034,6 @@ router.post('/notes/import', async (req, res) => {
 		} catch (err) {
 			log.error({ err, file_name: originalName }, 'Import error');
 			res.status(415).type('text').send(err.message);
-		} finally {
-			fs.unlink(filePath, () => {});
 		}
 	} catch (err) {
 		log.error({ err }, 'Notes import error');
@@ -2047,6 +2041,8 @@ router.post('/notes/import', async (req, res) => {
 			return res.status(400).type('text').send('No files uploaded');
 		}
 		res.status(500).type('text').send('Import failed: ' + err.message);
+	} finally {
+		for (const filePath of paths) await fs.promises.rm(filePath, { force: true }).catch((err) => log.warn({ err }, 'Temporary note upload cleanup failed'));
 	}
 });
 

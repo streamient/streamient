@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import router from '../routes/api.js';
@@ -49,9 +50,9 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 			return { found, out_of: 99, grouped_hits };
 		}) };
 	});
-	async function request(path, body, context) {
+	async function request(path, body, context, events = new EventEmitter()) {
 		const handler = router.stack.find((layer) => layer.route?.path === path).route.stack.at(-1).handle;
-		const res = { status(code) { this.statusCode = code; return this; }, json(data) { return data; } };
+		const res = Object.assign(events, { status(code) { this.statusCode = code; return this; }, json(data) { return data; } });
 		return handler({ host_id: host, body: { options: { mcp: true }, ...body }, ...context }, res);
 	}
 	return { calls, names, setup, perform, request, get };
@@ -663,4 +664,16 @@ test('direct MCP endpoint preserves filters and project isolation on broad and t
 	assert.equal(typed.results.hits.length, 2);
 	assert.equal(calls.at(-1).length, 1);
 	await assert.rejects(request('/search/mcp', { ...scoped, type: 'memory', query: 'type:notes' }), { status: 400 });
+});
+
+test('closing an MCP API request aborts the active Typesense search without a retry', async (t) => {
+	const { request, perform } = fixture(t, 'disconnected');
+	const response = new EventEmitter();
+	perform.mock.mockImplementation(async (_body, _params, { abortSignal }) => {
+		assert.equal(abortSignal.aborted, false);
+		response.emit('close');
+		abortSignal.throwIfAborted();
+	});
+	await assert.rejects(request('/search/mcp', { type: 'notes', query: 'test' }, {}, response), { name: 'AbortError' });
+	assert.equal(perform.mock.callCount(), 1);
 });

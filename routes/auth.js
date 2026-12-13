@@ -354,22 +354,18 @@ router.post('/forgot-password', async (req, res) => {
 		const email = asString(req.body.email);
 		if (!email) return res.status(400).json({ error: 'email is required' });
 
-		const user = await queryForSave(User.findOne({ email, is_active: true }));
-		if (user) {
-			const resetToken = crypto.randomBytes(32).toString('hex');
-			user.password_reset_token = resetToken;
-			user.password_reset_expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-			await user.save();
-			sendPasswordResetEmail(email, resetToken, getRequestBaseUrl(req)).catch((e) =>
-				log.warn({ err: e, email }, 'Password reset email failed'),
-			);
-		}
-
-		// Always return success to prevent email enumeration
+		const user = await User.findOne({ email, is_active: true }).select('_id password_reset_token').lean();
+		// Keep the public response independent of account existence and mail delivery.
 		res.json({ message: 'If an account exists with that email, a password reset link has been sent.' });
+		if (!user) return;
+		const resetToken = crypto.randomBytes(32).toString('hex');
+		const delivery = await sendPasswordResetEmail(email, resetToken, getRequestBaseUrl(req));
+		if (!wasEmailAccepted(delivery)) throw new Error('Password reset email was not accepted');
+		// A concurrent reset may already have consumed or replaced the previous link.
+		await User.updateOne({ _id: user._id, email, is_active: true, password_reset_token: user.password_reset_token ?? null }, { $set: { password_reset_token: resetToken, password_reset_expires: new Date(Date.now() + 60 * 60 * 1000) } });
 	} catch (err) {
 		log.error({ err, email: req.body?.email }, 'Forgot password error');
-		res.status(500).json({ error: 'Failed to send reset email' });
+		if (!res.headersSent) res.status(500).json({ error: 'Failed to send reset email' });
 	}
 });
 

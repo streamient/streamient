@@ -74,7 +74,7 @@ streamient-cli notes list --limit 3 --table
 streamient-cli emails list --limit 5 --table
 ```
 
-For a search with more results, copy the full `next_cursor` printed below the table. Pass it to `--cursor` and keep the query and filters unchanged.
+Search tables show one row per match. For a search with more results, copy the full `next_cursor` printed below the table. Pass it to `--cursor` and keep the query and filters unchanged.
 
 The email table shows one row per thread. For more results on version 5, pass the displayed `next_cursor` to `--cursor`, or use `--page` with `next_page` when no cursor appears. Keep the same project and limit.
 
@@ -144,7 +144,7 @@ set -gx STREAMIENT_CLI_ACCESS_TOKEN "$CI_STREAMIENT_TOKEN"
 streamient-cli knowledge search 'deployment failure' > streamient-results.json
 ```
 
-Use `--timeout` to change the default 60-second MCP request timeout:
+The CLI allows 60 seconds to connect and 60 seconds for each MCP request. Use `--timeout` to change both limits.
 
 ```fish
 streamient-cli knowledge chat 'Summarize the release context' --timeout 120

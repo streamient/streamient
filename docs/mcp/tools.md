@@ -9,6 +9,8 @@ The full profile lists 46 tools when email and Git sync are enabled. The public 
 
 Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Version 5 adds bounded note, memory and email reads, retry keys, guarded deletes and email list cursors. Reconnect after a server upgrade to refresh the tool list.
 
+If you cancel a search or chat in Codex or Claude, the server stops the pending request when the client sends a cancellation on the same connection or closes the HTTP request. Cancelling a write cannot undo a change that has already been saved.
+
 ## Search and follow-up reads
 
 On the full profile, start with `search_knowledge` and a specific query. On the public app profile, use [the note and memory tools](/mcp/agents#find-a-symbol). Set `project_id` to stay within a project. Read the relevant hits before running another search. For example, to find a function by name in a project's notes and memories, use the following arguments.

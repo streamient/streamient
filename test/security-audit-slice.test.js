@@ -74,11 +74,16 @@ test('email change collision and delivery failure preserve current address', asy
 	await assert.rejects(requestEmailChange(user, 'taken@example.com'), { status: 409 });
 	exists.mock.mockImplementation(async () => null);
 	t.mock.method(MagicLink, 'generate', async () => ({ token: 'secret' }));
-	t.mock.method(User, 'findOneAndUpdate', () => ({ lean: async () => user }));
-	let cleanup;
-	t.mock.method(User, 'updateOne', async (filter) => { cleanup = filter; });
-	await assert.rejects(requestEmailChange(user, 'new@example.com', { sendEmail: async () => undefined }), /could not be sent/);
-	assert.equal(cleanup.pending_email_token, 'secret'); assert.equal(user.email, 'old@example.com');
+	user.pending_email_token = 'previous';
+	const activate = t.mock.method(User, 'findOneAndUpdate', () => ({ lean: async () => null }));
+	for (const delivery of [undefined, { accepted: [], rejected: [] }, { rejected: ['new@example.com'] }]) {
+		await assert.rejects(requestEmailChange(user, 'new@example.com', { sendEmail: async () => delivery }), /could not be sent/);
+	}
+	await assert.rejects(requestEmailChange(user, 'new@example.com', { sendEmail: async () => { throw new Error('offline'); } }), /offline/);
+	assert.equal(activate.mock.callCount(), 0);
+	await assert.rejects(requestEmailChange(user, 'new@example.com', { sendEmail: async () => ({ accepted: ['new@example.com'] }) }), { status: 409 });
+	assert.equal(activate.mock.calls[0].arguments[0].pending_email_token, 'previous');
+	assert.equal(user.email, 'old@example.com');
 	t.mock.method(MagicLink, 'verify', async () => ({ previous_email: user.email, email: 'taken@example.com', token: 'secret' }));
 	User.findOneAndUpdate = () => ({ lean: async () => { throw Object.assign(new Error('duplicate'), { code: 11000 }); } });
 	assert.equal(await confirmEmailChange('secret', 'user'), null);

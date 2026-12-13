@@ -18,6 +18,8 @@ On Streamient Cloud, new accounts start with a 7-day free trial after email conf
 
 Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
 
+If the mail server rejects a replacement password reset or email confirmation message, your previous link stays valid until you use it or it expires.
+
 ## Multiple accounts
 
 One login can belong to more than one account.

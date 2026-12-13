@@ -121,7 +121,7 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 		resource_id: membership._id.toString(),
 		user_id: userId,
 		host_id,
-		details: { member_email: email, role: membership.role, created_directly: !existingUser, existing_user_linked: Boolean(existingUser), welcome_email_sent: data.send_welcome_email === true },
+		details: { member_email: email, role: membership.role, created_directly: !existingUser, existing_user_linked: Boolean(existingUser), welcome_email_requested: data.send_welcome_email === true },
 		...ctx,
 	});
 
@@ -180,10 +180,6 @@ export async function removeTeamMember(host_id, membershipId, actor, ctx = {}) {
 	});
 
 	return membership;
-}
-
-export async function getMembershipByUserAndHost(userId, host_id) {
-	return TenantMember.findOne({ user: userId, host_id }).populate('tenant', 'name host_id');
 }
 
 export function sortTeamMembers(a, b) {

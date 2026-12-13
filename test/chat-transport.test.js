@@ -17,7 +17,7 @@ test('MCP chat reads the matching attachment chunk even with a body on old recor
 
 async function streamReply(provider) {
 	const source = readFileSync(new URL('../routes/api.js', import.meta.url), 'utf8');
-	const signal = source.slice(source.indexOf('function chatSignal('), source.indexOf("router.post('/chat',"));
+	const signal = source.slice(source.indexOf('function responseSignal('), source.indexOf("router.post('/chat',"));
 	const route = source.slice(source.indexOf("router.post('/chat/search'"), source.indexOf('// ---- Trash ----'));
 	let handler;
 	const frames = [];

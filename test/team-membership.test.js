@@ -300,6 +300,8 @@ describe('team membership helpers', () => {
 			});
 			assert.equal(auditPayload.details.created_directly, false);
 			assert.equal(auditPayload.details.existing_user_linked, true);
+			assert.equal(auditPayload.details.welcome_email_requested, false);
+			assert.equal(Object.hasOwn(auditPayload.details, 'welcome_email_sent'), false);
 		} finally {
 			Tenant.findOne = originalTenantFindOne;
 			User.findOne = originalUserFindOne;

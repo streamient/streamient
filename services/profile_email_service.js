@@ -1,19 +1,16 @@
 import { MagicLink } from '../model/magic_link.js';
 import { User } from '../model/user.js';
-import { sendEmailChangeEmail } from './email_service.js';
+import { sendEmailChangeEmail, wasEmailAccepted } from './email_service.js';
 
 export async function requestEmailChange(user, email, options = {}) {
 	if (await User.exists({ email, _id: { $ne: user._id } })) throw Object.assign(new Error('Email address is already in use'), { status: 409 });
 	const link = await MagicLink.generate(user._id, { purpose: 'email_change', email, previous_email: user.email });
-	const pending = await User.findOneAndUpdate({ _id: user._id, email: user.email, is_active: true }, { $set: { pending_email_token: link.token } }, { new: true }).lean();
+	// Leave the current link usable until the replacement is accepted. A
+	// slower delivery must never displace a link activated in the meantime.
+	const delivery = await (options.sendEmail || sendEmailChangeEmail)(email, link.token);
+	if (!wasEmailAccepted(delivery)) throw new Error('Confirmation email could not be sent');
+	const pending = await User.findOneAndUpdate({ _id: user._id, email: user.email, is_active: true, pending_email_token: user.pending_email_token ?? null }, { $set: { pending_email_token: link.token } }, { new: true }).lean();
 	if (!pending) throw Object.assign(new Error('Profile changed. Please try again.'), { status: 409 });
-	try {
-		const delivery = await (options.sendEmail || sendEmailChangeEmail)(email, link.token);
-		if (!delivery || delivery.rejected?.length) throw new Error('Confirmation email could not be sent');
-	} catch (error) {
-		await User.updateOne({ _id: user._id, pending_email_token: link.token }, { $unset: { pending_email_token: 1 } });
-		throw error;
-	}
 }
 
 export async function confirmEmailChange(token, userId) {

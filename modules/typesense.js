@@ -1953,6 +1953,7 @@ async function groupedMultiSearch(ts, searches, params, signal) {
 	if (legacy.length) {
 		// Pre-chunk collections have no source_id. Keep the query, filters,
 		// ordering and pagination unchanged; only retry those collections.
+		signal?.throwIfAborted();
 		const fallback = await ts.multiSearch.perform({ searches: legacy.map((index) => withoutGrouping(searches[index])) }, params, { abortSignal: signal });
 		validateMultiSearchResponse(fallback, legacy.length);
 		legacy.forEach((index, i) => { response.results[index] = fallback.results[i]; });
@@ -1961,10 +1962,10 @@ async function groupedMultiSearch(ts, searches, params, signal) {
 	return response;
 }
 
-async function mcpMultiSearch(hostId, searches) {
+async function mcpMultiSearch(hostId, searches, signal) {
 	const ts = getTypesenseClient();
 	return withTypesenseResilience(`MCP search host ${hostId}`, async () => {
-		const response = await groupedMultiSearch(ts, searches, {});
+		const response = await groupedMultiSearch(ts, searches, {}, signal);
 		return response.results.map((result, index) => {
 			const { hits = searches[index].per_page === 0 ? [] : undefined, found, out_of = 0 } = normalizeGroupedSearchResult(result);
 			if (result.search_cutoff || !Number.isSafeInteger(found) || found < 0 || !Number.isSafeInteger(out_of) || out_of < 0 || !Array.isArray(hits) || hits.some((hit) => !hit?.document?.id)) throw new Error('Incomplete Typesense search results');
@@ -1974,7 +1975,8 @@ async function mcpMultiSearch(hostId, searches) {
 	});
 }
 
-export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input, { strictTypes: true, endpointType: type }), includeEmails = true, userId, pagination } = {}) {
+export async function searchMcp(hostId, input, { type, filters = SearchFilters.parse(input, { strictTypes: true, endpointType: type }), includeEmails = true, userId, pagination, signal } = {}) {
+	signal?.throwIfAborted();
 	const { cursor, per_page: perPage = input.options?.perPage ?? 5, max_results: budget, mode = 'semantic' } = input;
 	let { page = 1 } = input;
 	if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(perPage) || perPage < 1 || perPage > 100 || (budget !== undefined && (!Number.isInteger(budget) || budget < 1 || budget > 100))) throw Object.assign(new Error('Use a positive page and 1–100 results.'), { status: 400 });
@@ -2024,9 +2026,9 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				results = continuation.counts.map(([found, out_of, overlap, boundary]) => ({ found, out_of, overlap, boundary, hits: [] }));
 			} else if (capped && !prefetch) {
 				const initial = page === 1 ? mcpWindows(types.map(() => ({ found: perPage })), 1, perPage, budget) : [];
-				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })));
+				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })), signal);
 			} else {
-				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })));
+				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })), signal);
 			}
 			const windows = capped ? mcpWindows(results, page, perPage, budget) : results.map(() => ({ offset: (page - 1) * size, limit: size }));
 			if (prefetch) {
@@ -2043,7 +2045,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 					const fetched = previous.hits.length - (previous.overlap || 0);
 					return { ...searches[index], offset: windows[index].offset + fetched, limit: windows[index].limit - fetched };
 				});
-				const slices = requests.length ? await mcpMultiSearch(hostId, requests) : [];
+				const slices = requests.length ? await mcpMultiSearch(hostId, requests, signal) : [];
 				indexes.forEach((index, i) => {
 					const { boundary, overlap, found } = results[index];
 					if (overlap) {

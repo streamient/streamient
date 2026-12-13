@@ -41,6 +41,27 @@ See [Authentication](./authentication) for details.
 | Search      | `POST /search/knowledge`                     |
 | Graph Links | `GET POST /graph-links`, `DELETE /graph-links/:id` |
 
+## Move, copy or delete a batch
+
+Use `POST /batch/move`, `POST /batch/copy` or `POST /batch/delete`. Set `type` to `notes`, `memories`, `urls` or `emails`. For moves and copies, set `project` to the destination project ID.
+
+**Selected items.** Send the IDs in `ids`. For a move or deletion, include the edit timestamp you reviewed for each ID in `expected_updated_at`. For example, a request to move one note looks like this.
+
+```json
+{
+    "type": "notes",
+    "project": "65c0f911b987443a70000001",
+    "ids": ["65c0f911b987443a70000002"],
+    "expected_updated_at": {
+        "65c0f911b987443a70000002": "2026-12-01T10:15:30.123Z"
+    }
+}
+```
+
+**All matching items.** Call `GET /batch/count?type=notes&project=<source-project-id>` and review the count. Send `all: true` with the returned `count`, `selected_at` and `selection_token`. Use the same `type` and put the source project ID in `filterProject`. Omit `ids`. If you counted across all projects, omit `filterProject` too.
+
+For more than 1,000 items, send up to 1,000 IDs in `visible_ids` to limit response details. Use `[]` for counts only. Check `failed_count` even after HTTP 200. Review changed items before retrying them. If you receive HTTP 409, request a new count and review the selection again.
+
 ## Interactive Reference
 
 The full OpenAPI specification is available as an interactive reference in the sidebar under **OpenAPI Reference**.
