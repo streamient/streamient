@@ -144,7 +144,9 @@ test('large inbox seeks across tied dates, legacy timestamps and bridges with a 
 
 	// Both indexed date maxima remain unchanged when an older thread edit
 	// commits behind a future-dated row. The transactional revision must win.
-	await Tenant.create({ host_id, name: 'Seek test', owner: new mongoose.Types.ObjectId() });
+	const owner = new mongoose.Types.ObjectId();
+	await Tenant.create({ host_id, name: 'Seek test', owner });
+	await Project.create({ _id: project, host_id, name: 'Inbox', owner });
 	await Email.collection.updateOne({ _id: ordered[100]._id }, { $set: { updatedAt: new Date(Date.now() + 60000) } });
 	const beforeEdit = await listEmailPage(host_id, project, opts);
 	await updateEmail(host_id, ordered[1]._id, { references: ['m490'] }, { skipSideEffects: true });
