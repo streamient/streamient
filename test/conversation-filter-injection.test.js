@@ -12,7 +12,7 @@ test('conversation reads and deletes fail closed on injected filter syntax', asy
 	Typesense.Client = class {
 		collections() {
 			return { documents: () => ({
-				search: async (params) => { filters.push(params.filter_by); return { hits: [] }; },
+				search: async (params) => { filters.push(params.filter_by); return { hits: [], found: 0 }; },
 				delete: async (params) => { filters.push(params.filter_by); return { num_deleted: 0 }; },
 			}) };
 		}

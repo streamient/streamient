@@ -69,7 +69,7 @@ const INDEXED_TYPE_MODELS = {
 };
 const TYPESENSE_MAX_PAGE_SIZE = 250;
 const ensuredCollectionHosts = new Map();
-const MCP_COLLECTION_TTL_MS = 30_000;
+const SEARCH_COLLECTION_TTL_MS = 30_000;
 const COLLECTION_SETUP_CONCURRENCY = 3;
 const MCP_FIRST_PAGE_PREFETCH_LIMIT = 3;
 const collectionSetupPromises = new Map();
@@ -1654,7 +1654,8 @@ export async function getIndexedPage(host_id, parentUrlId, pageId, deps = {}) {
 }
 
 function validateMultiSearchResponse(response, expectedResults) {
-	if (!Array.isArray(response?.results) || response.results.length !== expectedResults) {
+	if (response?.error) throw Object.assign(new Error(response.error), { httpStatus: Number(response.code || 500) });
+	if (response?.search_cutoff || response?.partial || !Array.isArray(response?.results) || response.results.length !== expectedResults) {
 		const err = new Error('Typesense multi-search returned an incomplete response');
 		err.code = 'TS_INCOMPLETE_MULTI_SEARCH';
 		throw err;
@@ -1666,6 +1667,16 @@ function validateMultiSearchResponse(response, expectedResults) {
 		throw err;
 	}
 	return response;
+}
+
+function validateSearchPage(result, perPage, page = 1) {
+	if (result?.error) throw Object.assign(new Error(result.error), { httpStatus: Number(result.code || 500) });
+	const normalized = normalizeGroupedSearchResult(result);
+	const expected = Math.max(0, Math.min(perPage, result?.found - (page - 1) * perPage));
+	if (result?.search_cutoff || result?.partial || !Number.isSafeInteger(result?.found) || result.found < 0 || !Array.isArray(normalized.hits) || normalized.hits.length !== expected || normalized.hits.some((hit) => !hit?.document)) {
+		throw new Error('Incomplete Typesense search results');
+	}
+	return normalized;
 }
 
 function validateTrashUnionResponse(response) {
@@ -1764,10 +1775,11 @@ export async function exportTrashDocuments(host_id, type, deps = {}) {
  * Multi-search across all collections for a host.
  */
 export async function searchAll(host_id, query, options = {}) {
-	await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const ts = getTypesenseClient();
 	const includeEmails = options.includeEmails !== false;
 	const types = includeEmails ? ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'] : ['notes', 'memory', 'urls', 'pages', 'vault_files'];
+	if (options.strict) await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
+	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const requested = options.perPage || 5;
 	// Over-fetch so source_id dedup (chunk collapse) can still fill the page.
 	const fetchSize = Math.min(requested * 3, 250);
@@ -1797,12 +1809,15 @@ export async function searchAll(host_id, query, options = {}) {
 
 	const results = await withTypesenseResilience(
 		`multiSearch host ${host_id}`,
-		() => ts.multiSearch.perform(searchRequests, commonSearchParams),
-		{
-			fallback: {
-				results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })),
-			},
+		async () => {
+			const response = await ts.multiSearch.perform(searchRequests, commonSearchParams);
+			if (options.strict) {
+				validateMultiSearchResponse(response, types.length);
+				for (const result of response.results) validateSearchPage(result, fetchSize);
+			}
+			return response;
 		},
+		options.strict ? {} : { fallback: { results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })) } },
 	);
 	const merged = {};
 	types.forEach((type, i) => {
@@ -2003,7 +2018,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 
 	const size = Math.min(perPage, budget ?? perPage);
 	for (let attempt = 0; ; attempt++) {
-		if (!continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types });
+		if (!continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types });
 		try {
 			// Keyword and filtered searches often have sparse collections. Fetch at most
 			// three candidates per type. For broad queries predict the first rotation.
@@ -2026,7 +2041,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				});
 			} else if (capped) {
 				const indexes = windows.flatMap(({ limit }, index) => limit > results[index].hits.length ? [index] : []);
-				if (continuation) await ensureCollections(hostId, { maxAge: MCP_COLLECTION_TTL_MS, types: indexes.map((index) => types[index]) });
+				if (continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types: indexes.map((index) => types[index]) });
 				const requests = indexes.map((index) => {
 					const previous = results[index];
 					const fetched = previous.hits.length - (previous.overlap || 0);
@@ -2085,8 +2100,6 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
  * keyword queries such as email subjects return immediately with highlights.
  */
 export async function quickSearch(host_id, query, options = {}) {
-	await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before quick search'));
-	const ts = getTypesenseClient();
 	const includeEmails = options.includeEmails !== false;
 	const requestedTypes = options.types || Object.keys(QUICK_SEARCH_FIELDS);
 	const types = [...new Set(requestedTypes)].filter((type) => Object.hasOwn(QUICK_SEARCH_FIELDS, type) && (includeEmails || type !== 'emails'));
@@ -2095,6 +2108,8 @@ export async function quickSearch(host_id, query, options = {}) {
 	const q = String(query || '').trim();
 	if (!q || !types.length) return {};
 
+	await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
+	const ts = getTypesenseClient();
 	const searches = types.map((type) => {
 		const fields = QUICK_SEARCH_FIELDS[type];
 		const filters = [];
@@ -2122,25 +2137,26 @@ export async function quickSearch(host_id, query, options = {}) {
 		async () => {
 			const response = await ts.multiSearch.perform({ searches }, {});
 			const missingGroups = searches.flatMap((search, index) => {
-				const result = response.results?.[index];
+				const result = response?.results?.[index];
 				return search.group_by && isMissingSourceIdError({ httpStatus: result?.code, message: result?.error }) ? [index] : [];
 			});
 			if (missingGroups.length) {
 				const fallback = await ts.multiSearch.perform({ searches: missingGroups.map((index) => ({ ...withoutGrouping(searches[index]), per_page: perPage * 3 })) }, {});
-				missingGroups.forEach((index, i) => { response.results[index] = fallback.results?.[i]; });
+				validateMultiSearchResponse(fallback, missingGroups.length);
+				missingGroups.forEach((index, i) => { response.results[index] = fallback.results[i]; });
 			}
-			return response;
-		},
-		{
-			fallback: {
-				results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })),
-			},
+			validateMultiSearchResponse(response, searches.length);
+			return response.results.map((result, i) => {
+				const page = validateSearchPage(result, missingGroups.includes(i) ? perPage * 3 : searches[i].per_page);
+				if (page.hits.some((hit) => !hit.document.id)) throw new Error('Incomplete Typesense quick search hit');
+				return page;
+			});
 		},
 	);
 
 	const merged = {};
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(normalizeGroupedSearchResult(results.results?.[i]), perPage) || { hits: [], found: 0, out_of: 0, page: 1 };
+		merged[type] = dedupeHitsBySourceId(results[i], perPage);
 	});
 	return merged;
 }
@@ -2653,9 +2669,8 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	}
 	const desiredSignature = buildConversationModelSignature(tsModelName, apiKey);
 
-	if (syncedConvoModels.get(modelId) === desiredSignature) {
-		return;
-	}
+	if (options.force) syncedConvoModels.delete(modelId);
+	else if (syncedConvoModels.get(modelId) === desiredSignature) return;
 
 	// 2. Ensure conversation store collection exists
 	try {
@@ -2687,43 +2702,19 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	let existing = null;
 	try {
 		existing = await ts.conversations().models(modelId).retrieve({ exclude_fields: 'fields' });
-	} catch {
-		// Model doesn't exist
+	} catch (err) {
+		if (err.httpStatus !== 404) throw err;
 	}
 
 	if (existing) {
 		const updateFields = {};
-		if (existing.history_collection !== collectionName) {
-			updateFields.history_collection = collectionName;
+		if (options.force || existing.history_collection !== collectionName) updateFields.history_collection = collectionName;
+		if (existing.model_name !== tsModelName) updateFields.model_name = tsModelName;
+		if (existing.max_bytes !== 102400) updateFields.max_bytes = 102400;
+		if (Object.keys(updateFields).length || await getStoredConversationModelSignature(modelId) !== desiredSignature) {
+			await _updateConversationModel(modelId, { ...updateFields, api_key: apiKey });
+			await setStoredConversationModelSignature(modelId, desiredSignature);
 		}
-
-		// Model exists — sync when the desired model/key signature has changed.
-		if (syncedConvoModels.get(modelId) !== desiredSignature) {
-			const storedSignature = await getStoredConversationModelSignature(modelId);
-			if (storedSignature === desiredSignature && !updateFields.history_collection) {
-				syncedConvoModels.set(modelId, desiredSignature);
-				return;
-			}
-
-			updateFields.api_key = apiKey;
-			if (existing.model_name !== tsModelName) {
-				updateFields.model_name = tsModelName;
-			}
-			if (existing.max_bytes !== 102400) {
-				updateFields.max_bytes = 102400;
-			}
-		}
-
-		if (Object.keys(updateFields).length > 0) {
-			try {
-				await _updateConversationModel(modelId, updateFields);
-				await setStoredConversationModelSignature(modelId, desiredSignature);
-			} catch (err) {
-				log.error({ err, modelId }, 'Error updating conversation model');
-				throw err;
-			}
-		}
-
 		syncedConvoModels.set(modelId, desiredSignature);
 		return;
 	}
@@ -2750,6 +2741,7 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 		if (!createResp.ok) {
 			const body = await createResp.text();
 			if (createResp.status === 409) {
+				if (options.force) await _updateConversationModel(modelId, { model_name: tsModelName, api_key: apiKey, history_collection: collectionName, max_bytes: 102400 });
 				log.info({ modelId }, 'Conversation model already exists');
 				await setStoredConversationModelSignature(modelId, desiredSignature);
 				syncedConvoModels.set(modelId, desiredSignature);
@@ -2808,17 +2800,17 @@ async function _updateConversationModel(modelId, fields) {
  * @returns {{ results: object, conversation: { answer: string, conversationId: string, itemIds: string[] }, action: object|null }}
  */
 export async function conversationSearch(hostId, userId, query, options = {}) {
-	await ensureCollections(hostId).catch((err) => log.warn({ err, host_id: hostId }, 'Typesense collection ensure failed before conversation search'));
+	if (options.conversationId) assertValidConversationId(options.conversationId);
 	const ts = getTypesenseClient();
 	const llmScope = normalizeLlmScope(options.llmScope);
 	const convoModelId = getConversationModelId(hostId, userId, llmScope);
 	const { conversationId, projectId, perPage = 10, includeEmails = true } = options;
 
-	await ensureConversationModel(hostId, userId, { llmScope });
-
 	// Build per-collection search requests — embedding-only makes every param
 	// identical across collections, so only the collection name varies here.
 	const types = includeEmails ? ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'] : ['notes', 'memory', 'urls', 'pages', 'vault_files'];
+	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
+	await ensureConversationModel(hostId, userId, { llmScope });
 	const searches = types.map((type) => {
 		const filters = [];
 		if (projectId) filters.push(`project_id:=${exactFilterValue(projectId)}`);
@@ -2854,7 +2846,9 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	}
 
 	async function performConversationMultiSearch() {
-		return ts.multiSearch.perform({ searches }, searchParams);
+		const response = validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, searchParams), searches.length);
+		for (const result of response.results) validateSearchPage(result, perPage);
+		return response;
 	}
 
 	async function retryWithoutConversationId(reason) {
@@ -2873,8 +2867,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	try {
 		data = await performConversationMultiSearch();
 	} catch (err) {
-		const message = err.message || '';
-		const needsConversationRepair = err.httpStatus === 400 && (
+		const message = (err.message || '').toLowerCase();
+		const needsConversationRepair = [400, 404].includes(err.httpStatus) && (
 			message.includes('conversation_model_id')
 			|| message.includes('history_collection')
 			|| message.includes('history collection')
@@ -2882,7 +2876,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 		if (needsConversationRepair) {
 			log.warn({ convoModelId }, 'Conversation model needs repair, recreating metadata...');
-			await ensureConversationModel(hostId, userId, { llmScope });
+			await ensureConversationModel(hostId, userId, { llmScope, force: true });
 			try {
 				data = await performConversationMultiSearch();
 			} catch (retryErr) {
@@ -2902,13 +2896,14 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	// Merge results by type, deduping chunked docs by source_id
 	const merged = {};
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(data.results?.[i], perPage) || { found: 0, hits: [] };
+		merged[type] = dedupeHitsBySourceId(data.results[i], perPage);
 	});
 
 	// Parse conversation answer
 	const rawAnswer = data.conversation?.answer || '';
 	const convId = data.conversation?.conversation_id || searchParams.conversation_id || '';
 	const parsed = parseConversationAnswer(rawAnswer);
+	if (typeof parsed.response !== 'string' || !parsed.response.trim()) throw new Error('Incomplete Typesense conversation answer');
 
 	return {
 		results: merged,
@@ -2956,117 +2951,105 @@ function parseConversationAnswer(raw) {
 	return { response: raw.replace(/```[\s\S]*?```/g, '').trim(), item_ids: [], action: null };
 }
 
+function conversationModelFilter(hostId, userId) {
+	// Legacy email chats predate the global-only model scope.
+	const modelIds = ['', '-email'].map((suffix) => exactFilterValue(getConversationModelId(hostId, userId) + suffix)).join(',');
+	return `model_id:=[${modelIds}]`;
+}
+
+function conversationFilter(hostId, userId, conversationId) {
+	return `conversation_id:=${exactFilterValue(assertValidConversationId(conversationId))} && ${conversationModelFilter(hostId, userId)}`;
+}
+
 /**
- * List recent conversations for a user from the conversation store.
+ * The shared store has no facet on conversation_id. Exclude threads we have
+ * already seen so even a very long thread costs at most one metadata page.
  */
 export async function listConversations(hostId, userId, { limit = 10 } = {}) {
 	const ts = getTypesenseClient();
-	const collectionName = CONVERSATION_STORE_COLLECTION;
-	const modelIds = ['', '-email'].map((suffix) => exactFilterValue(getConversationModelId(hostId, userId) + suffix)).join(',');
-
-	try {
-		const result = await withTypesenseResilience(
-			`list conversations ${collectionName}`,
-			() => ts.collections(collectionName).documents().search({
-				q: '*',
-				query_by: 'conversation_id',
-				filter_by: `model_id:=[${modelIds}]`,
-				sort_by: 'timestamp:desc',
-				per_page: limit * 5,
-				exclude_fields: _ts_exlude_default,
-			}),
-			{ fallback: { hits: [] } },
-		);
-
-		// Group by conversation_id, extract first user message as title
-		const conversationMap = new Map();
-		for (const hit of (result.hits || [])) {
-			const doc = hit.document;
-			const convoId = doc.conversation_id;
-			if (!conversationMap.has(convoId)) {
-				conversationMap.set(convoId, {
-					conversation_id: convoId,
-					first_message: doc.role === 'user' ? doc.message : '',
-					latest_timestamp: doc.timestamp,
-				});
-			} else {
-				const existing = conversationMap.get(convoId);
-				if (doc.role === 'user' && !existing.first_message) {
-					existing.first_message = doc.message;
-				}
-				if (doc.timestamp > existing.latest_timestamp) {
-					existing.latest_timestamp = doc.timestamp;
-				}
-			}
+	const collection = CONVERSATION_STORE_COLLECTION;
+	const models = conversationModelFilter(hostId, userId);
+	const recent = new Map();
+	const count = Math.min(Math.max(Number.parseInt(limit, 10) || 10, 1), 50);
+	while (recent.size < count) {
+		const excluded = [...recent.keys()].map(exactFilterValue);
+		const filter_by = excluded.length ? `${models} && conversation_id:!=[${excluded.join(',')}]` : models;
+		let result;
+		try {
+			result = await withTypesenseResilience('list conversations', async () => validateSearchPage(await ts.collections(collection).documents().search({
+				q: '*', query_by: 'conversation_id', filter_by, sort_by: 'timestamp:desc,_seq_id:desc',
+				per_page: TYPESENSE_MAX_PAGE_SIZE, include_fields: 'conversation_id,timestamp',
+			}), TYPESENSE_MAX_PAGE_SIZE));
+		} catch (err) {
+			// A new installation has no conversation store until the first chat.
+			if (!recent.size && err.httpStatus === 404 && /collection.*not found|could not find a collection/i.test(err.message)) return [];
+			throw err;
 		}
-
-		return Array.from(conversationMap.values())
-			.sort((a, b) => b.latest_timestamp - a.latest_timestamp)
-			.slice(0, limit)
-			.map((c) => {
-				let title = c.first_message || 'Untitled conversation';
-				if (title.length > 80) title = title.slice(0, 80) + '...';
-				return {
-					conversation_id: c.conversation_id,
-					title,
-					timestamp: c.latest_timestamp,
-				};
-			});
-	} catch (err) {
-		if (err.httpStatus === 404) return [];
-		throw err;
+		const before = recent.size;
+		for (const { document } of result.hits) {
+			const { conversation_id, timestamp } = document;
+			if (!CONVERSATION_ID_RE.test(conversation_id) || !Number.isFinite(timestamp)) throw new Error('Incomplete Typesense conversation metadata');
+			if (!recent.has(conversation_id)) recent.set(conversation_id, { conversation_id, timestamp });
+			if (recent.size === count) break;
+		}
+		if (result.hits.length === result.found) break;
+		if (recent.size === before) throw new Error('Incomplete Typesense conversation list');
 	}
+
+	// Role is stored but unindexed. Read the opening pair for all threads in
+	// one request and retry only incomplete pairs with no user message yet.
+	const conversations = [...recent.values()];
+	let pending = conversations;
+	for (let page = 1; pending.length; page++) {
+		const searches = pending.map(({ conversation_id }) => ({
+			collection, q: '*', query_by: 'conversation_id', filter_by: conversationFilter(hostId, userId, conversation_id),
+			sort_by: 'timestamp:asc,_seq_id:asc', include_fields: 'role,message', per_page: 2, page,
+		}));
+		const response = await withTypesenseResilience('read conversation titles', async () => validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, {}), searches.length));
+		pending = pending.filter((conversation, index) => {
+			const result = validateSearchPage(response.results[index], 2, page);
+			const title = result.hits.find(({ document }) => document.role === 'user')?.document.message;
+			if (!title && page * 2 < result.found) return true;
+			conversation.title = title?.length > 80 ? title.slice(0, 80) + '...' : title || 'Untitled conversation';
+			return false;
+		});
+	}
+	return conversations;
 }
 
-/**
- * Fetch all messages for a single past conversation, oldest → newest.
- * Scoped to the user via model_id (host + user) so a conversation can never be read
- * across users or hosts. Assistant turns are stored as the raw JSON answer, so we parse
- * them down to their display text — matching how the live chat renders an answer.
- */
+/** Read newest pages first. Reverse each page to display turns in insertion order, including same-second pairs. */
+export async function getConversationPage(hostId, userId, conversationId, { page = 1 } = {}) {
+	if (!Number.isSafeInteger(page) || page < 1) throw Object.assign(new Error('Invalid conversation page'), { status: 400 });
+	const filter_by = conversationFilter(hostId, userId, conversationId);
+	const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
+	const perPage = 200;
+	const result = await withTypesenseResilience(`get conversation messages ${conversationId}`, async () => validateSearchPage(await documents.search({
+		q: '*', query_by: 'conversation_id', filter_by, sort_by: 'timestamp:desc,_seq_id:desc',
+		per_page: perPage, page, include_fields: 'id,role,message,timestamp',
+	}), perPage, page));
+
+	const messages = result.hits.map(({ document }) => {
+		const { id, role, timestamp } = document;
+		if (!id || !role || !Number.isFinite(timestamp) || typeof document.message !== 'string') throw new Error('Incomplete Typesense conversation message');
+		const message = role === 'assistant' ? (parseConversationAnswer(document.message).response || document.message) : document.message;
+		return { id, role, message, timestamp };
+	}).reverse();
+	return { messages, has_more: page * perPage < result.found };
+}
+
 export async function getConversationMessages(hostId, userId, conversationId) {
-	const ts = getTypesenseClient();
-	const collectionName = CONVERSATION_STORE_COLLECTION;
-	const modelIds = ['', '-email'].map((suffix) => exactFilterValue(getConversationModelId(hostId, userId) + suffix)).join(',');
-	const safeConversationId = exactFilterValue(assertValidConversationId(conversationId));
-
-	const result = await withTypesenseResilience(
-		`get conversation messages ${collectionName}/${conversationId}`,
-		() => ts.collections(collectionName).documents().search({
-			q: '*',
-			query_by: 'conversation_id',
-			filter_by: `conversation_id:=${safeConversationId} && model_id:=[${modelIds}]`,
-			sort_by: 'timestamp:asc',
-			per_page: 200,
-			exclude_fields: _ts_exlude_default,
-		}),
-		{ fallback: { hits: [] } },
-	);
-
-	return (result.hits || []).map((hit) => {
-		const doc = hit.document;
-		const message = doc.role === 'assistant'
-			? (parseConversationAnswer(doc.message).response || doc.message)
-			: doc.message;
-		return { role: doc.role, message, timestamp: doc.timestamp };
-	});
+	const { messages } = await getConversationPage(hostId, userId, conversationId);
+	return messages.map(({ role, message, timestamp }) => ({ role, message, timestamp }));
 }
 
-/**
- * Delete a conversation's messages from the store.
- */
 export async function deleteConversation(hostId, userId, conversationId) {
-	const ts = getTypesenseClient();
-	const collectionName = CONVERSATION_STORE_COLLECTION;
-	const modelIds = ['', '-email'].map((suffix) => exactFilterValue(getConversationModelId(hostId, userId) + suffix)).join(',');
-	const safeConversationId = exactFilterValue(assertValidConversationId(conversationId));
-	return withTypesenseResilience(
-		`delete conversation ${collectionName}/${conversationId}`,
-		() => ts.collections(collectionName).documents().delete({
-			filter_by: `conversation_id:=${safeConversationId} && model_id:=[${modelIds}]`,
-		}),
-		{ fallback: null },
-	);
+	const filter_by = conversationFilter(hostId, userId, conversationId);
+	const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
+	return withTypesenseResilience(`delete conversation ${conversationId}`, async () => {
+		const result = await documents.delete({ filter_by });
+		if (!Number.isSafeInteger(result?.num_deleted) || result.num_deleted < 0 || result.error) throw new Error('Incomplete Typesense conversation deletion');
+		return result;
+	});
 }
 
 /**

@@ -96,7 +96,7 @@ it('queries only the selected collections and fills the requested mobile search 
 		multiSearch = { perform: async (request) => {
 			searches.push(...request.searches);
 			return { results: request.searches.map(({ per_page }) => ({
-				grouped_hits: Array.from({ length: per_page }, (_, i) => ({
+				found: per_page, grouped_hits: Array.from({ length: per_page }, (_, i) => ({
 					hits: [{ document: { id: `chunk-${i}`, source_id: `source-${i}`, title: `Memory ${i}` } }],
 				})),
 			})) };
