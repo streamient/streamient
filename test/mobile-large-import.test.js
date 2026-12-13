@@ -89,3 +89,55 @@ it('large Word previews preserve balanced formatting and warn when cut inside an
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+
+it('plain text preserves angle brackets and escapes them in HTML', async (t) => {
+	const { extractText } = await import('../services/import_service.js');
+	const directory = await mkdtemp(path.join(os.tmpdir(), 'streamient-text-import-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const fixture = path.join(directory, 'sample.txt');
+	const content = 'List<T> & <stdio.h>\nSender <sender@example.com>\n<em>literal markup</em>';
+	await writeFile(fixture, content);
+	assert.deepEqual(await extractText(fixture, 'text/plain', 'sample.txt'), {
+		text: content,
+		html: '<p>List&lt;T&gt; &amp; &lt;stdio.h&gt;<br>Sender &lt;sender@example.com&gt;<br>&lt;em&gt;literal markup&lt;/em&gt;</p>',
+		truncated: false,
+	});
+});
+
+it('PDF extraction requires a clean exit and preserves cancellation and the output limit', async (t) => {
+	const { extractText } = await import('../services/import_service.js');
+	const directory = await mkdtemp(path.join(os.tmpdir(), 'streamient-pdf-import-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const originalPath = process.env.PATH;
+	process.env.PATH = directory + path.delimiter + originalPath;
+	t.after(() => { process.env.PATH = originalPath; });
+
+	// Simulate Poppler emitting pages before discovering an error or being killed.
+	await writeFile(path.join(directory, 'pdftotext'), `#!${process.execPath}
+const mode = process.argv[3];
+const text = 'PDF <value> & <script>literal</script>';
+process.stdout.write(mode === 'large.pdf' ? text + 'x'.repeat(1_500_000) : text, () => {
+	if (mode === 'invalid.pdf') process.exitCode = 1;
+	if (mode === 'killed.pdf') process.kill(process.pid, 'SIGKILL');
+});
+`, { mode: 0o755 });
+
+	const extract = (file, options) => extractText(file, 'application/pdf', file, options);
+	assert.deepEqual(await extract('good.pdf'), {
+		text: 'PDF <value> & <script>literal</script>',
+		html: '<p>PDF &lt;value&gt; &amp; &lt;script&gt;literal&lt;/script&gt;</p>',
+		truncated: false,
+	});
+	await assert.rejects(extract('invalid.pdf'), /PDF extraction failed with exit code 1/);
+	await assert.rejects(extract('killed.pdf'), /PDF extraction terminated by SIGKILL/);
+	const large = await extract('large.pdf');
+	assert.equal(large.truncated, true);
+	assert.equal(large.text.indexOf('\n\n[Imported content truncated'), 1_500_000);
+	assert.match(large.html, /<p>\[Imported content truncated after bounded extraction\.\]<\/p>$/);
+	const controller = new AbortController();
+	const pending = extract('good.pdf', { signal: controller.signal });
+	const cancelled = new Error('PDF import cancelled');
+	controller.abort(cancelled);
+	await assert.rejects(pending, (error) => error === cancelled);
+});

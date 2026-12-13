@@ -1,5 +1,6 @@
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { isDeepStrictEqual } from 'node:util';
+import { execFile } from 'node:child_process';
 import { removeLinksForItem } from './graph_service.js';
 import { acquireTenantWork } from '../modules/tenancy.js';
 import fs from 'node:fs';
@@ -36,6 +37,7 @@ const GIT_REPOS_DIR = path.join(__dirname, '..', 'assets', 'git-repos');
 fs.mkdirSync(GIT_REPOS_DIR, { recursive: true });
 
 const MAX_SYNC_RUNS = 10;
+const GIT_IGNORE_BATCH_SIZE = 128;
 const syncLease = new AsyncLocalStorage();
 const SYNC_LOG_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -54,7 +56,7 @@ export async function deleteGitRepoHostDirectory(hostId) {
 // Git/libcurl does its own DNS. Proxy every HTTP connection through the checked socket lookup,
 // including redirects and dumb-HTTP alternates; Node-only preflight checks cannot constrain Git.
 export async function createGitTransport(repoUrl, signal, { lookup = publicLookup } = {}) {
-	if (!config.isHosted) return { git: (baseDir) => simpleGit({ baseDir, abort: signal }), close: async () => {} };
+	if (!config.isHosted) return { git: (baseDir) => simpleGit({ baseDir, abort: signal }), checkIgnored: (dir, paths) => checkIgnored(dir, paths, { signal }), close: async () => {} };
 	validatePublicUrl(repoUrl);
 	const sockets = new Set();
 	const track = (socket) => {
@@ -112,6 +114,7 @@ export async function createGitTransport(repoUrl, signal, { lookup = publicLooku
 	const gitConfig = { 'http.proxy': proxy, 'remote.origin.proxy': proxy, 'core.hooksPath': '/dev/null', 'submodule.recurse': 'false', 'fetch.recurseSubmodules': 'false', 'http.followRedirects': 'initial' };
 	return {
 		git: (baseDir) => simpleGit({ baseDir, abort: signal, allowEnvironment: Object.keys(gitEnv), allowConfig: Object.keys(gitConfig), unsafe: { allowUnsafeHooksPath: true, allowUnsafeConfigPaths: true }, config: Object.entries(gitConfig).map(([key, value]) => `${key}=${value}`) }).env(env),
+		checkIgnored: (dir, paths) => checkIgnored(dir, paths, { env, signal }),
 		close: async () => { signal?.removeEventListener('abort', stop); stop(); },
 	};
 }
@@ -142,7 +145,8 @@ function resolveType(filePath, gitRepo) {
 }
 
 function parseMarkdownFile(content) {
-	const { data: frontmatter, content: body } = parseFrontmatter(content);
+	const { data: frontmatter, content: body, matter: header } = parseFrontmatter(content);
+	if ((header?.trim() && !/\n---[ \t]*(?:\r?\n|$)/.test(content)) || !frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) throw new Error('Invalid Markdown frontmatter');
 	return {
 		title: frontmatter.title || '',
 		tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
@@ -745,7 +749,7 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		if (gitRepoDoc.sync_mode === 'read_write') {
 			await logSyncEvent(gitRepoDoc, 'info', 'Exporting local changes to Git');
 			const beforePush = syncLogDetails(summary);
-			await pushToGit(localGit, dir, syncBase, gitRepoDoc, userId, hostId, token, summary);
+			await pushToGit(localGit, dir, syncBase, gitRepoDoc, hostId, token, summary, (paths) => transport.checkIgnored(dir, paths));
 			await logSyncEvent(gitRepoDoc, 'info', 'Git export complete', {
 				exported_files: summary.exported_files - beforePush.exported_files,
 				skipped: summary.skipped - beforePush.skipped,
@@ -800,13 +804,19 @@ async function pullFromGit(git, dir, syncBase, gitRepo, userId, hostId, ctx, sum
 		let raw;
 		try { raw = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
 		const sha = fileSha(raw);
-		const parsed = parseMarkdownFile(raw);
-		const tags = importedTags(parsed);
-
-		const type = (parsed.type || resolveType(relPath, gitRepo)) === 'memory' ? 'memory' : 'note';
-		const title = parsed.title || path.basename(relPath, '.md');
 		const existingNote = notesByPath.get(relPath);
 		const existingMemory = memoriesByPath.get(relPath);
+		let parsed;
+		try {
+			parsed = parseMarkdownFile(raw);
+		} catch {
+			const type = existingNote ? 'note' : existingMemory ? 'memory' : resolveType(relPath, gitRepo);
+			recordConflict(summary, type, relPath, 'Invalid or unsupported Markdown frontmatter');
+			continue;
+		}
+		const tags = importedTags(parsed);
+		const type = (parsed.type || resolveType(relPath, gitRepo)) === 'memory' ? 'memory' : 'note';
+		const title = parsed.title || path.basename(relPath, '.md');
 		if ((existingNote && type !== 'note') || (existingMemory && type !== 'memory')) {
 			recordConflict(summary, existingNote ? 'note' : 'memory', relPath, 'Git file type conflicts with its linked record');
 			continue;
@@ -943,30 +953,30 @@ function resolveNonCollidingPath(dir, syncBase, relPath, linkedPaths) {
 	return join(`${base}-${crypto.randomBytes(4).toString('hex')}${ext}`);
 }
 
-async function pushToGit(git, dir, syncBase, gitRepo, userId, hostId, token, summary) {
+async function checkIgnored(dir, paths, options) {
+	// Git echoes matching inputs verbatim with NUL separators in stdin mode.
+	const input = paths.map((gitPath) => './' + gitPath + '\0').join('');
+	return new Promise((resolve, reject) => {
+		let stdinError;
+		const child = execFile('git', ['check-ignore', '--stdin', '-z'], { ...options, cwd: dir, killSignal: 'SIGKILL' }, (error, stdout) => {
+			if (error && error.code !== 1) return reject(error);
+			if (stdinError) return reject(stdinError);
+			resolve(new Set(stdout.split('\0').filter(Boolean).map((name) => name.slice(2))));
+		});
+		child.stdin.on('error', (error) => { stdinError = error; });
+		child.stdin.end(input);
+	});
+}
+
+async function pushToGit(git, dir, syncBase, gitRepo, hostId, token, summary, checkIgnoredPaths) {
 	const pending = [];
-	const enabledRepoCount = await GitRepo.countDocuments({ host_id: hostId, project: gitRepo.project, enabled: true });
-	const allowLocalOnlyPush = enabledRepoCount <= 1;
-	const sources = [
-		[Note, 'note', cleanRepoPath(gitRepo.notes_path, 'notes'), {}],
-		[Memory, 'memory', cleanRepoPath(gitRepo.memories_path, 'memories'), { 'git_commit.repo_id': { $exists: false } }],
-	];
-	for (const [Model, type, folder, filter] of sources) {
-		const items = await findPushCandidates(Model, gitRepo, hostId, allowLocalOnlyPush, filter);
-		if (!allowLocalOnlyPush) summary.skipped += await countLocalOnlyItems(Model, gitRepo, hostId, filter);
-		for (const item of items) {
-			const source = item.git_source;
-			if (source?.repo_id && !source.pending_sha && !isLocalChangeNewer(item)) {
-				summary.skipped++;
-				continue;
-			}
-			const relPath = source?.file_path || resolveNonCollidingPath(dir, syncBase, folder + '/' + safeFileName(item.title) + '.md', summary.linked_paths);
-			if (summary.conflict_paths.has(relPath)) {
-				summary.skipped++;
-				continue;
-			}
-			const gitPath = gitRelativePath(syncBase, relPath);
-			if ((await git.checkIgnore(['--', './' + gitPath])).length) {
+	const batch = new Map();
+	const writeBatch = async () => {
+		if (!batch.size) return;
+		const entries = [...batch.values()];
+		const ignored = await checkIgnoredPaths(entries.map(({ gitPath }) => gitPath));
+		for (const { Model, type, item, source, relPath, gitPath } of entries) {
+			if (ignored.has(gitPath)) {
 				recordConflict(summary, type, relPath, 'Git ignored the export path');
 				continue;
 			}
@@ -990,7 +1000,41 @@ async function pushToGit(git, dir, syncBase, gitRepo, userId, hostId, token, sum
 			}
 			pending.push({ Model, item, relPath, gitPath, sha });
 		}
+		batch.clear();
+	};
+	const enabledRepoCount = await GitRepo.countDocuments({ host_id: hostId, project: gitRepo.project, enabled: true });
+	const allowLocalOnlyPush = enabledRepoCount <= 1;
+	const sources = [
+		[Note, 'note', cleanRepoPath(gitRepo.notes_path, 'notes'), {}],
+		[Memory, 'memory', cleanRepoPath(gitRepo.memories_path, 'memories'), { 'git_commit.repo_id': { $exists: false } }],
+	];
+	for (const [Model, type, folder, filter] of sources) {
+		const items = await findPushCandidates(Model, gitRepo, hostId, allowLocalOnlyPush, filter);
+		if (!allowLocalOnlyPush) summary.skipped += await countLocalOnlyItems(Model, gitRepo, hostId, filter);
+		for (const item of items) {
+			const source = item.git_source;
+			if (source?.repo_id && !source.pending_sha && !isLocalChangeNewer(item)) {
+				summary.skipped++;
+				continue;
+			}
+			const selectPath = () => source?.file_path || resolveNonCollidingPath(dir, syncBase, folder + '/' + safeFileName(item.title) + '.md', summary.linked_paths);
+			let relPath = selectPath();
+			// Let the filesystem settle naming collisions, including on case-insensitive volumes.
+			if (batch.has(relPath.normalize('NFC').toLowerCase())) {
+				await writeBatch();
+				relPath = selectPath();
+			}
+			if (summary.conflict_paths.has(relPath)) {
+				summary.skipped++;
+				continue;
+			}
+			cleanRepoPath(relPath);
+			const gitPath = gitRelativePath(syncBase, relPath);
+			batch.set(relPath.normalize('NFC').toLowerCase(), { Model, type, item, source, relPath, gitPath });
+			if (batch.size === GIT_IGNORE_BATCH_SIZE) await writeBatch();
+		}
 	}
+	await writeBatch();
 
 	if (!pending.length) return;
 	await git.addConfig('user.email', 'sync@streamient.com');
