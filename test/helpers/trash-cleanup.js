@@ -7,7 +7,7 @@ export function mockTrashCleanup(t) {
 	const pending = new Map();
 	const updateTenant = Tenant.updateOne;
 	t.mock.method(Tenant, 'updateOne', function (filter, update, options) {
-		if (!update.$inc?.email_purge_revision) return updateTenant.call(this, filter, update, options);
+		if (!update.$inc?.email_list_revision) return updateTenant.call(this, filter, update, options);
 		assert.ok(filter.host_id);
 		assert.equal(options.session, 'retention-session');
 		return Promise.resolve({ matchedCount: 1 });

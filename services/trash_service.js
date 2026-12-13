@@ -1,4 +1,4 @@
-import { bumpEmailPurgeRevision } from '../modules/tenancy.js';
+import { bumpEmailListRevision } from '../modules/tenancy.js';
 import { randomUUID } from 'node:crypto';
 import mongoose from '../model/mongoose.js';
 import { acquireProjectWrite, resolveRestoreProject } from './project_service.js';
@@ -144,11 +144,15 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 		const { release, publish } = await acquireProjectWrite(host_id, destination);
 		try {
 			try {
-				doc = await publish(async (session) => model.findOneAndUpdate(
-					{ _id: id, host_id, in_trash: true },
-					{ $set: { in_trash: false, is_indexed: false, ...(existing.obsidian_source?.file_id ? { 'obsidian_source.export_pending': randomUUID() } : {}), ...(String(destination) !== String(existing.project) ? { project: destination } : {}) }, $unset: { trashed_at: '' } },
-					{ returnDocument: 'after', ...(session ? { session } : {}) },
-				));
+				doc = await publish(async (session) => {
+					const restored = await model.findOneAndUpdate(
+						{ _id: id, host_id, in_trash: true },
+						{ $set: { in_trash: false, is_indexed: false, ...(existing.obsidian_source?.file_id ? { 'obsidian_source.export_pending': randomUUID() } : {}), ...(String(destination) !== String(existing.project) ? { project: destination } : {}) }, $unset: { trashed_at: '' } },
+						{ returnDocument: 'after', ...(session ? { session } : {}) },
+					);
+					if (restored && type === 'emails') await bumpEmailListRevision(host_id, session);
+					return restored;
+				});
 			} catch (err) {
 				if (err?.name !== 'CastError') throw err;
 				doc = null;
@@ -194,7 +198,7 @@ export async function deleteWithCleanup(type, model, filter) {
 		const projection = { _id: 1, host_id: 1, trashed_at: 1, 'obsidian_source.file_id': 1, 'obsidian_source.connection_id': 1 };
 		const doc = await model.findOneAndDelete(filter, { session, projection, lean: true });
 		if (!doc) return null;
-		if (type === 'emails') await bumpEmailPurgeRevision(doc.host_id, session);
+		if (type === 'emails') await bumpEmailListRevision(doc.host_id, session);
 		const row = { type, host_id: doc.host_id, source_id: doc._id };
 		if (doc.obsidian_source?.file_id) Object.assign(row, { file_id: doc.obsidian_source.file_id, connection_id: doc.obsidian_source.connection_id, trashed_at: doc.trashed_at });
 		const [saved] = await TrashCleanup.create([row], { session });

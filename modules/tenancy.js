@@ -26,7 +26,7 @@ const tenantSchema = new mongoose.Schema(
 		deletion: { type: mongoose.Schema.Types.Mixed, default: null },
 		active_work: { type: mongoose.Schema.Types.Mixed, default: {} },
 		index_revision: { type: String, select: false },
-		email_purge_revision: { type: Number, select: false },
+		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
 		limit_projects: {
 			type: Number,
@@ -98,8 +98,8 @@ tenantSchema.index(
 
 export const Tenant = mongoose.model('Tenant', tenantSchema);
 
-export async function bumpEmailPurgeRevision(host_id, session) {
-	await Tenant.updateOne({ host_id }, { $inc: { email_purge_revision: 1 } }, { session, timestamps: false });
+export async function bumpEmailListRevision(host_id, session) {
+	await Tenant.updateOne({ host_id }, { $inc: { email_list_revision: 1 } }, { session, timestamps: false });
 }
 
 function leanTenantQuery(query) {

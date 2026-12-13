@@ -374,7 +374,7 @@ describe('Email ingest storage service', () => {
 
 	it('MCP merges indexed mailbox cursors and stops at the requested page across older bridges', async (t) => {
 		let retainCursor = false;
-		let purgeRevision = 0;
+		let listRevision = 0;
 		const cache = new Map();
 		t.mock.method(getCache(), 'get', async (key) => cache.get(key));
 		t.mock.method(getCache(), 'set', async (key, value) => {
@@ -383,8 +383,8 @@ describe('Email ingest storage service', () => {
 		});
 		t.mock.method(Tenant, 'findOne', (filter, projection) => {
 			assert.deepEqual(filter, { host_id: 'host-1' });
-			assert.equal(projection, 'email_purge_revision');
-			return { lean: async () => ({ email_purge_revision: purgeRevision }) };
+			assert.equal(projection, 'email_list_revision');
+			return { lean: async () => ({ email_list_revision: listRevision }) };
 		});
 		Email.findOne = (filter, projection) => ({
 			sort(order) {
@@ -491,7 +491,7 @@ describe('Email ingest storage service', () => {
 		await assert.rejects(listEmailPage('host-1', project, resume), { code: 'invalid_email_cursor', status: 409 });
 		assert.equal(consumed, visitedBeforeResume, 'reject without seeking the stale thread cursor');
 		docs.pop();
-		purgeRevision++;
+		listRevision++;
 		await assert.rejects(listEmailPage('host-1', project, resume), { code: 'invalid_email_cursor', status: 409 });
 		assert.equal(consumed, visitedBeforeResume, 'purge revision also invalidates the cursor after the trashed row disappears');
 

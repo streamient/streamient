@@ -7,9 +7,9 @@ import crypto from 'node:crypto';
 import striptags from 'striptags';
 import { simpleParser } from 'mailparser';
 
-import { textWindowProjection } from '../model/mongoose.js';
+import mongoose, { textWindowProjection } from '../model/mongoose.js';
 import { Email } from '../model/email.js';
-import { Tenant } from '../modules/tenancy.js';
+import { Tenant, bumpEmailListRevision } from '../modules/tenancy.js';
 import { GraphLink } from '../model/graph_link.js';
 import { Project } from '../model/project.js';
 import { extractText } from './import_service.js';
@@ -573,6 +573,7 @@ async function persistEmail(userId, host_id, normalized, data, ctx = {}) {
 			};
 			if (!normalized.message_id && !byHash) {
 				const doc = session ? (await Email.create([payload], { session }))[0] : await Email.create(payload);
+				await bumpEmailListRevision(host_id, session);
 				return { email: doc, created: true };
 			}
 
@@ -588,6 +589,7 @@ async function persistEmail(userId, host_id, normalized, data, ctx = {}) {
 			);
 			if (byHash && String(result.value.project) !== String(project)) throw Object.assign(new Error('Email message already exists'), { code: 'email_already_exists', status: 409 });
 			if ((ctx.channel === 'mcp' || ctx.compact) && result.lastErrorObject.updatedExisting && result.value.in_trash) throw Object.assign(new Error('Email already in Trash'), { code: 'email_in_trash', status: 409 });
+			if (!result.lastErrorObject.updatedExisting) await bumpEmailListRevision(host_id, session);
 			return { email: result.value, created: !result.lastErrorObject.updatedExisting };
 		}));
 	} catch (err) {
@@ -643,12 +645,20 @@ export async function applyProjectEmailFilterToInbox(host_id, projectId, ctx = {
 	// Use each conditional write result for indexing, notifications and the
 	// response. A concurrent edit, move or archive drops that row from the batch.
 	for (let i = 0; i < matched.length; i += 20) {
-		const batch = await Promise.all(matched.slice(i, i + 20).map(({ _id, subject, from, labels, updatedAt }) => Email.findOneAndUpdate(
-			{ ...inbox, _id, subject: subject ?? null, from: from ?? null, labels: labels ?? null, updatedAt: updatedAt ?? null },
-			{ $set: { in_trash: true, labels: [], trashed_at, is_indexed: false } },
-			{ returnDocument: 'after' },
-		).lean()));
-		updatedEmails.push(...batch.filter(Boolean));
+		const batch = await mongoose.connection.transaction(async (session) => {
+			const moved = [];
+			for (const { _id, subject, from, labels, updatedAt } of matched.slice(i, i + 20)) {
+				const email = await Email.findOneAndUpdate(
+					{ ...inbox, _id, subject: subject ?? null, from: from ?? null, labels: labels ?? null, updatedAt: updatedAt ?? null },
+					{ $set: { in_trash: true, labels: [], trashed_at, is_indexed: false } },
+					{ returnDocument: 'after', session },
+				).lean();
+				if (email) moved.push(email);
+			}
+			if (moved.length) await bumpEmailListRevision(host_id, session);
+			return moved;
+		});
+		updatedEmails.push(...batch);
 	}
 	const moved = updatedEmails.length;
 
@@ -833,15 +843,15 @@ function emailBoundary(row) {
 }
 
 async function emailListVersion(host_id) {
-	// A mutation can remove a record from the requested project, mailbox or
-	// label. Read the indexed high-water mark on both sides of Trash.
+	// The transactional revision covers overlapping and same-millisecond writes.
+	// Indexed timestamps also detect changes from older writers during upgrades.
 	const latest = (in_trash) => Email.findOne({ host_id, in_trash }, '_id updatedAt').sort({ updatedAt: -1, _id: -1 }).lean();
 	const [active, trashed, tenant] = await Promise.all([
 		latest(false),
 		latest(true),
-		Tenant.findOne({ host_id }, 'email_purge_revision').lean(),
+		Tenant.findOne({ host_id }, 'email_list_revision').lean(),
 	]);
-	return JSON.stringify([active?._id, active?.updatedAt, trashed?._id, trashed?.updatedAt, tenant?.email_purge_revision ?? 0]);
+	return JSON.stringify([active?._id, active?.updatedAt, trashed?._id, trashed?.updatedAt, tenant?.email_list_revision ?? 0]);
 }
 
 export async function listEmailPage(host_id, projectId, { userId, cursor, page, limit = 50, mailbox, label, offset } = {}) {
@@ -963,12 +973,16 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 	const write = data.project !== undefined ? await acquireProjectWrite(host_id, data.project) : null;
 	let email;
 	try {
-		const apply = (session) => Email.findOneAndUpdate(
-			{ _id: emailId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
-			{ $set: update },
-			{ returnDocument: 'after', ...(session ? { session } : {}) },
-		);
-		email = write ? await write.publish(apply) : await apply();
+		const apply = async (session) => {
+			const saved = await Email.findOneAndUpdate(
+				{ _id: emailId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
+				{ $set: update },
+				{ returnDocument: 'after', session },
+			);
+			if (saved) await bumpEmailListRevision(host_id, session);
+			return saved;
+		};
+		email = write ? await write.publish(apply) : await mongoose.connection.transaction(apply);
 	} finally {
 		if (write) await write.release();
 	}
@@ -991,11 +1005,15 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 }
 
 export async function deleteEmail(host_id, emailId, ctx = {}) {
-	const email = await Email.findOneAndUpdate(
-		{ _id: emailId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, labels: [], trashed_at: new Date(), is_indexed: false } },
-		{ returnDocument: 'after' },
-	);
+	const email = await mongoose.connection.transaction(async (session) => {
+		const deleted = await Email.findOneAndUpdate(
+			{ _id: emailId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
+			{ $set: { in_trash: true, labels: [], trashed_at: new Date(), is_indexed: false } },
+			{ returnDocument: 'after', session },
+		);
+		if (deleted) await bumpEmailListRevision(host_id, session);
+		return deleted;
+	});
 	if (email) {
 		await indexEmailNow(host_id, email, emailIndexOptions(ctx));
 		removeLinksForItem(host_id, emailId).catch((err) => log.error({ err, host_id, email_id: emailId }, 'Remove links error'));

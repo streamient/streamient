@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { getCache } from '../modules/cache.js';
+import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { Email } from '../model/email.js';
-import { getEmail, ingestEmail, listEmailPage } from '../services/email_ingest_service.js';
+import { getEmail, ingestEmail, listEmailPage, updateEmail } from '../services/email_ingest_service.js';
 
 test('MCP email continuation and body windows use scoped Mongo rows', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);
@@ -140,4 +141,12 @@ test('large inbox seeks across tied dates, legacy timestamps and bridges with a 
 	assert.deepEqual(follow.emails.map((row) => String(row._id)), [6, 7, 8, 9, 11].map((i) => String(ordered[i]._id)));
 	await Email.collection.updateOne({ _id: ordered[100]._id }, { $set: { updatedAt: new Date(200) } });
 	await assert.rejects(listEmailPage(host_id, project, { ...opts, cursor: start.next_cursor }), { code: 'invalid_email_cursor' });
+
+	// Both indexed date maxima remain unchanged when an older thread edit
+	// commits behind a future-dated row. The transactional revision must win.
+	await Tenant.create({ host_id, name: 'Seek test', owner: new mongoose.Types.ObjectId() });
+	await Email.collection.updateOne({ _id: ordered[100]._id }, { $set: { updatedAt: new Date(Date.now() + 60000) } });
+	const beforeEdit = await listEmailPage(host_id, project, opts);
+	await updateEmail(host_id, ordered[1]._id, { references: ['m490'] }, { skipSideEffects: true });
+	await assert.rejects(listEmailPage(host_id, project, { ...opts, cursor: beforeEdit.next_cursor }), { code: 'invalid_email_cursor' });
 });
