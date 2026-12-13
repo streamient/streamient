@@ -1022,7 +1022,7 @@ function* exactIdFilters(ids, prefix) {
 		const value = exactFilterValue(id);
 		const bytes = encodeURIComponent(value).length;
 		if (base + bytes > INDEX_FILTER_BYTE_LIMIT) throw new RangeError('Typesense ID exceeds filter size limit');
-		if (values.length === INDEX_CLEANUP_BATCH_SIZE || size + bytes + 3 > INDEX_FILTER_BYTE_LIMIT) {
+		if (values.length === INDEX_CLEANUP_BATCH_SIZE || (values.length && size + bytes + 3 > INDEX_FILTER_BYTE_LIMIT)) {
 			yield prefix + values.join(',') + ']';
 			values = [];
 			size = base;
@@ -1530,13 +1530,16 @@ export async function listIndexedPages(host_id, parentUrlId, options = {}, deps 
 		prefix: false,
 		filter_by: combineFilters(`parent_url_id:=${exactFilterValue(parentUrlId)}`, 'chunk_index:=0'),
 		include_fields: 'id,source_id,url,title,crawled_at',
+		group_by: 'source_id',
+		group_limit: 1,
+		group_missing_values: false,
 		sort_by: 'crawled_at:desc',
 	};
 	const searchPage = (typesensePage, size) => withTypesenseResilience(
 		`list indexed pages ${collectionName}`,
 		async () => {
 			try {
-				return await ts.collections(collectionName).documents().search({ ...baseParams, page: typesensePage, per_page: size });
+				return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search({ ...baseParams, page: typesensePage, per_page: size }));
 			} catch (err) {
 				if (err?.httpStatus === 404) return { hits: [], found: 0, page: typesensePage };
 				throw err;

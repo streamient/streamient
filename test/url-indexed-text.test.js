@@ -58,7 +58,7 @@ describe('URL indexed text', () => {
 		const client = fakeClient(async (collectionName, params) => {
 			capturedCollection = collectionName;
 			capturedParams = params;
-			return { found: 2, hits: [{ document: { id: 'page-1', source_id: 'page-1' } }] };
+			return { found: 2, grouped_hits: [{ hits: [{ document: { id: 'new-claim', source_id: 'page-1' } }] }] };
 		});
 		const result = await listIndexedPages('host-1', 'parent-1', { page: 2, perPage: 100 }, { client });
 
@@ -68,6 +68,9 @@ describe('URL indexed text', () => {
 		assert.equal(capturedParams.page, 2);
 		assert.equal(capturedParams.per_page, 100);
 		assert.equal(capturedParams.sort_by, 'crawled_at:desc');
+		assert.equal(capturedParams.group_by, 'source_id');
+		assert.equal(capturedParams.group_limit, 1);
+		assert.equal(result.hits[0].document.id, 'page-1');
 		assert.equal(result.found, 2);
 	});
 

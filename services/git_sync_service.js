@@ -763,8 +763,6 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		await syncMutation((session) => gitRepoDoc.save({ session }));
 		await logSyncEvent(gitRepoDoc, summary.conflicts ? 'warning' : 'success', run.message, syncLogDetails(summary));
 
-		emitToTenant(hostId, 'counts:refresh');
-		if (summary.imported_files || summary.imported_commits || summary.trashed_items || summary.exported_files) emitToTenant(hostId, 'records:refresh', { project: String(gitRepoDoc.project) });
 		if (!ctx.skip_audit) audit.log({ action: 'import', resource: 'git_repo', resource_id: repoId, user_id: userId, host_id: hostId, ...ctx });
 		return { ...syncSummaryForStorage(summary), conflict_details: summary.conflict_details };
 	} catch (err) {
@@ -777,6 +775,11 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		await syncMutation((session) => gitRepoDoc.save({ session }));
 		await logSyncEvent(gitRepoDoc, 'error', `Sync failed: ${err.message}`, syncLogDetails(summary));
 		throw err;
+	} finally {
+		// Imports commit per record, even if a later file or push fails.
+		const changed = summary.imported_files || summary.imported_commits || summary.trashed_items || summary.exported_files;
+		if (changed || gitRepoDoc.last_sync_status === 'success') emitToTenant(hostId, 'counts:refresh');
+		if (changed) emitToTenant(hostId, 'records:refresh', { project: String(gitRepoDoc.project) });
 	}
 	} finally { await transport?.close(); if (lease) await fs.promises.rm(dir, { recursive: true, force: true }); await releaseAccountWork(); }
 }

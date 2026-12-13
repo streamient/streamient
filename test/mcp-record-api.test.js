@@ -149,6 +149,9 @@ test('guarded URL writes reject missing, invalid and stale versions before trigg
 	assert.deepEqual(filter.updatedAt, new Date(version));
 	assert.equal(update.$set.updatedAt.getTime(), Date.parse(version) + 1);
 	assert.equal(options.timestamps, false);
+	assert.equal(update.$set.crawl_partial, false);
+	assert.equal(update.$set.crawl_resync, null);
+	assert.ok(update.$set.crawl_step);
 });
 
 test('MCP read limits reject invalid values before contacting storage', async () => {

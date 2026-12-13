@@ -1247,6 +1247,14 @@ test('Git keeps leading code indentation on import and metadata-only edits and r
 	}
 	assert.equal((await sync()).exported_files, 2);
 	for (const type of ['note', 'memory']) assert.ok((await read(type + '.md')).endsWith('---\n' + code));
+	events.length = 0;
+	await git(remote.work, ['pull', '--ff-only']);
+	fs.writeFileSync(path.join(remote.work, 'a-good.md'), 'Committed before failure');
+	fs.writeFileSync(path.join(remote.work, 'z-bad.md'), '---\ntags: [broken\n---\n');
+	await publish('partial import');
+	await assert.rejects(sync(), /unexpected end|flow collection|missed comma/i);
+	assert.equal(repo.last_sync_summary.imported_files, 1);
+	assert.deepEqual(events, ['counts:refresh', 'records:refresh'].map((event) => ['tenant:' + repo.host_id, event]));
 });
 
 test('Git exports adjacent paragraphs but rejects formatting that Markdown cannot reproduce', async (t) => {

@@ -281,11 +281,13 @@ test('manual resync keeps prior pages after a lost import response and retires t
 	const { hostId, client, owner, project } = await isolatedIndex(t);
 	const { Url } = await import('../model/url.js');
 	const { crawlSite } = await import('../modules/crawler.js');
-	const { importDocuments } = await import('../modules/typesense.js');
+	const { ensureCollections, importDocuments, listIndexedPages, toIndexDocs } = await import('../modules/typesense.js');
+	await ensureCollections(hostId, { types: ['pages'] });
 	const { load } = await import('cheerio');
 	const parent = await Url.create({ host_id: hostId, project: project._id, owner, url: 'https://example.org/', crawl_enabled: true });
 	const old = Array.from({ length: 80 }, (_, i) => ({ id: 'old-' + i, parent_url_id: String(parent._id), project_id: String(project._id), title: 'Before', url: parent.url + i, text_content: 'Original', crawled_at: 1 }));
-	assert.ok((await bulkIndexDocuments(hostId, 'pages', old)).every(row => row.success));
+	const seeded = await bulkIndexDocuments(hostId, 'pages', old);
+	assert.ok(seeded.every(row => row.success), seeded.find(row => !row.success)?.error);
 	const documents = client.collections(buildCollectionName('pages', hostId)).documents();
 	const hits = async () => (await documents.search({ q: '*', query_by: 'title', include_fields: 'title', per_page: 100 })).hits.map(hit => hit.document.title);
 	class LocalCrawler {
@@ -300,6 +302,12 @@ test('manual resync keeps prior pages after a lost import response and retires t
 		throw new Error('Lost import response');
 	} }), /Lost import response/);
 	assert.deepEqual(await hits(), Array(80).fill('Before'));
+	const overlap = toIndexDocs('pages', { ...old[0], title: 'Newer', crawled_at: 2 }, 'overlap');
+	assert.ok((await importDocuments(hostId, 'pages', overlap))[0].success);
+	const listed = await listIndexedPages(hostId, String(parent._id));
+	assert.equal(listed.found, 80);
+	assert.equal(listed.hits.length, 80);
+	assert.equal(listed.hits[0].document.title, 'Newer');
 	const retry = await Url.findById(parent._id).lean();
 	assert.equal(await crawlSite(retry, deps), 1);
 	assert.deepEqual(await hits(), ['After']);

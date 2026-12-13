@@ -155,6 +155,10 @@ it('limits exact deletion and page export filters by encoded size and count and 
 		assert.ok(filters.every((filter) => encodeURIComponent(filter).length <= 7000));
 		assert.deepEqual(filters.flatMap((filter) => filter.split('[')[1].slice(0, -1).split(',').map((id) => id.slice(1, -1))), ids);
 	}
+	deletes.length = 0;
+	await ts.removeDocumentsByIds('tenant', 'pages', ['x'.repeat(6980)], { batch_size: 12 });
+	assert.equal(deletes.length, 1);
+	assert.equal(encodeURIComponent(deletes[0]).length, 7000);
 	await assert.rejects(ts.removeDocumentsByIds('tenant', 'pages', ['a'.repeat(7000)]), /size limit/);
 });
 

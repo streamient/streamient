@@ -207,7 +207,10 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	// A crawl toggle leaves the saved URL searchable while page cleanup retries.
 	const changesSearchFields = Object.keys(update).length > 0;
 	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
-	if (data.crawl_enabled === false) update.page_cleanup_pending = randomUUID();
+	if (data.crawl_enabled === false) {
+		// Cleanup removes all pages. Re-enabling must start at the root.
+		Object.assign(update, { page_cleanup_pending: randomUUID(), crawl_partial: false, crawl_resync: null, crawl_step: randomUUID(), crawl_frontier: [], crawl_visited: [] });
+	}
 	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
 	if (!changesSearchFields && data.crawl_enabled === undefined) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
