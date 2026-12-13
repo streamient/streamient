@@ -151,7 +151,7 @@ export async function deleteMemory(host_id, memoryId, ctx = {}) {
 	);
 	let syncWarning;
 	if (mem) {
-		indexDocument(host_id, 'memory', mem).catch((err) => log.error({ err }, 'Typesense trash index error'));
+		await indexDocument(host_id, 'memory', mem).catch((err) => log.error({ err }, 'Typesense trash index error'));
 		removeLinksForItem(host_id, memoryId).catch((err) => log.error({ err }, 'Remove links error'));
 		emitToTenant(host_id, 'memory:deleted', { _id: mem._id, project: mem.project, updatedAt: mem.updatedAt, in_trash: true });
 		invalidateGraphCache(host_id).catch(() => {});

@@ -45,6 +45,10 @@ async function api(method, path, body) {
 		const payload = await res.json().catch(() => ({ error: res.statusText }));
 		const err = new Error(payload.error || 'Request failed');
 		Object.assign(err, payload);
+		if (res.status === 429) {
+			err.status = res.status;
+			err.retryAfter = res.headers.get('Retry-After');
+		}
 		throw err;
 	}
 	return res.json();
@@ -1143,63 +1147,80 @@ document.addEventListener('DOMContentLoaded', async () => {
 	});
 });
 
-// Refresh sidebar counts via API
-let countDebounce = null;
-let countRequest = 0;
-let countErrorShown = false;
-async function refreshCounts() {
-	clearTimeout(countDebounce);
-	const request = ++countRequest;
-	countDebounce = setTimeout(async () => {
-		try {
-			const counts = await api('GET', '/counts');
-			if (request !== countRequest) return;
-			if (!counts || typeof counts !== 'object' || Array.isArray(counts)) throw new Error('Invalid project counts response');
-			countErrorShown = false;
-			document.querySelectorAll('.project-item').forEach(el => {
-				const pid = el.dataset.id;
-				const pc = counts[pid] || { notes: 0, memory: 0, urls: 0, emails: 0 };
-				const sectionCounts = el.querySelectorAll('.section-count');
-				if (sectionCounts[0]) sectionCounts[0].textContent = pc.notes;
-				if (sectionCounts[1]) sectionCounts[1].textContent = pc.memory;
-				if (sectionCounts[2]) sectionCounts[2].textContent = pc.urls;
-				if (sectionCounts[3]) sectionCounts[3].textContent = pc.emails;
-			});
-			// Also update overview cards if visible
-			const overview = document.getElementById('project-overview');
-			if (overview && currentProjectId) {
-				const pc = counts[currentProjectId] || { notes: 0, memory: 0, urls: 0, emails: 0 };
-				const cards = overview.querySelectorAll('.fw-bold');
-				if (cards[0]) cards[0].textContent = pc.notes;
-				if (cards[1]) cards[1].textContent = pc.memory;
-				if (cards[2]) cards[2].textContent = pc.urls;
-				if (cards[3]) cards[3].textContent = pc.emails;
-			}
-		} catch (err) {
-			if (request !== countRequest) return;
-			console.error('Failed to refresh counts:', err);
-			if (!countErrorShown) showError('Unable to refresh project counts. Existing counts were kept.');
-			countErrorShown = true;
+// Both reads use the same rate limit. Keep at most one request and one trailing refresh per counter.
+const [refreshCounts, loadTrashCount] = (() => {
+	let retryAt = 0;
+	function counter(path, apply) {
+		let timer, running = false, dirty = false, retries = 0, errorShown = false;
+		function schedule() {
+			dirty = true;
+			if (running) return;
+			clearTimeout(timer);
+			timer = setTimeout(read, Math.max(300, retryAt - Date.now()));
 		}
-	}, 300);
-}
+		async function read() {
+			if (Date.now() < retryAt) return schedule();
+			running = true;
+			dirty = false;
+			try {
+				const result = await api('GET', path);
+				if (!dirty) apply(result);
+				errorShown = false;
+				retries = 0;
+			} catch (err) {
+				if (err.status === 429) {
+					const delay = Number(err.retryAfter) * 1000 || Date.parse(err.retryAfter) - Date.now();
+					retryAt = Math.max(retryAt, Date.now() + (delay > 0 ? delay : 1000 * 2 ** retries));
+					if (retries < 2) {
+						retries++;
+						dirty = true;
+						return;
+					}
+				}
+				retries = 0;
+				if (!dirty && path === '/counts' && !errorShown) {
+					console.error('Failed to refresh counts:', err);
+					showError('Unable to refresh project counts. Existing counts were kept.');
+					errorShown = true;
+				}
+			} finally {
+				running = false;
+				if (dirty) schedule();
+			}
+		}
+		return schedule;
+	}
 
-let trashDebounce = null;
-async function loadTrashCount() {
-	clearTimeout(trashDebounce);
-	trashDebounce = setTimeout(async () => {
-		try {
-			const { count } = await api('GET', '/trash/count');
-			const badge = document.getElementById('trash-count-badge');
-			if (badge) {
-				badge.textContent = count || '';
-				badge.classList.toggle('d-none', !count);
-			}
-		} catch (e) {
-			// ignore
+	const projects = counter('/counts', counts => {
+		if (!counts || typeof counts !== 'object' || Array.isArray(counts)) throw new Error('Invalid project counts response');
+		document.querySelectorAll('.project-item').forEach(el => {
+			const pid = el.dataset.id;
+			const pc = counts[pid] || { notes: 0, memory: 0, urls: 0, emails: 0 };
+			const sectionCounts = el.querySelectorAll('.section-count');
+			if (sectionCounts[0]) sectionCounts[0].textContent = pc.notes;
+			if (sectionCounts[1]) sectionCounts[1].textContent = pc.memory;
+			if (sectionCounts[2]) sectionCounts[2].textContent = pc.urls;
+			if (sectionCounts[3]) sectionCounts[3].textContent = pc.emails;
+		});
+		// Also update overview cards if visible
+		const overview = document.getElementById('project-overview');
+		if (overview && currentProjectId) {
+			const pc = counts[currentProjectId] || { notes: 0, memory: 0, urls: 0, emails: 0 };
+			const cards = overview.querySelectorAll('.fw-bold');
+			if (cards[0]) cards[0].textContent = pc.notes;
+			if (cards[1]) cards[1].textContent = pc.memory;
+			if (cards[2]) cards[2].textContent = pc.urls;
+			if (cards[3]) cards[3].textContent = pc.emails;
 		}
-	}, 300);
-}
+	});
+	const trash = counter('/trash/count', ({ count }) => {
+		const badge = document.getElementById('trash-count-badge');
+		if (!badge || !Number.isSafeInteger(count) || count < 0) return;
+		badge.textContent = count || '';
+		badge.classList.toggle('d-none', !count);
+	});
+	return [projects, trash];
+})();
 
 // ---- Git Sync ----
 

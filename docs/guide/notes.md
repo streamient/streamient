@@ -55,6 +55,8 @@ These manual links show up in the [Knowledge Graph](/guide/graph) alongside tag-
 
 Select multiple notes using the checkboxes to move them between projects or send them to trash in bulk.
 
+The sidebar updates the Trash count after you move or restore items. If you reach the request limit, Streamient keeps the last counts and retries automatically.
+
 **Empty Trash** permanently removes items that were in the trash when you started. Items trashed during cleanup stay in the trash, including items you restored and trashed again. If search, graph or vault cleanup stops midway, Streamient retries the remaining work automatically.
 
 ### Browser Extension

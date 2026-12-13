@@ -160,12 +160,12 @@
 				await api('POST', '/trash/restore', item);
 				removeTrashItems([item]);
 				showSuccess('Item restored');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				if (err.stale) {
 					removeTrashItems([item]);
-					refreshTrashCount();
+					loadTrashCount();
 				}
 				showError(err.message || 'Restore failed');
 			} finally {
@@ -184,7 +184,7 @@
 				await api('DELETE', '/trash/' + item.type + '/' + item.id + '?' + new URLSearchParams({ trashed_at: item.trashed_at, updatedAt: item.updatedAt }));
 				removeTrashItems([item]);
 				showSuccess('Item permanently deleted');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Delete failed');
@@ -316,7 +316,7 @@
 				await api('POST', '/trash/batch/restore', { items: items });
 				removeTrashItems(items);
 				showSuccess(items.length + ' items restored');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Batch restore failed');
@@ -336,7 +336,7 @@
 				var result = await api('POST', '/trash/batch/delete', { items: items });
 				removeTrashItems(items);
 				showSuccess(result.message);
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Batch delete failed');
@@ -358,7 +358,7 @@
 				resetBatchBar();
 				updateEmptyState();
 				showSuccess('Trash emptied');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Empty trash failed');
@@ -400,24 +400,6 @@
 		knownTotal = 0;
 	}
 
-	// Global for sidebar badge updates
-	window.refreshTrashCount = function () {
-		loadTrashCount();
-	};
-
 	window.__sections = window.__sections || {};
 	window.__sections.trash = { mount: mount, unmount: unmount };
 })();
-
-async function refreshTrashCount() {
-	try {
-		const { count } = await api('GET', '/trash/count');
-		const badge = document.getElementById('trash-count-badge');
-		if (badge) {
-			badge.textContent = count || '';
-			badge.classList.toggle('d-none', !count);
-		}
-	} catch (e) {
-		// ignore
-	}
-}

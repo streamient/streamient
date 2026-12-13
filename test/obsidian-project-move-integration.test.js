@@ -22,13 +22,13 @@ import { Tenant } from '../modules/tenancy.js';
 import { SearchResults } from '../modules/search_results.js';
 import { buildCollectionName, getTypesenseClient } from '../modules/typesense.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
-import { permanentDelete, emptyTrash } from '../services/trash_service.js';
+import { permanentDelete, emptyTrash, getTrashCount, restoreItem } from '../services/trash_service.js';
 import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
 import { getNote, updateNote, deleteNote } from '../services/note_service.js';
 import apiRouter from '../routes/api.js';
 import { noteTools } from '../apps/mcp/tools/notes.js';
-import { updateMemory } from '../services/memory_service.js';
-import { updateUrl } from '../services/url_service.js';
+import { updateMemory, deleteMemory } from '../services/memory_service.js';
+import { updateUrl, deleteUrl } from '../services/url_service.js';
 import { applyMutations, deleteObsidianHostDirectory, getMarkdownContent, materializeProjectExports, syncStreamientItem, __test as syncTest } from '../services/obsidian_sync_service.js';
 import { readBlobBuffer, storeBuffer } from '../services/obsidian_blob_service.js';
 
@@ -236,6 +236,21 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 		assert.equal(syncTest.parsedMarkdown(raw, 'Note.md').body, syncTest.parsedMarkdown(markdown, 'Note.md').body);
 		assert.equal(await ObsidianFile.countDocuments({ host_id: fixture.hostId, note: record.id, in_trash: false }), 1);
 		assert.equal(await Note.countDocuments({ host_id: fixture.hostId }), 1);
+	});
+
+	await t.test('Trash totals include each saved deletion immediately, including a second trash cycle', async () => {
+		const source = { host_id: fixture.hostId, owner: fixture.user._id, project: fixture.projects[2]._id, title: 'Count fixture' };
+		const original = await getTrashCount(fixture.hostId);
+		for (const [type, Model, remove] of [['notes', Note, deleteNote], ['memories', Memory, deleteMemory], ['urls', Url, deleteUrl]]) {
+			const row = await Model.create({ ...source, content: 'Fixture text', url: 'https://example.test/count', normalized_url: 'https://example.test/count' });
+			const id = String(row._id);
+			for (let cycle = 0; cycle < 2; cycle++) {
+				await remove(fixture.hostId, id, { compact: true });
+				assert.equal(await getTrashCount(fixture.hostId), original + 1, type);
+				await restoreItem(fixture.hostId, type, id);
+				assert.equal(await getTrashCount(fixture.hostId), original, type);
+			}
+		}
 	});
 
 	await t.test('retries linked updates and trash after a failed vault publication', async () => {

@@ -176,7 +176,7 @@ export async function deleteNote(host_id, noteId, ctx = {}) {
 	);
 	let syncWarning;
 	if (note) {
-		indexDocument(host_id, 'notes', note).catch((err) => log.error({ err }, 'Typesense trash index error'));
+		await indexDocument(host_id, 'notes', note).catch((err) => log.error({ err }, 'Typesense trash index error'));
 		removeLinksForItem(host_id, noteId).catch((err) => log.error({ err }, 'Remove links error'));
 		emitToTenant(host_id, 'note:deleted', { _id: note._id, project: note.project, updatedAt: note.updatedAt, in_trash: true });
 		invalidateGraphCache(host_id).catch(() => {});

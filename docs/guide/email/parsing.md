@@ -33,3 +33,5 @@ Attachments up to 50 MB are processed for text extraction when supported. If a s
 `Message-ID` is the primary dedupe key. Threads are reconstructed from `In-Reply-To` and `References`, and the thread can be read with `GET /api/v1/emails/:id/thread`.
 
 Streamient links replies to their parent messages even when the reply arrives first. If you correct a message reference, Streamient updates the links it created automatically. It preserves manual links and older links whose origin is unknown.
+
+When you restore an email from Trash, Streamient uses its headers to reconnect it to messages in the thread. If you restore several messages together, you do not need to edit or save them again.

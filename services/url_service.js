@@ -268,7 +268,7 @@ export async function deleteUrl(host_id, urlId, ctx = {}) {
 	);
 	let syncWarning;
 	if (urlDoc) {
-		indexDocument(host_id, 'urls', urlDoc).catch((err) => log.error({ err }, 'Typesense trash index error'));
+		await indexDocument(host_id, 'urls', urlDoc).catch((err) => log.error({ err }, 'Typesense trash index error'));
 		removeLinksForItem(host_id, urlId).catch((err) => log.error({ err }, 'Remove links error'));
 		emitToTenant(host_id, 'url:deleted', { _id: urlDoc._id, project: urlDoc.project, updatedAt: urlDoc.updatedAt, in_trash: true });
 		invalidateGraphCache(host_id).catch(() => {});
