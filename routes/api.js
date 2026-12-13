@@ -1614,9 +1614,10 @@ router.delete('/trash/:type/:id', async (req, res) => {
 		const { type, id } = req.params;
 		if (!['notes', 'memories', 'urls', 'emails'].includes(type)) return res.status(400).json({ error: 'Invalid type' });
 
-		const result = await trashService.permanentDelete(req.host_id, type, id);
+		const result = await trashService.permanentDelete(req.host_id, type, id, req.query);
 		res.json({ message: 'Item permanently deleted', deleted: result.deleted, already_missing: result.missing });
 	} catch (err) {
+		if (err.status === 400 || err.status === 409) return res.status(err.status).json({ error: err.message });
 		log.error({ err }, 'Permanent delete error');
 		res.status(500).json({ error: 'Delete failed' });
 	}
@@ -1637,12 +1638,11 @@ router.post('/trash/batch/restore', async (req, res) => {
 
 router.post('/trash/batch/delete', async (req, res) => {
 	try {
-		const { items } = req.body;
-		if (!items?.length) return res.status(400).json({ error: 'items required' });
-
-		const deleted = await trashService.batchPermanentDelete(req.host_id, items);
-		res.json({ message: `${deleted.length} items permanently deleted`, deleted: deleted.length });
+		const results = await trashService.batchPermanentDelete(req.host_id, req.body?.items);
+		const deleted = results.filter(item => item.deleted).length;
+		res.json({ message: `${deleted} items permanently deleted`, deleted, already_missing: results.length - deleted });
 	} catch (err) {
+		if (err.status === 400 || err.status === 409) return res.status(err.status).json({ error: err.message });
 		log.error({ err }, 'Batch permanent delete error');
 		res.status(err.status || 500).json({ error: err.status ? err.message : 'Batch delete failed' });
 	}

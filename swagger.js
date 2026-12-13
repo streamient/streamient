@@ -2395,7 +2395,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Trash'],
                 summary: 'List trashed items',
-                description: 'Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending.',
+                description: 'Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending. Keep the exact trashed_at and updatedAt timestamps, including milliseconds, for permanent deletion.',
                 parameters: [
                     { name: 'type', in: 'query', schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { $ref: '#/components/parameters/page' },
@@ -2447,12 +2447,16 @@ const swaggerSpec = {
             delete: {
                 tags: ['Trash'],
                 summary: 'Permanently delete a trashed item',
-                description: 'Idempotent. Always removes the requested Typesense source ID and returns success when Mongo already removed the record.',
+                description: 'Idempotent. Copy both timestamps from the selected GET /trash item. If the item changed, refresh Trash and ask the user to confirm again.',
                 parameters: [
                     { name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'trashed_at', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
+                    { name: 'updatedAt', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
                 ],
                 responses: {
+                    400: { description: 'Invalid ID or missing or invalid timestamps' },
+                    409: { description: 'The item changed. Nothing was deleted.' },
                     200: { description: 'Deleted or already absent', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'boolean' }, already_missing: { type: 'boolean' } } } } } },
                 },
             },
@@ -2474,12 +2478,23 @@ const swaggerSpec = {
             post: {
                 tags: ['Trash'],
                 summary: 'Batch permanently delete trashed items',
+                description: 'Copy each ID, type (_type), trashed_at and updatedAt from GET /trash. All deletions commit together. Already absent items count separately. If an item changed, refresh Trash and confirm the selection again.',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, id: { type: 'string' } } } } }, required: ['items'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { items: { type: 'array', minItems: 1, items: {
+                        type: 'object', required: ['type', 'id', 'trashed_at', 'updatedAt'],
+                        properties: {
+                            type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] },
+                            id: { type: 'string' },
+                            trashed_at: { type: 'string', format: 'date-time' },
+                            updatedAt: { type: 'string', format: 'date-time' },
+                        },
+                    } } }, required: ['items'] } } },
                 },
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' } } } } } },
+                    400: { description: 'Invalid or duplicate selection. Nothing was deleted.' },
+                    409: { description: 'An item changed. Nothing was deleted.' },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, already_missing: { type: 'integer' } } } } } },
                 },
             },
         },

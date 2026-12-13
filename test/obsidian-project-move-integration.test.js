@@ -273,7 +273,7 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 			const file = await ObsidianFile.findOneAndUpdate({ host_id, _id: item.obsidian_source.file_id }, { $set: { in_trash: false } }, { returnDocument: 'after' }).lean();
 			const failure = mock.method(ObsidianChange, 'create', async () => { throw new Error('Temporary outage'); });
 			try {
-				if (mode === 'manual') await permanentDelete(host_id, 'notes', id, deps);
+				if (mode === 'manual') await permanentDelete(host_id, 'notes', String(id), { trashed_at: item.trashed_at.toISOString(), updatedAt: item.updatedAt.toISOString() }, deps);
 				if (mode === 'empty') await emptyTrash(host_id, deps);
 				if (mode === 'retention') assert.equal((await runTrashRetentionCleanup(deps)).errors[0].operation, 'vault_cleanup');
 			} finally { failure.mock.restore(); }

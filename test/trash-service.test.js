@@ -7,8 +7,11 @@ import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
-import { batchRestore, emptyTrash, getTrashCount, listTrash, permanentDelete, restoreItem } from '../services/trash_service.js';
+import { batchPermanentDelete, batchRestore, emptyTrash, getTrashCount, listTrash, permanentDelete, restoreItem } from '../services/trash_service.js';
 import { mockTenantWork } from './helpers/tenant-work.js';
+
+const version = { trashed_at: '2026-01-01T00:00:00.001Z', updatedAt: '2026-01-01T00:00:00.002Z' };
+const sourceId = '507f1f77bcf86cd799439011';
 
 beforeEach((t) => { t.pending = mockTrashCleanup(t); });
 
@@ -263,59 +266,55 @@ describe('Trash service Typesense bulk writes', () => {
 		let indexed = true;
 		let chunks = [];
 		t.mock.method(Note, 'findOneAndDelete', async () => null);
-		t.mock.method(Note, 'findOneAndUpdate', () => ({ lean: async () => {
+		t.mock.method(Note, 'findOne', () => ({ session(session) {
+			assert.equal(session, 'retention-session');
+			return this;
+		}, read() { return this; }, lean: async () => {
 			chunks = [{ id: 'fresh-live', in_trash: false }];
 			return old;
 		} }));
 		t.mock.method(Note, 'updateMany', async (_filter, update) => { indexed = update.$set.is_indexed; });
-		const outcome = await permanentDelete('host-1', 'notes', id, {
+		await assert.rejects(permanentDelete('host-1', 'notes', id, version, {
 			removeGraphLinks: async (_host, ids) => assert.deepEqual(ids, []),
 			bulkRemoveDocuments: async () => assert.fail('live rows must not receive broad source removal'),
 			bulkIndexDocuments: async () => {
 				indexed = true; // The fresh publisher marks after repair queues its older snapshot.
 				return [{ id, success: false, error: 'stale' }];
 			},
-		});
-		assert.equal(outcome.repaired, true);
+		}), { status: 409 });
 		assert.equal(indexed, true);
 		assert.deepEqual(chunks.map((chunk) => chunk.id), ['fresh-live']);
 	});
 
-	it('permanent delete is idempotent and always cleans the source ID', async () => {
-		const originals = { findOneAndDelete: Note.findOneAndDelete, findOne: Note.findOne, atomic: Note.findOneAndUpdate };
-		const removeCalls = [];
-		const graphCalls = [];
-		let present = true;
-		Note.findOneAndDelete = async () => {
-			if (present) return { _id: 'note-1', host_id: 'host-1' };
-			throw Object.assign(new Error('invalid ObjectId'), { name: 'CastError' });
-		};
-		Note.findOneAndUpdate = () => ({ lean: async () => { throw Object.assign(new Error('invalid ObjectId'), { name: 'CastError' }); } });
-
-		try {
-			const deps = {
-				bulkRemoveDocuments: async (hostId, type, ids) => removeCalls.push({ hostId, type, ids }),
-				removeGraphLinks: async (hostId, ids) => graphCalls.push({ hostId, ids }),
-			};
-			const first = await permanentDelete('host-1', 'notes', 'note-1', deps);
-			present = false;
-			const second = await permanentDelete('host-1', 'notes', 'note-1', deps);
-
-			assert.deepEqual(first, { id: 'note-1', deleted: true, missing: false, repaired: false });
-			assert.deepEqual(second, { id: 'note-1', deleted: false, missing: true, repaired: false });
-			assert.deepEqual(removeCalls, [
-				{ hostId: 'host-1', type: 'notes', ids: ['note-1'] },
-				{ hostId: 'host-1', type: 'notes', ids: ['note-1'] },
-			]);
-			assert.deepEqual(graphCalls, [
-				{ hostId: 'host-1', ids: ['note-1'] },
-				{ hostId: 'host-1', ids: ['note-1'] },
-			]);
-		} finally {
-			Note.findOneAndDelete = originals.findOneAndDelete;
-			Note.findOne = originals.findOne;
-			if (originals.atomic) Note.findOneAndUpdate = originals.atomic;
+	it('validates the full selection before any deletion', async (t) => {
+		const remove = t.mock.method(Note, 'findOneAndDelete', () => assert.fail('unexpected delete'));
+		const valid = { type: 'notes', id: sourceId, ...version };
+		const other = { ...valid, id: '507f1f77bcf86cd799439012' };
+		for (const bad of [null, valid, { ...other, type: 'invalid' }, { ...other, type: 'constructor' }, { ...other, id: 'bad' }, { ...other, updatedAt: undefined }, { ...other, trashed_at: null }, { ...other, trashed_at: '2026-01-01' }]) {
+			await assert.rejects(batchPermanentDelete('host-1', [valid, bad]), { status: 400 });
 		}
+		await assert.rejects(permanentDelete('host-1', 'notes', sourceId), { status: 400 });
+		assert.equal(remove.mock.callCount(), 0);
+	});
+
+	it('permanent delete is idempotent and always cleans the source ID', async (t) => {
+		const calls = [];
+		for (const model of [Memory, Url, Email]) t.mock.method(model, 'exists', () => ({ session() { return this; }, read: async () => null }));
+		const deps = {
+			bulkRemoveDocuments: async (host, type, ids) => calls.push([host, type, ids]),
+			removeGraphLinks: async (host, ids) => calls.push([host, ids]),
+		};
+		t.mock.method(Note, 'findOneAndDelete', async filter => {
+			assert.deepEqual(filter, { _id: sourceId, host_id: 'host-1', in_trash: true, trashed_at: new Date(version.trashed_at), updatedAt: new Date(version.updatedAt) });
+			return calls.length ? null : { _id: sourceId, host_id: 'host-1' };
+		});
+		t.mock.method(Note, 'findOne', () => ({ session() { return this; }, read() { return this; }, lean: async () => null }));
+		const first = await permanentDelete('host-1', 'notes', sourceId, version, deps);
+		const second = await permanentDelete('host-1', 'notes', sourceId, version, deps);
+		assert.deepEqual(first, { id: sourceId, deleted: true, missing: false });
+		assert.deepEqual(second, { id: sourceId, deleted: false, missing: true });
+		const cleanup = [['host-1', [sourceId]], ['host-1', 'notes', [sourceId]]];
+		assert.deepEqual(calls, [...cleanup, ...cleanup]);
 	});
 
 	it('strict restore removes an orphan index entry and reports stale not-found', async () => {
@@ -344,14 +343,14 @@ describe('Trash service Typesense bulk writes', () => {
 });
 
 it('manual permanent delete removes search content when graph cleanup fails', async (t) => {
-	t.mock.method(Url, 'findOneAndDelete', async () => ({ _id: 'url', host_id: 'tenant' }));
+	t.mock.method(Url, 'findOneAndDelete', async () => ({ _id: sourceId, host_id: 'tenant' }));
 	const removed = [];
-	const result = await permanentDelete('tenant', 'urls', 'url', {
+	const result = await permanentDelete('tenant', 'urls', sourceId, version, {
 		removeGraphLinks: async () => { throw new Error('graph offline'); },
 		bulkRemoveDocuments: async (...args) => removed.push(args),
 	});
 	assert.equal(result.deleted, true);
-	assert.deepEqual(removed, [['tenant', 'urls', ['url']]]);
+	assert.deepEqual(removed, [['tenant', 'urls', [sourceId]]]);
 	assert.equal(t.pending.size, 1);
 });
 
@@ -373,11 +372,12 @@ it('empty trash continues all types after graph failures', async (t) => {
 
 it('replays search cleanup after an unlinked manual purge without deleting the source twice', async (t) => {
 	const { runTrashRetentionCleanup } = await import('../services/trash_retention_service.js');
-	const remove = t.mock.method(Note, 'findOneAndDelete', async () => ({ _id: 'x', host_id: 'host' }));
-	await assert.rejects(permanentDelete('host', 'notes', 'x', {
+	const remove = t.mock.method(Note, 'findOneAndDelete', async () => ({ _id: sourceId, host_id: 'host' }));
+	const committed = await permanentDelete('host', 'notes', sourceId, version, {
 		removeGraphLinks: async () => {},
 		bulkRemoveDocuments: async () => { throw new Error('offline'); },
-	}), /offline/);
+	});
+	assert.equal(committed.deleted, true);
 	assert.equal(t.pending.size, 1);
 	t.mock.method(Note, 'find', () => chainFindIds([]));
 	const calls = [];
@@ -387,7 +387,7 @@ it('replays search cleanup after an unlinked manual purge without deleting the s
 		removeSearchDocuments: async (...args) => calls.push(args),
 	});
 	assert.deepEqual(summary.errors, []);
-	assert.deepEqual(calls, [['host', 'notes', ['x']]]);
+	assert.deepEqual(calls, [['host', 'notes', [sourceId]]]);
 	assert.equal(remove.mock.callCount(), 1);
 	assert.equal(t.pending.size, 0);
 });
