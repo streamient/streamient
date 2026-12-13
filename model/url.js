@@ -12,6 +12,7 @@ const urlSchema = new mongoose.Schema(
 		screenshot: { type: String, default: '' },
 		text_content: { type: String, default: '' },
 		crawl_resync: String,
+		crawl_step: String,
 		crawl_claim: { type: String, default: null },
 		crawl_claim_expires_at: { type: Date, default: null },
 		page_project_pending: String,

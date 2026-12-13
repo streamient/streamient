@@ -278,7 +278,8 @@ async function updateUrlCrawlSummary(urlModel, crawlStateModel, urlDoc, session)
 	if (!partial) update.last_crawled = new Date();
 	// Rotate the step token in the same transaction. A worker which fetched
 	// the same frontier before us must not publish those pages a second time.
-	if (urlDoc.crawl_resync) update.crawl_resync = partial ? urlDoc.crawl_resync.split(':')[0] + ':' + randomUUID() : null;
+	update.crawl_step = randomUUID();
+	if (urlDoc.crawl_resync && !partial) update.crawl_resync = null;
 	await urlModel.updateOne({ _id: urlDoc._id, host_id: urlDoc.host_id }, { $set: update }, { timestamps: false, ...(session ? { session } : {}) });
 	return { ...counts, partial };
 }
@@ -430,7 +431,7 @@ function skippedCrawlEntry(rawUrl, scope) {
 }
 
 async function claimActiveUrl(urlDoc, urlModel, session, resync) {
-	const filter = { _id: urlDoc._id, host_id: urlDoc.host_id, crawl_resync: urlDoc.crawl_resync || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
+	const filter = { _id: urlDoc._id, host_id: urlDoc.host_id, crawl_resync: urlDoc.crawl_resync || null, crawl_step: urlDoc.crawl_step || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
 	const update = { $inc: { __v: 1 } };
 	if (resync) update.$set = { crawl_resync: resync, crawl_partial: true, crawl_frontier_count: 1 };
 	return urlModel.findOneAndUpdate(filter, update, { timestamps: false, returnDocument: 'after', session }).lean();
@@ -664,11 +665,11 @@ export async function cleanupCrawlPublications(deps = {}) {
 export async function publishCrawledPages(urlDoc, input, deps = {}) {
 	const model = deps.CrawlPublication || CrawlPublication;
 	const urlModel = deps.Url || Url;
-	const prefix = input.resync ? input.resync.split(':')[0] + '_' : '';
+	const prefix = input.resync ? input.resync + '_' : '';
 	const claim = prefix + randomUUID();
 	const hostId = urlDoc.host_id;
 	const expires = new Date(Date.now() + 10 * 60 * 1000);
-	const parentFilter = { _id: urlDoc._id, host_id: hostId, crawl_resync: input.resync || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
+	const parentFilter = { _id: urlDoc._id, host_id: hostId, crawl_resync: input.resync || null, crawl_step: urlDoc.crawl_step || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
 	await model.create({ _id: claim, host_id: hostId, parent_url_id: urlDoc._id, expires_at: expires });
 	let committed;
 	let importStarted = false;

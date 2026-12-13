@@ -29,6 +29,7 @@ const INTERNAL_OUTPUT_FIELDS = new Set([
 	'crawl_claim',
 	'crawl_claim_expires_at',
 	'crawl_resync',
+	'crawl_step',
 	'crawl_frontier',
 	'crawl_visited',
 	'host_id',

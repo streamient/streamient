@@ -926,7 +926,7 @@ for (const outcome of ['success', 'redirect', 'http', 'partial import', 'state w
 	};
 	assert.equal(await crawlSite({ ...parent }, { ...deps, resetFailed: true }), 1);
 	assert.ok(parent.crawl_resync);
-	const prefix = parent.crawl_resync.split(':')[0] + '_';
+	const prefix = parent.crawl_resync + '_';
 	assert.equal(parent.crawl_partial, true);
 	assert.deepEqual(captures, []);
 	assert.equal(chunks.size, 3);
@@ -948,8 +948,8 @@ for (const outcome of ['success', 'redirect', 'http', 'partial import', 'state w
 	}
 });
 
-it('rejects an overlapping resync step after a faster worker publishes the same frontier', async () => {
-	const parent = makeUrlDoc({ crawl_resync: 'generation:step-one', crawl_partial: true, crawl_frontier_count: 1 });
+for (const manual of [false, true]) it('rejects a delayed worker across ' + (manual ? 'a complete manual resync' : 'an overlapping resync step'), async () => {
+	const parent = makeUrlDoc({ crawl_resync: manual ? null : 'generation', crawl_step: 'step-one', crawl_partial: true, crawl_frontier_count: 1 });
 	const state = makeCrawlStateModel([{ host_id: parent.host_id, parent_url_id: parent._id, url: parent.url, normalized_url: parent.url + '/', status: 'queued' }]);
 	const paused = Promise.withResolvers();
 	const resume = Promise.withResolvers();
@@ -959,7 +959,7 @@ it('rejects an overlapping resync step after a faster worker publishes the same 
 		constructor(options) { this.options = options; }
 		async run([url]) {
 			await this.options.requestHandler({ request: { url }, response: makeHtmlResponse(), $: makeHtml(), enqueueLinks: async ({ transformRequestFunction }) => {
-				transformRequestFunction({ url: parent.url + '/next' });
+				if (!manual) transformRequestFunction({ url: parent.url + '/next' });
 			} });
 			if (pause) {
 				pause = false;
@@ -972,7 +972,7 @@ it('rejects an overlapping resync step after a faster worker publishes the same 
 		CheerioCrawler: FakeCrawler, CrawlState: state, ensureCollections: async () => {},
 		Url: {
 			findOneAndUpdate: (query, update) => ({ lean: async () => {
-				if (query.crawl_resync !== parent.crawl_resync) return null;
+				if (query.crawl_resync !== parent.crawl_resync || query.crawl_step !== parent.crawl_step) return null;
 				Object.assign(parent, update.$set);
 				return { ...parent };
 			} }),
@@ -983,11 +983,13 @@ it('rejects an overlapping resync step after a faster worker publishes the same 
 			return docs.map(() => ({ success: true }));
 		},
 	};
+	deps.captureCrawledPageIds = async () => [];
 	const late = crawlSite({ ...parent }, deps);
 	await paused.promise;
-	assert.equal(await crawlSite({ ...parent }, deps), 1);
-	assert.notEqual(parent.crawl_resync, 'generation:step-one');
-	assert.ok(parent.crawl_partial);
+	assert.equal(await crawlSite({ ...parent }, { ...deps, resetFailed: manual }), 1);
+	assert.notEqual(parent.crawl_step, 'step-one');
+	assert.equal(parent.crawl_resync, manual ? null : 'generation');
+	assert.equal(parent.crawl_partial, !manual);
 	resume.resolve();
 	assert.equal(await late, 0);
 	assert.equal(imports.length, 1);

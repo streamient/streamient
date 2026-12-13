@@ -181,7 +181,7 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 		title: 1, url: 1, description: 1, tags: 1, project: 1, crawl_enabled: 1, last_crawled: 1, updatedAt: 1,
 		...textWindowProjection('$text_content', range),
 	}).lean();
-	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_resync -crawl_frontier -crawl_visited -screenshot -og_image').lean();
+	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_resync -crawl_step -crawl_frontier -crawl_visited -screenshot -og_image').lean();
 	const doc = await Url.findOne({ _id: urlId, host_id }).lean();
 	return attachScreenshotUrl(doc);
 }
