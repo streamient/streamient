@@ -314,7 +314,7 @@ Read an email by ID. Body windows omit the list of message references. Use `get_
 ### `list_emails`
 List the latest message in each thread, optionally filtered by project. Version 5 returns `emails`, `has_more`, `next_cursor` and `next_page`. Earlier versions return an array. Version 5 also returns available email dates as `created_at` and `updated_at` in UTC.
 
-When `has_more` is true, use `next_cursor` as `cursor` and omit `page`. On large mailboxes, the cursor resumes at the next thread so Streamient can skip earlier pages. Keep the same project and limit. If there is no cursor, use `next_page` as `page`. Cursors expire after two minutes and can become invalid when the list changes. Restart at page 1 after `invalid_email_cursor`.
+When `has_more` is true, use `next_cursor` as `cursor` and omit `page`. On large mailboxes, the cursor resumes at the next thread so Streamient can skip earlier pages. Keep the same project and limit. If there is no cursor, use `next_page` as `page`. Cursors expire after two minutes. On large mailboxes, email changes anywhere in the account can invalidate a cursor, even if you filtered by project. For example, moving the latest message in a thread to Trash can change where the thread appears. After `invalid_email_cursor`, discard the previous pages and restart at page 1 to avoid counting a thread twice.
 
 | Parameter    | Type   | Required |
 | ------------ | ------ | -------- |

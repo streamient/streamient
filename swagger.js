@@ -2919,7 +2919,7 @@ Object.assign(swaggerSpec.paths, {
 		},
 	},
 	'/mobile/records/changes': {
-		get: { tags: ['Mobile'], summary: 'Fetch incremental record changes after reconnect', security: mobileReadSecurity, parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Idempotent upsert/delete change list and next cursor' } } },
+		get: { tags: ['Mobile'], summary: 'Fetch incremental record changes after reconnect', security: mobileReadSecurity, parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Idempotent change list and next cursor. Each delete includes key and updated_at. Ignore a delete older than the local record.' } } },
 	},
 	'/mobile/records/{type}/{id}': {
 		get: { tags: ['Mobile'], summary: 'Get a mobile record detail', security: mobileReadSecurity, parameters: [{ name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } }, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Record detail' }, 404: { description: 'Record not found' } } },

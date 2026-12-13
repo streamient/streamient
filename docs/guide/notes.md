@@ -15,6 +15,8 @@ Click **New Note** to open the editor. Notes support rich-text formatting — he
 
 ### Editing on mobile
 
+You can edit plain-text notes created by an assistant on mobile. The editor opens with the saved text and line breaks. After you reconnect, the app removes deleted notes from your list in batches.
+
 If another person saves or deletes the note while you edit, Streamient keeps your draft on the device. Copy your changes before reopening the latest version. Update the mobile app if it asks for a note version when you save.
 
 Notes linked to Obsidian are read-only on mobile. Edit the original Markdown in Obsidian to preserve its formatting and metadata.
@@ -45,7 +47,7 @@ These manual links show up in the [Knowledge Graph](/guide/graph) alongside tag-
 
 Select multiple notes using the checkboxes to move them between projects or send them to trash in bulk.
 
-**Empty Trash** permanently removes items that were in the trash when you started. Items trashed during cleanup stay in the trash, including items you restored and trashed again.
+**Empty Trash** permanently removes items that were in the trash when you started. Items trashed during cleanup stay in the trash, including items you restored and trashed again. If search, graph or vault cleanup stops midway, Streamient retries the remaining work automatically.
 
 ### Browser Extension
 

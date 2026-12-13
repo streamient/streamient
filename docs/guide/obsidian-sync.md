@@ -91,9 +91,21 @@ Removing selected content or a project profile stops further synchronization whi
 
 Every file has a server revision. When both sides changed from the same older revision, the newest normalized modification time wins. Device times more than five minutes away from server time use the server receipt time; exact ties keep the current server version. The losing version remains recoverable for 30 days.
 
+Each accepted content edit advances the Streamient record version, even when two edits share a file timestamp. For MCP edits, use the latest `updated_at` from Streamient as `expected_updated_at`. The file's modification time belongs to Obsidian.
+
+If you lose a sync response, retry with the same operation ID. Streamient returns the original outcome, including whether it accepted an edit that conflicted with another version. If a rename fails, both files keep their original paths.
+
 Project settings shows the conflict history. API responses include the losing revision identifier and authenticated download URL while that recovery snapshot is retained.
 
 Duplicate operations, repeated file hashes, and changes relayed through Obsidian Sync are idempotent. Concurrent retries of an upload chunk keep one accepted copy, and cleanup preserves active uploads. Staged chunks remain available until upload completion is saved. If saving fails, retry completion without uploading the chunks again. Cleanup failures do not fail a completed upload; retrying completion also retries cleanup. Renaming onto an unrelated existing path creates a conflict-suffixed file instead of destroying either file.
+
+When a title starts with a dot or tilde, Streamient adds an underscore to the exported filename. For example, `.draft` becomes `_.draft.md`. This keeps the file visible to sync.
+
+## Storage and search
+
+Uploads share one storage limit across devices. If two uploads would exceed it, the one that no longer fits fails. Free space before retrying. Trashed files count toward vault storage until retention removes their content links.
+
+Text extraction runs in the background. Streamient resumes interrupted jobs automatically and checks the file revision before it saves extracted text.
 
 ## Trash and Disconnect
 

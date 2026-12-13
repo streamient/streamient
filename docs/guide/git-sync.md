@@ -27,6 +27,8 @@ Each repo has a **sync mode**:
 - **Read-only** (default) — Streamient only *imports* from the repo. It never commits or pushes, so adding a repo can never modify it. This is the safe default.
 - **Read/write** imports the repository first, then exports notes and memories as commits. If a new filename is taken, Streamient picks a free name such as `name-2.md`. Plain-text notes keep their text. A leading dot in a generated filename becomes an underscore.
 
+Streamient imports tracked Markdown files from the branch you selected. If Git cannot fetch or switch to that branch, the sync stops. Files left over from an interrupted export stay out of the next import.
+
 Choose visible directories for sync. Hidden directories are excluded. If Git ignores a new export, check the conflict summary and update the ignore rule before syncing again.
 
 You can change the mode any time from the repo's settings or via the API/MCP `sync_mode` field. Existing repos created before sync modes were introduced keep read/write behavior.
@@ -34,6 +36,8 @@ You can change the mode any time from the repo's settings or via the API/MCP `sy
 ### Conflict Resolution
 
 Git Sync uses guarded conflict handling. If the same item changed in both Streamient and Git since the last sync, Streamient skips the overwrite and records a conflict in the sync summary.
+
+If a Git edit or deletion affects a record linked to Obsidian, Streamient keeps the vault copy and reports a conflict. Check the differences before applying the change in Obsidian.
 
 Streamient checks the exact version it exported. An edit saved during a push stays pending for the next sync, even if you made it within the same second. An edit during an import can cause a conflict. Changing a linked file from a note to a memory or vice versa also raises a conflict. Keep the original type to continue syncing that file.
 
@@ -45,7 +49,7 @@ When a previously synced Markdown file is deleted from Git, Streamient moves the
 
 ### Commit Memories
 
-Git Sync can import commit history as Memories. New repo connections import commits from the last 90 days by default, then continue importing new commits on later syncs.
+Git Sync can import commit history as Memories. New repo connections import commits from the last 90 days by default, then follow the commit history from the last synced commit. This includes new commits with older dates. If a history rewrite removes the last synced commit, Streamient checks the configured history window again.
 
 Each commit Memory includes:
 
