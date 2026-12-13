@@ -120,6 +120,7 @@ test('MCP read limits reject invalid values before contacting storage', async ()
 });
 
 test('guarded deletes check a valid timestamp, tenant and active state in the write', async t => {
+	t.after(mockTenantWork());
 	const expected_updated_at = '2026-12-12T12:30:00.123Z';
 	for (const [name, Model] of [['notes', Note], ['memories', Memory], ['emails', Email], ['urls', Url]]) {
 		const path = '/' + name + '/:id/guarded';
