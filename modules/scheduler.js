@@ -8,7 +8,7 @@ import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
-import { sendTrialEnding3DayEmail, sendTrialEnding24HourEmail, sendTrialExpiredEmail } from '../services/email_service.js';
+import { sendTrialEnding3DayEmail, sendTrialEnding24HourEmail, sendTrialExpiredEmail, wasEmailAccepted } from '../services/email_service.js';
 import { cleanupExpiredExports, createExportWorker, recoverExports } from '../services/export_service.js';
 import { runScheduledSync } from '../services/git_sync_service.js';
 import { reconcileActiveTrashTenants } from '../services/trash_reconciliation_service.js';
@@ -27,21 +27,26 @@ const log = createLogger('scheduler');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-async function sendTrialReminder(userModel, user, fieldName, now, sendEmail) {
-	// shortcut: a crash after claiming can skip delivery; use an idempotent mail outbox if retries are required.
-	const claim = await userModel.updateOne({ _id: user._id, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at, [fieldName]: null }, { $set: { [fieldName]: now } });
-	if (!claim.matchedCount) return false;
+// Keep the claim if delivery is uncertain, including a lost reply after SMTP DATA.
+async function sendTrialEmail(user, sendEmail, onRejection) {
 	const endDate = new Date(user.trial_ends_at).toLocaleDateString();
 	try {
 		const result = await sendEmail(user.email, user.name, endDate);
-		if (result?.accepted?.length === 0) throw Object.assign(new Error('Reminder was not accepted'), { deliveryConfirmedFailed: true });
-	} catch (error) {
-		// SMTP rejection or a failure before DATA confirms nondelivery; a lost DATA reply does not.
-		if (error.deliveryConfirmedFailed || error.responseCode >= 400 || ['CONN', 'AUTH', 'MAIL FROM', 'RCPT TO'].includes(error.command)) {
-			await userModel.updateOne({ _id: user._id, trial_ends_at: user.trial_ends_at, [fieldName]: now }, { $unset: { [fieldName]: '' } });
+		if (!wasEmailAccepted(result)) {
+			const deliveryConfirmedFailed = result?.accepted?.length === 0 || (!result?.accepted && result?.rejected?.length > 0);
+			throw Object.assign(new Error('Trial email acceptance was not confirmed'), { deliveryConfirmedFailed });
 		}
+	} catch (error) {
+		if (error.deliveryConfirmedFailed || error.responseCode >= 400 || ['CONN', 'AUTH', 'MAIL FROM', 'RCPT TO'].includes(error.command)) await onRejection();
 		throw error;
 	}
+}
+
+async function sendTrialReminder(userModel, user, fieldName, now, sendEmail) {
+	const trial = { _id: user._id, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at };
+	const claim = await userModel.updateOne({ ...trial, [fieldName]: null }, { $set: { [fieldName]: now } });
+	if (!claim.matchedCount) return false;
+	await sendTrialEmail(user, sendEmail, () => userModel.updateOne({ ...trial, [fieldName]: now }, { $unset: { [fieldName]: '' } }));
 	return true;
 }
 
@@ -88,25 +93,29 @@ export async function runTrialLifecycle({
 		}
 	}
 
-	const expiredUsers = await userModel.find({
-		trial_source: 'no_card',
-		subscription_status: 'trialing',
-		trial_ends_at: { $lte: now },
-		trial_locked_at: null,
-	});
+	// Only an explicit rejection creates a retry. Previously expired accounts never enter the queue.
+	const due = { subscription_status: 'trialing', trial_locked_at: null };
+	const retry = { subscription_status: 'trial_expired', trial_locked_at: { $gt: new Date(now.getTime() - DAY_MS) }, trial_expiry_retry_at: { $lte: now } };
+	const retryAt = new Date(now.getTime() + 30 * 60 * 1000); // Back off until the next hourly scan.
+	const expiredUsers = await userModel.find({ trial_source: 'no_card', trial_ends_at: { $lte: now }, $or: [due, retry] });
 
 	let expired = 0;
 	for (const user of expiredUsers) {
+		const retrying = user.subscription_status === 'trial_expired';
+		const lockedAt = retrying ? user.trial_locked_at : now;
+		const trial = { _id: user._id, trial_source: 'no_card', trial_ends_at: user.trial_ends_at };
+		const locked = { ...trial, subscription_status: 'trial_expired', trial_locked_at: lockedAt };
 		try {
-			// Trial over → drop to Free. The account persists (no tenant deletion);
-			// Pro features re-lock automatically since status is no longer 'trialing'.
-			const result = await userModel.updateOne({ _id: user._id, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: { $lte: now }, trial_locked_at: null }, { $set: { subscription_status: 'trial_expired', trial_locked_at: now } });
-			if (!result.matchedCount) continue;
-			const endDate = new Date(user.trial_ends_at).toLocaleDateString();
-			await sendExpiredEmail(user.email, user.name, endDate);
-			expired++;
+			// Downgrade once. A retry only consumes its marker and cannot downgrade a paid account.
+			const filter = retrying ? { ...locked, trial_expiry_retry_at: retry.trial_expiry_retry_at } : { ...trial, ...due };
+			const update = { $unset: { trial_expiry_retry_at: '' } };
+			if (!retrying) update.$set = { subscription_status: 'trial_expired', trial_locked_at: now };
+			const claim = await userModel.updateOne(filter, update);
+			if (!claim.matchedCount) continue;
+			if (!retrying) expired++;
+			await sendTrialEmail(user, sendExpiredEmail, () => userModel.updateOne(locked, { $set: { trial_expiry_retry_at: retryAt } }));
 		} catch (err) {
-			log.warn({ err, email: user.email }, 'Trial expired email failed');
+			log.warn({ err, email: user.email }, 'Trial expiry processing failed');
 		}
 	}
 
@@ -130,7 +139,7 @@ export async function runProductUpdateSync(sync = syncProductUpdates) {
 
 /**
  * Schedule crawl reindexing for due URLs every 10 minutes.
- * Schedule trial-ending reminders daily at 9 AM.
+ * Check trial reminders and expiry hourly.
  * Schedule Typesense catch-up indexing every 5 minutes.
  * Schedule spam/trash email retention cleanup daily.
  */
@@ -181,7 +190,7 @@ export function startScheduler() {
 	});
 
 	// Trial lifecycle: reminders and expiry (downgrade to Free; no deletion).
-	new Cron('0 9 * * *', async () => {
+	new Cron('0 * * * *', async () => {
 		try {
 			const summary = await runTrialLifecycle();
 			log.info({ reminders_3d: summary.reminders_3d, reminders_24h: summary.reminders_24h, expired: summary.expired }, 'Trial lifecycle run complete');
@@ -284,5 +293,5 @@ export function startScheduler() {
 		}
 	});
 
-	log.info('Scheduler started: Ghost updates every 15min, mobile import worker, due crawl every 10min, trial lifecycle at 09:00, batch index every 20s, export/import cleanup hourly, trash retention daily at 02:30, trash reconciliation daily at 03:10, git sync every 10min');
+	log.info('Scheduler started: Ghost updates every 15min, mobile import worker, due crawl every 10min, trial lifecycle hourly, batch index every 20s, export/import cleanup hourly, trash retention daily at 02:30, trash reconciliation daily at 03:10, git sync every 10min');
 }

@@ -30,6 +30,7 @@ export function toSafeUser(user) {
 	delete obj.stripe_free_subscription_id;
 	delete obj.stripe_free_subscription_attempt;
 	delete obj.stripe_subscription_event_at;
+	delete obj.trial_expiry_retry_at;
 	delete obj.timezone_configured;
 	delete obj.product_updates_seen_at;
 	if (Array.isArray(obj.access_tokens)) obj.access_tokens = safeAccessTokens(obj.access_tokens);
@@ -80,6 +81,7 @@ const userSchema = new mongoose.Schema(
 		trial_reminder_3d_sent_at: { type: Date },
 		trial_reminder_24h_sent_at: { type: Date },
 		trial_locked_at: { type: Date },
+		trial_expiry_retry_at: { type: Date, select: false },
 		// Access tokens for API
 		access_tokens: [
 			{
