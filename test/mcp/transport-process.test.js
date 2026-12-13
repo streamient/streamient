@@ -42,6 +42,7 @@ async function backend(t) {
 	app.get('/api/v1/emails/:id', (_req, res) => res.json({ email: { _id: id } }));
 	app.get('/api/v1/emails/:id/thread', (req, res) => res.json({ thread: req.query.mcp ? { emails: [{ _id: id }], page: Number(req.query.page), limit: Number(req.query.limit), total: 1, has_more: false } : [{ _id: id }] }));
 	app.get('/api/v1/urls/:id', (req, res) => res.json({ url: { _id: id, text_content: 'Example', next_offset: req.query.offset === undefined ? undefined : 4 } }));
+	app.put('/api/v1/urls/:id/guarded', (req, res) => res.json({ url: { _id: id, title: req.body.title, updatedAt: '2026-12-12T14:02:00.000Z' } }));
 	app.get('/api/v1/graph', (_req, res) => res.json({ nodes: [], edges: [], metadata: { truncated: true, edges_truncated: true } }));
 	app.put('/api/v1/notes/:id', (req, res) => res.json({ note: { _id: id, ...req.body } }));
 	app.post('/api/v1/notes', (req, res) => res.json({ note: { _id: id, ...req.body } }));
@@ -326,6 +327,15 @@ test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout:
 		const url = await invoke(call('read_url', { id }));
 		assert.equal(url.structuredContent.data.id, id);
 		assert.equal(requests.at(-1).url, `/urls/${id}?mcp=true${version >= 3 ? '&offset=0&limit=4000' : ''}`);
+		if (version === 5) {
+			await invoke(call('read_url', { id, full_metadata: true, limit: 1 }));
+			assert.equal(requests.at(-1).url, '/urls/' + id + '?mcp=true&offset=0&limit=1&full_metadata=true');
+			const expected_updated_at = '2026-12-12T14:01:00.000Z';
+			const edit = await invoke(call('update_url', { id, title: 'Edited', expected_updated_at }));
+			assert.equal(requests.at(-1).url, '/urls/' + id + '/guarded?mcp=true');
+			assert.deepEqual(requests.at(-1).body, { title: 'Edited', expected_updated_at });
+			assert.equal(edit.structuredContent.data.updated_at, '2026-12-12T14:02:00.000Z');
+		}
 		const thread = await invoke(call('get_email_thread', { id }));
 		assert.equal(Array.isArray(thread.structuredContent.data), version < 3);
 		assert.equal(requests.at(-1).url, `/emails/${id}/thread${version >= 3 ? '?mcp=true&page=1&limit=20' : ''}${version >= 4 ? '&thread_snapshot=true' : ''}`);
