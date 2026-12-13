@@ -1,9 +1,7 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
+import { READ_ONLY, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const REACHES_GIT = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 /**
  * MCP tool definitions: Git Sync

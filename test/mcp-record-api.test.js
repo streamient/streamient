@@ -140,7 +140,7 @@ test('guarded URL writes reject missing, invalid and stale versions before trigg
 		assert.equal((await request('put', path, { body: { expected_updated_at, title: 'Denied' } })).statusCode, 400);
 	}
 	const version = '2099-01-01T00:00:00.000Z';
-	t.mock.method(Url, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: id }) }));
+	t.mock.method(Url, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: id, crawl_enabled: true }) }));
 	const write = t.mock.method(Url, 'findOneAndUpdate', async () => null);
 	const result = await request('put', path, { body: { expected_updated_at: version, crawl_enabled: false } });
 	assert.equal(result.statusCode, 409);
@@ -219,4 +219,31 @@ test('MCP retries of a trashed email report a conflict for both receipt formats'
 		assert.equal(result.statusCode, 409);
 		assert.equal(result.body.code, 'email_in_trash');
 	}
+});
+
+test('edit and delete guards reject invalid dates and sub-millisecond version precision consistently', async () => {
+	for (const expected_updated_at of ['1', '2026-02-30T12:00:00Z', '2026-12-01T12:00:00.123456Z', '2026-12-01T12:00:00+02:00']) {
+		for (const path of ['/notes/:id', '/memories/:id']) {
+			const route = api.stack.find(layer => layer.route?.path === path && layer.route.methods.put).route;
+			const validate = route.stack[0].handle;
+			const res = { status(code) { this.code = code; return this; }, json() {} };
+			validate({ body: { expected_updated_at } }, res, () => assert.fail('invalid version reached the update'));
+			assert.equal(res.code, 400);
+		}
+		assert.equal((await request('put', '/urls/:id/guarded', { body: { expected_updated_at } })).statusCode, 400);
+		assert.equal((await request('delete', '/notes/:id/guarded', { query: { expected_updated_at } })).statusCode, 400);
+	}
+});
+
+test('repeated disabled crawl requests skip page cleanup and reject stale no-ops', async t => {
+	t.after(mockActiveProject());
+	const version = '2026-12-01T12:00:00.000Z';
+	t.mock.method(Url, 'findOne', filter => ({ lean: async () => filter.updatedAt.toISOString() === version ? { _id: id, project: id, crawl_enabled: false, updatedAt: new Date(version) } : null }));
+	t.mock.method(Url, 'findOneAndUpdate', () => assert.fail('repeated state was rewritten'));
+	const save = expected_updated_at => request('put', '/urls/:id/guarded', { body: { crawl_enabled: false, expected_updated_at } });
+	const reply = await save(version);
+	assert.equal(reply.statusCode, 200);
+	assert.equal(reply.body.url.crawl_enabled, false);
+	assert.equal('deleted_pages' in reply.body, false);
+	assert.equal((await save('2026-11-01T12:00:00Z')).statusCode, 409);
 });

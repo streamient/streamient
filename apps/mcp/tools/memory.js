@@ -1,10 +1,7 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
+import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 const BROAD_CHAT_ACTION = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
 
 /**

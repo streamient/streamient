@@ -92,33 +92,29 @@ export async function getConnectionsForItem(hostId, itemId) {
 
 	// 2. Find the item and its tags
 	let item = null;
-	let itemType = null;
-	for (const [type, Model] of Object.entries(MODEL_MAP)) {
+	for (const Model of Object.values(MODEL_MAP)) {
 		item = await Model.findOne({ _id: itemId, host_id: hostId }).select('tags').lean();
-		if (item) { itemType = type; break; }
+		if (item) break;
 	}
 
 	// 3. Find tag-based connections (items sharing tags, excluding manual links)
 	const tagConnections = [];
 	if (item?.tags?.length) {
-		const tagQuery = { host_id: hostId, tags: { $in: item.tags }, _id: { $ne: itemId }, in_trash: { $ne: true } };
+		const tagQuery = { host_id: hostId, tags: { $in: item.tags }, _id: { $nin: [...manualIds] }, in_trash: { $ne: true } };
 		const [notes, memories, urls] = await Promise.all([
 			Note.find(tagQuery).select('title tags').limit(50).lean(),
 			Memory.find(tagQuery).select('title tags').limit(50).lean(),
 			Url.find(tagQuery).select('title url tags').limit(50).lean(),
 		]);
 		for (const n of notes) {
-			if (manualIds.has(n._id.toString())) continue;
 			const shared = n.tags.filter(t => item.tags.includes(t));
 			tagConnections.push({ id: n._id.toString(), type: 'notes', title: n.title, shared_tags: shared });
 		}
 		for (const m of memories) {
-			if (manualIds.has(m._id.toString())) continue;
 			const shared = m.tags.filter(t => item.tags.includes(t));
 			tagConnections.push({ id: m._id.toString(), type: 'memory', title: m.title, shared_tags: shared });
 		}
 		for (const u of urls) {
-			if (manualIds.has(u._id.toString())) continue;
 			const shared = u.tags.filter(t => item.tags.includes(t));
 			tagConnections.push({ id: u._id.toString(), type: 'urls', title: u.title || u.url, shared_tags: shared });
 		}

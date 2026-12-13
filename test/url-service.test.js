@@ -131,14 +131,21 @@ it('saves an omitted-project URL into the resolved default project', async (t) =
 
 it('sets a durable cleanup marker only for explicit crawl changes', async (t) => {
 	const { updateUrl } = await import('../services/url_service.js');
-	t.mock.method(Url, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: 'project-1' }) }));
+	let enabled = true;
+	t.mock.method(Url, 'findOne', () => ({ lean: async () => ({ project: 'project-1', crawl_enabled: enabled }) }));
 	const write = t.mock.method(Url, 'findOneAndUpdate', async () => null);
 
 	await updateUrl('host', 'url', { crawl_enabled: false });
+	enabled = false;
 	await updateUrl('host', 'url', { crawl_enabled: true });
-	await updateUrl('host', 'url', { title: 'Renamed' });
+	await updateUrl('host', 'url', { title: 'Renamed', crawl_enabled: false, project: 'project-1' });
+	const unchanged = await updateUrl('host', 'url', { project: 'project-1', crawl_enabled: false }, { compact: true });
+	assert.equal(unchanged.crawl_enabled, false);
+	assert.equal(write.mock.callCount(), 3);
 	const [disable, enable, rename] = write.mock.calls.map(({ arguments: [, { $set }] }) => $set);
 	assert.match(disable.page_cleanup_pending, /^[a-f0-9-]{36}$/);
 	assert.equal(enable.page_cleanup_pending, null);
-	assert.equal(Object.hasOwn(rename, 'page_cleanup_pending'), false);
+	assert.deepEqual(rename, { title: 'Renamed', is_indexed: false });
+	assert.equal(write.mock.calls[0].arguments[0].crawl_enabled, true);
+	assert.deepEqual(write.mock.calls[1].arguments[0].crawl_enabled, { $ne: true });
 });

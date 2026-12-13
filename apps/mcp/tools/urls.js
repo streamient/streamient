@@ -1,10 +1,7 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
+import { READ_ONLY, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, mcpIndexedWrite, mcpJson } from './output.js';
 import { MCP_READ_WINDOW_SCHEMA, MCP_EXPECTED_UPDATED_AT, MCP_RETRIEVAL_VERSION, deleteRecord, mcpListTool, mcpSearchTool } from './retrieval.js';
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 const FETCH_EXTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 
 /**

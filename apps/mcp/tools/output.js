@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { compactMetadata } from './search-results.js';
 import { sanitizeDeep } from '../../../modules/text_sanitize.js';
 
+export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+export const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+export const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
 export const MCP_JSON_OUTPUT_SCHEMA = {
 	data: z.any(),
 };

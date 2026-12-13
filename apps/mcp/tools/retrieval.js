@@ -1,13 +1,14 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
+import { READ_ONLY, MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
 import { MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELDS, slimSearchResults } from './search-results.js';
 
 const DEFAULT_PER_PAGE = 5;
 const excludedFields = Object.fromEntries(Object.keys(MCP_SEARCH_FIELDS).map((type) => [type, 'embedding']));
-const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 export { MCP_RETRIEVAL_VERSION } from './search-results.js';
-export const MCP_EXPECTED_UPDATED_AT = z.iso.datetime().optional().describe('Use updated_at to prevent stale edits or deletes');
+// Persisted edit versions have millisecond precision. Never round a supplied guard.
+export const RECORD_VERSION = z.iso.datetime().refine((value) => !value.includes('.') || /\.\d{1,3}Z$/.test(value), 'Use the updated_at timestamp from a read.');
+export const MCP_EXPECTED_UPDATED_AT = RECORD_VERSION.optional().describe('Use updated_at to prevent stale edits or deletes');
 
 export const MCP_CREATE_KEY = z.string().trim().min(1).max(128).regex(/^[^\p{C}]+$/u).optional().describe('Reuse the same key and input when retrying a create.');
 export const MCP_OPTIONAL_WINDOW = {
@@ -34,7 +35,7 @@ export const MCP_READ_WINDOW_SCHEMA = {
 export function mcpListTool(api, collection, description, format) {
 	return {
 		description,
-		annotations: readOnly,
+		annotations: READ_ONLY,
 		outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 		inputSchema: {
 			project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
@@ -56,7 +57,7 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 	const knowledge = type === undefined;
 	return {
 		description,
-		annotations: readOnly,
+		annotations: READ_ONLY,
 		outputSchema: MCP_JSON_OUTPUT_SCHEMA,
 		inputSchema: {
 			query: z.string(),

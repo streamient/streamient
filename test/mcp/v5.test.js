@@ -71,3 +71,15 @@ test('typed and combined email search expose ISO dates only on v5', async () => 
 		}
 	}
 });
+
+test('agent tools share timestamp precision, calendar validation and mutation hints', () => {
+	const tools = createMcpToolCatalog({});
+	for (const name of ['update_note', 'update_memory', 'update_url', 'delete_note', 'delete_memory', 'delete_url', 'delete_email']) {
+		const schema = tools[name].inputSchema.expected_updated_at;
+		for (const value of ['2024-02-29T12:34:56Z', '2026-01-01T00:00:00.001Z']) assert.equal(schema.safeParse(value).success, true);
+		for (const value of ['2026-02-29T12:34:56Z', '2026-01-01T00:00:00.000123Z', '1']) assert.equal(schema.safeParse(value).success, false);
+		assert.deepEqual(tools[name].annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+	}
+	assert.equal(tools.save_url.annotations.openWorldHint, true);
+	assert.deepEqual(tools.read_vault_file.annotations, tools.read_note.annotations);
+});

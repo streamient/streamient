@@ -1,3 +1,4 @@
+import { RECORD_VERSION } from '../apps/mcp/tools/retrieval.js';
 import config from '../config.js';
 import { raw, Router } from 'express';
 import { avatarStyleValues } from '../modules/avatar.js';
@@ -159,7 +160,7 @@ router.post('/notes', requireOAuthScopes('knowledge:write'), async (req, res) =>
 router.put('/notes/:id', requireOAuthScopes('knowledge:write'), requireObjectId, async (req, res) => {
 	try {
 		const expected_updated_at = req.body.expected_updated_at;
-		if (typeof expected_updated_at !== 'string' || !Number.isFinite(Date.parse(expected_updated_at))) return res.status(400).json({ error: 'The note version is required. Update the mobile app and reopen the note.', code: 'version_required' });
+		if (!RECORD_VERSION.safeParse(expected_updated_at).success) return res.status(400).json({ error: 'The note version is required. Update the mobile app and reopen the note.', code: 'version_required' });
 		if (req.body.project_id && !await ensureProject(req, req.body.project_id)) return res.status(404).json({ error: 'Project not found' });
 		const content = req.body.content === undefined ? undefined : String(req.body.content);
 		const note = await noteService.updateNote(req.host_id, req.params.id, { title: req.body.title === undefined ? undefined : String(req.body.title).trim().slice(0, 240), content, text_content: req.body.text_content === undefined && content === undefined ? undefined : String(req.body.text_content || plainText(content)), tags: req.body.tags === undefined ? undefined : tags(req.body.tags), project: req.body.project_id }, { ...auditCtx(req), expected_updated_at });

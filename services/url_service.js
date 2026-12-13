@@ -188,7 +188,8 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 
 export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	const tags = normalizeMcpWriteTags(data.tags, ctx);
-	const current = await Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('project url obsidian_source').lean();
+	const filter = { _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) };
+	const current = await Url.findOne(filter).lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);
 	const update = {};
@@ -200,32 +201,37 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.title !== undefined) update.title = data.title;
 	if (data.description !== undefined) update.description = data.description;
 	if (tags !== undefined) update.tags = tags;
-	if (data.project !== undefined) {
+	const moving = data.project !== undefined && String(data.project) !== String(current.project);
+	if (moving) {
 		update.project = data.project;
 		update.page_project_pending = randomUUID();
 	}
 	// A crawl toggle leaves the saved URL searchable while page cleanup retries.
 	const changesSearchFields = Object.keys(update).length > 0;
-	if (data.crawl_enabled !== undefined) update.crawl_enabled = data.crawl_enabled;
-	if (data.crawl_enabled === false) {
+	if (data.crawl_enabled !== undefined && typeof data.crawl_enabled !== 'boolean') throw Object.assign(new Error('crawl_enabled must be a boolean.'), { status: 400 });
+	const crawlChanged = data.crawl_enabled !== undefined && data.crawl_enabled !== Boolean(current.crawl_enabled);
+	if (crawlChanged) {
+		filter.crawl_enabled = data.crawl_enabled ? { $ne: true } : true;
+		update.crawl_enabled = data.crawl_enabled;
+	}
+	if (update.crawl_enabled === false) {
 		// Cleanup removes all pages. Re-enabling must start at the root.
 		Object.assign(update, { page_cleanup_pending: randomUUID(), crawl_partial: false, crawl_resync: null, crawl_step: randomUUID(), crawl_frontier: [], crawl_visited: [] });
 	}
-	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
+	if (update.crawl_enabled === true) update.page_cleanup_pending = null;
+	if (!changesSearchFields && !crawlChanged && (data.project !== undefined || data.crawl_enabled !== undefined)) return ctx.compact ? current : attachScreenshotUrl(current);
 	if (!changesSearchFields && data.crawl_enabled === undefined) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
 	if (ctx.expected_updated_at) update.updatedAt = new Date(Math.max(Date.now(), Date.parse(ctx.expected_updated_at) + 1));
 	if (current.obsidian_source?.file_id) update['obsidian_source.export_pending'] = randomUUID();
 
-	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
-
 	// A move must hold the destination project's write lease across the update,
 	// fenced atomically with the record write so a deactivated project is rejected.
-	const write = data.project !== undefined ? await acquireProjectWrite(host_id, data.project) : null;
+	const write = moving ? await acquireProjectWrite(host_id, data.project) : null;
 	let urlDoc;
 	try {
 		const apply = (session) => Url.findOneAndUpdate(
-			{ _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
+			filter,
 			{ $set: update },
 			{ returnDocument: 'after', ...(ctx.expected_updated_at ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
@@ -237,19 +243,20 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	let response = urlDoc;
 	let syncWarning;
 	if (urlDoc) {
-		if (urlDoc.page_project_pending) await syncCrawledPageProject(urlDoc).catch((err) => log.error({ err, urlId }, 'Crawled page move deferred to indexer'));
+		if (moving && urlDoc.page_project_pending) await syncCrawledPageProject(urlDoc).catch((err) => log.error({ err, urlId }, 'Crawled page move deferred to indexer'));
 		if (changesSearchFields) removeDocument(host_id, 'urls', urlId, { claim: urlDoc.index_claim || null }).catch((err) => log.error({ err }, 'Typesense remove error'));
 		const socketItem = attachScreenshotUrl(urlDoc);
 		emitToTenant(host_id, 'url:updated', socketItem);
 		response = ctx.compact ? urlDoc.toObject?.() ?? urlDoc : socketItem;
 		invalidateGraphCache(host_id).catch(() => {});
 		if (ctx.user_id) {
-			const details = audit.diffSnapshot(before, urlDoc);
+			const details = audit.diffSnapshot(current, urlDoc);
 			audit.log({ action: 'update', resource: 'url', resource_id: urlId, host_id, details, ...ctx });
 		}
 		await syncStreamientItem('url', urlId, host_id, { item: urlDoc }).catch((err) => { log.error({ err, item_id: urlDoc._id }, 'Obsidian export deferred after saved update'); syncWarning = 'The item was saved; Obsidian sync is pending.'; });
 	}
 
+	if (response && crawlChanged) response.crawlChanged = true;
 	return syncWarning ? { ...response, sync_warning: syncWarning } : response;
 }
 

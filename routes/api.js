@@ -1,3 +1,4 @@
+import { RECORD_VERSION } from '../apps/mcp/tools/retrieval.js';
 import { compactEmailWrite, compactWrite } from '../apps/mcp/tools/output.js';
 import { requestEmailChange } from '../services/profile_email_service.js';
 import { compactMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
@@ -373,7 +374,7 @@ for (const [path, field, create] of [['/notes', 'note', noteService.createNote],
 
 function validateVersion(req, res, next) {
 	const version = req.body?.expected_updated_at;
-	if (version !== undefined && (typeof version !== 'string' || !Number.isFinite(Date.parse(version)))) return res.status(400).json({ error: 'expected_updated_at must be a timestamp' });
+	if (version !== undefined && !RECORD_VERSION.safeParse(version).success) return res.status(400).json({ error: 'expected_updated_at must be a timestamp' });
 	next();
 }
 
@@ -743,25 +744,19 @@ router.delete('/urls/:id/pages', async (req, res) => {
 	}
 });
 
-function validRecordVersion(version) {
-	return typeof version === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(version) && Number.isFinite(Date.parse(version));
-}
-
 const updateSavedUrl = (guarded) => async (req, res) => {
 	const version = req.body.expected_updated_at;
-	if ((guarded || version !== undefined) && !validRecordVersion(version)) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
-	const before = req.body.crawl_enabled === true ? await Url.findOne({ host_id: req.host_id, _id: req.params.id }).select('crawl_enabled').lean() : null;
-	const url = await urlService.updateUrl(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: version });
-	if (!url && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
-	if (!url) return res.status(404).json({ error: 'URL not found' });
+	if ((guarded || version !== undefined) && !RECORD_VERSION.safeParse(version).success) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
+	const updated = await urlService.updateUrl(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: version });
+	if (!updated && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
+	if (!updated) return res.status(404).json({ error: 'URL not found' });
 
-	const shouldStartFirstCrawl = req.body.crawl_enabled === true && url.crawl_enabled && !before?.crawl_enabled;
-	if (shouldStartFirstCrawl) {
+	const { crawlChanged, ...url } = updated;
+	if (crawlChanged && url.crawl_enabled) {
 		crawlSite(url).catch((err) => log.error({ err }, 'Background crawl error'));
 	}
 
-	const shouldRemoveCrawledPages = req.body.crawl_enabled === false;
-	if (shouldRemoveCrawledPages) {
+	if (crawlChanged && !url.crawl_enabled) {
 		try {
 			const deletedPages = await cleanupDisabledPages(url);
 			return res.json({ url: urlWriteResult(req, url), deleted_pages: deletedPages });
@@ -786,7 +781,7 @@ for (const [path, label, remove] of [
 ]) {
 	const removeRecord = (guarded) => async (req, res) => {
 		const version = req.query?.expected_updated_at;
-		if ((guarded || version !== undefined) && !validRecordVersion(version)) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
+		if ((guarded || version !== undefined) && !RECORD_VERSION.safeParse(version).success) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
 		const record = await remove(req.host_id, req.params.id, { ...auditCtx(req), compact: true, expected_updated_at: version });
 		if (!record && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before deleting.' });
 		if (!record) return res.status(404).json({ error: label + ' not found' });

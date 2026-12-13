@@ -1,10 +1,6 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, compactEmailWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
+import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, compactEmailWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_OPTIONAL_WINDOW, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
-
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 /**
  * MCP tool definitions: Emails
