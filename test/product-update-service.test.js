@@ -61,12 +61,86 @@ test('follows Ghost pagination before reconciling stored posts', async () => {
 	const fetchImpl = async (url) => {
 		const page = Number(url.searchParams.get('page'));
 		requestedPages.push(page);
-		return { ok: true, json: async () => ({ posts: [{ id: `ghost-${page}`, title: `Update ${page}`, slug: `update-${page}`, excerpt: '', published_at: `2026-08-${31 - page}T12:00:00.000Z`, tags: [{ name: 'product' }] }], meta: { pagination: { pages: 2 } } }) };
+		return { ok: true, json: async () => ({ posts: [{ id: `ghost-${page}`, title: `Update ${page}`, slug: `update-${page}`, excerpt: '', published_at: `2026-08-${31 - page}T12:00:00.000Z`, tags: [{ name: 'product' }] }], meta: { pagination: { page, limit: 1, pages: 2, total: 2, next: page === 1 ? 2 : null, prev: page === 1 ? null : 1 } } }) };
 	};
 	const productUpdateModel = { bulkWrite: async (operations) => { operationCount = operations.length; return {}; }, updateMany: async () => ({}) };
 	await syncProductUpdates({ fetchImpl, productUpdateModel, config: { contentApiKey: 'content-key', ghostBaseUrl: 'https://streamient.com' } });
 	assert.deepEqual(requestedPages, [1, 2]);
 	assert.equal(operationCount, 2);
+});
+
+function ghostPost(id) {
+	return { id, title: 'Update', slug: id, published_at: '2026-08-31T12:00:00.000Z' };
+}
+
+function ghostSync(pages, productUpdateModel, requestedPages = []) {
+	return syncProductUpdates({
+		fetchImpl: async (url) => {
+			const page = Number(url.searchParams.get('page'));
+			requestedPages.push(page);
+			assert.ok(page <= pages.length, `unexpected request for page ${page}`);
+			return { ok: true, json: async () => pages[page - 1] };
+		},
+		productUpdateModel,
+		config: { contentApiKey: 'content-key', ghostBaseUrl: 'https://streamient.com' },
+	});
+}
+
+const assertNoProductUpdateWrites = {
+	bulkWrite: async () => assert.fail('incomplete feed upserted updates'),
+	updateMany: async () => assert.fail('incomplete feed deactivated updates'),
+};
+
+test('invalid Ghost posts abort before writing any announcements', async () => {
+	for (const invalid of [null, { ...ghostPost('bad-date'), published_at: 'invalid' }, ghostPost({ nested: 'id' })]) {
+		await assert.rejects(ghostSync([{ posts: [ghostPost('valid'), invalid] }], assertNoProductUpdateWrites), /invalid post on page 1/);
+	}
+});
+
+test('incomplete or inconsistent Ghost pagination never reconciles announcements', async () => {
+	const first = { posts: [ghostPost('first')], meta: { pagination: { page: 1, pages: 2, limit: 1, total: 2 } } };
+	const second = (pagination, posts = [ghostPost('second')]) => ({ posts, meta: { pagination } });
+	for (const response of [
+		second({ page: 2, pages: 2, limit: 1, total: 2 }, []),
+		second({ page: 1, pages: 2, limit: 1, total: 2 }),
+		second({ page: 2, pages: 3, limit: 1, total: 3 }),
+		second({ page: 2, pages: 2, limit: 1, total: 2, next: 2 }),
+		{ posts: [ghostPost('second')] },
+	]) {
+		await assert.rejects(ghostSync([first, response], assertNoProductUpdateWrites), /pagination on page 2/);
+	}
+	for (const meta of ['invalid', { pagination: null }, { pagination: { pages: 2, total: 200 } }]) {
+		await assert.rejects(ghostSync([{ posts: [], meta }], assertNoProductUpdateWrites), /pagination on page 1/);
+	}
+});
+
+test('a valid empty Ghost feed deactivates stored announcements', async () => {
+	let deactivated = 0;
+	const model = {
+		bulkWrite: async () => assert.fail('empty feed attempted an upsert'),
+		updateMany: async (filter, update) => {
+			assert.deepEqual(filter, { active: true });
+			assert.deepEqual(update, { $set: { active: false, show_modal: false } });
+			return { modifiedCount: ++deactivated };
+		},
+	};
+	for (const payload of [{ posts: [] }, { posts: [], meta: { pagination: { page: 1, pages: 0, limit: 100, total: 0, next: null, prev: null } } }]) {
+		const result = await ghostSync([payload], model);
+		assert.deepEqual(result, { enabled: true, fetched: 0, upserted: 0, deactivated });
+	}
+});
+
+test('metadata-free feeds continue only while full pages add new posts', async () => {
+	const full = { posts: Array.from({ length: 100 }, (_, index) => ghostPost(`page-1-${index}`)) };
+	const requestedPages = [];
+	await assert.rejects(ghostSync([full, full], assertNoProductUpdateWrites, requestedPages), /duplicate post on page 2/);
+	assert.deepEqual(requestedPages, [1, 2]);
+
+	let count;
+	const model = { bulkWrite: async (operations) => { count = operations.length; }, updateMany: async () => ({}) };
+	const result = await ghostSync([full, { posts: [ghostPost('page-2-0')] }], model);
+	assert.equal(count, 101);
+	assert.equal(result.fetched, 101);
 });
 
 test('returns a stable cursor page using lean queries', async () => {

@@ -22,6 +22,7 @@ function load(names, globals) {
 	return context;
 }
 
+const existingArchive = { promises: { stat: async () => ({ isFile: () => true }) } };
 const query = (value) => ({ lean: async () => structuredClone(value) });
 
 function setValue(obj, key, value) {
@@ -34,7 +35,7 @@ function setValue(obj, key, value) {
 test('an unaccepted export email stays unsent and a retry delivers the notification', async () => {
 	const row = { _id: 'export', host_id: 'host', token: 'token', owner: 'owner', user_email: 'synthetic@example.invalid', file_path: '/virtual/archive.zip', status: 'ready', expires_at: new Date(Date.now() + 60_000), email_sent_at: null };
 	let emails = 0;
-	const context = load(['processExport'], {
+	const context = load(['hasExportArchive', 'processExport'], {
 		ACTIVE_STATUSES: ['pending', 'processing'], EXPORT_DIR: '/virtual', EXPORT_QUEUE: 'account-export', EXPIRY_MS: 24 * 60 * 60 * 1000,
 		Export: {
 			findOneAndUpdate: () => query(row),
@@ -49,7 +50,7 @@ test('an unaccepted export email stays unsent and a retry delivers the notificat
 		User: { findById: () => ({ select: () => ({ lean: async () => null }) }) },
 		sendExportReadyEmail: async (email) => ++emails === 1 ? { accepted: [], rejected: [email] } : { accepted: [email] },
 		log: { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} },
-		fs: { promises: { rm: async () => {}, stat: async () => { const err = new Error('ENOENT'); err.code = 'ENOENT'; throw err; }, mkdir: async () => {} } },
+		fs: existingArchive,
 		writeExportArchive: async () => {},
 	});
 
@@ -100,9 +101,9 @@ test('recovery does not force-requeue an active export job', async () => {
 test('expired and exhausted exports cannot send even when a job was already queued', async () => {
 	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(0) };
 	let sent = 0;
-	const context = load(['processExport'], {
+	const context = load(['hasExportArchive', 'processExport'], {
 		ACTIVE_STATUSES: ['pending', 'processing'], Export: { findOneAndUpdate: () => query(row), updateOne: async () => {} },
-		sendExportReadyEmail: async () => { sent++; }, fs: { promises: { rm: async () => {} } },
+		sendExportReadyEmail: async () => { sent++; }, fs: existingArchive,
 	});
 	await context.processExport('id', 'host');
 	row.expires_at = new Date(Date.now() + 60_000);
@@ -114,7 +115,7 @@ test('expired and exhausted exports cannot send even when a job was already queu
 test('a lost database acknowledgement after SMTP acceptance still consumes the last attempt', async () => {
 	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000), email_attempts: 7 };
 	let sent = 0;
-	const context = load(['processExport'], {
+	const context = load(['hasExportArchive', 'processExport'], {
 		ACTIVE_STATUSES: ['pending', 'processing'],
 		Export: {
 			findOneAndUpdate: () => query(row),
@@ -133,7 +134,7 @@ test('a lost database acknowledgement after SMTP acceptance still consumes the l
 			sent++;
 			return { accepted: [email] };
 		},
-		fs: { promises: { rm: async () => {} } },
+		fs: existingArchive,
 	});
 	await assert.rejects(context.processExport('id', 'host'), /ack lost/);
 	row.email_retry_at = new Date(0);
@@ -144,15 +145,63 @@ test('a lost database acknowledgement after SMTP acceptance still consumes the l
 test('a slow reservation cannot send an expired export', async () => {
 	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000) };
 	let reserved = false;
-	const context = load(['processExport'], {
+	const context = load(['hasExportArchive', 'processExport'], {
 		ACTIVE_STATUSES: ['pending', 'processing'],
 		Export: {
 			findOneAndUpdate: () => ({ lean: async () => row }),
 			updateOne: async () => { reserved = true; row.expires_at = new Date(0); return { matchedCount: 1 }; },
 		},
 		sendExportReadyEmail: async () => assert.fail('expired export'),
-		fs: { promises: { rm: async () => {} } },
+		fs: existingArchive,
 	});
 	await context.processExport('id', 'host');
 	assert.equal(reserved, true);
+});
+
+test('a missing archive fails the guarded ready export without consuming an email attempt', async () => {
+	const row = { _id: 'id', host_id: 'host', status: 'ready', token: 'token', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000), email_attempts: 2, email_retry_at: new Date(0) };
+	const session = {};
+	const missing = Object.assign(new Error('Missing archive'), { code: 'ENOENT' });
+	let writes = 0;
+	const context = load(['hasExportArchive', 'processExport'], {
+		ACTIVE_STATUSES: ['pending', 'processing'],
+		Export: {
+			findOneAndUpdate: () => query(row),
+			updateOne: async (filter, update, options) => {
+				writes++;
+				assert.equal(options.session, session);
+				assert.equal(filter._id, row._id);
+				assert.equal(filter.host_id, row.host_id);
+				assert.equal(filter.status, 'ready');
+				assert.equal(filter.file_path, row.file_path ?? null);
+				assert.equal(filter.email_attempts, 2);
+				assert.equal(filter.email_sent_at, null);
+				assert.ok(filter.expires_at.$gt < row.expires_at);
+				assert.equal(update.$set.status, 'failed');
+				assert.match(update.$set.error, /Start a new export/);
+				assert.equal(update.$unset.file_path, '');
+				assert.equal(update.$inc, undefined);
+				return { matchedCount: 1 };
+			},
+		},
+		sendExportReadyEmail: async () => assert.fail('a missing archive was emailed'),
+		fs: { promises: { stat: async () => { throw missing; } } },
+	});
+	const withOwnership = callback => callback(session);
+	await context.processExport('id', 'host', { withOwnership });
+	delete row.file_path;
+	await context.processExport('id', 'host', { withOwnership });
+	assert.equal(writes, 2);
+});
+
+test('an unexpected filesystem error preserves the export and its notification attempt', async () => {
+	const row = { _id: 'id', status: 'ready', user_email: 'test@example.invalid', file_path: '/mock/archive.zip', expires_at: new Date(Date.now() + 60_000) };
+	const unavailable = Object.assign(new Error('Temporary storage error'), { code: 'EIO' });
+	const context = load(['hasExportArchive', 'processExport'], {
+		ACTIVE_STATUSES: ['pending', 'processing'],
+		Export: { findOneAndUpdate: () => query(row), updateOne: async () => assert.fail('transient storage failure wrote export state') },
+		sendExportReadyEmail: async () => assert.fail('an inaccessible archive was emailed'),
+		fs: { promises: { stat: async () => { throw unavailable; } } },
+	});
+	await assert.rejects(context.processExport('id', 'host'), { code: 'EIO' });
 });
