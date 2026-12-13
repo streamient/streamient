@@ -2,7 +2,7 @@ import type { RecordSummary, RecordsResponse } from "../types";
 
 const PREFIX = "streamient_cache:";
 
-export async function getCachedJson<T>(namespace: string, key: string): Promise<T | null> {
+export function getCachedJson<T>(namespace: string, key: string): T | null {
 	try {
 		const raw = localStorage.getItem(`${PREFIX}${encodeURIComponent(namespace)}:${key}`);
 		if (!raw) return null;
@@ -12,7 +12,7 @@ export async function getCachedJson<T>(namespace: string, key: string): Promise<
 	}
 }
 
-export async function setCachedJson(namespace: string, key: string, value: unknown) {
+export function setCachedJson(namespace: string, key: string, value: unknown) {
 	try {
 		localStorage.setItem(`${PREFIX}${encodeURIComponent(namespace)}:${key}`, JSON.stringify({ cached_at: Date.now(), value }));
 		const keys = Object.keys(localStorage).filter((item) => item.startsWith(PREFIX));

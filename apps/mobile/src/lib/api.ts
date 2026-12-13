@@ -4,6 +4,9 @@ import { uriChunk, uriSize } from "./nativeFile";
 import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordSummary, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
 
 type RequestOptions = { body?: unknown; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; signal?: AbortSignal };
+type RecordsPage = { projectId: string; type: string; cursor?: string };
+
+const recordsCacheKey = ({ projectId, type, cursor }: RecordsPage) => `records:${projectId}:${type}:${cursor || "first"}`;
 
 function cacheNamespace(server: ServerOption, token: string) {
 	try {
@@ -123,13 +126,13 @@ export class StreamientApi {
 		clearCachedJson(this.cacheNamespace);
 	}
 
-	private async cached<T>(key: string, load: () => Promise<T>) {
+	private async cached<T>(key: string, load: () => Promise<T>, write = true) {
 		try {
 			const value = await load();
-			if (this.cacheEnabled) await setCachedJson(this.cacheNamespace, key, value);
+			if (this.cacheEnabled && write) setCachedJson(this.cacheNamespace, key, value);
 			return { offline: false, value };
 		} catch (error) {
-			const cached = this.cacheEnabled ? await getCachedJson<T>(this.cacheNamespace, key) : null;
+			const cached = this.cacheEnabled ? getCachedJson<T>(this.cacheNamespace, key) : null;
 			if (cached && (!navigator.onLine || error instanceof TypeError)) return { offline: true, value: cached };
 			throw error;
 		}
@@ -147,11 +150,14 @@ export class StreamientApi {
 		return this.request<{ projects: Project[] }>("/api/v1/mobile/projects/counts");
 	}
 
-	records(options: { projectId: string; type: string; cursor?: string; limit?: number }) {
+	records(options: RecordsPage & { limit?: number }) {
 		const params = new URLSearchParams({ project_id: options.projectId, type: options.type, limit: String(options.limit || 30) });
 		if (options.cursor) params.set("cursor", options.cursor);
-		const key = `records:${options.projectId}:${options.type}:${options.cursor || "first"}`;
-		return this.cached<RecordsResponse>(key, () => this.request(`/api/v1/mobile/records?${params}`));
+		return this.cached<RecordsResponse>(recordsCacheKey(options), () => this.request(`/api/v1/mobile/records?${params}`), false);
+	}
+
+	cacheRecords(options: RecordsPage, page: RecordsResponse) {
+		if (this.cacheEnabled) setCachedJson(this.cacheNamespace, recordsCacheKey(options), page);
 	}
 
 	changes(cursor: string) {

@@ -189,6 +189,9 @@ export function App() {
 	const displayedShare = useRef<SharePayload | null>(null);
 	const closingShare = useRef(false);
 	const changeCursor = useRef("");
+	const catchupRequest = useRef<{ epoch: number; next?: () => Promise<void> } | null>(null);
+	const countRequest = useRef<{ epoch: number; api: StreamientApi } | null>(null);
+	const countRevision = useRef(0);
 	const feedLoad = useRef<Promise<void>>(Promise.resolve());
 	const feedKey = useRef("");
 	const authHandled = useRef(false);
@@ -217,6 +220,7 @@ export function App() {
 		for (const controller of uploadControllers.current.values()) controller.abort();
 		uploadControllers.current.clear();
 		sessionApi.current?.clearCache();
+		sessionApi.current = null;
 		await clearAuth();
 		setTokens(null);
 		setBootstrap(null);
@@ -281,6 +285,7 @@ export function App() {
 	const visibleFilters = FILTERS.filter((item) => item.value !== "emails" || bootstrap?.features.emails);
 
 	const applyBootstrap = useCallback((data: BootstrapResponse) => {
+		countRevision.current++;
 		const storedProject = localStorage.getItem(activeProjectKey(server));
 		const selected = data.projects.find((project) => project.id === storedProject)?.id || data.projects[0]?.id || "";
 		setBootstrap(data);
@@ -434,24 +439,33 @@ export function App() {
 
 	const loadFeed = useCallback(async (cursor = "", manual = false, projectId = activeProjectId) => {
 		if (!api || !projectId) return;
+		const epoch = sessionEpoch.current;
 		const requestId = ++feedSeq.current;
+		const currentRequest = () => epoch === sessionEpoch.current && requestId === feedSeq.current;
+		const options = { projectId, type: filter, cursor: cursor || undefined };
 		const intervening = new Map<string, number>();
 		catchupEvents.current.add(intervening);
 		let feedLoaded = () => {};
-		if (!cursor) { feedKey.current = `${projectId}:${filter}`; feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; }); }
+		if (!cursor) {
+			const scope = `${projectId}:${filter}`;
+			if (feedKey.current !== scope) setNextCursor(null);
+			feedKey.current = scope;
+			feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; });
+		}
 		cursor ? setLoadingMore(true) : setFeedLoading(true);
 		try {
-			const result = await api.records({ projectId, type: filter, cursor: cursor || undefined });
-			if (requestId !== feedSeq.current) return;
+			const result = await api.records(options);
+			if (!currentRequest()) return;
 			if (manual && result.offline) { setOffline(true); throw new Error("You are offline. Connect to refresh data."); }
 			const superseded = new Set<string>();
 			if (!result.offline) for (const record of result.value.records) {
 				const version = Date.parse(record.updated_at);
 				const known = feedVersions.current.get(record.key);
+				const seen = intervening.get(record.key);
 				if (known !== undefined && (version < known || (version === known && feedEvents.current.get(record.key) === null))) {
 					superseded.add(record.key);
 					intervening.set(record.key, known);
-				} else if (!intervening.has(record.key) || (known !== undefined && version > known)) {
+				} else if (seen === undefined || (known !== undefined && version > known && version > seen)) {
 					if (Number.isFinite(version)) feedVersions.current.set(record.key, version);
 					if (feedEvents.current.has(record.key)) feedEvents.current.set(record.key, record);
 				}
@@ -467,7 +481,16 @@ export function App() {
 				if (!result.offline && !intervening.has(key)) continue;
 				replay.set(key, upsertRecord(loadedKeys.current, key, record, projectId, filter));
 			}
+			// Commit the page after applying intervening changes. Keep its original pagination boundaries.
+			if (!result.offline) {
+				const records = result.value.records.flatMap((record) => {
+					const item = replay.has(record.key) ? replay.get(record.key) : superseded.has(record.key) ? null : record;
+					return item ? [item] : [];
+				});
+				api.cacheRecords(options, { ...result.value, records });
+			}
 			setRecords((current) => {
+				if (epoch !== sessionEpoch.current) return current;
 				const known = new Map(current.map((record) => [record.key, record]));
 				const page = new Map(replay);
 				for (const record of result.value.records) {
@@ -480,11 +503,11 @@ export function App() {
 			setNextCursor(result.value.next_cursor);
 			setOffline(result.offline);
 		} catch (loadError) {
-			if (requestId !== feedSeq.current) return;
+			if (!currentRequest()) return;
 			if (manual) throw loadError;
 			void Swal.fire({ icon: "error", title: "Could not load records", text: loadError instanceof Error ? loadError.message : "Try again." });
 		} finally {
-			if (requestId === feedSeq.current) {
+			if (currentRequest()) {
 				setFeedLoading(false);
 				setLoadingMore(false);
 			}
@@ -497,14 +520,27 @@ export function App() {
 	useEffect(() => { if (view === "projects") void loadFeed(); }, [loadFeed, view]);
 
 	const refreshCounts = useCallback(async () => {
-		if (!api) return;
+		if (!api || sessionApi.current !== api) return;
 		const epoch = sessionEpoch.current;
+		const current = () => epoch === sessionEpoch.current && sessionApi.current === api;
+		countRevision.current++;
+		if (countRequest.current?.epoch === epoch && countRequest.current.api === api) return;
+		const request = { epoch, api };
+		countRequest.current = request;
 		try {
-			const result = await api.projectCounts();
-			if (epoch !== sessionEpoch.current) return;
-			setBootstrap((current) => (epoch === sessionEpoch.current && current) ? { ...current, projects: result.projects } : current);
-		} catch (error) {
-			if (epoch === sessionEpoch.current) setError(`Could not refresh project counts. ${String(error)}`);
+			while (current()) {
+				const revision = countRevision.current;
+				const latest = () => current() && revision === countRevision.current;
+				try {
+					const result = await api.projectCounts();
+					if (latest()) setBootstrap((data) => latest() && data ? { ...data, projects: result.projects } : data);
+				} catch (error) {
+					if (latest()) setError(`Could not refresh project counts. ${String(error)}`);
+				}
+				if (revision === countRevision.current) break;
+			}
+		} finally {
+			if (countRequest.current === request) countRequest.current = null;
 		}
 	}, [api]);
 
@@ -581,9 +617,23 @@ export function App() {
 		if (!api) return;
 		const epoch = sessionEpoch.current;
 		if (event === "counts:refresh") { void refreshCounts(); return; }
-		if (event === "connection:reconnected") {
-			void refreshCounts();
-			void applyChanges().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); });
+		if (event === "connection:reconnected" || event === "records:refresh") {
+			if (event === "connection:reconnected") void refreshCounts();
+			if (catchupRequest.current?.epoch === epoch) {
+				catchupRequest.current.next = applyChanges;
+				return;
+			}
+			const request: { epoch: number; next?: typeof applyChanges } = { epoch, next: applyChanges };
+			catchupRequest.current = request;
+			void (async () => {
+				while (request.next && epoch === sessionEpoch.current) {
+					const run = request.next;
+					request.next = undefined;
+					try { await run(); }
+					catch (error) { if (epoch === sessionEpoch.current) setError(String(error)); }
+				}
+				if (catchupRequest.current === request) catchupRequest.current = null;
+			})();
 			return;
 		}
 		if (event.startsWith("note-import:")) {
@@ -1033,7 +1083,7 @@ export function App() {
 				<div className="feed-heading"><div><h1>Records</h1><p><span className="feed-project-dot" style={{ background: activeProject?.color }} />{activeProject?.name || "Project"} · {activeProject ? countTotal(activeProject) : 0} records</p></div>{uploads.length > 0 && <button className="upload-pill" onClick={() => setUploadTray(true)}><Icon name="upload" />{uploads.length}</button>}</div>
 
 				<div className="filter-row" role="tablist">{visibleFilters.map((item) => <button aria-selected={filter === item.value} key={item.value} className={filter === item.value ? "active" : ""} onClick={() => setFilter(item.value)} role="tab" type="button"><Icon name={item.icon} />{item.label}</button>)}</div>
-				{feedLoading ? <RecordSkeleton /> : records.length ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
+				{feedLoading ? <RecordSkeleton /> : records.length || nextCursor ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
 			</main>
 		</>}
 

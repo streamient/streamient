@@ -28,7 +28,7 @@ describe('Streamient Mobile source contracts', () => {
 		const shares = read('apps/mobile/src/lib/shareTarget.ts');
 
 		assert.match(realtime, /socket\.on\("connect"[\s\S]*connection:reconnected/);
-		assert.match(app, /connection:reconnected[\s\S]*applyChanges\(\)/);
+		assert.match(app, /connection:reconnected[\s\S]*records:refresh[\s\S]*next: applyChanges/);
 		assert.match(app, /startRealtime\(api, server, \{ hostId: realtimeHostId, userId: realtimeUserId \}/);
 		assert.doesNotMatch(app, /startRealtime\(api, server, bootstrap/);
 		assert.match(uploads, /indexedDB\.open/);
@@ -37,6 +37,11 @@ describe('Streamient Mobile source contracts', () => {
 		assert.match(shares, /PENDING_SHARE_KEY/);
 		assert.match(app, /loadPendingShares\(\)/);
 		assert.match(app, /function closeAdd\(preserveSource = false\)[\s\S]*acknowledgeShare\(share\.id\)/);
+	});
+
+	it('offers the next page even when all loaded records were removed', () => {
+		const app = read('apps/mobile/src/App.tsx');
+		assert.match(app, /records\.length \|\| nextCursor \? <div className="record-list">[^\n]*loadFeed\(nextCursor\)[^\n]*Load more/);
 	});
 
 	it('configures TipTap link support once through StarterKit', () => {

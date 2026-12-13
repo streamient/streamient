@@ -14,8 +14,10 @@ class ApiError extends Error {
 
 async function compile(src, globals = {}) {
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
-	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
+	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: globals.api ?? null }, sessionEpoch: { current: 0 }, catchupRequest: { current: null }, countRequest: { current: null }, countRevision: { current: 0 }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
 	if (context.api && !context.api.updateCachedRecords) context.api.updateCachedRecords = noop;
+	if (context.api && !context.api.cacheRecords) context.api.cacheRecords = noop;
+	if (context.api && !context.api.clearCache) context.api.clearCache = noop;
 	vm.runInContext(code, context);
 	return { exports: context.module.exports, context };
 }
@@ -291,11 +293,15 @@ describe('Streamient Mobile client regressions', () => {
 
 	it('finding 15: an obsolete feed response cannot overwrite the current project', async () => {
 		const state = { records: [] };
+		const cached = [];
 		const feedSeq = { current: 0 };
 		const setRecords = (fn) => { state.records = fn(state.records); };
 		let resolveA;
 		const make = async (project) => (await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
-			api: { records: () => project === 'A' ? new Promise((resolve) => { resolveA = resolve; }) : Promise.resolve({ value: { records: [record('B-note', 'B')], next_cursor: null }, offline: false }) },
+			api: {
+				records: () => project === 'A' ? new Promise((resolve) => { resolveA = resolve; }) : Promise.resolve({ value: { records: [record('B-note', 'B')], next_cursor: null }, offline: false }),
+				cacheRecords: ({ projectId }) => cached.push(projectId),
+			},
 			activeProjectId: project, filter: 'all', useCallback: (fn) => fn, setRecords,
 			setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop, Swal: { fire: noop }, feedSeq, feedLoad: { current: Promise.resolve() }, feedKey: { current: '' },
 		})).exports.loadFeed;
@@ -307,6 +313,7 @@ describe('Streamient Mobile client regressions', () => {
 		resolveA({ value: { records: [record('A-note', 'A')], next_cursor: null }, offline: false });
 		await pendingA;
 		assert.equal(state.records[0].project_id, 'B');
+		assert.deepEqual(cached, ['B']);
 	});
 
 	it('finding 24: closing detail clears loading and ignores the late record response', async () => {
@@ -462,6 +469,30 @@ describe('Streamient Mobile client regressions', () => {
 		sessionEpoch.current++;
 		const next = queuedUpdater(state.bootstrap);
 		assert.deepEqual(next.projects.map((p) => p.id), ['B']);
+	});
+
+	it('collapses count refresh bursts and publishes only the latest response', async () => {
+		const requests = [], updates = [], errors = [];
+		const { exports: f } = await compile(block('const refreshCounts = useCallback', 'const applyChanges = useCallback') + '\nexport { refreshCounts };', {
+			api: { projectCounts: () => new Promise((resolve, reject) => requests.push({ resolve, reject })) },
+			setBootstrap: (updater) => updates.push(updater), setError: (error) => errors.push(error),
+		});
+		const running = f.refreshCounts();
+		await Promise.all(Array.from({ length: 10 }, () => f.refreshCounts()));
+		assert.equal(requests.length, 1);
+		requests[0].reject(new Error('superseded failure'));
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(requests.length, 2);
+		assert.deepEqual(errors, []);
+		requests[1].resolve({ projects: [{ id: 'A' }] });
+		await running;
+		assert.equal(updates.length, 1);
+		const next = f.refreshCounts();
+		const data = { projects: [{ id: 'original' }] };
+		assert.equal(updates[0](data), data);
+		requests[2].resolve({ projects: [{ id: 'B' }] });
+		await next;
+		assert.equal(updates[1](data).projects[0].id, 'B');
 	});
 
 	it('MF3: a note saved under A cannot merge into B after an identity change', async () => {
@@ -761,7 +792,9 @@ describe('Streamient Mobile client regressions', () => {
 		const stop = startRealtime({ socketToken: async () => ({ token: 't', refresh_after: 60 }) }, serverA, { hostId: 'h', userId: 'u' }, (event) => events.push(event));
 		await new Promise((resolve) => setImmediate(resolve));
 		handlers.connect();
-		assert.deepEqual(events, ['connection:reconnected']);
+		handlers['records:refresh']({ project: 'P' });
+		handlers.connect();
+		assert.deepEqual(events, ['connection:reconnected', 'records:refresh', 'connection:reconnected']);
 		stop();
 	});
 });
@@ -804,6 +837,83 @@ it('signout clears only its cache and pending requests cannot repopulate it', as
 	assert.equal(await cache.getCachedJson('https://a.example:unknown', 'records'), null);
 	assert.equal(await cache.getCachedJson('https://a.example:unknown', 'bootstrap'), null);
 	assert.equal(await cache.getCachedJson('other', 'bootstrap'), 'keep');
+});
+
+it('a delayed page cannot restore deleted, moved, or outdated records in the offline cache', async () => {
+	const localStorage = { getItem: (key) => localStorage[key], setItem: (key, value) => { localStorage[key] = value; }, removeItem: (key) => { delete localStorage[key]; } };
+	const { exports: cache } = await compile(read('apps/mobile/src/lib/cache.ts'), { localStorage });
+	const deleted = record('deleted'), moved = record('moved'), edited = record('edited'), legacyDeleted = record('legacy-deleted');
+	const revisionTime = '2026-10-24T00:00:00Z';
+	const nextPage = { projectId: 'P', type: 'notes', cursor: 'second' };
+	const options = { projectId: 'P', type: 'notes' };
+	const old = { records: [deleted, moved, edited, { ...legacyDeleted, updated_at: revisionTime }], next_cursor: 'third' };
+	let releasePage, rows = [], nextCursor;
+	const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), {
+		...cache, fetch: (url) => {
+			assert.equal(new URL(url).searchParams.get('cursor'), 'second');
+			return new Promise((resolve, reject) => { releasePage = { resolve, reject }; });
+		},
+	});
+	const newSession = () => new StreamientApi(serverA, { access_token: 'opaque' }, noop);
+	const api = newSession();
+	api.cacheRecords(options, { records: [deleted, moved, legacyDeleted], next_cursor: 'second' });
+	api.cacheRecords(nextPage, old);
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed, applyFeedRecord };', {
+		api, activeProjectId: 'P', filter: 'notes', feedSeq: { current: 0 }, feedKey: { current: 'P:notes' }, feedVersions: { current: new Map([[legacyDeleted.key, Date.parse(legacyDeleted.updated_at)]]) },
+		setRecords: (fn) => { rows = fn(rows); }, setNextCursor: (value) => { nextCursor = value; }, setLoadingMore: noop, setFeedLoading: noop, setOffline: noop,
+		Swal: { fire: (error) => assert.fail(error.text) },
+	});
+	const pending = f.loadFeed('second');
+	// Resolve the HTTP response, then apply changes while its JSON is still being read.
+	let finishBody;
+	releasePage.resolve({ ok: true, status: 200, json: () => new Promise((resolve) => { finishBody = resolve; }) });
+	await new Promise((resolve) => setImmediate(resolve));
+	f.applyFeedRecord(deleted.key, null, Date.parse(revisionTime));
+	f.applyFeedRecord(legacyDeleted.key, null);
+	f.applyFeedRecord(moved.key, { ...moved, project_id: 'Q', updated_at: revisionTime });
+	f.applyFeedRecord(edited.key, { ...edited, title: 'Edited title', updated_at: revisionTime });
+	finishBody(old);
+	await pending;
+	assert.deepEqual(Array.from(rows, (row) => row.title), ['Edited title']);
+	assert.equal(nextCursor, 'third');
+	const offlineSession = newSession();
+	const offline = offlineSession.records(nextPage);
+	releasePage.reject(new TypeError('Offline'));
+	const { value, offline: fromCache } = await offline;
+	assert.equal(fromCache, true);
+	assert.deepEqual(Array.from(value.records, (row) => row.title), ['Edited title']);
+	assert.equal(value.next_cursor, 'third');
+	const first = cache.getCachedJson('https://a.example:unknown', 'records:P:notes:first');
+	assert.equal(first.records.length, 0);
+	assert.equal(first.next_cursor, 'second');
+});
+
+it('live bulk refresh drains the change cursor and catches changes signaled during a current request', async () => {
+	const requests = [], errors = [];
+	let rows = [record('old')], refreshedCounts = 0;
+	const handler = { current: null };
+	const changeCursor = { current: 'start' };
+	await compile(feedUpdater + block('const applyChanges = useCallback', '\n\tconst realtimeHostId'), {
+		api: { changes: (cursor) => new Promise((resolve) => requests.push({ cursor, resolve })) },
+		activeProjectId: 'P', filter: 'all', changeCursor, realtimeEventHandler: handler,
+		setRecords: (fn) => { rows = fn(rows); }, setError: (error) => errors.push(error), refreshCounts: () => { refreshedCounts++; },
+	});
+	handler.current('records:refresh', { project: 'P' });
+	await new Promise((resolve) => setImmediate(resolve));
+	handler.current('records:refresh', { project: 'P' });
+	handler.current('connection:reconnected', {});
+	assert.deepEqual(requests.map(({ cursor }) => cursor), ['start']);
+	requests[0].resolve({ changes: [{ action: 'delete', key: 'notes:old', updated_at: '2026-10-24T00:00:00Z' }], next_cursor: 'next', has_more: false });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows.length, 0);
+	assert.deepEqual(requests.map(({ cursor }) => cursor), ['start', 'next']);
+	const added = record('new');
+	requests[1].resolve({ changes: [{ action: 'upsert', key: added.key, record: added }], next_cursor: 'done', has_more: false });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows[0], added);
+	assert.equal(changeCursor.current, 'done');
+	assert.equal(refreshedCounts, 1);
+	assert.deepEqual(errors, []);
 });
 
 it('live create and delete wait for the initial snapshot; older reads cannot resurrect deletion', async () => {
