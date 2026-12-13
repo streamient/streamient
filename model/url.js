@@ -11,6 +11,7 @@ const urlSchema = new mongoose.Schema(
 		og_image: { type: String, default: '' },
 		screenshot: { type: String, default: '' },
 		text_content: { type: String, default: '' },
+		crawl_resync: String,
 		crawl_claim: { type: String, default: null },
 		crawl_claim_expires_at: { type: Date, default: null },
 		page_project_pending: String,

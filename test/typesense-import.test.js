@@ -130,3 +130,55 @@ describe('Typesense import handling', () => {
 		}
 	});
 });
+
+it('limits exact deletion and page export filters by encoded size and count and totals deleted chunks', async (t) => {
+	const ts = await import('../modules/typesense.js?exact-id-limits');
+	const deletes = [];
+	const exports = [];
+	t.mock.method(ts.getTypesenseClient(), 'collections', () => ({ documents: () => ({
+		delete: async ({ filter_by, batch_size }) => {
+			assert.equal(batch_size, 12);
+			deletes.push(filter_by);
+			return { num_deleted: filter_by.split(',').length };
+		},
+		export: async ({ filter_by }) => { exports.push(filter_by); return ''; },
+	}) }));
+	const ids = Array.from({ length: 151 }, (_, index) => 'id-' + index);
+	ids.push(...Array.from({ length: 15 }, (_, index) => 'ü '.repeat(130) + index));
+	assert.equal(await ts.removeDocumentsByIds('tenant', 'pages', []), null);
+	const result = await ts.removeDocumentsByIds('tenant', 'pages', [...ids, ids[0]], { batch_size: 12 });
+	assert.equal(result.num_deleted, ids.length);
+	await ts.captureCrawledPageIds('tenant', 'parent', ids);
+	for (const filters of [deletes, exports]) {
+		assert.ok(filters.length > 3);
+		assert.equal(filters[0].split(',').length, 75);
+		assert.ok(filters.every((filter) => encodeURIComponent(filter).length <= 7000));
+		assert.deepEqual(filters.flatMap((filter) => filter.split('[')[1].slice(0, -1).split(',').map((id) => id.slice(1, -1))), ids);
+	}
+	await assert.rejects(ts.removeDocumentsByIds('tenant', 'pages', ['a'.repeat(7000)]), /size limit/);
+});
+
+it('excludes every step of the current manual resync from obsolete page snapshots', async (t) => {
+	const ts = await import('../modules/typesense.js?resync-snapshot');
+	const pages = [{ id: 'legacy' }, { id: 'old', claim: 'previous' }, { id: 'first', claim: 'new_1' }, { id: 'last', claim: 'new_2' }];
+	t.mock.method(ts.getTypesenseClient(), 'collections', () => ({ documents: () => ({
+		export: async ({ include_fields }) => {
+			assert.equal(include_fields, 'id,claim');
+			return pages.map((page) => JSON.stringify(page)).join('\n');
+		},
+	}) }));
+	assert.deepEqual(await ts.captureCrawledPageIds('tenant', 'parent', undefined, { excludeClaimPrefix: 'new_' }), ['legacy', 'old']);
+});
+
+it('propagates an exact deletion failure without reporting a partial total', async (t) => {
+	const ts = await import('../modules/typesense.js?exact-id-failure');
+	let calls = 0;
+	t.mock.method(ts.getTypesenseClient(), 'collections', () => ({ documents: () => ({
+		delete: async () => {
+			if (++calls === 2) throw new Error('delete failed');
+			return { num_deleted: 0 };
+		},
+	}) }));
+	await assert.rejects(ts.removeDocumentsByIds('tenant', 'pages', Array.from({ length: 160 }, (_, index) => String(index))), /delete failed/);
+	assert.equal(calls, 2);
+});

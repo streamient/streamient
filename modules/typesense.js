@@ -1009,20 +1009,40 @@ export async function removeDocument(host_id, type, docId, options = {}) {
 	return null;
 }
 
-/**
- * Delete exact documents by their Typesense IDs (never by a broad source_id
- * filter). Used for legacy claim-less cleanup so a stale publisher can only
- * remove the deterministic pre-claim IDs it enumerated, never a newer
- * publisher's claim-unique IDs.
- */
-export async function removeDocumentsByIds(host_id, type, ids, options = {}) {
-	const safeIds = [...new Set((ids || []).map((id) => String(id)).filter(Boolean))];
-	if (!safeIds.length) return null;
-	return removeDocumentsByFilter(host_id, type, `id:=[${safeIds.map(exactFilterValue).join(',')}]`, { batch_size: 250, ...options });
+// Typesense sends filter_by in the URL. Leave room for the collection path
+// and the other query parameters under an 8 KiB request-line limit.
+const INDEX_CLEANUP_BATCH_SIZE = 75;
+const INDEX_FILTER_BYTE_LIMIT = 7000;
+
+function* exactIdFilters(ids, prefix) {
+	const base = encodeURIComponent(prefix + ']').length;
+	let size = base;
+	let values = [];
+	for (const id of ids) {
+		const value = exactFilterValue(id);
+		const bytes = encodeURIComponent(value).length;
+		if (base + bytes > INDEX_FILTER_BYTE_LIMIT) throw new RangeError('Typesense ID exceeds filter size limit');
+		if (values.length === INDEX_CLEANUP_BATCH_SIZE || size + bytes + 3 > INDEX_FILTER_BYTE_LIMIT) {
+			yield prefix + values.join(',') + ']';
+			values = [];
+			size = base;
+		}
+		size += bytes + (values.length ? 3 : 0); // Encoded comma is %2C.
+		values.push(value);
+	}
+	if (values.length) yield prefix + values.join(',') + ']';
 }
 
-// Keep the source and exact-ID filters below the request URL size limit.
-const INDEX_CLEANUP_BATCH_SIZE = 75;
+// Exact snapshots can contain arbitrarily many claim-specific page chunks.
+export async function removeDocumentsByIds(host_id, type, ids, options = {}) {
+	const safeIds = new Set((ids || []).map((id) => String(id)).filter(Boolean));
+	let total = null;
+	for (const filter of exactIdFilters(safeIds, 'id:=[')) {
+		const result = await removeDocumentsByFilter(host_id, type, filter, { batch_size: 250, ...options });
+		if (result) total = { num_deleted: (total?.num_deleted || 0) + (result.num_deleted || 0) };
+	}
+	return total;
+}
 
 /**
  * Remove legacy deterministic chunks (pre-claim publications with no `claim`
@@ -1047,9 +1067,7 @@ async function removeLegacyClaimlessChunks(host_id, type, sourceIds) {
 			const { id, claim } = JSON.parse(line);
 			if (id && !claim) legacyIds.push(id);
 		}
-		for (let j = 0; j < legacyIds.length; j += INDEX_CLEANUP_BATCH_SIZE) {
-			await removeDocumentsByIds(host_id, type, legacyIds.slice(j, j + INDEX_CLEANUP_BATCH_SIZE));
-		}
+		await removeDocumentsByIds(host_id, type, legacyIds);
 	}
 }
 
@@ -1310,20 +1328,26 @@ export async function cleanupDisabledPages({ _id, host_id, page_cleanup_pending 
 	if (ids.length) {
 		const current = await Url.updateOne(filter, { $set: { crawl_enabled: false } }, { timestamps: false });
 		if (!current.matchedCount) return 0;
-		for (let i = 0; i < ids.length; i += 250) {
-			const result = await removeDocumentsByIds(host_id, 'pages', ids.slice(i, i + 250));
-			deleted += result?.num_deleted || 0;
-		}
+		const result = await removeDocumentsByIds(host_id, 'pages', ids);
+		deleted = result?.num_deleted || 0;
 	}
 	await Url.updateOne(filter, { $unset: { page_cleanup_pending: 1 } }, { timestamps: false });
 	return deleted;
 }
 
-export async function captureCrawledPageIds(host_id, parentId, sourceIds) {
-	const filter = [`parent_url_id:=${exactFilterValue(parentId)}`];
-	if (sourceIds) filter.push(`source_id:=[${sourceIds.map(exactFilterValue).join(',')}]`);
-	const data = await getTypesenseClient().collections(buildCollectionName('pages', host_id)).documents().export({ filter_by: filter.join(' && '), include_fields: 'id' }).catch((err) => { if (err.httpStatus === 404) return ''; throw err; });
-	return String(data || '').split('\n').filter(Boolean).map((line) => JSON.parse(line).id);
+export async function captureCrawledPageIds(host_id, parentId, sourceIds, { excludeClaimPrefix } = {}) {
+	const parent = 'parent_url_id:=' + exactFilterValue(parentId);
+	const filters = sourceIds ? exactIdFilters(sourceIds, parent + ' && source_id:=[') : [parent];
+	const ids = [];
+	for (const filter_by of filters) {
+		const data = await getTypesenseClient().collections(buildCollectionName('pages', host_id)).documents().export({ filter_by, include_fields: excludeClaimPrefix ? 'id,claim' : 'id' }).catch((err) => { if (err.httpStatus === 404) return ''; throw err; });
+		for (const line of String(data || '').split('\n')) {
+			if (!line.trim()) continue;
+			const { id, claim } = JSON.parse(line);
+			if (!excludeClaimPrefix || !claim?.startsWith(excludeClaimPrefix)) ids.push(id);
+		}
+	}
+	return ids;
 }
 
 export async function removeCrawledPages(host_id, parentIds, options = {}) {

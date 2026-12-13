@@ -6,6 +6,7 @@ const schema = new mongoose.Schema({
 	host_id: { type: String, required: true },
 	parent_url_id: { type: mongoose.Schema.Types.ObjectId, required: true },
 	expires_at: { type: Date, required: true },
+	retry_at: Date,
 	finished: { type: Boolean, default: false },
 	cleanup: { type: Boolean, default: true },
 	displaced_ids: { type: [String], default: [] },

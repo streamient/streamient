@@ -305,12 +305,13 @@ describe('crawler indexing and state', () => {
 	});
 
 	it('bulk indexes crawled pages by source id instead of per-page writes', async () => {
-		const removeCalls = [];
+		const snapshots = [];
 		const importCalls = [];
 		const result = await bulkIndexCrawledPages('host-1', {
 			urlId: 'url-1',
 			projectId: 'project-1',
 			crawledAt: 123,
+			beforeImport: async (ids) => snapshots.push(ids),
 			pages: [
 				{ url: 'https://example.com/a', title: 'A', text_content: 'alpha' },
 				{ url: 'https://example.com/b', title: 'B', text_content: 'bravo' },
@@ -319,9 +320,7 @@ describe('crawler indexing and state', () => {
 		}, {
 			batchSize: 2,
 			captureCrawledPageIds: async (_host, _parent, ids) => ids,
-			removeDocumentsByIds: async (hostId, type, sourceIds) => {
-				removeCalls.push({ hostId, type, sourceIds });
-			},
+			removeDocumentsByIds: async () => assert.fail('Batch import must preserve the prior publication'),
 			importDocuments: async (hostId, type, docs) => {
 				importCalls.push({ hostId, type, docs });
 				return docs.map(() => ({ success: true }));
@@ -329,11 +328,8 @@ describe('crawler indexing and state', () => {
 		});
 
 		assert.equal(result.indexedCount, 3);
-		assert.equal(removeCalls.length, 2);
+		assert.deepEqual(snapshots.map((ids) => ids.length), [2, 1]);
 		assert.equal(importCalls.length, 2);
-		assert.equal(removeCalls[0].type, 'pages');
-		assert.equal(removeCalls[0].sourceIds.length, 2);
-		assert.equal(removeCalls[1].sourceIds.length, 1);
 		assert.ok(importCalls.every((call) => call.type === 'pages'));
 	});
 
@@ -769,6 +765,7 @@ describe('crawler indexing and state', () => {
 			},
 			ensureCollections: async () => {},
 			bulkIndexCrawledPages: async () => ({ indexedCount: 1, attemptedCount: 1, chunkCount: 1 }),
+			captureCrawledPageIds: async () => [],
 			resetFailed: true,
 			stepLimit: 10,
 		});
@@ -855,4 +852,143 @@ it('stamps imported page chunks with the crawl claim for conditional cleanup', a
 	assert.equal(docs.length, 1);
 	assert.equal(docs[0].claim, 'run-one');
 	assert.ok(docs[0].id.endsWith('_run-one'));
+});
+
+for (const outcome of ['success', 'status', 'network', 'outside']) it('resolves a redirected request and only its in-scope target on ' + outcome, async () => {
+	const urlDoc = makeUrlDoc({ url: 'https://example.com/docs' });
+	const target = outcome === 'outside' ? 'https://example.com/other' : urlDoc.url + '/start';
+	const state = makeCrawlStateModel();
+	const indexed = [];
+	class FakeCrawler {
+		constructor(options) { this.options = options; }
+		async run([url]) {
+			const request = { url, loadedUrl: target };
+			if (outcome === 'network') return this.options.failedRequestHandler({ request, error: new Error('HTTP 500') });
+			await this.options.requestHandler({ request, response: makeHtmlResponse(outcome === 'status' ? 404 : 200), $: makeHtml(), enqueueLinks: async () => {} });
+		}
+	}
+	await crawlSite(urlDoc, {
+		CheerioCrawler: FakeCrawler, CrawlState: state, ensureCollections: async () => {},
+		Url: { updateOne: async () => {}, findOneAndUpdate: () => ({ lean: async () => ({}) }) },
+		bulkIndexCrawledPages: async (_host, input) => {
+			indexed.push(...input.pages.map((page) => page.url));
+			return { indexedCount: indexed.length, attemptedCount: indexed.length };
+		},
+	});
+	assert.deepEqual(state.store.map((row) => row.url), outcome === 'outside' ? [urlDoc.url] : [urlDoc.url, target]);
+	assert.ok(state.store.every((row) => row.status === (outcome === 'success' ? 'visited' : 'failed')));
+	assert.deepEqual(indexed, outcome === 'success' ? [target] : []);
+});
+
+for (const outcome of ['success', 'redirect', 'http', 'partial import', 'state write']) it('preserves prior chunks through a multi-step manual resync with ' + outcome, async () => {
+	const parent = makeUrlDoc({ crawl_frontier: ['https://example.com/stale'], crawl_visited: ['https://example.com'] });
+	const state = makeCrawlStateModel();
+	const chunks = new Map([['old', 'previous'], ['obsolete', 'previous']]);
+	const captures = [];
+	let first = true;
+	class FakeCrawler {
+		constructor(options) { this.options = options; }
+		async run([url]) {
+			assert.equal(url, first ? parent.url : parent.url + '/next');
+			const response = makeHtmlResponse(!first && outcome === 'http' ? 500 : 200);
+			const loadedUrl = !first && outcome === 'redirect' ? parent.url : url;
+			await this.options.requestHandler({ request: { url, loadedUrl }, response, $: makeHtml(), enqueueLinks: async ({ transformRequestFunction }) => {
+				if (first) transformRequestFunction({ url: parent.url + '/next' });
+			} });
+		}
+	}
+	const deps = {
+		CheerioCrawler: FakeCrawler, CrawlState: state, ensureCollections: async () => {}, stepLimit: 1,
+		Url: {
+			findOneAndUpdate: (query, update) => ({ lean: async () => {
+				assert.equal(query.crawl_resync, parent.crawl_resync || null);
+				Object.assign(parent, update.$set);
+				return { ...parent };
+			} }),
+			updateOne: async (_query, update) => { Object.assign(parent, update.$set); },
+		},
+		importDocuments: async (_host, _type, docs) => {
+			for (const doc of docs) chunks.set(doc.id, doc.claim);
+			return docs.map(() => ({ success: first || outcome !== 'partial import' }));
+		},
+		captureCrawledPageIds: async (host, id, sources, { excludeClaimPrefix }) => {
+			assert.equal(host, parent.host_id);
+			assert.equal(id, parent._id);
+			assert.equal(sources, undefined);
+			captures.push(excludeClaimPrefix);
+			return [...chunks].filter(([, claim]) => !claim.startsWith(excludeClaimPrefix)).map(([id]) => id);
+		},
+		removeDocumentsByIds: async (_host, _type, ids) => {
+			assert.equal(parent.crawl_partial, false);
+			for (const id of ids) chunks.delete(id);
+		},
+		removeCrawledPages: async (_host, _ids, { claim }) => { for (const [id, token] of chunks) if (claim === token) chunks.delete(id); },
+	};
+	assert.equal(await crawlSite({ ...parent }, { ...deps, resetFailed: true }), 1);
+	assert.ok(parent.crawl_resync);
+	const prefix = parent.crawl_resync.split(':')[0] + '_';
+	assert.equal(parent.crawl_partial, true);
+	assert.deepEqual(captures, []);
+	assert.equal(chunks.size, 3);
+	first = false;
+	if (outcome === 'state write') state.bulkWrite = async () => { throw new Error('state write failed'); };
+	const finish = crawlSite({ ...parent }, deps);
+	if (outcome === 'state write') await assert.rejects(finish, /state write failed/);
+	else if (outcome === 'partial import') await assert.rejects(finish, /import incomplete/);
+	else await finish;
+	if (outcome === 'success' || outcome === 'redirect') {
+		assert.equal(parent.crawl_resync, null);
+		assert.deepEqual(captures, [prefix]);
+		assert.equal(chunks.size, outcome === 'redirect' ? 1 : 2);
+		assert.ok([...chunks.values()].every((token) => token.startsWith(prefix)));
+	} else {
+		assert.equal(chunks.get('old'), 'previous');
+		assert.equal(chunks.get('obsolete'), 'previous');
+		assert.equal(chunks.size, 3);
+	}
+});
+
+it('rejects an overlapping resync step after a faster worker publishes the same frontier', async () => {
+	const parent = makeUrlDoc({ crawl_resync: 'generation:step-one', crawl_partial: true, crawl_frontier_count: 1 });
+	const state = makeCrawlStateModel([{ host_id: parent.host_id, parent_url_id: parent._id, url: parent.url, normalized_url: parent.url + '/', status: 'queued' }]);
+	const paused = Promise.withResolvers();
+	const resume = Promise.withResolvers();
+	const imports = [];
+	let pause = true;
+	class FakeCrawler {
+		constructor(options) { this.options = options; }
+		async run([url]) {
+			await this.options.requestHandler({ request: { url }, response: makeHtmlResponse(), $: makeHtml(), enqueueLinks: async ({ transformRequestFunction }) => {
+				transformRequestFunction({ url: parent.url + '/next' });
+			} });
+			if (pause) {
+				pause = false;
+				paused.resolve();
+				await resume.promise;
+			}
+		}
+	}
+	const deps = {
+		CheerioCrawler: FakeCrawler, CrawlState: state, ensureCollections: async () => {},
+		Url: {
+			findOneAndUpdate: (query, update) => ({ lean: async () => {
+				if (query.crawl_resync !== parent.crawl_resync) return null;
+				Object.assign(parent, update.$set);
+				return { ...parent };
+			} }),
+			updateOne: async (query, update) => { if (!query.crawl_claim || query.crawl_claim === parent.crawl_claim) Object.assign(parent, update.$set); },
+		},
+		importDocuments: async (_host, _type, docs) => {
+			imports.push(...docs);
+			return docs.map(() => ({ success: true }));
+		},
+	};
+	const late = crawlSite({ ...parent }, deps);
+	await paused.promise;
+	assert.equal(await crawlSite({ ...parent }, deps), 1);
+	assert.notEqual(parent.crawl_resync, 'generation:step-one');
+	assert.ok(parent.crawl_partial);
+	resume.resolve();
+	assert.equal(await late, 0);
+	assert.equal(imports.length, 1);
 });
