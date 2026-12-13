@@ -50,6 +50,7 @@ test('chat previews filtered moves and accepts the exact suggested follow-up', a
 	const { writes, send, chat, guards } = chatFixture();
 	chat.SearchResults.prototype.list = async (filters, types) => {
 		assert.equal(filters.project_id, 'p1');
+		assert.equal(filters.query, 'onboarding');
 		assert.deepEqual([...types], ['notes']);
 		return { items: [{ id: 'a', type: 'notes', project_id: 'p1', version }] };
 	};
@@ -72,11 +73,24 @@ test('partial moves count actual writes and keep failed references for retry', a
 test('first-turn questions, URLs and mismatched actions do not create records', async () => {
 	const { chat, writes } = chatFixture();
 	chat.noteService.createNote = chat.memoryService.storeMemory = chat.urlService.saveUrl = async () => { writes.push('created'); return {}; };
-	for (const [action_type, query] of [['create_note', 'What is the name of the author?'], ['create_note', 'How do I create a note?'], ['create_note', 'Do not create a note'], ['create_memory', 'Remember the note?'], ['create_note', 'Remember this detail'], ['save_url', 'Review https://example.com']]) {
+	for (const [action_type, query] of [['create_note', 'What is the name of the author?'], ['create_note', 'How do I create a note?'], ['create_note', 'Do not create a note'], ['create_memory', 'Remember the note?'], ['create_memory', 'Remember when we shipped'], ['create_memory', 'Remember who wrote the proposal'], ['create_note', 'Remember this detail'], ['save_url', 'Review https://example.com']]) {
 		chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'action', action_type, params: { url: 'https://example.com' } });
 		for (const request of [chat.processChat, chat.processChatStream]) assert.equal((await request({ query })).answer, 'No change.');
 	}
 	assert.deepEqual(writes, []);
+});
+
+test('a move preview extracts the topic and type even if classification fails', async () => {
+	const { chat, send } = chatFixture();
+	chat.nlSearchCompletion = async () => { throw Error('offline'); };
+	const previews = [];
+	chat.SearchResults.prototype.list = async (filters, types) => {
+		previews.push([filters.query, ...types]);
+		return { items: [] };
+	};
+	await send('Move all emails about onboarding to project Archive');
+	await send('Move notes to project Archive');
+	assert.deepEqual(previews, [['onboarding', 'emails'], ['', 'notes']]);
 });
 
 test('a scoped move to the same project never searches other projects', async () => {

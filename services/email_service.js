@@ -56,7 +56,7 @@ export function createSystemTransport() {
 }
 
 export function wasEmailAccepted(delivery) {
-	return Array.isArray(delivery?.accepted) && delivery.accepted.length > 0;
+	return Array.isArray(delivery?.accepted) && delivery.accepted.length > 0 && !delivery.rejected?.length;
 }
 
 async function sendMail({ to, subject, html, text, from, replyTo }) {

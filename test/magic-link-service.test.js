@@ -39,7 +39,7 @@ describe('magic link flow hardening', () => {
 	});
 
 	it('returns false when no SMTP delivery occurs', async () => {
-		for (const delivery of [undefined, { accepted: [], rejected: ['owner@example.com'] }]) {
+		for (const delivery of [undefined, { accepted: [], rejected: ['owner@example.com'] }, { accepted: ['other@example.com'], rejected: ['owner@example.com'] }]) {
 			const result = await sendMagicLink('owner@example.com', null, {
 				userId: 'user-1',
 				generateLink: async () => ({ token: 'token-1' }),

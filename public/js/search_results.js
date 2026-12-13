@@ -22,6 +22,7 @@
 	const refreshes = new Map();
 	const tombstones = new Set();
 	const queuedEvents = new Map();
+	const selectionChanges = new Set();
 	const keyOf = (item) => item.type + ':' + item.id;
 	const setButtonLoading = (button, loading) => {
 		if (!button) return;
@@ -103,6 +104,7 @@
 		if (!root) return;
 		if (busy || loading) { queuedEvents.set(key, { type, id, created: created || queuedEvents.get(key)?.created }); return; }
 		if (!filters.per_page) return;
+		if (selectingAll) selectionChanges.add(key);
 		if (!created && !revisions.has(key) && !selected.has(key) && !tombstones.has(key) && !refreshes.has(key)) return;
 		const sequence = (refreshes.get(key) || 0) + 1;
 		refreshes.set(key, sequence);
@@ -330,6 +332,7 @@
 					return;
 				}
 				const epoch = generation;
+				selectionChanges.clear();
 				selectingAll = true;
 				updateSelection();
 				try {
@@ -339,7 +342,13 @@
 					selected.clear();
 					for (const item of data.items) {
 						const key = keyOf(item);
-						if (tombstones.has(key) || item.version < revisions.get(key)) continue;
+						if (tombstones.has(key)) continue;
+						// Never replace the version on screen with a newer, unseen selection.
+						if (selectionChanges.has(key) || (revisions.has(key) && item.version !== revisions.get(key))) {
+							if (!revisions.has(key)) revisions.set(key, item.version);
+							if (!selectionChanges.has(key) || !refreshes.has(key)) refreshItem(item.type, item.id);
+							continue;
+						}
 						selected.set(key, item);
 						revisions.set(key, item.version);
 					}
@@ -347,7 +356,7 @@
 					if (epoch === generation && request === selectionRequest) showError(error.message);
 				}
 				finally {
-					if (request === selectionRequest) selectingAll = false;
+					if (request === selectionRequest) { selectingAll = false; selectionChanges.clear(); }
 					updateSelection();
 				}
 			});

@@ -171,6 +171,25 @@ describe('search requests and live reconciliation', () => {
 		assert.equal(ui.control('search-total').textContent, '5 matching records');
 		assert.equal(ui.rows.size, 3);
 	});
+	it('keeps changed visible and concurrently removed off-page records out of Select All', async () => {
+		const ui = new SearchUI();
+		await ui.mount();
+		const selection = ui.selectAll();
+		const offPage = { ...note, id: '3' };
+		const newer = { ...note, version: '2' };
+		assert.equal(ui.live('deleted', '3'), undefined);
+		selection.resolve({ items: [newer, other, offPage] });
+		await tick();
+		assert.equal(ui.control('search-selected').textContent, '1 selected');
+		assert.equal(ui.rows.get('notes:1').querySelector().checked, false);
+		assert.deepEqual(ui.requests.map(request => request.body.id), ['1', '3']);
+		ui.requests.shift().resolve(response(newer));
+		ui.requests.shift().resolve(response(offPage, true));
+		await tick();
+		assert.equal(ui.control('search-total').textContent, '3 matching records');
+		assert.equal(ui.control('search-selected').textContent, '1 selected');
+		assert.equal(ui.rows.get('notes:1').querySelector().checked, false);
+	});
 	it('opens crawled page previews with the excerpt', async () => {
 		const ui = new SearchUI();
 		const page = { type: 'pages', _type: 'pages', id: 'page', excerpt: 'Read-only content' };

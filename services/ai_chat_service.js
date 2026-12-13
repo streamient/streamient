@@ -75,7 +75,7 @@ For action intents, extract params from the user message:
 - create_note: {"title": "...", "content": "..."}
 - create_memory: {"title": "...", "content": "..."} (also triggered by "remember this/that")
 - save_url: {"url": "..."}
-- move_to_project: {"item_type": "notes|memories|urls|emails", "project_name": "..."}
+- move_to_project: {"item_type": "notes|memories|urls|emails", "project_name": "..."}. Set query to the topic only, without the move command, item type or destination.
 - delete: {"item_type": "notes|memories|urls|emails"}`;
 
 /**
@@ -107,7 +107,8 @@ async function classifyIntent(hostId, query) {
 			if (parsed.intent === 'action' && parsed.action_type === 'move_to_project') {
 				if (!fallbackIntent) return { intent: 'conversation', query };
 				// Keep the destination as entered, even when the model guesses another name.
-				parsed.params = { ...parsed.params, project_id: null, project_name: fallbackIntent.params.project_name };
+				if (typeof parsed.query !== 'string' || !parsed.query.trim() || parsed.query === query) parsed.query = fallbackIntent.query;
+				parsed.params = { ...parsed.params, project_id: null, project_name: fallbackIntent.params.project_name, item_type: normalizeActionItemType(fallbackIntent.params.item_type) || parsed.params?.item_type };
 			}
 			return parsed;
 		}
@@ -128,13 +129,15 @@ function parseMoveCommand(query) {
 	if (!match) return null;
 	const projectName = (match[2] || match[3]).trim();
 	if (!projectName) return null;
-	return { text, subject: match[1], projectName };
+	return { subject: match[1], projectName };
 }
 
 export function inferActionIntent(query = '') {
 	const command = parseMoveCommand(query);
 	if (!command) return null;
-	return { intent: 'action', query: command.text, action_type: 'move_to_project', params: { item_type: 'records', project_name: command.projectName } };
+	const subject = command.subject.match(/^(?:all\s+)?(?:the\s+)?(records?|items?|notes?|memory|memories|urls?|emails?)\b\s*(?:(?:about|related to|matching|on|for)\s+)?(.*)$/i);
+	const item_type = normalizeActionItemType(subject?.[1]) || 'records';
+	return { intent: 'action', query: subject ? subject[2] : command.subject, action_type: 'move_to_project', params: { item_type, project_name: command.projectName } };
 }
 
 export function isEmailOnlyIntent(intent = {}) {
@@ -160,7 +163,7 @@ function hasExplicitActionLanguage(query = '', intent = {}) {
 	switch (intent.action_type) {
 		case 'move_to_project': return Boolean(parseMoveCommand(query));
 		case 'create_note': return /^(?:create|add|make|save|store|write)\s+(?:(?:a|the|this|new)\s+)*note\b/i.test(command);
-		case 'create_memory': return /^remember\s+\S|^(?:create|add|make|save|store)\s+(?:(?:a|the|this|new)\s+)*memory\b/i.test(command);
+		case 'create_memory': return /^remember\s+(?!(?:when|who|what|which|where|why|how|whether|if)\b)\S|^(?:create|add|make|save|store)\s+(?:(?:a|the|this|new)\s+)*memory\b/i.test(command);
 		case 'save_url': return /^(?:save|add|store|bookmark)\s+(?:(?:a|the|this|new)\s+)*(?:url\b|link\b|https?:\/\/)/i.test(command);
 		case 'delete': return /^(?:delete|remove|trash)\s+/i.test(command);
 		default: return false;
@@ -685,7 +688,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 				}
 				const candidates = await findMoveCandidates({
 					hostId,
-					query: intent.query || query,
+					query: intent.query ?? query,
 					searchProjectId: projectId,
 					excludeProjectId: finalProjectId,
 					includeEmails,

@@ -161,4 +161,4 @@ async (page) => {
 	} finally {
 		await page.reload();
 	}
-};
+}
