@@ -39,6 +39,26 @@ async function isolatedIndex(t) {
 	return { hostId, client, owner, project };
 }
 
+test('lost import responses remove only the failed batch from the real search index', integration, async (t) => {
+	const { hostId, client, owner, project } = await isolatedIndex(t);
+	const notes = await Note.create(['keep', 'uncertain one', 'uncertain two'].map((title) => ({ host_id: hostId, project: project._id, owner, title, text_content: title })));
+	assert.equal((await bulkIndexDocuments(hostId, 'notes', [notes[0]]))[0].success, true);
+	const documents = client.collections(buildCollectionName('notes', hostId)).documents();
+	const originalImport = documents.import;
+	try {
+		documents.import = async function (...args) {
+			await originalImport.apply(this, args);
+			throw new Error('Lost import response');
+		};
+		const results = await bulkIndexDocuments(hostId, 'notes', notes.slice(1));
+		assert.deepEqual(results.map((row) => row.success), [false, false]);
+		const hits = await documents.search({ q: '*', query_by: 'title', include_fields: 'title' });
+		assert.deepEqual(hits.hits.map((hit) => hit.document.title), ['keep']);
+	} finally {
+		documents.import = originalImport;
+	}
+});
+
 test('real Mongo and Typesense preserve a fresh publication after a delayed stale import', integration, async (t) => {
 	const { hostId, client, owner, project } = await isolatedIndex(t);
 	const old = await Note.create({ host_id: hostId, project: project._id, owner, title: 'Old A', text_content: 'Old content. '.repeat(600) });

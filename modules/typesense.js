@@ -11,6 +11,7 @@ import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIEL
 import { SearchFilters } from './search_filters.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
+import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -1052,6 +1053,40 @@ async function removeLegacyClaimlessChunks(host_id, type, sourceIds) {
 	}
 }
 
+// Each publication has a fresh UUID. Retrying these exact claims cannot
+// remove a later publication, even after the original source disappears.
+function deletePublicationClaims(host_id, type, source_ids, claims) {
+	const filter = claims.length === 1 ? `claim:=${exactFilterValue(claims[0])}` : `claim:=[${claims.map(exactFilterValue).join(',')}]`;
+	return removeDocumentsByFilter(host_id, type, `source_id:=[${source_ids.map(exactFilterValue).join(',')}] && ${filter}`, { batch_size: 250 });
+}
+
+async function discardPublications(host_id, type, rows) {
+	for (let i = 0; i < rows.length; i += INDEX_CLEANUP_BATCH_SIZE) {
+		const batch = rows.slice(i, i + INDEX_CLEANUP_BATCH_SIZE);
+		const source_ids = batch.map((row) => String(row._id));
+		const claims = batch.map((row) => row.index_claim);
+		try {
+			await deletePublicationClaims(host_id, type, source_ids, claims);
+		} catch (err) {
+			await IndexCleanup.create({ host_id, type, source_ids, claims });
+			log.error({ err, host_id, type, count: claims.length }, 'Queued failed index cleanup');
+		}
+	}
+}
+
+export async function retryIndexCleanup() {
+	const pending = await IndexCleanup.find({ retry_at: { $lte: new Date() } }).sort({ retry_at: 1 }).limit(10).lean();
+	for (const { _id, host_id, type, source_ids, claims } of pending) {
+		try {
+			await deletePublicationClaims(host_id, type, source_ids, claims);
+			await IndexCleanup.deleteOne({ _id, host_id });
+		} catch (err) {
+			await IndexCleanup.updateOne({ _id, host_id }, { $set: { retry_at: new Date(Date.now() + 60000) } });
+			log.error({ err, host_id, type }, 'Index cleanup retry failed');
+		}
+	}
+}
+
 /**
  * Shared claim/version-conditional publication for Mongo-backed types. Claims
  * each source row (atomically, version-guarded), imports claim-unique chunks,
@@ -1150,8 +1185,9 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		}
 	}
 
-	// Cleanup already succeeded. Keep only the current claim, which may have
-	// partial chunks. A concurrent publisher owns its own cleanup list.
+	// A failed response can hide a successful write, including one that arrived
+	// after a newer publisher already cleaned up this attempt.
+	await discardPublications(host_id, type, rejected);
 	for (let i = 0; i < rejected.length; i += BATCH_LIMIT) {
 		await model.updateMany({ host_id, $or: rejected.slice(i, i + BATCH_LIMIT) }, { $unset: { index_cleanup_claims: 1 } }, { timestamps: false });
 	}
@@ -1179,8 +1215,8 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	// Reconcile lost claims: remove only this worker's own chunks and requeue
 	// conditionally (still holding the claim + version) so a newer publisher's
 	// mark is never overwritten.
+	await discardPublications(host_id, type, staleDocs.map(({ sourceId, token }) => ({ _id: sourceId, index_claim: token })));
 	for (const { doc, sourceId, token, version } of staleDocs) {
-		await removeDocumentsBySourceIds(host_id, type, [sourceId], { claim: token });
 		await model.findOneAndUpdate(
 			{ _id: doc._id, host_id, ...version, index_claim: token },
 			{ $set: { is_indexed: false } },

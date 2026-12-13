@@ -1,7 +1,7 @@
 import { recoverAccountDeletions } from '../services/account_cleanup_service.js';
 import { Cron } from 'croner';
 import { reindexDue } from './crawler.js';
-import { runStreamientIndexer } from './typesense.js';
+import { retryIndexCleanup, runStreamientIndexer } from './typesense.js';
 import { User } from '../model/user.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
@@ -186,6 +186,7 @@ export function startScheduler() {
 		if (indexRunning) return;
 		indexRunning = true;
 		try {
+			await retryIndexCleanup().catch((err) => log.error({ err }, 'Index cleanup scan failed'));
 			const indexed = await runStreamientIndexer({ Note, Memory, Url, Email, ObsidianFile });
 			if (indexed > 0) log.info({ indexed }, 'Streamient indexer batch complete');
 		} catch (err) {

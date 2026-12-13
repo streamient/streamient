@@ -16,6 +16,7 @@ import { EmailLabel } from '../model/email_label.js';
 import { GitSyncLog } from '../model/git_sync_log.js';
 import fs from 'node:fs';
 import { User } from '../model/user.js';
+import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { McpWriteReceipt } from '../model/mcp_write_receipt.js';
 import { Memory } from '../model/memory.js';
@@ -52,7 +53,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('account-cleanup');
 
-export const HOST_SCOPED_MODELS = { Note, Memory, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
+export const HOST_SCOPED_MODELS = { Note, Memory, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
 
 const TENANT_COLLECTION_TYPES = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 

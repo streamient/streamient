@@ -2,7 +2,7 @@ import config from '../config.js';
 import { requireResourceQuota } from './subscription_access_service.js';
 import { Project } from '../model/project.js';
 import crypto from 'node:crypto';
-import mongoose, { queryForSave } from '../model/mongoose.js';
+import mongoose from '../model/mongoose.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -24,6 +24,11 @@ export async function requireActiveProject(hostId, projectId) {
 	return project._id;
 }
 
+// Normal drain is limited to ten seconds. A stalled deleter must still own
+// its request when it commits, even if another process reclaimed the gate.
+const deletionCutoff = () => new Date(Date.now() - 60_000);
+const availableProject = () => ({ $or: [{ 'deletion.requested_at': null }, { 'deletion.requested_at': { $lte: deletionCutoff() } }] });
+
 // Shared project write gate. A create/move/restore acquires a lease on the
 // destination project and holds it across the record insert. `deleteProject`
 // gates new writers, drains these leases, then checks blockers authoritatively
@@ -32,12 +37,10 @@ async function acquireProjectWorkImpl(hostId, projectId, ctx = {}) {
 	if (projectId !== undefined && (projectId === null || (typeof projectId !== 'string' && !(projectId instanceof mongoose.Types.ObjectId)))) throw Object.assign(new Error('Active project not found'), { status: 404, code: 'project_not_found' });
 	const key = `active_work.${crypto.randomUUID()}`;
 	const expiry = () => new Date(Date.now() + 5 * 60 * 1000);
-	const filter = projectId === undefined
-		? { host_id: hostId, is_active: true, is_default: true, 'deletion.requested_at': null }
-		: { _id: projectId, host_id: hostId, is_active: true, 'deletion.requested_at': null };
+	const filter = { host_id: hostId, is_active: true, ...(projectId === undefined ? { is_default: true } : { _id: projectId }), ...availableProject() };
 	let project;
 	try {
-		project = await Project.findOneAndUpdate(filter, { $set: { [key]: expiry() } }, { timestamps: false, returnDocument: 'after' }).select('_id').lean();
+		project = await Project.findOneAndUpdate(filter, { $set: { [key]: expiry() }, $unset: { deletion: '' } }, { timestamps: false, returnDocument: 'after' }).select('_id').lean();
 	} catch (err) {
 		if (err.name !== 'CastError') throw err;
 	}
@@ -101,7 +104,7 @@ export async function resolveRestoreProject(hostId, originalProjectId) {
 		// A foreign host's project ref must fail closed, not silently fall back.
 		if (String(original.host_id) !== String(hostId)) throw Object.assign(new Error('Active project not found'), { status: 404, code: 'project_not_found' });
 		if (original.is_active === true) {
-			if (original.deletion?.requested_at) throw Object.assign(new Error('Active project not found'), { status: 404, code: 'project_not_found' });
+			if (original.deletion?.requested_at && original.deletion.requested_at > deletionCutoff()) throw Object.assign(new Error('Active project not found'), { status: 404, code: 'project_not_found' });
 			return original._id;
 		}
 		// Inactive → fall through to the default project fallback.
@@ -265,14 +268,15 @@ async function drainProjectWork(host_id, projectId, timeoutMs = 10000) {
 }
 
 export async function deleteProject(host_id, projectId, ctx = {}) {
-	const project = await queryForSave(Project.findOne({ _id: projectId, host_id }));
+	const project = await Project.findOne({ _id: projectId, host_id }).lean();
 	if (!project) return null;
 	if (project.is_default) throw new Error('Cannot delete the default project');
 	if (project.is_active === false) return project;
 
 	// Gate new writers before draining. The gate write is authoritative: it only
 	// lands when the project is still active and no deletion is already pending.
-	const gate = await Project.findOneAndUpdate({ _id: projectId, host_id, is_active: true, 'deletion.requested_at': null }, { $set: { deletion: { requested_at: new Date() } } }, { timestamps: false, returnDocument: 'after' }).select('_id').lean();
+	const owner = crypto.randomUUID();
+	const gate = await Project.findOneAndUpdate({ _id: projectId, host_id, is_active: true, is_default: { $ne: true }, ...availableProject() }, { $set: { deletion: { owner, requested_at: new Date() } } }, { timestamps: false, returnDocument: 'after' }).select('_id').lean();
 	if (!gate) throw new Error('Cannot delete project: deletion already in progress');
 
 	try {
@@ -280,13 +284,17 @@ export async function deleteProject(host_id, projectId, ctx = {}) {
 		const deleteState = await getProjectDeleteStateAuthoritative(host_id, projectId);
 		if (deleteState.blockers.length) throw new Error(`Cannot delete project: has ${deleteState.blockers.join(', ')}`);
 
-		project.is_active = false;
-		await project.save();
+		const deleted = await Project.findOneAndUpdate(
+			{ _id: projectId, host_id, is_active: true, is_default: { $ne: true }, 'deletion.owner': owner, 'deletion.requested_at': { $gt: deletionCutoff() } },
+			{ $set: { is_active: false }, $unset: { deletion: '' } },
+			{ returnDocument: 'after' },
+		).lean();
+		if (!deleted) throw Object.assign(new Error('Cannot delete project: deletion expired, try again'), { status: 409, code: 'project_busy' });
 		emitToTenant(host_id, 'project:deleted', { _id: projectId });
 		if (ctx.user_id) audit.log({ action: 'delete', resource: 'project', resource_id: projectId, host_id, ...ctx });
-		return project;
+		return deleted;
 	} catch (err) {
-		await Project.updateOne({ _id: projectId, host_id }, { $unset: { deletion: '' } }, { timestamps: false }).catch(() => {});
+		await Project.updateOne({ _id: projectId, host_id, 'deletion.owner': owner }, { $unset: { deletion: '' } }, { timestamps: false }).catch(() => {});
 		throw err;
 	}
 }

@@ -188,26 +188,49 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 
 // A purged record can no longer carry its pending vault export. Keep the
 // original binding in the same transaction until the file change is durable.
-export async function deleteWithCleanup(type, model, filter, { manual = false } = {}) {
-	const receipt = await mongoose.connection.transaction(async (session) => {
+export async function deleteWithCleanup(type, model, filter) {
+	return mongoose.connection.transaction(async (session) => {
 		const projection = { _id: 1, host_id: 1, trashed_at: 1, 'obsidian_source.file_id': 1, 'obsidian_source.connection_id': 1 };
 		const doc = await model.findOneAndDelete(filter, { session, projection, lean: true });
 		if (!doc) return null;
 		const row = { type, host_id: doc.host_id, source_id: doc._id };
 		if (doc.obsidian_source?.file_id) Object.assign(row, { file_id: doc.obsidian_source.file_id, connection_id: doc.obsidian_source.connection_id, trashed_at: doc.trashed_at });
-		else if (manual) return row;
 		const [saved] = await TrashCleanup.create([row], { session });
 		return saved;
 	});
-	if (manual && receipt?.file_id) {
-		try {
-			await purgeVaultFile(receipt);
-			await TrashCleanup.deleteOne({ _id: receipt._id, host_id: receipt.host_id });
-		} catch (err) {
-			log.error({ err, type, source_id: receipt.source_id }, 'Vault purge queued for retention cleanup');
-		}
+}
+
+// Retention records errors in its summary. Manual deletes propagate search
+// failures to the caller and leave the same receipts for the next sweep.
+export async function cleanupDeletedItems(hostId, type, tsType, rows, ids, options, errors) {
+	if (!ids.length) return;
+	let referencesClean = true;
+	const recordError = (operation, err) => {
+		if (operation === 'graph_cleanup' || operation === 'typesense_cleanup') referencesClean = false;
+		errors?.push({ type, operation, host_id: hostId, count: ids.length, message: err?.message || String(err) });
+		log.error({ err, type, operation, host_id: hostId, count: ids.length }, 'Trash cleanup error');
+	};
+	// A failed operation leaves its receipt for the next run.
+	try { await options.removeGraphLinks(hostId, ids); } catch (err) { recordError('graph_cleanup', err); }
+	try {
+		await options.removeSearchDocuments(hostId, tsType, ids);
+	} catch (err) {
+		if (!errors) throw err;
+		recordError('typesense_cleanup', err);
 	}
-	return receipt;
+	const completed = [];
+	for (const row of rows) {
+		try {
+			if (row.file_id) await purgeVaultFile(row);
+			completed.push(row._id);
+		} catch (err) { recordError('vault_cleanup', err); }
+	}
+	if (!referencesClean || !completed.length) return;
+	try {
+		await TrashCleanup.deleteMany({ host_id: hostId, type, _id: { $in: completed } });
+	} catch (err) {
+		recordError('cleanup_ack', err);
+	}
 }
 
 async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
@@ -223,7 +246,7 @@ async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
 	for (const id of requestedIds) {
 		let doc;
 		try {
-			doc = await deleteWithCleanup(type, model, { _id: id, host_id, in_trash: true }, { manual: true });
+			doc = await deleteWithCleanup(type, model, { _id: id, host_id, in_trash: true });
 		} catch (err) {
 			if (err?.name !== 'CastError') throw err;
 			doc = null;
@@ -238,9 +261,8 @@ async function permanentDeleteItemsByType(host_id, type, ids, deps = {}) {
 	}
 
 	const deletedIds = docs.map((doc) => String(doc.source_id));
-	await removeGraphLinks(host_id, [...deletedIds, ...missingIds]).catch((err) => log.error({ err, type, host_id }, 'Trash graph cleanup failed'));
 	const absentIds = [...deletedIds, ...missingIds];
-	if (absentIds.length) await bulkRemoveFn(host_id, tsType, absentIds);
+	await cleanupDeletedItems(host_id, type, tsType, docs, absentIds, { removeGraphLinks, removeSearchDocuments: bulkRemoveFn });
 	if (currentDocs.length) {
 		await markIndexPending(model, host_id, currentDocs);
 		const results = await bulkIndexFn(host_id, tsType, currentDocs, { removeExisting: false });
@@ -323,20 +345,20 @@ export async function emptyTrash(host_id, deps = {}) {
 	for (const { type, model, tsType, candidates } of snapshots) {
 		const indexedDocs = await exportFn(host_id, tsType);
 		const indexedIds = uniqueIds(indexedDocs.map((doc) => doc.source_id || doc.id));
-		const mongoIds = [];
+		const receipts = [];
 		for (const { _id, trashed_at } of candidates) {
-			const receipt = await deleteWithCleanup(type, model, { _id, host_id, in_trash: true, trashed_at: trashed_at ?? null }, { manual: true });
-			if (receipt) mongoIds.push(String(receipt.source_id));
+			const receipt = await deleteWithCleanup(type, model, { _id, host_id, in_trash: true, trashed_at: trashed_at ?? null });
+			if (receipt) receipts.push(receipt);
 		}
 
+		const mongoIds = receipts.map((row) => String(row.source_id));
 		const deletedIds = new Set(mongoIds);
 		const candidateIds = uniqueIds([...indexedIds, ...mongoIds]);
 		const remainingDocs = await findExisting(model, host_id, indexedIds.filter((id) => !deletedIds.has(id)));
 		const remainingIds = new Set(remainingDocs.map((doc) => String(doc._id)));
 		const absentIds = candidateIds.filter((id) => !remainingIds.has(id));
-		await removeGraphLinks(host_id, absentIds).catch((err) => log.error({ err, type, host_id }, 'Trash graph cleanup failed'));
+		await cleanupDeletedItems(host_id, type, tsType, receipts, absentIds, { removeGraphLinks, removeSearchDocuments: bulkRemoveFn });
 		// Repair stale index entries for restored items. Leave new trash alone.
-		if (absentIds.length) await bulkRemoveFn(host_id, tsType, absentIds);
 		const restored = remainingDocs.filter((doc) => !doc.in_trash);
 		if (restored.length) {
 			await markIndexPending(model, host_id, restored);

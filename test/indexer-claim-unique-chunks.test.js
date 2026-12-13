@@ -1,3 +1,4 @@
+import { IndexCleanup } from '../model/index_cleanup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
@@ -297,8 +298,47 @@ test('rejected imports only retry the most recent partial publication', async (t
 		store.rejectImport = retry < 3;
 		const [result] = await publishClaimedDocuments(state.host_id, 'notes', model, [{ ...state }]);
 		assert.equal(result.success, !store.rejectImport);
-		assert.equal(store.deletes.length, retry);
+		assert.equal(store.deletes.length, retry + Math.min(3, retry + 1));
 		assert.equal(state.is_indexed, !store.rejectImport);
-		assert.deepEqual(storeChunkClaims(store), [state.index_claim]);
+		assert.deepEqual(storeChunkClaims(store), store.rejectImport ? [] : [state.index_claim]);
 	}
 });
+
+for (const offline of [false, true]) {
+	test(`late rejected chunks cannot survive a newer publication (cleanup offline: ${offline})`, async (t) => {
+		const state = baseState();
+		const store = { chunks: new Map(), deletes: [], imports: 0 };
+		const importGate = pausePoint();
+		t.after(fakeTypesense(store, { importGate }));
+		t.after(mockTenantWork());
+		t.after(mockCache());
+		const model = makeModel(state);
+		model.updateMany = async (filter) => {
+			assert.notEqual(filter.$or[0].index_claim, state.index_claim);
+			return { matchedCount: 0 };
+		};
+		const pending = [];
+		t.mock.method(IndexCleanup, 'create', async (row) => pending.push({ _id: 1, ...row }));
+		t.mock.method(IndexCleanup, 'find', () => ({ sort() { return this; }, limit() { return this; }, lean: async () => pending }));
+		t.mock.method(IndexCleanup, 'deleteOne', async () => pending.pop());
+		const { publishClaimedDocuments, retryIndexCleanup } = await import(`../modules/typesense.js?late-rejection=${offline}`);
+		const old = publishClaimedDocuments(state.host_id, 'notes', model, [{ ...state }]);
+		await importGate.arrivedP;
+		const oldToken = state.index_claim;
+		state.updatedAt = new Date(2000);
+		state.title = 'new';
+		assert.equal((await publishClaimedDocuments(state.host_id, 'notes', model, [{ ...state }]))[0].success, true);
+		store.failDelete = offline;
+		store.rejectImport = true;
+		importGate.release();
+		assert.equal((await old)[0].success, false);
+		if (offline) {
+			assert.deepEqual(pending[0].claims, [oldToken]);
+			store.failDelete = false;
+			await retryIndexCleanup();
+		}
+		assert.equal(pending.length, 0);
+		assert.equal(state.is_indexed, true);
+		assert.deepEqual(storeChunkClaims(store), [state.index_claim]);
+	});
+}

@@ -1,8 +1,7 @@
-import { purgeVaultFile } from './obsidian_sync_service.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
 import { removeDocumentsBySourceIds } from '../modules/typesense.js';
 import { removeLinksForItems } from './graph_service.js';
-import { deleteWithCleanup, TRASH_MODEL_MAP } from './trash_service.js';
+import { cleanupDeletedItems, deleteWithCleanup, TRASH_MODEL_MAP } from './trash_service.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('trash-retention');
@@ -30,28 +29,7 @@ async function cleanupReferences(type, tsType, receipts, options, errors) {
 	}
 	for (const [hostId, rows] of grouped) {
 		const ids = rows.map((row) => String(row.source_id));
-		const recordError = (operation, err) => {
-			errors.push({ type, operation, host_id: hostId, count: ids.length, message: err?.message || String(err) });
-			log.error({ err, type, operation, host_id: hostId, count: ids.length }, 'Trash retention cleanup error');
-		};
-		// A failed operation leaves its receipt for the next run.
-		const before = errors.length;
-		try { await options.removeGraphLinks(hostId, ids); } catch (err) { recordError('graph_cleanup', err); }
-		try { await options.removeSearchDocuments(hostId, tsType, ids); } catch (err) { recordError('typesense_cleanup', err); }
-		const referencesClean = errors.length === before;
-		const completed = [];
-		for (const row of rows) {
-			try {
-				if (row.file_id) await purgeVaultFile(row);
-				completed.push(row._id);
-			} catch (err) { recordError('vault_cleanup', err); }
-		}
-		if (!referencesClean || !completed.length) continue;
-		try {
-			await TrashCleanup.deleteMany({ host_id: hostId, type, _id: { $in: completed } });
-		} catch (err) {
-			recordError('cleanup_ack', err);
-		}
+		await cleanupDeletedItems(hostId, type, tsType, rows, ids, options, errors);
 	}
 }
 
