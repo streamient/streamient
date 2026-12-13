@@ -3,10 +3,11 @@ import { requireActiveProject, acquireProjectWrite } from './project_service.js'
 import { validatePublicUrl } from '../modules/public_url.js';
 import { Url } from '../model/url.js';
 import { queryForSave, textWindowProjection } from '../model/mongoose.js';
-import { searchCollection, indexDocument, removeDocument, syncCrawledPageProject } from '../modules/typesense.js';
+import { searchCollection, removeDocument, syncCrawledPageProject } from '../modules/typesense.js';
 import { extractUrlContent } from '../modules/url_content_extractor.js';
 import { emitToTenant } from '../modules/socket.js';
-import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
+import { trashSyncedItem } from './trash_service.js';
+import { invalidateGraphCache } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { saveScreenshot, saveScreenshotDataUrl, signScreenshotUrl } from '../modules/screenshot.js';
 import { normalizeUrl } from '../modules/screenshot.js';
@@ -261,23 +262,8 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 }
 
 export async function deleteUrl(host_id, urlId, ctx = {}) {
-	const urlDoc = await Url.findOneAndUpdate(
-		{ _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
-		{ returnDocument: 'after' },
-	);
-	let syncWarning;
-	if (urlDoc) {
-		await indexDocument(host_id, 'urls', urlDoc).catch((err) => log.error({ err }, 'Typesense trash index error'));
-		removeLinksForItem(host_id, urlId).catch((err) => log.error({ err }, 'Remove links error'));
-		emitToTenant(host_id, 'url:deleted', { _id: urlDoc._id, project: urlDoc.project, updatedAt: urlDoc.updatedAt, in_trash: true });
-		invalidateGraphCache(host_id).catch(() => {});
-		if (ctx.user_id) audit.log({ action: 'delete', resource: 'url', resource_id: urlId, host_id, ...ctx });
-		await syncStreamientItem('url', urlId, host_id, { item: urlDoc }).catch((err) => { log.error({ err, item_id: urlDoc._id }, 'Obsidian trash export deferred after saved deletion'); syncWarning = 'The item was moved to trash; Obsidian sync is pending.'; });
-	}
-	const result = ctx.compact ? urlDoc && (urlDoc.toObject?.() ?? urlDoc) : attachScreenshotUrl(urlDoc);
-	if (syncWarning && result) result.sync_warning = syncWarning;
-	return result;
+	const item = await trashSyncedItem(host_id, 'urls', urlId, ctx);
+	return ctx.compact ? item : attachScreenshotUrl(item);
 }
 
 export async function searchUrls(host_id, query, options = {}) {

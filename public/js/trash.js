@@ -157,9 +157,10 @@
 			var item = { type: el.dataset.type, id: el.dataset.id };
 			setButtonLoading(button, true);
 			try {
-				await api('POST', '/trash/restore', item);
+				var result = await api('POST', '/trash/restore', item);
 				removeTrashItems([item]);
-				showSuccess('Item restored');
+				if (result.item?.link_warning) showError(result.item.link_warning);
+				else showSuccess('Item restored');
 				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
@@ -313,9 +314,10 @@
 			if (!items.length) return;
 			setButtonLoading(batchRestoreBtn, true);
 			try {
-				await api('POST', '/trash/batch/restore', { items: items });
+				var result = await api('POST', '/trash/batch/restore', { items: items });
 				removeTrashItems(items);
-				showSuccess(items.length + ' items restored');
+				if (result.link_warning) showError(result.link_warning);
+				else showSuccess(result.message);
 				loadTrashCount();
 				refreshCounts();
 			} catch (err) {

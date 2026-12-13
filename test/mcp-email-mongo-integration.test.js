@@ -152,6 +152,14 @@ test('single and batch Trash restores rebuild email thread links after transacti
 	const batch = await batchRestore(host_id, [reply, parent].map(({ _id }) => ({ type: 'emails', id: String(_id) })), deps);
 	assert.equal(batch.length, 2);
 	await assertThreadLinks();
+
+	await trash(reply);
+	const failure = t.mock.method(GraphLink, 'bulkWrite', async () => { throw new Error('graph unavailable'); });
+	const pending = await restoreItem(host_id, 'emails', reply._id, deps);
+	assert.equal(failure.mock.callCount(), 2);
+	assert.match(pending.link_warning, /thread links/);
+	assert.equal(pending.in_trash, false);
+	assert.equal(pending.text_content, 'Keep this reply');
 });
 
 test('large inbox seeks across tied dates, legacy timestamps and bridges with a bounded cursor', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 60000 }, async (t) => {

@@ -4,9 +4,10 @@ import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Note } from '../model/note.js';
 import { textWindowProjection } from '../model/mongoose.js';
-import { searchCollection, indexDocument, removeDocument } from '../modules/typesense.js';
+import { searchCollection, removeDocument } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
-import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
+import { trashSyncedItem } from './trash_service.js';
+import { invalidateGraphCache } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
 import { syncStreamientItem, validateMarkdownUpdate } from './obsidian_sync_service.js';
@@ -169,23 +170,8 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 }
 
 export async function deleteNote(host_id, noteId, ctx = {}) {
-	const note = await Note.findOneAndUpdate(
-		{ _id: noteId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
-		{ returnDocument: 'after' },
-	);
-	let syncWarning;
-	if (note) {
-		await indexDocument(host_id, 'notes', note).catch((err) => log.error({ err }, 'Typesense trash index error'));
-		removeLinksForItem(host_id, noteId).catch((err) => log.error({ err }, 'Remove links error'));
-		emitToTenant(host_id, 'note:deleted', { _id: note._id, project: note.project, updatedAt: note.updatedAt, in_trash: true });
-		invalidateGraphCache(host_id).catch(() => {});
-		if (ctx.user_id) audit.log({ action: 'delete', resource: 'note', resource_id: noteId, host_id, ...ctx });
-		await syncStreamientItem('note', noteId, host_id, { item: note }).catch((err) => { log.error({ err, item_id: note._id }, 'Obsidian trash export deferred after saved deletion'); syncWarning = 'The item was moved to trash; Obsidian sync is pending.'; });
-	}
-	const result = ctx.compact ? note && { ...(note.toObject?.() ?? note) } : attachItemHtml('note', note);
-	if (syncWarning && result) result.sync_warning = syncWarning;
-	return result;
+	const item = await trashSyncedItem(host_id, 'notes', noteId, ctx);
+	return ctx.compact ? item : attachItemHtml('note', item);
 }
 
 export async function searchNotes(host_id, query, options = {}) {

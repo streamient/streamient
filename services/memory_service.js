@@ -3,9 +3,10 @@ import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Memory } from '../model/memory.js';
 import mongoose, { textWindowProjection } from '../model/mongoose.js';
-import { searchCollection, indexDocument, removeDocument } from '../modules/typesense.js';
+import { searchCollection, removeDocument } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
-import { invalidateGraphCache, removeLinksForItem } from './graph_service.js';
+import { trashSyncedItem } from './trash_service.js';
+import { invalidateGraphCache } from './graph_service.js';
 import * as audit from './audit_service.js';
 import { createLogger } from '../modules/logger.js';
 import { syncStreamientItem, validateMarkdownUpdate } from './obsidian_sync_service.js';
@@ -144,23 +145,8 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 }
 
 export async function deleteMemory(host_id, memoryId, ctx = {}) {
-	const mem = await Memory.findOneAndUpdate(
-		{ _id: memoryId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
-		{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
-		{ returnDocument: 'after' },
-	);
-	let syncWarning;
-	if (mem) {
-		await indexDocument(host_id, 'memory', mem).catch((err) => log.error({ err }, 'Typesense trash index error'));
-		removeLinksForItem(host_id, memoryId).catch((err) => log.error({ err }, 'Remove links error'));
-		emitToTenant(host_id, 'memory:deleted', { _id: mem._id, project: mem.project, updatedAt: mem.updatedAt, in_trash: true });
-		invalidateGraphCache(host_id).catch(() => {});
-		if (ctx.user_id) audit.log({ action: 'delete', resource: 'memory', resource_id: memoryId, host_id, ...ctx });
-		await syncStreamientItem('memory', memoryId, host_id, { item: mem }).catch((err) => { log.error({ err, item_id: mem._id }, 'Obsidian trash export deferred after saved deletion'); syncWarning = 'The item was moved to trash; Obsidian sync is pending.'; });
-	}
-	const result = ctx.compact ? mem && { ...(mem.toObject?.() ?? mem) } : attachItemHtml('memory', mem);
-	if (syncWarning && result) result.sync_warning = syncWarning;
-	return result;
+	const item = await trashSyncedItem(host_id, 'memories', memoryId, ctx);
+	return ctx.compact ? item : attachItemHtml('memory', item);
 }
 
 export async function recallMemory(host_id, query, options = {}) {

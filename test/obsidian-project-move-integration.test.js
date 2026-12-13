@@ -20,7 +20,7 @@ import { ObsidianChange } from '../model/obsidian_change.js';
 import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { Tenant } from '../modules/tenancy.js';
 import { SearchResults } from '../modules/search_results.js';
-import { buildCollectionName, getTypesenseClient } from '../modules/typesense.js';
+import { buildCollectionName, ensureCollections, getTypesenseClient } from '../modules/typesense.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
 import { permanentDelete, emptyTrash, getTrashCount, restoreItem } from '../services/trash_service.js';
 import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
@@ -240,6 +240,7 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 
 	await t.test('Trash totals include each saved deletion immediately, including a second trash cycle', async () => {
 		const source = { host_id: fixture.hostId, owner: fixture.user._id, project: fixture.projects[2]._id, title: 'Count fixture' };
+		await ensureCollections(fixture.hostId, { types: ['notes', 'memory', 'urls', 'emails'] });
 		const original = await getTrashCount(fixture.hostId);
 		for (const [type, Model, remove] of [['notes', Note, deleteNote], ['memories', Memory, deleteMemory], ['urls', Url, deleteUrl]]) {
 			const row = await Model.create({ ...source, content: 'Fixture text', url: 'https://example.test/count', normalized_url: 'https://example.test/count' });

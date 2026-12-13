@@ -6,9 +6,10 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
-import { bulkIndexDocuments, bulkRemoveDocuments, exportTrashDocuments, listTrashDocuments } from '../modules/typesense.js';
+import { indexDocument, bulkIndexDocuments, bulkRemoveDocuments, exportTrashDocuments, listTrashDocuments } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
-import { removeLinksForItems } from './graph_service.js';
+import * as audit from './audit_service.js';
+import { invalidateGraphCache, removeLinksForItems } from './graph_service.js';
 import { linkSavedEmail } from './email_ingest_service.js';
 import { createLogger } from '../modules/logger.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
@@ -103,6 +104,39 @@ async function markIndexPending(model, host_id, docs) {
 	await model.updateMany({ _id: { $in: ids }, host_id }, { $set: { is_indexed: false } }, { timestamps: false });
 }
 
+// Notes, memories and URLs share the same Trash and vault publication path.
+export async function trashSyncedItem(host_id, type, id, ctx) {
+	const { model, tsType } = getModelEntry(type);
+	const resource = eventTypeForTrashType(type);
+	const item = await mongoose.connection.transaction(async session => {
+		const deleted = await model.findOneAndUpdate(
+			{ _id: id, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: ctx.expected_updated_at } : {}) },
+			{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
+			{ returnDocument: 'after', session },
+		);
+		if (deleted) await removeLinksForItems(host_id, [deleted._id], session);
+		return deleted;
+	});
+	if (!item) return null;
+
+	// Publish the Trash anchor before clients refresh the index-backed badge.
+	const warnings = [];
+	const indexed = await indexDocument(host_id, tsType, item).catch(err => log.error({ err, host_id, id }, 'Typesense trash index error'));
+	if (!indexed?.success && indexed?.error !== 'stale') warnings.push('The Trash count will update when indexing finishes.');
+	emitToTenant(host_id, resource + ':deleted', { _id: item._id, project: item.project, updatedAt: item.updatedAt, in_trash: true });
+	invalidateGraphCache(host_id).catch(() => {});
+	if (ctx.user_id) audit.log({ action: 'delete', resource, resource_id: id, host_id, ...ctx });
+	try {
+		await syncStreamientItem(resource, id, host_id, { item });
+	} catch (err) {
+		log.error({ err, item_id: item._id }, 'Obsidian trash export deferred after saved deletion');
+		warnings.push('Obsidian sync is pending.');
+	}
+	const result = item.toObject?.() ?? item;
+	if (warnings.length) result.sync_warning = 'The item was moved to trash. ' + warnings.join(' ');
+	return result;
+}
+
 async function restoreItemsByType(host_id, type, ids, deps = {}) {
 	const { model, tsType } = getModelEntry(type);
 	const bulkIndexFn = deps.bulkIndexDocuments || bulkIndexDocuments;
@@ -151,7 +185,9 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 			await release();
 		}
 		if (doc) {
-			if (type === 'emails') await linkSavedEmail(doc, host_id);
+			if (type === 'emails' && await linkSavedEmail(doc, host_id)) {
+				doc = { ...(doc.toObject?.() ?? doc), link_warning: 'Email restored. Some thread links could not be rebuilt.' };
+			}
 			docs.push(doc);
 			continue;
 		}

@@ -277,7 +277,7 @@
 		var messages = [];
 		if (failedCount) messages.push(failedCount + ' item(s) failed' + (result.failed?.[0]?.error ? ': ' + result.failed[0].error : '') + (result.failures_truncated ? '. Only some failures are shown. Please narrow the selection to retry the remaining items.' : '.'));
 		if (result.interrupted) messages.push(result.interrupted);
-		if (result.warning_count) messages.push(result.warning_count + ' saved item(s) have Obsidian sync pending.');
+		if (result.warning_count) messages.push(result.warning_count + (action === 'delete' ? ' item(s) moved to Trash have pending updates.' : ' saved item(s) have Obsidian sync pending.'));
 		if (messages.length) showError((processed ? summary + '. ' : '') + messages.join(' '));
 		else if (processed) showSuccess(summary);
 		return !failedCount && !result.interrupted;

@@ -1629,7 +1629,8 @@ router.post('/trash/batch/restore', async (req, res) => {
 		if (!items?.length) return res.status(400).json({ error: 'items required' });
 
 		const restored = await trashService.batchRestore(req.host_id, items);
-		res.json({ message: `${restored.length} items restored`, restored: restored.length });
+		const warning = restored.find(item => item.link_warning)?.link_warning;
+		res.json({ message: `${restored.length} items restored`, restored: restored.length, ...(warning ? { link_warning: warning } : {}) });
 	} catch (err) {
 		log.error({ err }, 'Batch restore error');
 		res.status(500).json({ error: 'Batch restore failed' });
