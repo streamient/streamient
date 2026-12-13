@@ -53,15 +53,38 @@ function plainTextToEditorHtml(value = "") {
 	return value ? `<p>${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>")}</p>` : "";
 }
 
-function upsertRecord(items: RecordSummary[], record: RecordSummary, activeProjectId: string, filter: FeedFilter) {
-	const without = items.filter((item) => item.key !== record.key);
-	if (record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) return without;
-	return [record, ...without].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id));
+function upsertRecord(keys: Set<string>, key: string, record: RecordSummary | null, activeProjectId: string, filter: FeedFilter) {
+	if (!record || record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) {
+		keys.delete(key);
+		return null;
+	}
+	keys.add(key);
+	return record;
+}
+
+function mergeFeed(items: RecordSummary[], changes: Map<string, RecordSummary | null>) {
+	if (!changes.size) return items;
+	const additions = [...changes.values()].filter((item): item is RecordSummary => !!item);
+	const retained = items.filter((item) => !changes.has(item.key));
+	if (!additions.length) return retained.length === items.length ? items : retained;
+	// Existing pages are sorted. Only sort this batch before merging the two runs.
+	const compare = (a: RecordSummary, b: RecordSummary) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id);
+	additions.sort(compare);
+	const merged: RecordSummary[] = [];
+	let index = 0;
+	for (const item of retained) {
+		while (index < additions.length && compare(additions[index], item) < 0) merged.push(additions[index++]);
+		merged.push(item);
+	}
+	return merged.concat(additions.slice(index));
 }
 
 async function readFeedRecord(api: StreamientApi, type: string, id: string) {
 	try {
-		return (await api.record(type, id)).record;
+		const { record } = await api.record(type, id);
+		if (!record.content && !record.text_content) return record;
+		const { content, text_content, ...summary } = record;
+		return summary;
 	} catch (error) {
 		if (error instanceof ApiError && error.status === 404) return null;
 		throw error;
@@ -161,6 +184,7 @@ export function App() {
 	const catchupEvents = useRef(new Set<Map<string, number>>());
 	const feedEvents = useRef(new Map<string, RecordSummary | null>());
 	const feedVersions = useRef(new Map<string, number>());
+	const loadedKeys = useRef(new Set<string>());
 	const uploadControllers = useRef(new Map<string, AbortController>());
 	const displayedShare = useRef<SharePayload | null>(null);
 	const closingShare = useRef(false);
@@ -187,6 +211,7 @@ export function App() {
 		setChatting(false);
 		feedEvents.current.clear();
 		feedVersions.current.clear();
+		loadedKeys.current.clear();
 		feedKey.current = "";
 		liveEvents.current.clear();
 		for (const controller of uploadControllers.current.values()) controller.abort();
@@ -366,21 +391,46 @@ export function App() {
 		return () => { canceled = true; };
 	}, [api, applyBootstrap, bootstrapAttempt]);
 
-	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version = Date.parse(record?.updated_at || "")) => {
-		const latest = feedVersions.current.get(key);
-		const previous = feedEvents.current.get(key);
-		if (latest !== undefined && (version < latest || (version === latest && record && previous === null))) return;
-		if (Number.isFinite(version)) feedVersions.current.set(key, version);
-		for (const pending of catchupEvents.current) pending.set(key, version);
-		feedEvents.current.set(key, record);
+	const trimFeedHistory = useCallback(() => {
+		// Keep the loaded feed, pending reads and a short history for late events from other projects.
+		if (Math.max(feedVersions.current.size, feedEvents.current.size) <= loadedKeys.current.size + 512) return;
+		const evicted = new Map<string, RecordSummary | null>();
+		const history = new Set([...feedVersions.current.keys(), ...feedEvents.current.keys()]);
+		for (const key of history) {
+			if (history.size <= loadedKeys.current.size + 256) break;
+			if (loadedKeys.current.has(key) || liveEvents.current.has(key) || [...catchupEvents.current].some((pending) => pending.has(key))) continue;
+			if (feedEvents.current.has(key)) evicted.set(key, feedEvents.current.get(key)!);
+			feedVersions.current.delete(key);
+			feedEvents.current.delete(key);
+			history.delete(key);
+		}
+		if (evicted.size) api?.updateCachedRecords(evicted);
+	}, [api]);
+
+	const applyFeedRecords = useCallback((changes: { key: string; record: RecordSummary | null; version?: number }[]) => {
 		const scope = feedKey.current;
 		const epoch = sessionEpoch.current;
 		const [projectId, type] = scope.split(":");
-		setRecords((items) => {
-			if (epoch !== sessionEpoch.current || scope !== feedKey.current) return items;
-			return record ? upsertRecord(items, record, projectId, type as FeedFilter) : items.filter((item) => item.key !== key);
-		});
-	}, []);
+		const batch = new Map<string, RecordSummary | null>();
+		for (const { key, record, version = Date.parse(record?.updated_at || "") } of changes) {
+			const latest = feedVersions.current.get(key);
+			if (latest !== undefined && (version < latest || (version === latest && record && feedEvents.current.get(key) === null))) continue;
+			if (Number.isFinite(version)) {
+				feedVersions.current.delete(key);
+				feedVersions.current.set(key, version);
+			}
+			for (const pending of catchupEvents.current) pending.set(key, version);
+			feedEvents.current.set(key, record);
+			batch.set(key, upsertRecord(loadedKeys.current, key, record, projectId, type as FeedFilter));
+		}
+		if (!batch.size) return;
+		trimFeedHistory();
+		setRecords((items) => epoch === sessionEpoch.current && scope === feedKey.current ? mergeFeed(items, batch) : items);
+	}, [trimFeedHistory]);
+
+	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version?: number) => {
+		applyFeedRecords([{ key, record, version }]);
+	}, [applyFeedRecords]);
 
 	const loadFeed = useCallback(async (cursor = "", manual = false, projectId = activeProjectId) => {
 		if (!api || !projectId) return;
@@ -406,18 +456,26 @@ export function App() {
 					if (feedEvents.current.has(record.key)) feedEvents.current.set(record.key, record);
 				}
 			}
+			if (!cursor) loadedKeys.current.clear();
+			for (const record of result.value.records) {
+				if (superseded.has(record.key)) continue;
+				loadedKeys.current.add(record.key);
+				if (result.offline && !feedVersions.current.has(record.key)) feedVersions.current.set(record.key, Date.parse(record.updated_at));
+			}
+			const replay = new Map<string, RecordSummary | null>();
+			for (const [key, record] of feedEvents.current) {
+				if (!result.offline && !intervening.has(key)) continue;
+				replay.set(key, upsertRecord(loadedKeys.current, key, record, projectId, filter));
+			}
 			setRecords((current) => {
-				const page = result.value.records.flatMap((record) => {
-					if (!superseded.has(record.key)) return [record];
-					const known = current.find((item) => item.key === record.key && item.project_id === projectId);
-					return known ? [known] : [];
-				});
-				let items = cursor ? [...current, ...page.filter((record) => !current.some((item) => item.key === record.key))] : page;
-				for (const [key, record] of feedEvents.current) {
-					if (!result.offline && !intervening.has(key)) continue;
-					items = record === null ? items.filter((item) => item.key !== key) : upsertRecord(items, record, projectId, filter);
+				const known = new Map(current.map((record) => [record.key, record]));
+				const page = new Map(replay);
+				for (const record of result.value.records) {
+					if (page.has(record.key) || (cursor && known.has(record.key))) continue;
+					const item = superseded.has(record.key) ? known.get(record.key) : record;
+					if (item?.project_id === projectId) page.set(record.key, item);
 				}
-				return items;
+				return mergeFeed(cursor ? current : [], page);
 			});
 			setNextCursor(result.value.next_cursor);
 			setOffline(result.offline);
@@ -431,9 +489,10 @@ export function App() {
 				setLoadingMore(false);
 			}
 			catchupEvents.current.delete(intervening);
+			trimFeedHistory();
 			feedLoaded();
 		}
-	}, [api, activeProjectId, filter]);
+	}, [api, activeProjectId, filter, trimFeedHistory]);
 
 	useEffect(() => { if (view === "projects") void loadFeed(); }, [loadFeed, view]);
 
@@ -477,31 +536,57 @@ export function App() {
 				for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 			} finally { catchupEvents.current.delete(intervening); }
 			if (!stillCurrent()) return;
+			const batch = [];
 			for (const change of result.changes) {
 				const version = Date.parse(change.action === "upsert" ? change.record.updated_at : change.updated_at || "");
 				const seen = intervening.get(change.key);
 				if (seen !== undefined && !(version > seen)) continue;
 				if (change.action === "upsert") {
-					applyFeedRecord(change.key, change.record, version);
+					batch.push({ key: change.key, record: change.record, version });
 				} else {
 					if (Number.isFinite(version)) {
-						applyFeedRecord(change.key, null, version);
+						batch.push({ key: change.key, record: null, version });
 						continue;
 					}
 					const found = legacyDeletes.get(change.key);
-					if (found && (found.record || (feedVersions.current.get(change.key) === found.version && feedEvents.current.get(change.key) === found.previous))) applyFeedRecord(change.key, found.record);
+					if (found && (found.record || (feedVersions.current.get(change.key) === found.version && feedEvents.current.get(change.key) === found.previous))) batch.push({ key: change.key, record: found.record });
 				}
 			}
+			applyFeedRecords(batch);
 			changeCursor.current = result.next_cursor;
-			if (!result.has_more) break;
+			if (result.has_more) continue;
+			if (!result.supports_reconcile) return;
+			break;
 		}
-	}, [api, activeProjectId, filter, applyFeedRecord]);
+		// A purge or vault conversion leaves no tombstone in the ordinary changes stream.
+		const keys = [...loadedKeys.current];
+		const snapshot = feedLoad.current;
+		const cursor = changeCursor.current;
+		const valid = () => current() && snapshot === feedLoad.current && cursor === changeCursor.current;
+		for (let offset = 0; offset < keys.length && valid(); offset += 100) {
+			const intervening = new Map<string, number>();
+			catchupEvents.current.add(intervening);
+			try {
+				const { missing } = await api.reconcile(activeProjectId, keys.slice(offset, offset + 100));
+				if (!valid()) return;
+				const removed = missing.filter((key) => loadedKeys.current.has(key) && !intervening.has(key));
+				if (!removed.length) continue;
+				applyFeedRecords(removed.map((key) => ({ key, record: null, version: feedVersions.current.get(key) })));
+				api.updateCachedRecords(new Map(removed.map((key) => [key, null])), activeProjectId);
+			} finally { catchupEvents.current.delete(intervening); }
+		}
+		if (valid()) setOffline(false);
+	}, [api, activeProjectId, filter, applyFeedRecords]);
 
 	realtimeEventHandler.current = (event, payload) => {
 		if (!api) return;
 		const epoch = sessionEpoch.current;
 		if (event === "counts:refresh") { void refreshCounts(); return; }
-		if (event === "connection:reconnected") { void applyChanges().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); }); return; }
+		if (event === "connection:reconnected") {
+			void refreshCounts();
+			void applyChanges().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); });
+			return;
+		}
 		if (event.startsWith("note-import:")) {
 			const id = String(payload.id || "");
 			setUploads((current) => current.map((item) => item.session.id === id ? { ...item, session: payload as unknown as UploadSession } : item));

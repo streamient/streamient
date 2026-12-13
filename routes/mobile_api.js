@@ -103,6 +103,14 @@ router.get('/records/changes', requireOAuthScopes('knowledge:read'), async (req,
 	}
 });
 
+router.post('/records/reconcile', requireOAuthScopes('knowledge:read'), async (req, res) => {
+	try {
+		res.json(await mobileService.reconcileRecords(req.host_id, req.body?.project_id, req.body?.keys, { includeEmails: await emailAccess(req) }));
+	} catch (err) {
+		sendError(res, err, 'Record reconciliation failed');
+	}
+});
+
 router.get('/records/:type/:id', requireOAuthScopes('knowledge:read'), requireObjectId, async (req, res) => {
 	try {
 		const record = await mobileService.getRecord(req.host_id, req.params.type, req.params.id, { includeEmails: await emailAccess(req) });

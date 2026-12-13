@@ -1,3 +1,5 @@
+import type { RecordSummary, RecordsResponse } from "../types";
+
 const PREFIX = "streamient_cache:";
 
 export async function getCachedJson<T>(namespace: string, key: string): Promise<T | null> {
@@ -15,6 +17,27 @@ export async function setCachedJson(namespace: string, key: string, value: unkno
 		localStorage.setItem(`${PREFIX}${encodeURIComponent(namespace)}:${key}`, JSON.stringify({ cached_at: Date.now(), value }));
 		const keys = Object.keys(localStorage).filter((item) => item.startsWith(PREFIX));
 		if (keys.length > 80) for (const item of keys.slice(0, keys.length - 80)) localStorage.removeItem(item);
+	} catch {
+		// Cache writes are best effort.
+	}
+}
+
+// Fold evicted live versions into existing offline pages without changing their cursors.
+export function updateCachedRecords(namespace: string, changes: Map<string, RecordSummary | null>, projectId?: string) {
+	const prefix = `${PREFIX}${encodeURIComponent(namespace)}:records:${projectId ? projectId + ":" : ""}`;
+	try {
+		for (const key of Object.keys(localStorage)) {
+			if (!key.startsWith(prefix)) continue;
+			const page = JSON.parse(localStorage.getItem(key) || "null") as { value: RecordsResponse } | null;
+			if (!page?.value.records.some((item) => changes.has(item.key))) continue;
+			page.value.records = page.value.records.flatMap((item) => {
+				const next = changes.get(item.key);
+				if (next === undefined || (next && Date.parse(next.updated_at) < Date.parse(item.updated_at))) return [item];
+				if (!next || next.project_id !== item.project_id) return [];
+				return [{ ...item, title: next.title, excerpt: next.excerpt, updated_at: next.updated_at, metadata: next.metadata }];
+			});
+			localStorage.setItem(key, JSON.stringify(page));
+		}
 	} catch {
 		// Cache writes are best effort.
 	}

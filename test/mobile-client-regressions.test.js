@@ -14,7 +14,7 @@ class ApiError extends Error {
 
 async function compile(src, globals = {}) {
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
-	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
+	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
 	vm.runInContext(code, context);
 	return { exports: context.module.exports, context };
 }
@@ -25,7 +25,7 @@ const record = (id, project = 'P', time = '2026-10-23T00:00:00Z') => ({ key: 'no
 
 function block(start, end) { return app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start))); }
 
-const feedUpdater = block('function upsertRecord(', '\nfunction relativeTime') + block('const applyFeedRecord = useCallback', '\n\tconst loadFeed');
+const feedUpdater = block('function upsertRecord(', '\nfunction relativeTime') + block('const trimFeedHistory = useCallback', '\n\tconst loadFeed');
 const missingRecord = () => { throw new ApiError('Record not found', 404); };
 
 const serverA = { baseUrl: 'https://a.example', resourceUrl: 'https://a.example/api/v1' };
@@ -57,7 +57,7 @@ describe('Streamient Mobile client regressions', () => {
 	});
 
 	it('retry clears a transient bootstrap failure and loads the same session', async () => {
-		const effect = block('useEffect(() => {\n\t\tif (!api) { setBootstrap(null); return; }', '\n\tconst applyFeedRecord');
+		const effect = block('useEffect(() => {\n\t\tif (!api) { setBootstrap(null); return; }', '\n\tconst trimFeedHistory');
 		const result = { account: { host_id: 'host-A' }, user: { _id: 'user-A' } };
 		let requests = 0;
 		let loaded;
@@ -99,7 +99,7 @@ describe('Streamient Mobile client regressions', () => {
 	it('manual feed refresh rejects cached results and record errors', async () => {
 		let offline = false;
 		let result = { offline: true, value: { records: [], next_cursor: null } };
-		const { exports: f } = await compile(block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
+		const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
 			api: { records: async () => { if (result instanceof Error) throw result; return result; } }, activeProjectId: 'P', filter: 'all', useCallback: (fn) => fn,
 			feedSeq: { current: 0 }, setLoadingMore: noop, setFeedLoading: noop, setRecords: noop, setNextCursor: noop, setOffline: (value) => { offline = value; }, Swal: { fire: noop },
 		});
@@ -293,7 +293,7 @@ describe('Streamient Mobile client regressions', () => {
 		const feedSeq = { current: 0 };
 		const setRecords = (fn) => { state.records = fn(state.records); };
 		let resolveA;
-		const make = async (project) => (await compile(block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
+		const make = async (project) => (await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + '\nexport { loadFeed };', {
 			api: { records: () => project === 'A' ? new Promise((resolve) => { resolveA = resolve; }) : Promise.resolve({ value: { records: [record('B-note', 'B')], next_cursor: null }, offline: false }) },
 			activeProjectId: project, filter: 'all', useCallback: (fn) => fn, setRecords,
 			setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop, Swal: { fire: noop }, feedSeq, feedLoad: { current: Promise.resolve() }, feedKey: { current: '' },
@@ -989,10 +989,10 @@ it('later cached pages retain earlier live deletion and move protection within t
 	handler.current('note:deleted', { id: 'deleted' });
 	handler.current('note:updated', { id: 'moved' });
 	await new Promise((resolve) => setImmediate(resolve));
-	release({ value: { records: [record('second')], next_cursor: 'page3' }, offline: false });
+	release({ value: { records: [record('second', 'P', '2026-10-22T00:00:00Z')], next_cursor: 'page3' }, offline: false });
 	await second;
 	const third = f.loadFeed('page3');
-	release({ value: { records: [record('deleted'), record('moved'), record('third')], next_cursor: null }, offline: true });
+	release({ value: { records: [record('deleted'), record('moved'), record('third', 'P', '2026-10-21T00:00:00Z')], next_cursor: null }, offline: true });
 	await third;
 	assert.deepEqual(Array.from(rows, (row) => row.id), ['first', 'second', 'third']);
 });
@@ -1547,4 +1547,78 @@ it('resolves overlapping page and live records by version in either order', asyn
 		assert.equal(rows.length, 1);
 		assert.equal(Date.parse(rows[0].updated_at), 3);
 	}
+});
+
+it('reconnect checks all loaded pages, removes purged and converted rows, and preserves an intervening live edit', async () => {
+	const loaded = Array.from({ length: 104 }, (_, i) => record(String(999 - i)));
+	const converted = { ...record('vault'), key: 'memories:vault', type: 'memories' };
+	const edited = record(loaded[1].id, 'P', '2026-10-26T00:00:00Z');
+	const requested = [], cached = [];
+	let rows = [], release;
+	const { exports: f } = await compile(feedUpdater + block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")') + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { loadFeed, applyChanges, applyFeedRecord };', {
+		api: {
+			records: async ({ cursor }) => ({ value: { records: cursor ? loaded.slice(75) : loaded.slice(0, 75), next_cursor: cursor ? null : 'second' }, offline: true }),
+			changes: async () => ({ changes: [{ key: converted.key, action: 'upsert', record: converted }], supports_reconcile: true, next_cursor: 'next', has_more: false }),
+			reconcile: async (projectId, keys) => {
+				assert.equal(projectId, 'P');
+				requested.push(keys);
+				if (requested.length === 1) await new Promise((resolve) => { release = resolve; });
+				return { missing: keys.filter((key) => [loaded[0].key, edited.key, loaded[101].key].includes(key)) };
+			},
+			updateCachedRecords: (changes, projectId) => { assert.equal(projectId, 'P'); cached.push(...changes.keys()); },
+		},
+		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 },
+		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop,
+	});
+	await f.loadFeed();
+	await f.loadFeed('second');
+	const pending = f.applyChanges();
+	await new Promise((resolve) => setImmediate(resolve));
+	f.applyFeedRecord(edited.key, edited);
+	release();
+	await pending;
+	assert.deepEqual(requested.map((keys) => keys.length), [100, 5]);
+	assert.deepEqual(cached, [loaded[0].key, loaded[101].key]);
+	assert.equal(rows.length, 103);
+	assert.ok(rows.includes(converted));
+	assert.equal(rows[0], edited);
+	assert.ok(rows.includes(loaded[103]));
+	f.applyFeedRecord(loaded[0].key, loaded[0]);
+	assert.ok(!rows.some((row) => cached.includes(row.key)));
+});
+
+it('merges changes once per page, bounds unrelated history and folds evicted moves and deletes into the offline cache', async () => {
+	const localStorage = { getItem: (key) => localStorage[key], setItem: (key, value) => { localStorage[key] = value; }, removeItem: (key) => { delete localStorage[key]; } };
+	const { exports: cache } = await compile(read('apps/mobile/src/lib/cache.ts'), { localStorage });
+	const old = { records: [record('0'), record('1'), record('2')], next_cursor: 'page2' };
+	for (const name of ['A', 'B']) await cache.setCachedJson(name, 'records:P:all:first', old);
+	const active = record('active');
+	let updates = 0, rows = [], page = 0;
+	const { exports: f, context } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges, applyFeedRecord };', {
+		api: {
+			changes: async () => {
+				const changes = Array.from({ length: 100 }, (_, n) => {
+					const id = String(page * 100 + n);
+					const item = record(id, 'Q');
+					return id === '0' ? { key: item.key, action: 'delete', updated_at: item.updated_at } : { key: item.key, action: 'upsert', record: item };
+				});
+				if (page === 0) changes[2] = { key: active.key, action: 'upsert', record: active };
+				return { changes, next_cursor: String(++page), has_more: page < 20 };
+			},
+			updateCachedRecords: (changes) => cache.updateCachedRecords('A', changes),
+		},
+		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', sessionEpoch: { current: 0 },
+		setRecords: (update) => { updates++; rows = update(rows); },
+	});
+	await f.applyChanges();
+	assert.equal(updates, 20);
+	assert.deepEqual(Array.from(rows), [active]);
+	assert.ok(context.feedEvents.current.size <= 513);
+	assert.ok(context.feedVersions.current.size <= 513);
+	f.applyFeedRecord(active.key, null, Date.parse('2026-10-22T00:00:00Z'));
+	assert.deepEqual(Array.from(rows), [active]);
+	const revised = await cache.getCachedJson('A', 'records:P:all:first');
+	assert.equal(revised.next_cursor, 'page2');
+	assert.deepEqual(Array.from(revised.records, (item) => item.id), ['2']);
+	assert.equal((await cache.getCachedJson('B', 'records:P:all:first')).records.length, 3);
 });

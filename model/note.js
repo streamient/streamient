@@ -15,6 +15,7 @@ const noteSchema = new mongoose.Schema(
 		index_cleanup_claims: { type: [String], default: undefined, select: false },
 		in_trash: { type: Boolean, default: false },
 		trashed_at: { type: Date, default: null },
+		git_imported_at: Date, // First publication, independent of the original Git dates
 		git_source: {
 			repo_id: { type: mongoose.Schema.Types.ObjectId, ref: 'GitRepo' },
 			file_path: { type: String },
@@ -37,6 +38,8 @@ const noteSchema = new mongoose.Schema(
 );
 
 noteSchema.index({ host_id: 1, in_trash: 1, project: 1 });
+noteSchema.index({ host_id: 1, updatedAt: 1, _id: 1 });
+noteSchema.index({ host_id: 1, git_imported_at: 1, _id: 1 }, { partialFilterExpression: { git_imported_at: { $exists: true } } });
 noteSchema.index({ host_id: 1, in_trash: 1, project: 1, updatedAt: -1, _id: -1 });
 noteSchema.index({ is_indexed: 1, in_trash: 1 });
 noteSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });

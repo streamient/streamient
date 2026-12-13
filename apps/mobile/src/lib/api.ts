@@ -1,7 +1,7 @@
-import { clearCachedJson, getCachedJson, setCachedJson } from "./cache";
+import { clearCachedJson, getCachedJson, setCachedJson, updateCachedRecords } from "./cache";
 import { refreshTokens } from "./auth";
 import { uriChunk, uriSize } from "./nativeFile";
-import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
+import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordSummary, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
 
 type RequestOptions = { body?: unknown; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; signal?: AbortSignal };
 
@@ -157,6 +157,14 @@ export class StreamientApi {
 	changes(cursor: string) {
 		const params = new URLSearchParams({ cursor });
 		return this.request<ChangesResponse>(`/api/v1/mobile/records/changes?${params}`);
+	}
+
+	reconcile(projectId: string, keys: string[]) {
+		return this.request<{ missing: string[] }>("/api/v1/mobile/records/reconcile", { body: { project_id: projectId, keys } });
+	}
+
+	updateCachedRecords(changes: Map<string, RecordSummary | null>, projectId?: string) {
+		if (this.cacheEnabled) updateCachedRecords(this.cacheNamespace, changes, projectId);
 	}
 
 	record(type: string, id: string) {

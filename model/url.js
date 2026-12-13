@@ -41,6 +41,7 @@ const urlSchema = new mongoose.Schema(
 );
 
 urlSchema.index({ host_id: 1, in_trash: 1, project: 1 });
+urlSchema.index({ host_id: 1, updatedAt: 1, _id: 1 });
 urlSchema.index({ host_id: 1, in_trash: 1, project: 1, createdAt: -1, _id: -1 });
 urlSchema.index({ host_id: 1, project: 1, normalized_url: 1, in_trash: 1 });
 urlSchema.index({ is_indexed: 1, in_trash: 1 });

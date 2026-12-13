@@ -92,9 +92,10 @@ test('mobile lists and changes project bounded body previews in MongoDB', async 
 	assert.deepEqual((await listRecords('tenant', { limit: 2 })).records, []);
 	const cursor = Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), id: '000000000000000000000000' })).toString('base64url');
 	assert.deepEqual((await getChanges('tenant', { cursor, limit: 2 })).changes, []);
-	assert.equal(reads.length, 8);
+	assert.equal(reads.length, 10);
 	assert.ok(reads.slice(0, 4).every(({ filter, sort, limit }) => filter.in_trash.$ne === true && sort.updatedAt === -1 && limit === 3));
-	assert.ok(reads.slice(4).every(({ filter, sort, limit }) => filter.in_trash === undefined && sort.updatedAt === 1 && limit === 3));
+	assert.ok(reads.slice(4).every(({ filter, sort, limit }) => filter.in_trash === undefined && (sort.updatedAt === 1 || sort.git_imported_at === 1) && limit === 3));
+	assert.equal(reads.filter(({ sort }) => sort.git_imported_at === 1).length, 2);
 });
 
 test('account export excludes trash for all four record models and scopes all archive queries', async (t) => {
