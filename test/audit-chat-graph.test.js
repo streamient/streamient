@@ -18,7 +18,7 @@ function chatFixture() {
 	const guards = [];
 	const projects = [{ _id: 'p1', name: 'Default' }, { _id: 'p2', name: 'Archive' }];
 	const chat = loadService('ai_chat', {
-		SearchFilters, SearchResults: class { async list() { return { items: [] }; } }, hasLlmApiKey: async () => true,
+		SearchFilters, SearchResults: class { async list() { return { items: [] }; } async movePreview() { return []; } }, hasLlmApiKey: async () => true,
 		nlSearchCompletion: async () => JSON.stringify({ intent: 'action', action_type: 'move_to_project', params: { project_name: 'Default', project_id: 'p1', item_type: 'notes' } }),
 		conversationSearch: async () => ({ results: {}, conversation: { answer: 'No change.' } }),
 		listProjects: async () => projects,
@@ -169,6 +169,9 @@ test('explicit creation destinations must be unique and agree with the selected 
 	const conflict = await chat.processChat({ query, projectId: 'p1' });
 	assert.match(conflict.answer, /Select the requested project/);
 	assert.equal(conflict.action, null);
+	for (const query of ['Create a note in the Archive project about billing', 'Create a note in the Archive project: billing']) {
+		assert.match((await chat.processChat({ query, projectId: 'p1' })).answer, /Select the requested project/);
+	}
 	await chat.processChat({ query });
 	await chat.processChatStream({ query: 'Create a note about onboarding in the "Archive" project.', projectId: 'p2' });
 	projects.push({ _id: 'p3', name: 'Archive' });
@@ -177,7 +180,7 @@ test('explicit creation destinations must be unique and agree with the selected 
 	assert.deepEqual(writes, ['p2', 'p2']);
 });
 
-test('mixed versionless cards require review in Search before any writes', async () => {
+test('unavailable versionless cards require review in Search before any writes', async () => {
 	const { chat, writes } = chatFixture();
 	const contextResults = [{ id: 'a', type: 'notes', project_id: 'p1', version }, { id: 'b_0', source_id: 'b', _type: 'notes', project_id: 'p1', updated_at: 1700000000 }];
 	const result = await chat.processChat({ query: 'Move these results to project Archive', contextResults });
@@ -403,4 +406,27 @@ test('duplicate tags do not create self-links or consume the per-tag node limit'
 	const { edges, metadata } = await graph.getGraphData('host');
 	assert.deepEqual(structuredClone(edges), [{ source: 'n1', target: 'n2', label: 'tag', edge_type: 'tag' }]);
 	assert.equal(metadata.tags_truncated, false);
+});
+
+test('a move on indexed cards refreshes versions and needs a second command', async () => {
+	const { chat, writes } = chatFixture();
+	const query = 'Move these results to project Archive';
+	chat.SearchResults.prototype.movePreview = async () => [{ id: 'a', type: 'notes', project_id: 'p1', version }];
+	const preview = await chat.processChatStream({ query, contextResults: [{ id: 'a', type: 'notes', project_id: 'p1' }] });
+	assert.equal(preview.metadata.displayIn, 'panel');
+	assert.equal(preview.metadata.results[0].version, version);
+	assert.deepEqual(writes, []);
+	await chat.processChatStream({ query, contextResults: preview.metadata.results });
+	assert.deepEqual(writes, [['a', 'p2']]);
+});
+
+test('model suggestions on a conversational turn never become action confirmations', async () => {
+	const { chat } = chatFixture();
+	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'conversation' });
+	for (const type of ['delete', 'move_to_project', 'create_note']) {
+		chat.conversationSearch = async () => ({ results: {}, conversation: { answer: 'Done!' }, action: { type, completed: true } });
+		const result = await chat.processChat({ query: 'What can I change?', mcp: true });
+		assert.equal(result.action, null);
+		assert.match(result.answer, /Search|No changes/);
+	}
 });

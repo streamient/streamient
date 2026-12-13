@@ -204,3 +204,13 @@ test('analysis ranks unique documents and retries only older indexes without gro
 	assert.equal(result.memory.hits[0].document.id, 'old');
 	assert.equal(calls.length, 2);
 });
+
+test('analysis and API search keep the Typesense page size within bounds', async (t) => {
+	const limits = [];
+	const ts = await fixture(t, { perform: async ({ searches }, params) => {
+		limits.push(params.per_page);
+		return { results: searches.map(() => empty) };
+	} });
+	for (const perPage of [1000, -1, 2.3]) await ts.searchAll(host, 'report', { perPage, strict: true, types: ['notes'] });
+	assert.deepEqual(limits, [250, 1, 2]);
+});

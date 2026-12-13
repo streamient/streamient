@@ -58,13 +58,13 @@ export async function runTrialLifecycle({
 	sendExpiredEmail = sendTrialExpiredEmail,
 } = {}) {
 	const threeDaysFromNow = new Date(now.getTime() + 3 * DAY_MS);
-	const fourDaysFromNow = new Date(now.getTime() + 4 * DAY_MS);
+	const twoDaysFromNow = new Date(now.getTime() + 2 * DAY_MS);
 	const tomorrow = new Date(now.getTime() + DAY_MS);
 
 	const threeDayUsers = await userModel.find({
 		trial_source: 'no_card',
 		subscription_status: 'trialing',
-		trial_ends_at: { $gte: threeDaysFromNow, $lt: fourDaysFromNow },
+		trial_ends_at: { $gt: twoDaysFromNow, $lte: threeDaysFromNow },
 		trial_reminder_3d_sent_at: null,
 	});
 

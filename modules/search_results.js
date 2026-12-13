@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import config from '../config.js';
 import { SearchFilters } from './search_filters.js';
-import { searchCollection } from './typesense.js';
+import { compactSearchHit, searchCollection } from './typesense.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -55,11 +55,18 @@ export class SearchResults {
 		let hits = indexed.hits || [];
 		if (Model && hits.length) {
 			const ids = hits.map((hit) => hit.document.source_id || hit.document.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
-			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select(selectionOnly ? '_id updatedAt' : '-embedding -html_content').lean();
+			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select(selectionOnly ? '_id updatedAt' : '-embedding -html_content -attachment_text_content').lean();
 			const byId = new Map(docs.map((doc) => [String(doc._id), doc]));
+			const pattern = type === 'emails' && !selectionOnly ? new RegExp(RegExp.escape(filters.query), 'iu') : null;
 			hits = hits.flatMap((hit) => {
 				const doc = byId.get(String(hit.document.source_id || hit.document.id));
-				return doc ? [{ document: this.row(type, doc, filters, selectionOnly) }] : [];
+				if (!doc) return [];
+				const item = this.row(type, doc, filters, selectionOnly);
+				if (pattern && hit.document.attachment_text_content) {
+					const { match_field, match_offset, excerpt } = compactSearchHit(hit, (text) => text.search(pattern)).document;
+					if (match_field === 'attachment_text_content') Object.assign(item, { match_field, match_offset, excerpt });
+				}
+				return [{ document: item }];
 			});
 		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters, selectionOnly) }));
 		return { found: indexed.found || 0, page, hits };
@@ -97,6 +104,20 @@ export class SearchResults {
 			return [...items.values()];
 		}));
 		return collections.flat();
+	}
+
+	// Re-read only the displayed cards, in batches, before asking for move confirmation.
+	async movePreview(items, projectId) {
+		const filters = SearchFilters.parse({ project_id: projectId });
+		const mongo = SearchFilters.mongo(this.hostId, filters);
+		const groups = Object.groupBy(items, (item) => item.type);
+		const rows = await Promise.all(this.types(filters, Object.keys(SearchResults.operations)).map(async (type) => {
+			const ids = groups[type]?.map((item) => item.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
+			if (!ids?.length) return [];
+			const docs = await this.models[type].find({ ...mongo, _id: { $in: ids } }).select('title subject url project updatedAt tags').lean();
+			return docs.filter((doc) => doc.project && doc.updatedAt && String(doc.project) !== this.excludeProjectId).map((doc) => this.row(type, doc, filters));
+		}));
+		return rows.flat();
 	}
 
 	async refresh(input) {

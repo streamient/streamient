@@ -264,7 +264,7 @@ describe('no-card trial scheduler lifecycle', () => {
 			_id: 'user-3d',
 			email: 'three@example.com',
 			name: 'Three',
-			trial_ends_at: new Date(now.getTime() + 3.5 * 24 * 60 * 60 * 1000),
+			trial_ends_at: new Date(now.getTime() + 2.5 * 24 * 60 * 60 * 1000),
 		};
 		const twentyFourHourUser = {
 			_id: 'user-24h',
@@ -480,7 +480,7 @@ it('trial expiry rechecks eligibility and skips a paid upgrade, extended trial, 
 
 it('concurrent schedulers claim a reminder once before sending', async () => {
 	const now = new Date();
-	const user = { _id: 'trial', trial_ends_at: new Date(now.getTime() + 3.5 * 86400000) };
+	const user = { _id: 'trial', trial_ends_at: new Date(now.getTime() + 2.5 * 86400000) };
 	let claimed = false;
 	let sends = 0;
 	const userModel = {
@@ -511,14 +511,14 @@ it('the next scheduled scan retries rejected 3-day and 24-hour notices within th
 	const [, schedule] = source.match(/new Cron\('([^']+)', async \(\) => \{\s*try \{\s*const summary = await runTrialLifecycle\(\)/);
 	const [now, next] = new Cron(schedule, { paused: true, timezone: 'UTC' }).nextRuns(2, new Date('2026-01-01T08:59:59Z'));
 	assert.equal(next - now, 3600000);
-	for (const [field, hours] of [['trial_reminder_3d_sent_at', 90], ['trial_reminder_24h_sent_at', 20]]) {
+	for (const [field, hours] of [['trial_reminder_3d_sent_at', 72], ['trial_reminder_24h_sent_at', 20]]) {
 		const user = { _id: 'trial', email: 'owner@example.com', trial_ends_at: new Date(+now + hours * 3600000) };
 		let sends = 0;
 		const userModel = {
 			find: async (query) => {
 				if (query[field] !== null || user[field]) return [];
 				const end = query.trial_ends_at;
-				return user.trial_ends_at >= (end.$gte || end.$gt) && user.trial_ends_at < (end.$lt || end.$lte) ? [user] : [];
+				return user.trial_ends_at > end.$gt && user.trial_ends_at <= end.$lte ? [user] : [];
 			},
 			updateOne: async (query, update) => {
 				if ((user[field] ?? null) !== query[field]) return { matchedCount: 0 };
@@ -528,6 +528,8 @@ it('the next scheduled scan retries rejected 3-day and 24-hour notices within th
 		};
 		const send = async () => ++sends === 1 ? { accepted: [], rejected: [user.email] } : { accepted: [user.email] };
 		const scan = (now) => runTrialLifecycle({ now, userModel, send3DayEmail: send, send24HourEmail: send });
+		await scan(new Date(+now - 5 * 3600000));
+		assert.equal(sends, 0);
 		await scan(now);
 		await Promise.all([scan(next), scan(next)]);
 		assert.equal(sends, 2);

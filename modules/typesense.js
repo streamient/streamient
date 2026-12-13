@@ -1782,7 +1782,7 @@ export async function searchAll(host_id, query, options = {}) {
 	if (!types.length) return {};
 	if (options.strict) await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
-	const requested = options.perPage || 5;
+	const requested = Math.min(TYPESENSE_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.perPage) || 5)));
 	// Rank distinct documents so long files do not consume the entire context.
 	const searches = types.map((type) => {
 		const includeFields = resolveIncludeFields(options.include_fields, type);
@@ -1911,7 +1911,7 @@ function readMcpCursor(scope, cursor) {
 	return { expires, page, counts };
 }
 
-function mcpHit(hit, matchIndex) {
+export function compactSearchHit(hit, matchIndex) {
 	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
@@ -2063,7 +2063,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
 				if (hits.length < Math.min(limit, found - offset)) throw changedMcpSearch();
-				const selected = hits.slice(0, limit).map((hit) => mcpHit(hit, query ? matchIndex : null));
+				const selected = hits.slice(0, limit).map((hit) => compactSearchHit(hit, query ? matchIndex : null));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
 			// A publication may complete while the continuation or refill is in flight.
@@ -2591,25 +2591,7 @@ You MUST respond with valid JSON only. No markdown, no text outside JSON.
 - Keep responses concise (1-2 sentences)
 - If no relevant results, say so honestly
 
-## ACTIONS
-When the user asks to perform an action, include an action object:
-{
-  "response": "Description of what will happen",
-  "item_ids": ["id1"],
-  "action": {
-    "type": "create_note|create_memory|save_url|move_to_project|delete",
-    "params": { ... }
-  }
-}
-
-Action types and params:
-- create_note: { "title": "...", "content": "...", "project_id": "..." }
-- create_memory: { "title": "...", "content": "...", "project_id": "..." }
-- save_url: { "url": "...", "project_id": "..." }
-- move_to_project: { "item_ids": ["..."], "item_type": "notes|memories|urls|emails", "project_id": "..." }
-- delete: { "item_ids": ["..."], "item_type": "notes|memories|urls|emails", "confirmation_required": true }
-
-Always include project_id in action params. If the user doesn't specify a project, ask which project to use.`;
+This conversation is read-only. Keep action null. Never claim that a record changed or request confirmation. For moves or deletions, tell the user to open Search in the web app, select records and choose Move or Delete.`;
 }
 
 /**

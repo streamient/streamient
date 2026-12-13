@@ -46,3 +46,17 @@ test('legacy chat sends one complete event per token and only one terminal event
 		signal.throwIfAborted();
 	}), []);
 });
+
+test('MCP keyword chat keeps matching attachment evidence after loading the email record', async () => {
+	const { SearchResults } = await import('../modules/search_results.js');
+	const id = '507f1f77bcf86cd799439011';
+	const doc = { _id: id, subject: 'Report', text_content: 'Unrelated body' };
+	const emails = { find: () => ({ select: () => ({ lean: async () => [doc] }) }) };
+	const document = { source_id: id, attachment_text_content: 'receipt', attachment_offset: 2800, total_chars: 2807 };
+	const search = new SearchResults('host', { models: { emails }, secret: 'test', search: async () => ({ found: 1, hits: [{ document }] }) });
+	const { items } = await search.list({ types: ['emails'], query: 'receipt' });
+	const [hit] = slimChatResults(items);
+	assert.equal(hit.excerpt, 'receipt');
+	assert.deepEqual(hit.read_args, { id, include_attachment_text: true, attachment_only: true, attachment_offset: 2800 });
+	assert.equal(hit.attachment_text_content, undefined);
+});

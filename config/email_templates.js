@@ -78,7 +78,7 @@ const emailTemplates = {
 		],
 	},
 	trial_ending_3_days: {
-		subject: 'Your Streamient trial ends in 3 days',
+		subject: 'Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
 <p>When your Pro trial ends, your workspace returns to Free. You keep your data. Choose Pro to continue using Pro features.</p>
@@ -92,7 +92,7 @@ const emailTemplates = {
 		],
 	},
 	trial_ending_24_hours: {
-		subject: 'Your Streamient trial ends in 24 hours',
+		subject: 'Final reminder: Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
 <p>Your workspace will return to Free unless you choose Pro. You can still access your account and keep your data.</p>

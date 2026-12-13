@@ -513,7 +513,7 @@ export function normalizeContextMoveResults(results = [], finalProjectId = null,
 	return normalized.slice(0, 100);
 }
 
-async function moveContextResultsToProject({ hostId, finalProjectId, target, contextResults, includeEmails, signal, ctx }) {
+async function moveContextResultsToProject({ hostId, projectId, finalProjectId, target, contextResults, includeEmails, signal, ctx }) {
 	const items = normalizeContextMoveResults(contextResults, finalProjectId);
 	if (!items.length) {
 		return {
@@ -526,11 +526,12 @@ async function moveContextResultsToProject({ hostId, finalProjectId, target, con
 
 	// Indexed analysis and conversation cards have no reviewed MongoDB version.
 	if (items.some((item) => !item.project_id || !Number.isFinite(Date.parse(item.version)) || new Date(item.version).toISOString() !== item.version)) {
+		const results = await new SearchResults(hostId, { includeEmails, excludeProjectId: finalProjectId }).movePreview(items, projectId);
 		return {
-			answer: 'These cards lack a verified version or source project. Nothing moved. Open Search, review the current records, select them and choose Move.',
-			results: [],
+			answer: results.length ? `Nothing moved. Review the ${results.length} current records shown. To confirm, send "Move these results to project ${target}".` : 'Nothing moved. Open Search, review the current records, select them and choose Move.',
+			results,
 			action: { type: 'move_to_project', completed: false, attempted: 0, moved: 0 },
-			displayIn: 'chat',
+			displayIn: 'panel',
 		};
 	}
 
@@ -564,14 +565,16 @@ async function findMoveCandidates({ hostId, query, searchProjectId, excludeProje
 	return new SearchResults(hostId, { includeEmails, excludeProjectId }).list({ query, project_id: searchProjectId }, types);
 }
 
+const MOVE_GUIDANCE = 'This conversation cannot move previous results. Open Search in the Streamient web app, select the records and choose Move.';
+const DELETE_GUIDANCE = 'Chat cannot delete records. Open Search, select the records and choose Delete. Confirm to move them to Trash.';
 export async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, mcp = false, signal, ctx = {} }) {
 	const actionType = intent.action_type;
 	const params = intent.params || {};
 	const moving = actionType === 'move_to_project';
 	const moveCards = moving && resultReferenceMoveRequest(query);
 	const reply = { results: [], action: null, conversationId, displayIn: moving && !moveCards ? 'panel' : 'chat' };
-	if (actionType === 'delete') return { ...reply, answer: 'Chat cannot delete records. Open Search, select the records and choose Delete. Confirm to move them to Trash.' };
-	if (mcp && moveCards) return { ...reply, answer: 'MCP chat cannot move previous results. Open Search in the Streamient web app, select the records and choose Move.' };
+	if (actionType === 'delete') return { ...reply, answer: DELETE_GUIDANCE };
+	if (mcp && moveCards) return { ...reply, answer: MOVE_GUIDANCE };
 
 	// A classifier's project fields cannot authorize a create in another project.
 	const projects = await listProjects(hostId);
@@ -580,7 +583,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 	if (moving) {
 		project = findProjectByName(projects, params.project_name);
 	} else {
-		const destination = String(query || '').trim().match(/\s(?:in|into|to|under)\s+(?:the\s+)?(?:project\s+(.+?)|(.+?)\s+project)[.!]?$/i);
+		const destination = String(query || '').trim().match(/\s(?:in|into|to|under)\s+(?:the\s+)?(?:project\s+(.+?)[.!]?$|(.+?)\s+project\b)/i);
 		if (destination) {
 			const name = (destination[1] || destination[2]).trim().replace(/^["'“](.+)["'”]$/, '$1');
 			project = findProjectByName(projects, name);
@@ -649,7 +652,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 
 			case 'move_to_project': {
 				if (moveCards) {
-					const result = await moveContextResultsToProject({ hostId, finalProjectId, target: project.name, contextResults, includeEmails, signal, ctx });
+					const result = await moveContextResultsToProject({ hostId, projectId, finalProjectId, target: project.name, contextResults, includeEmails, signal, ctx });
 					return { ...result, conversationId };
 				}
 				const { items, total } = await findMoveCandidates({ hostId, query: intent.query ?? query, searchProjectId: projectId, excludeProjectId: finalProjectId, includeEmails, itemType: normalizeActionItemType(params.item_type) });
@@ -693,13 +696,15 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
 		signal,
 	});
 
+	// Older conversation models can still suggest actions. Only handleAction can report a write.
+	const guidance = action?.type === 'delete' ? DELETE_GUIDANCE : action?.type === 'move_to_project' ? MOVE_GUIDANCE : 'No changes were made. Use a direct command to create a record.';
 	const flatResults = flattenResults(results);
 	const hasResults = flatResults.length > 0;
 
 	return {
-		answer: conversation.answer,
-		results: hasResults ? flatResults : [],
-		action,
+		answer: action ? guidance : conversation.answer,
+		results: flatResults,
+		action: null,
 		conversationId: conversation.conversationId,
 		displayIn: hasResults ? 'panel' : 'chat',
 	};

@@ -57,7 +57,7 @@ To move records through chat, ask for a preview. For example, type `Move notes a
 
 If the name matches more than one project or none at all, chat asks for clarification. Chat skips records that changed after the preview. Review those records again in Search before retrying. A search limited to Work cannot bring records from other projects into Work.
 
-A new preview replaces the previous selection, even if it finds no matches. The move command applies only to the records shown. If chat cannot verify a card, review the current record in **Search**.
+A new preview replaces the previous selection, even if it finds no matches. The move command applies only to the records shown. If a card came from an analysis or conversation, chat can refresh the records first. Review the new preview before repeating the move command. If no records remain, check **Search**.
 
 ## How It Works
 

@@ -358,3 +358,15 @@ describe('AI exact-tag routing', () => {
 		assert.equal(result.conversationId, null);
 	});
 });
+
+it('refreshes move previews in one scoped batch per permitted type, excluding the destination and trash', async () => {
+	const docs = [Records.record(1), Records.record(2, { project: OTHER }), Records.record(3, { in_trash: true }), Records.record(4, { host_id: 'elsewhere' })];
+	const notes = new Records(docs);
+	const calls = mock.method(notes, 'find');
+	const search = new SearchResults('tenant-one', { models: { notes }, excludeProjectId: OTHER, includeEmails: false, secret: 'test' });
+	const refs = docs.map(({ _id }) => ({ type: 'notes', id: _id }));
+	const preview = await search.movePreview([...refs, { type: 'emails', id: PROJECT }]);
+	assert.equal(calls.mock.callCount(), 1);
+	assert.deepEqual(preview.map((row) => [row.id, row.version]), [[docs[0]._id, VERSION]]);
+	assert.deepEqual(await search.movePreview(refs, OTHER), []);
+});
