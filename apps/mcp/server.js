@@ -71,8 +71,8 @@ function logMcpRequest(event) {
   log[level]({ event: 'mcp_request', ...event }, `mcp ${event?.transport || 'http'} ${event?.method || ''}`.trim());
 }
 
-async function createServer(apiAuth, { projectId, claims, userAgent, transport, cacheKey, needsProject, direct, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey, clientIp } = {}) {
-  const api = new ApiClient(API_BASE_URL, apiAuth, clientIp);
+async function createServer(apiAuth, { projectId, claims, userAgent, transport, cacheKey, needsProject, direct, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey, clientIp, requestSignal } = {}) {
+  const api = new ApiClient(API_BASE_URL, apiAuth, clientIp, requestSignal);
   const bootstrapStart = performance.now();
   const bootstrap = direct || await resolveBootstrap(api, { projectId, cacheKey, needsProject });
   if (!direct) knownRetrievalVersion = bootstrap.retrievalVersion;
@@ -252,6 +252,11 @@ if (stdio) {
   // Shared handler for all methods on /mcp and /mcp/app
   const handleMcp = (toolProfile = MCP_TOOL_PROFILES.FULL) => async (req, res) => {
     const requestStart = performance.now();
+    // Stateless HTTP has no shared transport to receive a later cancellation notification.
+    const disconnect = new AbortController();
+    res.once('close', () => {
+      if (!res.writableFinished) disconnect.abort();
+    });
     const method = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping'].includes(req.body?.method) ? req.body.method : req.method;
     const metrics = { method, transport: 'streamable-http', tool_profile: toolProfile };
     res.once('finish', () => logMcpRequest({ ...metrics, duration_ms: performance.now() - requestStart, status: res.statusCode, success: res.statusCode < 400 }));
@@ -272,7 +277,7 @@ if (stdio) {
       const direct = req.method === 'POST' && directToolOptions(req.body, effectiveProfile, knownRetrievalVersion);
       const { server, api, bootstrapMs, bootstrapCacheHit, registrationMs } = await createServer(authContext.apiAuth, {
         clientIp: McpRateLimit.getClientIp(req), projectId, claims, userAgent, cacheKey, toolProfile: effectiveProfile, rateLimitKey,
-        direct, needsProject: needsDefaultProject(req.body), transport: metrics.transport,
+        direct, needsProject: needsDefaultProject(req.body), transport: metrics.transport, requestSignal: disconnect.signal,
       });
       const version = method === 'initialize' ? req.body.params?.clientInfo : null;
       Object.assign(metrics, clientInfo({ claims, userAgent, version }), { bootstrap_ms: bootstrapMs, bootstrap_cache_hit: bootstrapCacheHit, registration_ms: registrationMs });
@@ -281,9 +286,10 @@ if (stdio) {
         // Local rejections (including SDK validation and limits) still need auth.
         const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
         await server.connect(transport);
-        const request = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
-        const response = await transport.handleRequest(request, { parsedBody: req.body });
+        const webRequest = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
+        const response = await transport.handleRequest(webRequest, { parsedBody: req.body });
         if ((direct.directSearch && api.lastStatus === 404) || api.retrievalChanged) knownRetrievalVersion = undefined;
+        if (disconnect.signal.aborted) return;
         if (!api.lastStatus) await api.get('/features');
         if ([401, 403].includes(api.lastStatus)) return sendRequestError(res, { status: api.lastStatus });
         return res.status(response.status).set(Object.fromEntries(response.headers)).send(Buffer.from(await response.arrayBuffer()));
@@ -292,6 +298,7 @@ if (stdio) {
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch (err) {
+      if (disconnect.signal.aborted) return;
       if (!res.headersSent) sendRequestError(res, err);
       else log.error({ status: err.status }, 'Error handling Streamient MCP response');
     }

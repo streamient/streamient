@@ -11,8 +11,11 @@ import { getRequiredScopesForTool } from '../../../modules/oauth.js';
 // Catalog handlers close over the API. Keep credentials out of the cached
 // definitions, even when concurrent requests use different accounts.
 const currentApi = new AsyncLocalStorage();
-const scopedApi = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, (...args) => currentApi.getStore()[method](...args)]));
-Object.defineProperty(scopedApi, 'directSearch', { get: () => currentApi.getStore()?.directSearch });
+const scopedApi = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, (...args) => {
+	const { api, signal } = currentApi.getStore();
+	return api[method](...args, signal);
+}]));
+Object.defineProperty(scopedApi, 'directSearch', { get: () => currentApi.getStore()?.api.directSearch });
 const definitions = new Map();
 const defaultProjectTools = new Set(['create_note', 'store_memory', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
 const directReads = new Set(['read_note', 'read_memory', 'read_email', 'read_url', 'read_page', 'read_vault_file', 'list_emails', 'list_projects', 'get_project', 'get_graph', 'get_links', 'traverse_graph', 'get_email_thread']);
@@ -79,7 +82,7 @@ export function buildMcpServer(api, options = {}) {
 	for (const { name, handler, config } of entries) {
 		const run = (params, extra) => {
 			if (defaultProjectId && defaultProjectTools.has(name) && !params?.project_id) params = { ...params, project_id: defaultProjectId };
-			return currentApi.run(api, handler, params, extra);
+			return currentApi.run({ api, signal: extra.signal }, handler, params, extra);
 		};
 		const invoke = wrapHandler ? wrapHandler(name, run, server) : run;
 		server.registerTool(name, config, async (params, extra) => {

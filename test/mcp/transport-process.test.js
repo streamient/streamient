@@ -20,6 +20,7 @@ async function backend(t) {
 	app.use('/api/v1', (req, res, next) => {
 		if (!app.legacyRead && app.retrievalVersion >= 5) res.set('X-Streamient-Retrieval-Version', String(app.retrievalVersion));
 		requests.push({ url: req.url, auth: req.headers.authorization, client: req.headers['x-mcp-client'], body: req.body });
+		if (app.intercept?.(req, res)) return;
 		if (app.failure && !req.url.startsWith('/features')) {
 			const { status, code, retry, message = 'sensitive-backend-message' } = app.failure;
 			if (retry) res.set('Retry-After', retry);
@@ -133,6 +134,41 @@ test('persistent v4 stdio searches keep scoped filters and fail closed on downgr
 	child.stdin.end();
 });
 
+test('stdio cancellation aborts only the corresponding upstream tool request', { timeout: 15000 }, async t => {
+	const { app, url } = await backend(t);
+	const { child } = start(t, [], { 'ACCESS-TOKEN': 'local-token', API_BASE_URL: url });
+	const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	send({ id: 1, ...init });
+	assert.equal(JSON.parse((await lines.next()).value).id, 1);
+	send({ method: 'notifications/initialized' });
+
+	const tools = [
+		{ request: call('search_knowledge', { query: 'search' }), path: '/search/knowledge' },
+		{ request: call('chat', { query: 'chat' }), path: '/chat' },
+		{ request: call('get_project_counts'), path: '/counts' },
+	].map(tool => ({ ...tool, started: Promise.withResolvers(), closed: Promise.withResolvers() }));
+	app.intercept = (req, res) => {
+		const tool = tools.find(item => item.path === req.path);
+		if (!tool) return false;
+		res.once('close', tool.closed.resolve);
+		tool.started.resolve(res);
+		return true;
+	};
+	for (const [index, tool] of tools.entries()) send({ id: index + 2, ...tool.request });
+	const inflight = await Promise.all(tools.map(tool => tool.started.promise));
+	for (const [index, tool] of tools.slice(0, 2).entries()) {
+		send({ method: 'notifications/cancelled', params: { requestId: index + 2, reason: 'test cancellation' } });
+		await tool.closed.promise;
+		assert.ok(inflight.slice(index + 1).every(res => !res.destroyed));
+	}
+	inflight[2].json({ notes: 1 });
+	const reply = JSON.parse((await lines.next()).value);
+	assert.equal(reply.id, 4);
+	assert.equal(reply.result.structuredContent.data.notes, 1);
+	child.stdin.end();
+});
+
 async function startHttp(t, settings = {}) {
 	const { app, requests, url } = await backend(t);
 	const env = {
@@ -155,6 +191,32 @@ async function startHttp(t, settings = {}) {
 	};
 	return { app, requests, invoke, child, logs, port };
 }
+
+test('stateless HTTP disconnect aborts a direct tool fetch upstream', { timeout: 15000 }, async t => {
+	const { app, invoke, port } = await startHttp(t);
+	app.retrievalVersion = 5;
+	await invoke(init);
+	const started = Promise.withResolvers();
+	const closed = Promise.withResolvers();
+	app.intercept = (req, res) => {
+		if (req.path !== '/search/mcp') return false;
+		res.once('close', closed.resolve);
+		started.resolve();
+		return true;
+	};
+	const controller = new AbortController();
+	const request = fetch(`http://127.0.0.1:${port}/mcp`, {
+		method: 'POST',
+		headers: { authorization: 'Token shared-token', accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...call('search_notes', { query: 'example' }) }),
+		signal: controller.signal,
+	});
+	await started.promise;
+	controller.abort();
+	await assert.rejects(request, { name: 'AbortError' });
+	await closed.promise;
+	assert.equal((await invoke(call('get_project_counts'))).structuredContent.data.notes, 1);
+});
 
 test('HTTP validates warm calls and grants, isolates clients, and logs only bounded attribution and timings', { timeout: 20000 }, async t => {
 	const { app, requests, invoke, child, logs, port } = await startHttp(t);

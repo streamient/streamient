@@ -80,7 +80,7 @@ describe('Streamient CLI application', () => {
 		const data = { notes: { hits: [] }, next_cursor: cursor };
 		const { application, stdout } = harness({ result: { structuredContent: { data } } });
 		assert.equal(await application.run(['knowledge', 'search', 'records', '--table']), EXIT_CODES.SUCCESS);
-		assert.match(stdout.value, /^key\s+value/);
+		assert.match(stdout.value, /^\(no results\)/);
 		assert.equal(stdout.value.trimEnd().split('\n').at(-1), `next_cursor: ${cursor}`);
 	});
 

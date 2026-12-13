@@ -4,13 +4,14 @@ import { ApiError } from './errors.js';
  * API client for MCP server to communicate with the main Streamient app.
  */
 export class ApiClient {
-  constructor(baseUrl, token, clientIp = null) {
+  constructor(baseUrl, token, clientIp = null, requestSignal) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.auth = typeof token === 'string'
       ? { scheme: 'Token', token }
       : { scheme: token?.scheme || 'Token', token: token?.token || '' };
     this.mcpClient = null;
     this.clientIp = clientIp;
+    this.requestSignal = requestSignal;
   }
 
   setMcpClient(clientInfo) {
@@ -23,7 +24,7 @@ export class ApiClient {
       : { scheme: token?.scheme || 'Token', token: token?.token || '' };
   }
 
-  async request(method, path, body) {
+  async request(method, path, body, signal) {
     const url = `${this.baseUrl}/api/v1${path}`;
     const headers = {
       'Content-Type': 'application/json',
@@ -31,7 +32,7 @@ export class ApiClient {
     };
     if (this.clientIp) headers['X-Forwarded-For'] = this.clientIp;
     if (this.mcpClient) headers['X-MCP-Client'] = this.mcpClient;
-    const options = { method, headers, signal: AbortSignal.timeout(30000) };
+    const options = { method, headers, signal: AbortSignal.any([AbortSignal.timeout(30000), this.requestSignal, signal].filter(Boolean)) };
 
     if (body && method !== 'GET') {
       options.body = JSON.stringify(body);
@@ -49,16 +50,16 @@ export class ApiClient {
     return response.json();
   }
 
-  get(path) {
-    return this.request('GET', path);
+  get(path, signal) {
+    return this.request('GET', path, undefined, signal);
   }
-  post(path, body) {
-    return this.request('POST', path, body);
+  post(path, body, signal) {
+    return this.request('POST', path, body, signal);
   }
-  put(path, body) {
-    return this.request('PUT', path, body);
+  put(path, body, signal) {
+    return this.request('PUT', path, body, signal);
   }
-  delete(path) {
-    return this.request('DELETE', path);
+  delete(path, signal) {
+    return this.request('DELETE', path, undefined, signal);
   }
 }

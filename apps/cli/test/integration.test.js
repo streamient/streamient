@@ -34,7 +34,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 			},
 			post: async (path, body) => {
 				if (path === '/memories?mcp=compact') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
-				if (path === '/search/knowledge') return { results: { notes: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }] } };
+				if (path === '/search/knowledge') return { results: { notes: { hits: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }], found: 4, page: 1 } }, next_cursor: 'next-results' };
 				if (path.endsWith('/git-repos')) return { repo: { _id: '507f1f77bcf86cd799439066', repo_url: body.repo_url } };
 				return {};
 			},
@@ -71,7 +71,12 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 
 		const search = await run(['knowledge', 'search', 'release decision', '--per-page', '3']);
 		assert.equal(search.code, EXIT_CODES.SUCCESS);
-		assert.equal(JSON.parse(search.stdout).notes[0].title, 'Release decision');
+		assert.equal(JSON.parse(search.stdout).notes.hits[0].title, 'Release decision');
+		const searchTable = await run(['knowledge', 'search', 'release decision', '--per-page', '3', '--table']);
+		assert.equal(searchTable.code, EXIT_CODES.SUCCESS);
+		assert.match(searchTable.stdout, /notes\s+507f1f77bcf86cd799439022\s+Release decision/);
+		assert.match(searchTable.stdout, /notes\s+page: 1\s+found: 4\s+has_more: true/);
+		assert.match(searchTable.stdout, /next_cursor: next-results/);
 
 		const graph = await run(['graph', 'show']);
 		assert.equal(graph.code, EXIT_CODES.SUCCESS);
