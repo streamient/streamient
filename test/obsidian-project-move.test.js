@@ -5,6 +5,8 @@ beforeProject(() => { restoreProject = mockActiveProject(); });
 afterProject(() => { restoreProject(); });
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
+import { Project } from '../model/project.js';
+import { GraphLink } from '../model/graph_link.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -152,4 +154,104 @@ it('queues cleanup of a replaced Markdown record in the projection transaction w
 		assert.equal(file[to], 'new');
 	}
 	assert.deepEqual(receipts, [{ host_id: 'tenant', type: 'notes', source_id: 'old' }, { host_id: 'tenant', type: 'memories', source_id: 'old' }]);
+});
+
+it('rejects extension changes that would leave a linked Markdown record attached to a binary file', async () => {
+	const revision = mock.method(ObsidianRevision, 'create', async () => {});
+	for (const field of ['note', 'memory', 'url']) {
+		const file = { _id: 'file', [field]: 'record', path: 'Draft.md', revision: 1, blob: 'old' };
+		for (const operation of ['rename', 'update', 'restore']) {
+			await assert.rejects(syncTest.commitFile({}, file, operation, { path: 'Draft.txt' }), { status: 409, code: 'markdown_type_change' });
+			assert.equal(file.path, 'Draft.md');
+		}
+	}
+	assert.equal(revision.mock.callCount(), 0);
+});
+
+it('sets the vault owner only when creating a Markdown projection', async () => {
+	for (const [type, Model] of [['note', Note], ['memory', Memory], ['url', Url]]) {
+		const file = { _id: 'file', host_id: 'tenant', project: 'project', path: 'Draft.md' };
+		const raw = `---\nstreamient_type: ${type}\nurl: https://example.com\n---\nBody`;
+		mock.method(Model, 'create', async (data) => ({ _id: 'item', ...data }));
+		const record = await syncTest.emitBuffer.run([], () => syncTest.projectMarkdownFile(file, raw, 'creator'));
+		assert.equal(record.owner, 'creator');
+		mock.method(Model, 'findOneAndUpdate', async (_, update) => {
+			if (update.$set) assert.equal(Object.hasOwn(update.$set, 'owner'), false);
+			return { ...record, ...update.$set };
+		});
+		const updated = await syncTest.emitBuffer.run([], () => syncTest.projectMarkdownFile(file, raw, 'other'));
+		assert.equal(updated.owner, 'creator');
+	}
+});
+
+it('rechecks each incomplete export and its exact binding before unlinking or deleting history', async () => {
+	const connection = { _id: 'conn', host_id: 'tenant', project: 'project' };
+	const session = {};
+	const rows = ['completed', 'rebound', 'replaced', 'placeholder', 'missing'].map((_id) => ({ _id, obsidian_source: { connection_id: 'conn', file_id: _id + '-file' } }));
+	mock.method(Note, 'aggregate', async () => rows);
+	for (const Model of [Memory, Url]) mock.method(Model, 'aggregate', async () => []);
+	mock.method(mongoose.connection, 'transaction', async (callback) => callback(session));
+	mock.method(ObsidianFile, 'findOneAndUpdate', async (filter, _, opts) => {
+		assert.equal(opts.session, session);
+		assert.equal(filter.connection, 'conn');
+		assert.equal(filter.host_id, 'tenant');
+		if (filter._id === 'missing-file') return null;
+		const note = filter._id === 'replaced-file' ? 'another-note' : filter._id.split('-')[0];
+		return { ...filter, note, revision: 0, project: 'project', blob: note === 'completed' ? 'published' : null };
+	});
+	const unlink = mock.method(Note, 'updateOne', async (filter, update, opts) => {
+		assert.equal(opts.session, session);
+		assert.equal(filter['obsidian_source.file_id'], filter._id + '-file');
+		assert.equal(filter['obsidian_source.connection_id'], 'conn');
+		assert.equal(filter.project, 'project');
+		assert.equal(filter.host_id, 'tenant');
+		assert.deepEqual(filter.in_trash, { $ne: true });
+		assert.deepEqual(update, { $unset: { obsidian_source: '' } });
+		return { matchedCount: filter._id === 'rebound' ? 0 : 1 };
+	});
+	const remove = mock.method(ObsidianFile, 'deleteOne', async (filter, opts) => {
+		assert.equal(opts.session, session);
+		assert.deepEqual(filter, { host_id: 'tenant', connection: 'conn', _id: 'placeholder-file', blob: null, revision: 0, note: 'placeholder' });
+		return { deletedCount: 1 };
+	});
+	const changes = mock.method(ObsidianChange, 'deleteMany', async (filter, opts) => {
+		assert.equal(opts.session, session);
+		assert.deepEqual(filter, { host_id: 'tenant', connection: 'conn', file: 'placeholder-file' });
+	});
+	const candidates = await syncTest.staleProjectItemBatch(connection, 25);
+	assert.deepEqual(candidates.map(({ item }) => item._id), ['placeholder', 'missing']);
+	assert.deepEqual(unlink.mock.calls.map(({ arguments: [query] }) => query._id), ['rebound', 'placeholder', 'missing']);
+	assert.equal(remove.mock.callCount(), 1);
+	assert.equal(changes.mock.callCount(), 1);
+});
+
+it('removes graph links in the same transaction as a vault trash and aborts on cleanup failure', async () => {
+	const session = {};
+	const connection = { _id: 'conn', host_id: 'tenant', project: 'project' };
+	const record = { _id: 'note', updatedAt: new Date() };
+	const file = { _id: 'file', host_id: 'tenant', note: 'note', project: 'project', path: 'Draft.md', revision: 1 };
+	mock.method(Note, 'findOneAndUpdate', async (_, update, opts) => {
+		assert.equal(opts.session, session);
+		if (update.$set) assert.equal(update.$set.in_trash, true);
+		return record;
+	});
+	mock.method(GraphLink, 'deleteMany', async (filter, opts) => {
+		assert.equal(opts.session, session);
+		assert.deepEqual(filter, { host_id: 'tenant', $or: [{ source_id: { $in: ['note'] } }, { target_id: { $in: ['note'] } }] });
+		throw new Error('Cleanup interrupted');
+	});
+	const publish = mock.method(ObsidianFile, 'findOneAndUpdate', async () => null);
+	await assert.rejects(syncTest.commitFileAtomic(connection, file, 'trash', { source: 'obsidian', modifiedAt: new Date() }, (callback) => callback(session)), /Cleanup interrupted/);
+	assert.equal(publish.mock.callCount(), 0);
+});
+
+it('leaves a stale export untouched if the project is deactivated before repair', async () => {
+	mock.method(Note, 'aggregate', async () => [{ _id: 'note', obsidian_source: { file_id: 'file' } }]);
+	mock.method(mongoose.connection, 'transaction', async (callback) => callback('session'));
+	mock.method(Project, 'findOneAndUpdate', (_, update, opts) => ({ select() { return this; }, lean: async () => opts.session ? null : { _id: 'project' } }));
+	const lookup = mock.method(ObsidianFile, 'findOneAndUpdate', async () => null);
+	const unlink = mock.method(Note, 'updateOne', async () => ({ matchedCount: 1 }));
+	await assert.rejects(syncTest.staleProjectItemBatch({ _id: 'conn', host_id: 'tenant', project: 'project' }, 1), { code: 'project_not_found' });
+	assert.equal(lookup.mock.callCount(), 0);
+	assert.equal(unlink.mock.callCount(), 0);
 });

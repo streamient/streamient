@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import mongoose from '../model/mongoose.js';
+import { ObsidianConnection } from '../model/obsidian_connection.js';
+import { ObsidianChange } from '../model/obsidian_change.js';
+import { getMongoCoordinator } from '../modules/cache.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { MongoQueue } from '../modules/mongo_queue.js';
-import { OBSIDIAN_EXTRACTION_QUEUE, recoverObsidianExtractions, processObsidianExtraction } from '../services/obsidian_sync_service.js';
+import { OBSIDIAN_EXTRACTION_QUEUE, recoverObsidianExtractions, processObsidianExtraction, relocateConnectionFolder } from '../services/obsidian_sync_service.js';
 import { mockActiveProject } from './helpers/active-project.js';
 import { mockTenantWork } from './helpers/tenant-work.js';
 
@@ -82,4 +86,61 @@ test('a legacy extraction retry targets only the revision encoded for that file'
 	await processObsidianExtraction('file', 'host', { data: {}, dedupKey: 'file:4' });
 	assert.equal(lookup.mock.callCount(), 1);
 	assert.equal(lookup.mock.calls[0].arguments[0].revision, 4);
+});
+
+test('folder moves refresh search paths and resume unfinished extraction only for committed revisions', async (t) => {
+	t.after(mockActiveProject());
+	const connection = { _id: 'conn', host_id: 'host', project: 'project', enabled: true, streamient_folder: 'Old', folder_relocation: { from: 'Old', to: 'New' }, sequence: 0 };
+	const rows = [
+		{ _id: 'picture', path: 'Old/A.jpg', text_content: 'A.jpg\nOld/A.jpg\nimage/jpeg', mime_type: 'image/jpeg', extraction_status: 'complete' },
+		{ _id: 'extracted', path: 'Old/B.pdf', text_content: 'Body, including Old/B.pdf', extraction_status: 'complete' },
+		{ _id: 'fallback', path: 'Old/C.pdf', text_content: 'C.pdf\nOld/C.pdf', extraction_status: 'complete' },
+		{ _id: 'queued', path: 'Old/D.pdf', text_content: 'D.pdf\nOld/D.pdf\napplication/pdf', extraction_status: 'pending' },
+		{ _id: 'working', path: 'Old/E.canvas', text_content: 'E.canvas\nOld/E.canvas\napplication/json', mime_type: 'application/json', extraction_status: 'processing' },
+		{ _id: 'raced', path: 'Old/F.base', extraction_status: 'processing' },
+	].map((row) => ({ ...file, is_indexed: true, mime_type: 'application/pdf', ...row }));
+	const db = mongoose.connection.db;
+	mongoose.connection.db = { collection: () => ({}) };
+	const coordinator = getMongoCoordinator();
+	mongoose.connection.db = db;
+	t.mock.method(coordinator, 'acquireLock', async () => ({}));
+	t.mock.method(coordinator, 'releaseLock', async () => {});
+	t.mock.method(ObsidianConnection, 'findOne', async () => connection);
+	t.mock.method(ObsidianFile, 'find', (query) => ({ select() { return this; }, sort() { return this; }, limit() { return this; }, lean: async () => query._id ? [] : rows }));
+	t.mock.method(ObsidianFile, 'countDocuments', async () => 1);
+	const writes = new Map();
+	const session = {};
+	let committed = false;
+	t.mock.method(mongoose.connection, 'transaction', async (callback) => {
+		committed = false;
+		const result = await callback(session);
+		committed = true;
+		return result;
+	});
+	t.mock.method(ObsidianFile, 'findOneAndUpdate', async (filter, update, opts) => {
+		const original = rows.find((row) => row._id === filter._id);
+		assert.equal(opts.session, session);
+		assert.equal(filter.extraction_status, original.extraction_status);
+		assert.equal(filter.blob, original.blob);
+		assert.equal(filter.revision, 7);
+		if (filter._id === 'raced') return null;
+		const moved = { ...original, ...update.$set, revision: original.revision + update.$inc.revision };
+		writes.set(filter._id, moved);
+		return moved;
+	});
+	t.mock.method(ObsidianConnection, 'findOneAndUpdate', async () => ({ sequence: connection.sequence + 1 }));
+	t.mock.method(ObsidianChange, 'create', async (changes) => changes);
+	const jobs = [];
+	t.mock.method(MongoQueue, 'add', async (_, data, options) => jobs.push([committed, data.revision, options.dedupKey]));
+	const result = await relocateConnectionFolder('host', 'conn', { streamient_folder: 'New' });
+	assert.equal(result.moved, 5);
+	assert.equal(result.has_more, true);
+	for (const moved of writes.values()) assert.equal(moved.is_indexed, false);
+	assert.equal(writes.get('picture').text_content, 'A.jpg\nNew/A.jpg\nimage/jpeg');
+	assert.equal(writes.get('extracted').text_content, 'Body, including Old/B.pdf');
+	assert.equal(writes.get('fallback').text_content, 'C.pdf\nNew/C.pdf\napplication/pdf');
+	assert.equal(writes.get('queued').text_content, 'D.pdf\nNew/D.pdf\napplication/pdf');
+	assert.equal(writes.get('working').text_content, 'E.canvas\nNew/E.canvas\napplication/json');
+	assert.equal(writes.get('working').extraction_status, 'pending');
+	assert.deepEqual(jobs, [[true, 8, 'queued:8'], [true, 8, 'working:8']]);
 });

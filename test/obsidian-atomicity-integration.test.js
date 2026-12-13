@@ -60,6 +60,27 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.equal(await Note.countDocuments({ host_id: hostId }), 1, 'no duplicate projection was minted');
 	});
 
+	await t.test('simultaneous retries record one losing upload, conflict count and sequence', async () => {
+		const scope = { connection: connection._id, host_id: hostId };
+		const file = await ObsidianFile.create({ ...scope, project: project._id, path: 'Notes/duplicate.md', kind: 'markdown', revision: 2, modified_at: new Date() });
+		const incoming = await upload('# Earlier', file.path);
+		const before = await ObsidianConnection.findById(connection._id).lean();
+		const mutation = { operation_id: 'duplicate-loser', operation: 'update', file_id: file._id, upload_id: incoming._id, base_revision: 1, modified_at: new Date(Date.now() - 60_000) };
+		const run = async () => (await applyMutations(user._id, hostId, connection._id, { mutations: [mutation] })).results[0];
+		const results = await Promise.all([run(), run()]);
+		assert.equal(results.filter((result) => result.duplicate).length, 1);
+		assert.ok(results.every((result) => result.conflict && !result.accepted));
+		assert.deepEqual(results[0].change, results[1].change);
+		const revisions = await ObsidianRevision.find({ ...scope, file: file._id }).lean();
+		assert.equal(revisions.length, 1);
+		assert.equal(String(revisions[0].blob), String(incoming.blob));
+		assert.equal(String(revisions[0]._id), results[0].change.losing_revision_id);
+		assert.equal(await ObsidianChange.countDocuments({ ...scope, operation_id: mutation.operation_id }), 1);
+		const after = await ObsidianConnection.findById(connection._id).lean();
+		assert.equal(after.conflict_count, before.conflict_count + 1);
+		assert.equal(after.sequence, before.sequence + 1);
+	});
+
 	await t.test('a Streamient-side Markdown edit commits atomically and updates the record', async () => {
 		const blob = await storeBuffer(hostId, Buffer.from('# Before'), 'text/markdown');
 		const note = await Note.create({ host_id: hostId, project: project._id, owner: user._id, title: 'Editable', content: '<p>Before</p>', text_content: 'Before', obsidian_source: { connection_id: connection._id } });
