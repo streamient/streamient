@@ -217,15 +217,23 @@ test('Obsidian-linked search moves persist without export rollback or stale-vaul
 		for (const record of fixture.records) assert.equal(String((await record.Model.findOneAndUpdate({ _id: record.id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean()).project), String(fixture.projects[0]._id));
 	});
 
-	await t.test('recovers an interrupted source detachment on the next destination export batch', async () => {
+	await t.test('retries source and destination failures without losing the original Markdown', async () => {
 		const record = fixture.records[0];
+		await updateNote(fixture.hostId, record.id, { markdown_content: markdown }, { channel: 'mcp' });
 		const moved = await Note.findOneAndUpdate({ _id: record.id, host_id: fixture.hostId }, { $set: { project: fixture.projects[1]._id, is_indexed: false } }, { returnDocument: 'after' });
 		const failure = mock.method(ObsidianChange, 'create', async () => { throw new Error('Temporary change-log failure'); });
 		try { await assert.rejects(syncStreamientItem('note', record.id, fixture.hostId, { item: moved }), /Temporary change-log failure/); } finally { failure.mock.restore(); }
-		assert.equal(String((await Note.findOneAndUpdate({ _id: record.id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean()).project), String(fixture.projects[1]._id));
+		const unavailable = mock.method(ObsidianFile.prototype, 'save', async () => { throw new Error('Destination save failed'); });
+		try { await assert.rejects(syncStreamientItem('note', record.id, fixture.hostId), /Destination save failed/); } finally { unavailable.mock.restore(); }
+		assert.equal(await Note.countDocuments({ _id: record.id, project: fixture.projects[1]._id, 'obsidian_source.file_id': moved.obsidian_source.file_id }), 1);
+		assert.equal(await ObsidianFile.countDocuments({ _id: moved.obsidian_source.file_id, in_trash: false, projection_detached: false }), 1);
+		assert.equal(await getMarkdownContent(fixture.hostId, moved.obsidian_source.file_id), markdown);
 		await materializeProjectExports(fixture.hostId, fixture.destination._id);
 		const restored = await Note.findOneAndUpdate({ _id: record.id }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).lean();
 		assert.equal(String(restored.obsidian_source.connection_id), String(fixture.destination._id));
+		const raw = await getMarkdownContent(fixture.hostId, restored.obsidian_source.file_id);
+		assert.match(raw, /custom: preserve-me/);
+		assert.equal(syncTest.parsedMarkdown(raw, 'Note.md').body, syncTest.parsedMarkdown(markdown, 'Note.md').body);
 		assert.equal(await ObsidianFile.countDocuments({ host_id: fixture.hostId, note: record.id, in_trash: false }), 1);
 		assert.equal(await Note.countDocuments({ host_id: fixture.hostId }), 1);
 	});

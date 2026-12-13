@@ -17,7 +17,13 @@ import { ObsidianChange } from '../model/obsidian_change.js';
 import { ObsidianRevision } from '../model/obsidian_revision.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import mongoose from '../model/mongoose.js';
-import { __test as syncTest } from '../services/obsidian_sync_service.js';
+import { __test as syncTest, syncStreamientItem } from '../services/obsidian_sync_service.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import config from '../config.js';
+import { accountWork } from '../modules/tenancy.js';
+import { storeBuffer, readBlobBuffer } from '../services/obsidian_blob_service.js';
 
 afterEach(() => mock.restoreAll());
 
@@ -295,4 +301,109 @@ it('retires abandoned revision-zero reservations only after rechecking the file 
 	});
 	await syncTest.removeOrphanReservations(connection, 25);
 	assert.equal(remove.mock.callCount(), 1);
+});
+
+it('blocks ordinary body writes if the first vault export binds the note without changing its version', async () => {
+	const { updateNote } = await import('../services/note_service.js');
+	const updatedAt = new Date();
+	for (const channel of ['web', 'mcp']) for (const fields of [{ content: '<p>New</p>' }, { text_content: 'New' }]) {
+		const record = { project: 'project', content: '', updatedAt };
+		mock.method(Note, 'findOne', () => ({ select() { return this; }, lean: async () => ({ ...record }) }));
+		const write = mock.method(Note, 'findOneAndUpdate', async (query) => {
+			record.obsidian_source = { file_id: 'first-file' };
+			assert.equal(query['obsidian_source.file_id'], null);
+			if (channel === 'mcp') assert.deepEqual(query.updatedAt, updatedAt);
+			return null;
+		});
+		if (channel === 'web') await assert.rejects(updateNote('tenant', 'note', fields, { channel }), { status: 409, code: 'markdown_required' });
+		else assert.equal(await updateNote('tenant', 'note', fields, { channel, expected_updated_at: updatedAt.toISOString() }), null);
+		assert.equal(write.mock.callCount(), 1);
+	}
+});
+
+it('retries a failed destination save with the source Markdown, binding and trash in one transaction', async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), 'streamient-move-'));
+	const configBefore = { ...config.obsidian };
+	t.after(async () => {
+		Object.assign(config.obsidian, configBefore);
+		await rm(dir, { recursive: true, force: true });
+	});
+	Object.assign(config.obsidian, { enabled: true, encryptionKey: 'a'.repeat(64), vaultsDir: dir });
+	const id = () => new mongoose.Types.ObjectId();
+	const tenant = 'tenant';
+	const source = { host_id: tenant, _id: id(), project: id() };
+	const destination = { host_id: tenant, _id: id(), project: id(), streamient_folder: 'Destination' };
+	const blobs = [];
+	mock.method(ObsidianBlob, 'findOne', (filter) => ({ lean: async () => blobs.find((blob) => filter._id ? blob._id.equals(filter._id) : blob.sha256 === filter.sha256) }));
+	mock.method(ObsidianBlob, 'create', async (data) => {
+		const blob = { ...data, _id: id() };
+		blobs.push(blob);
+		return blob;
+	});
+	const raw = '---\ntitle: Original\ncustom: preserve-me # keep this\n---\n# **Original body**\n';
+	const blob = await storeBuffer(tenant, Buffer.from(raw), 'text/markdown');
+	const item = { _id: id(), host_id: tenant, project: destination.project, updatedAt: new Date(), title: 'Moved', content: '<p>Lossy HTML</p>', obsidian_source: { connection_id: source._id, file_id: id(), export_pending: 'token' } };
+	const original = { _id: item.obsidian_source.file_id, host_id: tenant, project: source.project, connection: source._id, note: item._id, path: 'Original.md', kind: 'markdown', blob: blob._id, revision: 3, modified_at: new Date() };
+	mock.method(accountWork, 'acquire', async () => async () => {});
+	mock.method(ObsidianConnection, 'findOne', (query) => ({ lean: async () => query._id ? source : destination }));
+	mock.method(Note, 'findOneAndUpdate', () => ({ select() { return this; }, lean: async () => ({ ...item }) }));
+	mock.method(Note, 'updateOne', async (filter, update, { session }) => {
+		assert.equal(filter['obsidian_source.file_id'], original._id);
+		assert.equal(filter['obsidian_source.connection_id'], source._id);
+		assert.equal(filter['obsidian_source.export_pending'], 'token');
+		assert.equal(filter.updatedAt, item.updatedAt);
+		session.binding = update.$set.obsidian_source;
+		return { matchedCount: 1 };
+	});
+	mock.method(ObsidianFile, 'findOneAndUpdate', async (filter, update, { session }) => {
+		if (!update.$set) return ObsidianFile.hydrate(original);
+		assert.equal(filter.revision, original.revision);
+		assert.ok(original.blob.equals(filter.blob));
+		assert.equal(update.$set.projection_detached, true);
+		session.trashed = update.$set.in_trash;
+		return { ...original, ...update.$set };
+	});
+	mock.method(ObsidianRevision, 'create', async (rows) => rows);
+	mock.method(ObsidianConnection, 'findOneAndUpdate', async () => ({ sequence: 1 }));
+	mock.method(ObsidianConnection, 'updateOne', async () => ({ matchedCount: 1 }));
+	mock.method(ObsidianChange, 'create', async (rows, { session }) => {
+		session.changes.push(rows[0].operation);
+		return rows;
+	});
+	const commits = [];
+	mock.method(mongoose.connection, 'transaction', async (callback) => {
+		const session = { changes: [] };
+		const result = await callback(session);
+		commits.push(session);
+		return result;
+	});
+	let failed = false;
+	mock.method(ObsidianFile.prototype, 'save', async function ({ session }) {
+		assert.ok(session.binding.file_id.equals(this._id));
+		assert.ok(session.trashed);
+		assert.deepEqual(session.changes, ['trash']);
+		if (!failed) {
+			failed = true;
+			throw new Error('Destination unavailable');
+		}
+		return this;
+	});
+	await assert.rejects(syncStreamientItem('note', item._id, tenant), /Destination unavailable/);
+	assert.equal(commits.length, 0);
+	const file = await syncStreamientItem('note', item._id, tenant);
+	assert.equal(commits.length, 1);
+	assert.deepEqual(commits[0].changes, ['trash', 'create']);
+	assert.ok(destination._id.equals(file.connection));
+	const markdown = (await readBlobBuffer(file.blob, tenant)).toString('utf8');
+	assert.match(markdown, /custom: preserve-me # keep this/);
+	assert.equal(syncTest.parsedMarkdown(markdown, file.path).body, '# **Original body**\n');
+});
+
+it('never replays stale exported Markdown over a newly detached source', async () => {
+	const file = { _id: 'file', note: 'record', revision: 1, blob: 'old', path: 'Original.md', kind: 'markdown' };
+	mock.method(ObsidianRevision, 'create', async (rows) => rows);
+	const save = mock.method(ObsidianFile, 'findOneAndUpdate', async () => null);
+	const publish = async (callback) => callback({});
+	await assert.rejects(syncTest.commitFileAtomic({ _id: 'conn', host_id: 'tenant' }, file, 'update', { source: 'streamient', updateRecord: false }, publish), { code: 'stale_record' });
+	assert.equal(save.mock.callCount(), 1);
 });

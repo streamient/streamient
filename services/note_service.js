@@ -95,17 +95,19 @@ export async function getNote(host_id, noteId, { mcp = false, range } = {}) {
 
 export async function updateNote(host_id, noteId, data, ctx = {}) {
 	const tags = normalizeMcpWriteTags(data.tags, ctx);
+	const requiresUnlinked = ctx.channel === 'mobile' || ((data.content !== undefined || data.text_content !== undefined) && data.markdown_content === undefined);
 	const textOnly = data.text_content !== undefined && data.content === undefined && data.markdown_content === undefined;
 	const linked = await Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).select(textOnly ? 'obsidian_source project content' : 'obsidian_source project').lean();
 	if (!linked) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : linked.project);
 	if (!linked.obsidian_source?.file_id && data.markdown_content !== undefined) throw Object.assign(new Error('Use content for an ordinary note. Only linked notes accept markdown_content.'), { status: 400, code: 'markdown_requires_linked_note' });
-	if (linked.obsidian_source?.file_id && (ctx.channel === 'mobile' || ((data.content !== undefined || data.text_content !== undefined) && data.markdown_content === undefined))) {
+	const markdownRequired = () => {
 		const err = new Error(ctx.channel === 'mobile' ? 'Edit this Obsidian-synced note in Obsidian or in the Streamient web app.' : 'Obsidian-synced notes must be edited as Markdown');
 		err.status = 409;
 		err.code = 'markdown_required';
 		throw err;
-	}
+	};
+	if (linked.obsidian_source?.file_id && requiresUnlinked) markdownRequired();
 	if (linked?.obsidian_source?.file_id && data.markdown_content !== undefined) {
 		validateMarkdownUpdate(data);
 		const record = await syncStreamientItem('note', noteId, host_id, { markdown: String(data.markdown_content), returnRecord: true, expectedUpdatedAt: ctx.expected_updated_at });
@@ -135,7 +137,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	let note;
 	try {
 		const apply = (session) => Note.findOneAndUpdate(
-			{ _id: noteId, host_id, in_trash: { $ne: true }, ...(textOnly ? { content: { $in: ['', null] } } : {}), ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}), ...(ctx.channel === 'mobile' ? { 'obsidian_source.file_id': null } : {}) },
+			{ _id: noteId, host_id, in_trash: { $ne: true }, ...(textOnly ? { content: { $in: ['', null] } } : {}), ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}), ...(requiresUnlinked ? { 'obsidian_source.file_id': null } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(expectedUpdatedAt ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
@@ -144,6 +146,11 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 		if (write) await write.release();
 	}
 
+	// A first export binds the file without changing updatedAt. Report a conflict for unversioned edits too.
+	if (!note && requiresUnlinked && !expectedUpdatedAt) {
+		const current = await Note.findOne({ _id: noteId, host_id, in_trash: { $ne: true } }).select('obsidian_source.file_id').lean();
+		if (current?.obsidian_source?.file_id) markdownRequired();
+	}
 	if (!note) return note;
 	const value = note.toObject?.() ?? note;
 	const rendered = attachItemHtml('note', { ...value });
