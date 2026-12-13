@@ -7,6 +7,7 @@ import { getCache } from '../modules/cache.js';
 import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { Email } from '../model/email.js';
+import { GraphLink } from '../model/graph_link.js';
 import { getEmail, ingestEmail, listEmailPage, updateEmail } from '../services/email_ingest_service.js';
 
 test('MCP email continuation and body windows use scoped Mongo rows', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
@@ -74,6 +75,39 @@ test('concurrent raw deliveries deduplicate per tenant and preserve historical d
 	const retry = await ingest(winners[0].project, { ...delivery, mailbox: 'spam' });
 	assert.equal(retry.mailbox, 'inbox');
 	assert.deepEqual(retry.updatedAt, winners[0].updatedAt);
+});
+
+test('late and edited messages reconcile generated email links without taking over manual links', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_email_links_' + randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	await GraphLink.createIndexes();
+	const owner = new mongoose.Types.ObjectId();
+	const host_id = 'thread-links';
+	await Tenant.create({ host_id, name: 'Thread test', owner });
+	const project = await Project.create({ name: 'Inbox', owner, host_id });
+	const ctx = { skipSideEffects: true };
+	const ingest = (message_id, headers = {}) => ingestEmail(owner, host_id, { project: project._id, parsed_email: { message_id, subject: message_id, ...headers } }, ctx);
+	const first = await ingest('first', { references: ['parent'] });
+	const second = await ingest('second', { in_reply_to: 'parent' });
+	const trashed = await ingest('trashed', { references: ['parent'] });
+	await updateEmail(host_id, trashed._id, { in_trash: true }, ctx);
+	const parent = await ingest('parent');
+	assert.equal(parent.link_warning, undefined);
+	const generated = { host_id, source_id: parent._id, auto_thread: true };
+	assert.equal(await GraphLink.countDocuments(generated), 2);
+	await ingest('parent');
+	assert.equal(await GraphLink.countDocuments(generated), 2);
+	const manual = await ingest('manual');
+	const edge = await GraphLink.create({ owner, host_id, source_id: manual._id, target_id: first._id, source_type: 'emails', target_type: 'emails', label: 'thread' });
+	await updateEmail(host_id, first._id, { references: ['manual'] }, ctx);
+	assert.equal(await GraphLink.countDocuments({ ...generated, target_id: first._id }), 0);
+	assert.equal(await GraphLink.countDocuments({ ...generated, target_id: second._id }), 1);
+	await updateEmail(host_id, first._id, { references: [] }, ctx);
+	await updateEmail(host_id, parent._id, { message_id: 'renamed' }, ctx);
+	assert.equal(await GraphLink.countDocuments({ host_id }), 1);
+	assert.equal(await GraphLink.countDocuments({ _id: edge._id, auto_thread: { $exists: false } }), 1);
 });
 
 test('large inbox seeks across tied dates, legacy timestamps and bridges with a bounded cursor', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 60000 }, async (t) => {

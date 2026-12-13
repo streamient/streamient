@@ -27,6 +27,7 @@ import { createLogger } from '../modules/logger.js';
 const log = createLogger('email-ingest');
 
 const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
+const GENERIC_ATTACHMENT_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream', 'application/unknown', 'unknown/unknown']);
 const EMAIL_DATE_SORT = { createdAt: -1, updatedAt: -1 };
 const MCP_EMAIL_DATE_SORT = { ...EMAIL_DATE_SORT, _id: -1 };
 const EMAIL_THREAD_FIELDS = '_id message_id references in_reply_to createdAt updatedAt';
@@ -207,8 +208,8 @@ async function extractAttachmentText(attachment) {
 	const tmpPath = path.join(os.tmpdir(), `email-attachment-${crypto.randomUUID()}`);
 	try {
 		await fs.writeFile(tmpPath, rawBuffer);
-		const detected = await detectFileType(tmpPath);
-		const mimeType = attachment.contentType || attachment.content_type || detected.mimeType || 'text/plain';
+		const declared = String(attachment.contentType || attachment.content_type || '').split(';', 1)[0].trim().toLowerCase();
+		const mimeType = GENERIC_ATTACHMENT_TYPES.has(declared) ? (await detectFileType(tmpPath)).mimeType : declared;
 		const { text } = await extractText(tmpPath, mimeType, filename);
 		return (text || '').trim();
 	} catch {
@@ -451,54 +452,43 @@ function buildEmailListQuery(host_id, projectId, filters = {}) {
 	return query;
 }
 
-async function createEmailThreadLinks(email, userId, host_id, options = {}) {
-	const referencedMessageIds = [...new Set([...(email.references || []), email.in_reply_to].map(canonicalMessageId).filter(Boolean))];
-	if (referencedMessageIds.length === 0) return;
+async function reconcileEmailThreadLinks(email, host_id, options, changes) {
+	const parentsChanged = !changes || changes.references !== undefined || changes.in_reply_to !== undefined || changes.in_trash !== undefined;
+	const childrenChanged = !changes || changes.message_id !== undefined || changes.in_trash !== undefined;
+	if (!parentsChanged && !childrenChanged) return;
 
-	const linkedEmails = await Email.find({
-		host_id,
-		in_trash: { $ne: true },
-		message_id: { $in: referencedMessageIds },
-		_id: { $ne: email._id },
-	}).select('_id').lean();
+	const refs = new Set([...(email.references || []), email.in_reply_to].map(canonicalMessageId).filter(Boolean));
+	const messageId = canonicalMessageId(email.message_id);
+	const scope = { host_id, in_trash: { $ne: true }, _id: { $ne: email._id } };
+	const [parents, children] = await Promise.all([
+		parentsChanged && !email.in_trash && refs.size ? Email.find({ ...scope, message_id: { $in: [...refs], $type: 'string', $gt: '' } }).select('_id').lean() : [],
+		childrenChanged && !email.in_trash && messageId ? Email.find({ ...scope, $or: [{ references: messageId }, { in_reply_to: messageId }] }).select('_id owner').lean() : [],
+	]);
 
-	let created = false;
-	for (const linkedEmail of linkedEmails) {
-		const now = new Date();
-		const result = await GraphLink.updateOne(
-			{
-				host_id,
-				source_id: linkedEmail._id,
-				source_type: 'emails',
-				target_id: email._id,
-				target_type: 'emails',
-			},
-			{
-				$setOnInsert: {
-					source_id: linkedEmail._id,
-					source_type: 'emails',
-					target_id: email._id,
-					target_type: 'emails',
-					label: 'thread',
-					createdAt: now,
-					updatedAt: now,
-					owner: userId,
-					host_id,
-				},
-			},
-			{ upsert: true, timestamps: false },
-		);
-		if (result.upsertedCount > 0) created = true;
+	const pair = { host_id, source_type: 'emails', target_type: 'emails' };
+	const now = new Date();
+	const operations = [];
+	function link(parent, child) {
+		const filter = { ...pair, source_id: parent._id, target_id: child._id };
+		const update = { $setOnInsert: { ...filter, label: 'thread', auto_thread: true, owner: child.owner, createdAt: now, updatedAt: now } };
+		operations.push({ updateOne: { filter, update, upsert: true, timestamps: false } });
 	}
+	for (const parent of parents) link(parent, email);
+	for (const child of children) link(email, child);
 
-	if (created && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
+	// A user can also choose the label "thread". Only prune links we know we generated.
+	const stale = { ...pair, label: 'thread', auto_thread: true };
+	if (changes && parentsChanged) operations.push({ deleteMany: { filter: { ...stale, target_id: email._id, source_id: { $nin: parents.map((doc) => doc._id) } } } });
+	if (changes && childrenChanged) operations.push({ deleteMany: { filter: { ...stale, source_id: email._id, target_id: { $nin: children.map((doc) => doc._id) } } } });
+	if (!operations.length) return;
+	const result = await GraphLink.bulkWrite(operations, { ordered: false, throwOnValidationError: true });
+	if (!changes && result.upsertedCount && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
 }
 
-async function linkSavedEmail(email, host_id, ctx) {
-	if (email.in_trash) return;
+async function linkSavedEmail(email, host_id, ctx, changes) {
 	for (let attempt = 1; attempt <= 2; attempt++) {
 		try {
-			await createEmailThreadLinks(email, email.owner, host_id, ctx);
+			await reconcileEmailThreadLinks(email, host_id, ctx, changes);
 			return;
 		} catch (err) {
 			log.warn({ err, host_id, email_id: email._id, attempt }, 'Saved email thread link failed');
@@ -517,25 +507,26 @@ export async function buildEmailRealtimePayload(host_id, email, options = {}) {
 	const thread = Array.isArray(options.thread) ? options.thread : [];
 	let threadDocs = thread.length ? thread : [];
 
-	if (!threadDocs.length && payload._id && Email.db?.readyState === 1) {
-		threadDocs = await getEmailThread(host_id, payload._id, { order: 'desc' }).catch(() => []);
+	if (!threadDocs.length && !payload.in_trash && payload._id && Email.db?.readyState === 1) {
+		threadDocs = await collectThreadEmails({ host_id, in_trash: { $ne: true } }, [payload], { projection: EMAIL_THREAD_FIELDS }).catch(() => []);
+		threadDocs.sort((a, b) => emailSortTime(b) - emailSortTime(a));
 	}
 	if (!threadDocs.length) threadDocs = [payload];
 
-	const threadIdentifiers = [];
-	const threadSourceIds = [];
+	const threadIdentifiers = new Set();
+	const threadSourceIds = new Set();
 	for (const item of threadDocs) {
 		for (const id of emailThreadIdentifiers(item)) {
-			if (id && !threadIdentifiers.includes(id)) threadIdentifiers.push(id);
+			threadIdentifiers.add(id);
 		}
 		const sourceId = stringifyObjectId(item._id);
-		if (sourceId && !threadSourceIds.includes(sourceId)) threadSourceIds.push(sourceId);
+		if (sourceId) threadSourceIds.add(sourceId);
 	}
 
 	return attachItemHtml('email', {
 		...payload,
-		thread_identifiers: threadIdentifiers,
-		thread_source_ids: threadSourceIds,
+		thread_identifiers: [...threadIdentifiers],
+		thread_source_ids: [...threadSourceIds],
 	});
 }
 
@@ -937,7 +928,7 @@ export async function getEmail(host_id, emailId, { mcp = false, range, bodyRange
 }
 
 export async function updateEmail(host_id, emailId, data, ctx = {}) {
-	const current = await Email.findOne({ _id: emailId, host_id }).select('project').lean();
+	const current = await Email.findOne({ _id: emailId, host_id }, ctx.user_id ? undefined : 'project').lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);
 	const update = {};
@@ -966,8 +957,6 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 	}
 	update.is_indexed = false;
 
-	const before = ctx.user_id ? await Email.findOne({ _id: emailId, host_id }).lean() : null;
-
 	// A move must hold the destination project's write lease across the update,
 	// fenced atomically with the record write so a deactivated project is rejected.
 	const write = data.project !== undefined ? await acquireProjectWrite(host_id, data.project) : null;
@@ -988,16 +977,18 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 	}
 
 	if (email) {
-		const link_warning = await linkSavedEmail(email, host_id, ctx);
+		const link_warning = await linkSavedEmail(email, host_id, ctx, update);
+		let payload;
 		if (!ctx.skipSideEffects) {
 			email.is_indexed = await indexEmailNow(host_id, email, emailIndexOptions(ctx));
-			await emitEmailCreatedOrUpdated(host_id, 'email:updated', email);
+			payload = await emitEmailCreatedOrUpdated(host_id, 'email:updated', email);
 			invalidateGraphCache(host_id).catch(() => {});
 		}
 		if (ctx.user_id) {
-			const details = audit.diffSnapshot(before, email);
+			const details = audit.diffSnapshot(current, email);
 			audit.log({ action: 'update', resource: 'email', resource_id: emailId, host_id, details, ...ctx });
 		}
+		if (ctx.returnRealtimePayload && payload) return link_warning ? { ...payload, link_warning } : payload;
 		if (link_warning) return { ...emailPayloadObject(email), link_warning };
 	}
 

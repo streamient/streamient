@@ -10,6 +10,9 @@ beforeAccountWork(() => { restoreAccountWork = mockTenantWork(); });
 afterAccountWork(() => { restoreAccountWork(); });
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import config from '../config.js';
 import { AuditLog } from '../model/audit_log.js';
@@ -19,14 +22,14 @@ import { Email } from '../model/email.js';
 import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { getCache } from '../modules/cache.js';
-import { applyProjectEmailFilterToInbox, getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
+import { applyProjectEmailFilterToInbox, getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput, updateEmail } from '../services/email_ingest_service.js';
 
 describe('Email ingest storage service', () => {
 	const originalEmailFindOne = Email.findOne;
 	const originalEmailCreate = Email.create;
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
-	const originalGraphLinkUpdateOne = GraphLink.updateOne;
+	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
 	const originalAdapter = config.socketIO.adapter;
 
 	beforeEach(() => {
@@ -38,7 +41,7 @@ describe('Email ingest storage service', () => {
 				lean: async () => [],
 			}),
 		});
-		GraphLink.updateOne = async () => ({ upsertedCount: 0 });
+		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
 	});
 
 	afterEach(() => {
@@ -47,7 +50,7 @@ describe('Email ingest storage service', () => {
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
 		Email.find = originalEmailFind;
-		GraphLink.updateOne = originalGraphLinkUpdateOne;
+		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
 	});
 
 	it('matches project email filter rules by sender or subject', () => {
@@ -84,6 +87,25 @@ describe('Email ingest storage service', () => {
 			attachments: [{ filename: 'message.txt', contentType: 'text/plain', content: Buffer.from(content) }],
 		} });
 		assert.equal(normalized.attachment_text_content, content);
+	});
+
+	it('uses normalized MIME types and sniffs generic attachments before choosing an extractor', async (t) => {
+		const directory = await mkdtemp(path.join(os.tmpdir(), 'streamient-attachment-'));
+		const originalPath = process.env.PATH;
+		t.after(async () => {
+			process.env.PATH = originalPath;
+			await rm(directory, { recursive: true, force: true });
+		});
+		await writeFile(path.join(directory, 'pdftotext'), `#!${process.execPath}\nprocess.stdout.write("PDF text");`, { mode: 0o755 });
+		process.env.PATH = directory + path.delimiter + originalPath;
+		const normalized = await parseEmailInput({ attachments: [
+			{ contentType: '  Application/PDF ; name=report.pdf', content: 'declared pdf' },
+			{ content_type: 'APPLICATION/OCTET-STREAM; name=file', content: '%PDF-1.4\n' },
+			{ content_type: 'application/octet-stream', content: 'ordinary text' },
+			{ contentType: 'application/octet-stream', content: Buffer.from([0, 1, 2, 3]) },
+			{ contentType: 'APPLICATION/ZIP; name=archive.zip', content: 'ignored' },
+		] });
+		assert.equal(normalized.attachment_text_content, 'PDF text\n\nPDF text\n\nordinary text');
 	});
 
 	it('normalizes forwarded email input without attachment extraction', () => {
@@ -216,17 +238,89 @@ describe('Email ingest storage service', () => {
 		await assert.rejects(ingest('host-1'), { code: 'email_already_exists', status: 409 });
 	});
 
+	it('links late parents to all existing children in one batch and prunes only generated edges on edits', async () => {
+		const project = '507f1f77bcf86cd799439011';
+		const ctx = { skipSideEffects: true };
+		const children = [{ _id: 'first', owner: 'owner1' }, { _id: 'second', owner: 'owner2' }];
+		const lookups = [];
+		const batches = [];
+		Email.create = async (payload) => ({ ...payload, _id: 'parent' });
+		Email.find = (query) => ({ select: (fields) => ({ lean: async () => {
+			lookups.push({ query, fields });
+			return query.message_id ? [{ _id: 'grandparent' }] : children;
+		} }) });
+		GraphLink.bulkWrite = async (ops, options) => { batches.push({ ops, options }); return {}; };
+		const parent = await ingestEmail('owner', 'host-1', { project, parsed_email: { message_id: '<Parent>', text: 'Late' } }, ctx);
+		assert.equal(parent.link_warning, undefined);
+		const scope = { host_id: 'host-1', in_trash: { $ne: true }, _id: { $ne: 'parent' } };
+		assert.deepEqual(lookups, [{ query: { ...scope, $or: [{ references: 'parent' }, { in_reply_to: 'parent' }] }, fields: '_id owner' }]);
+		const pair = { host_id: 'host-1', source_type: 'emails', target_type: 'emails' };
+		assert.equal(batches.length, 1);
+		assert.deepEqual(batches[0].options, { ordered: false, throwOnValidationError: true });
+		assert.equal(batches[0].ops.length, 2);
+		for (const [i, { updateOne }] of batches[0].ops.entries()) {
+			assert.deepEqual(updateOne.filter, { ...pair, source_id: 'parent', target_id: children[i]._id });
+			assert.equal(updateOne.upsert, true);
+			assert.equal(updateOne.timestamps, false);
+			assert.deepEqual(Object.keys(updateOne.update), ['$setOnInsert']);
+			assert.equal(updateOne.update.$setOnInsert.owner, children[i].owner);
+			assert.equal(updateOne.update.$setOnInsert.auto_thread, true);
+		}
+		Email.findOne = () => ({ lean: async () => parent });
+		Email.findOneAndUpdate = async (_query, update) => Object.assign(parent, update.$set);
+		await updateEmail('host-1', parent._id, { references: ['grandparent'], in_reply_to: '<GRANDPARENT>' }, ctx);
+		assert.deepEqual(lookups[1].query.message_id.$in, ['grandparent']);
+		assert.deepEqual(batches[1].ops[0].updateOne.filter, { ...pair, source_id: 'grandparent', target_id: 'parent' });
+		const generated = { ...pair, label: 'thread', auto_thread: true };
+		assert.deepEqual(batches[1].ops[1].deleteMany.filter, { ...generated, target_id: 'parent', source_id: { $nin: ['grandparent'] } });
+		await updateEmail('host-1', parent._id, { references: [], in_reply_to: '', message_id: '' }, ctx);
+		assert.deepEqual(batches[2].ops.map(({ deleteMany }) => deleteMany.filter), [
+			{ ...generated, target_id: 'parent', source_id: { $nin: [] } },
+			{ ...generated, source_id: 'parent', target_id: { $nin: [] } },
+		]);
+		await updateEmail('host-1', parent._id, { subject: 'No thread edits' }, ctx);
+		assert.equal(batches.length, 3);
+		assert.equal(lookups.length, 2);
+	});
+
+	it('reuses the rendered update and traverses only thread fields from the saved root, preserving warnings', async (t) => {
+		const db = Email.db;
+		t.after(() => { Email.db = db; });
+		Email.db = { readyState: 1 };
+		t.mock.method(getCache(), 'invalidateScope', async () => {});
+		const email = { _id: 'root', project: '507f1f77bcf86cd799439011', subject: 'Saved', message_id: 'root', createdAt: new Date(1) };
+		let reads = 0;
+		Email.findOne = () => ({ lean: async () => { reads++; return email; } });
+		Email.findOneAndUpdate = async (_query, update) => ({ ...email, ...update.$set });
+		const projections = [];
+		Email.find = (query) => ({
+			select(fields) { if (query._id.$nin) projections.push(fields); return this; },
+			lean: async () => projections.length === 1 ? [{ _id: 'reply', message_id: 'child', references: ['root', 'older'], createdAt: new Date(2) }] : [],
+		});
+		let attempts = 0;
+		GraphLink.bulkWrite = async () => { attempts++; throw new Error('link unavailable'); };
+		const result = await updateEmail('host-1', 'root', { references: ['older'] }, { returnRealtimePayload: true, indexEmailFn: async () => {} });
+		assert.equal(reads, 1);
+		assert.equal(attempts, 2);
+		assert.match(result.link_warning, /Email saved/);
+		assert.match(result.html, /Saved/);
+		assert.equal(result.is_indexed, true);
+		assert.deepEqual(result.thread_identifiers, ['child', 'root', 'older']);
+		assert.deepEqual(result.thread_source_ids, ['reply', 'root']);
+		assert.deepEqual(projections, Array(2).fill('_id message_id references in_reply_to createdAt updatedAt'));
+	});
+
 	it('retries thread linking after save and preserves the actual index outcome in compact receipts', async (t) => {
 		t.mock.method(AuditLog, 'create', async () => {});
 		t.mock.method(getCache(), 'invalidateScope', async () => {});
 		const project = '507f1f77bcf86cd799439011';
 		const owner = '507f1f77bcf86cd799439012';
-		Email.find = () => ({ select: () => ({ lean: async () => [{ _id: 'parent' }] }) });
+		Email.find = (query) => ({ select: () => ({ lean: async () => query.message_id ? [{ _id: 'parent' }] : [] }) });
 		Email.create = async (payload) => ({ ...payload, _id: '507f1f77bcf86cd799439013' });
 		for (const persistent of [true, false]) {
 			let links = 0;
 			let indexed = 0;
-			GraphLink.updateOne = async () => {
+			GraphLink.bulkWrite = async () => {
 				if (++links === 1 || persistent) throw new Error('private link failure');
 				return { upsertedCount: 1 };
 			};

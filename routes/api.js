@@ -561,9 +561,9 @@ router.get('/emails/:id/thread', async (req, res) => {
 });
 
 router.put('/emails/:id', async (req, res) => {
-	const email = await emailIngestService.updateEmail(req.host_id, req.params.id, req.body, auditCtx(req));
+	const email = await emailIngestService.updateEmail(req.host_id, req.params.id, req.body, { ...auditCtx(req), returnRealtimePayload: true });
 	if (!email) return res.status(404).json({ error: 'Email not found' });
-	res.json({ email: await emailIngestService.buildEmailRealtimePayload(req.host_id, email) });
+	res.json({ email });
 });
 
 router.post('/emails/search', async (req, res) => {

@@ -40,7 +40,7 @@ describe('Email forwarding import route', () => {
 	const originalEmailCreate = Email.create;
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
-	const originalGraphLinkUpdateOne = GraphLink.updateOne;
+	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
 	const originalTenantFindOne = Tenant.findOne;
 	const originalAuditLogCreate = AuditLog.create;
 	const originalProjectUpdateOne = Project.updateOne;
@@ -72,7 +72,7 @@ describe('Email forwarding import route', () => {
 				lean: async () => [],
 			}),
 		});
-		GraphLink.updateOne = async () => ({ upsertedCount: 0 });
+		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
 		Tenant.findOne = () => ({
 			select: () => ({
 				read() { return this; },
@@ -91,7 +91,7 @@ describe('Email forwarding import route', () => {
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
 		Email.find = originalEmailFind;
-		GraphLink.updateOne = originalGraphLinkUpdateOne;
+		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
 		Tenant.findOne = originalTenantFindOne;
 		AuditLog.create = originalAuditLogCreate;
 	});
@@ -180,8 +180,8 @@ describe('Email forwarding import route', () => {
 
 	it('acknowledges a saved email with a warning when both thread link attempts fail', async () => {
 		let attempts = 0;
-		Email.find = () => ({ select: () => ({ lean: async () => [{ _id: 'parent' }] }) });
-		GraphLink.updateOne = async () => { attempts++; throw new Error('internal error'); };
+		Email.find = (query) => ({ select: () => ({ lean: async () => query.message_id ? [{ _id: 'parent' }] : [] }) });
+		GraphLink.bulkWrite = async () => { attempts++; throw new Error('internal error'); };
 		const server = createServer();
 		try {
 			const response = await request(server, JSON.stringify({ message_id: 'reply', references: ['parent'], from: 'sender@example.com', to: `${projectId}@email.streamient.com`, text: 'Body' }));

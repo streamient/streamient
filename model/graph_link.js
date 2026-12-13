@@ -9,6 +9,7 @@ const graphLinkSchema = new mongoose.Schema(
 		target_id: { type: mongoose.Schema.Types.ObjectId, required: true },
 		target_type: { type: String, required: true, enum: ITEM_TYPES },
 		label: { type: String, default: '', trim: true },
+		auto_thread: { type: Boolean, select: false },
 		owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 		host_id: { type: String, required: true, index: true },
 	},
