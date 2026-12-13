@@ -237,7 +237,8 @@ html(lang="en")
 									.form-text Obsidian-synced content stays canonical Markdown. Edit title and tags in frontmatter.
 								.mb-3
 									.form-text Tags
-									input.form-control#rm-note-tags(type="text")
+									input.form-control#rm-note-tags(type="text" aria-describedby="rm-note-tags-help")
+									.form-text#rm-note-tags-help Separate tags with commas. Put a tag that contains a comma in double quotes.
 							#rm-note-section-related.d-none
 								.mb-3.position-relative
 									.form-text Related to…
@@ -269,7 +270,8 @@ html(lang="en")
 									.form-text Obsidian-synced content stays canonical Markdown. Edit title and tags in frontmatter.
 								.mb-3
 									.form-text Tags
-									input.form-control#rm-memory-tags(type="text")
+									input.form-control#rm-memory-tags(type="text" aria-describedby="rm-memory-tags-help")
+									.form-text#rm-memory-tags-help Separate tags with commas. Put a tag that contains a comma in double quotes.
 								.mb-3
 									.form-text Source
 									input.form-control#rm-memory-source(type="text")
@@ -403,11 +405,11 @@ html(lang="en")
 							|  Loading...
 
 					.modal-footer
-						button.btn.btn-outline-danger.btn-sm.me-auto.d-none#rm-delete-btn(data-managani-label="Delete record")
+						button.btn.btn-outline-danger.btn-sm.me-auto.d-none#rm-delete-btn(type="button" disabled data-managani-label="Delete record")
 							!= icon('delete', 'me-1')
 							| Delete
 						button.btn.btn-secondary.btn-sm(type="button" data-bs-dismiss="modal") Close
-						button.btn.btn-primary.btn-sm#rm-save-btn(data-managani-label="Save record")
+						button.btn.btn-primary.btn-sm#rm-save-btn(type="button" disabled data-managani-label="Save record")
 							!= icon('check', 'me-1')
 							| Save
 

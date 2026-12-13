@@ -375,29 +375,38 @@ describe('Streamient Mobile client regressions', () => {
 			return elements.get(id);
 		}
 		let resolveA; let resolveB;
+		const version = '2026-12-13T12:00:00.000Z';
 		const context = vm.createContext({ document: { getElementById: element }, rmCurrentType: null, rmCurrentId: null, rmIsObsidianSynced: false, rmModalSeq: 0,
+			rmRecordEndpoints: { notes: 'notes' }, rmRecordFields: { notes: 'note' },
+			rmRecordReady: false, rmExpectedUpdatedAt: null, rmSavedDraft: null, rmMutationPending: false,
+			rmCanMutate: () => context.rmRecordReady && !context.rmMutationPending, rmSetMutationControls: noop,
+			rmLinksFromResponse: () => [], rmResolveLinkTitles: noop, rmReadTags: () => [],
 			rmIsDemoReadOnly: () => false, rmShowModal: noop, typeBadgeClass: () => '', showSuccess: noop, showError: (message) => { throw new Error(message); },
-			rmCleanup: () => { context.rmCurrentId = null; context.rmCurrentType = null; context.rmModalSeq += 1; },
+			rmCleanup: () => { context.rmCurrentId = null; context.rmCurrentType = null; context.rmRecordReady = false; context.rmModalSeq += 1; },
 			rmPopulate: (type, rec) => { element('rm-note-title').value = rec.title; element('rm-note-tags').value = ''; context.currentContent = rec.content; },
-			rmGetEditorContent: () => ({ content: context.currentContent, text_content: context.currentContent }), rmSyncLinks: async () => {},
-			api: async (method, path, body) => { if (method === 'GET') return new Promise((resolve) => { if (path.endsWith('/A')) resolveA = resolve; else resolveB = resolve; }); writes.push({ method, path, body }); return {}; },
+			rmGetEditorContent: () => ({ content: context.currentContent, text_content: context.currentContent }), rmSyncLinks: async () => ({ baseline: [], failures: 0 }),
+			api: async (method, path, body) => { if (path.startsWith('/connections/')) return {}; if (method === 'GET') return new Promise((resolve) => { if (path.endsWith('/A')) resolveA = resolve; else resolveB = resolve; }); writes.push({ method, path, body }); return { note: { _id: 'B', updatedAt: version } }; },
 			window: { currentProjectId: 'P', dispatchEvent: noop }, CustomEvent: class {}, BsModal: { getInstance: () => ({ hide() {} }) }, modalEl: element('chat-result-modal'),
 		});
 		vm.runInContext(script.slice(script.indexOf('async function openItemModal('), script.indexOf('\n/**\n * Open modal from a chat')) + '\nglobalThis.openItemModal = openItemModal;', context);
+		vm.runInContext(script.slice(script.indexOf('function rmReadDraft('), script.indexOf('function initResultModalHandlers(')), context);
 		const saveStart = script.indexOf("document.getElementById('rm-save-btn')?.addEventListener('click', async () => {");
 		vm.runInContext(script.slice(saveStart, script.indexOf('\n\t// Delete', saveStart)), context);
 		const openingA = context.openItemModal('notes', 'A');
 		context.rmCleanup();
 		const openingB = context.openItemModal('notes', 'B');
-		resolveB({ note: { _id: 'B', title: 'B', content: 'B original body' } });
+		resolveB({ note: { _id: 'B', title: 'B', updatedAt: version, content: 'B original body' } });
 		await openingB;
-		resolveA({ note: { _id: 'A', title: 'A', content: 'A private body' } });
+		resolveA({ note: { _id: 'A', title: 'A', updatedAt: version, content: 'A private body' } });
 		await openingA;
+		element('rm-note-title').value = 'B edited';
 		await element('rm-save-btn').click();
 		assert.equal(writes.length, 1);
 		assert.equal(writes[0].path, '/notes/B');
 		assert.equal(writes[0].body.content, 'B original body');
-		assert.equal(writes[0].body.title, 'B');
+		assert.equal(writes[0].body.title, 'B edited');
+		assert.equal(writes[0].body.expected_updated_at, version);
+		assert.equal('project' in writes[0].body, false);
 	});
 
 	it('MF1: a stale API token callback is fenced by the session epoch it was created under', async () => {
@@ -605,6 +614,8 @@ describe('Streamient Mobile client regressions', () => {
 		const context = vm.createContext({
 			document: { getElementById: element },
 			rmCurrentType: null, rmCurrentId: null, rmModalSeq: 0,
+			rmRecordEndpoints: { notes: 'notes' }, rmRecordFields: { notes: 'note' },
+			rmSetMutationControls: noop, rmLinksFromResponse: () => [], rmResolveLinkTitles: noop, rmReadDraft: () => ({}),
 			rmCleanup: () => { context.rmCurrentId = null; context.rmCurrentType = null; context.rmModalSeq += 1; },
 			rmResetEmailView: () => {}, rmShowModal: noop, typeBadgeClass: () => '', escapeHtml: (s) => String(s),
 			renderEmailDetails: (email, thread) => { context.renderedEmail = email.subject; },
@@ -616,7 +627,7 @@ describe('Streamient Mobile client regressions', () => {
 		vm.runInContext(script.slice(script.indexOf('async function openItemModal('), script.indexOf('\n/**\n * Open modal from a chat')) + '\nglobalThis.openItemModal = openItemModal;', context);
 		const emailOpening = context.openEmailModal({ _type: 'emails', id: 'A' });
 		const noteOpening = context.openItemModal('notes', 'B');
-		resolveNote({ note: { _id: 'B', title: 'B', content: 'B body' } });
+		resolveNote({ note: { _id: 'B', title: 'B', content: 'B body', updatedAt: '2026-12-13T12:00:00.000Z' } });
 		await noteOpening;
 		assert.equal(element('result-modal-title').textContent, 'B');
 		resolveEmail({ email: { _id: 'A', subject: 'A private email' }, thread: [] });
