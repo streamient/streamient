@@ -5,7 +5,7 @@ import config from '../config.js';
 import { getCache } from '../modules/cache.js';
 import { accountWork } from '../modules/tenancy.js';
 import { getTypesenseClient, getConversationMessages } from '../modules/typesense.js';
-import { processChat, processChatStream } from '../services/ai_chat_service.js';
+import { aiChatSearch, processChat, processChatStream } from '../services/ai_chat_service.js';
 
 const args = { hostId: 'host', userId: 'user', projectId: '507f1f77bcf86cd799439011', query: 'Analyze my tax emails' };
 
@@ -141,6 +141,18 @@ test('mixed email records preserve both excerpts and recover a lost store withou
 	state.email.match_field = 'text_content';
 	await processChat(args);
 	assert.match(state.prompts[1][0].content, /Invoice: Body evidence .*Attachment: Tax due:/);
+});
+
+test('legacy chat includes vault paths and matching attachments using the analysis context format', async (t) => {
+	const state = fixture(t);
+	state.email = { text_content: 'Body evidence ' + 'b'.repeat(1000), match_field: 'attachment_text_content' };
+	await aiChatSearch(args.hostId, args.query);
+	const context = state.prompts[0][0].content;
+	assert.match(context, /Plan \(Finance\/plan.md\): Outlook/);
+	assert.match(context, /Invoice: Attachment: Tax due: .*Body evidence/);
+	assert.doesNotMatch(context, /x{250}|b{250}/);
+	await aiChatSearch(args.hostId, args.query, { includeEmails: false });
+	assert.doesNotMatch(state.prompts[1][0].content, /Invoice|Tax due/);
 });
 
 test('conversation fallback preserves standalone code and parses fenced response envelopes', async (t) => {

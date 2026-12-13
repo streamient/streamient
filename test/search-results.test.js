@@ -78,6 +78,23 @@ describe('exact search filters', () => {
 });
 
 describe('search selection and bulk actions', () => {
+	it('excludes a move destination before pagination and rechecks indexed matches in MongoDB', async () => {
+		const docs = Array.from({ length: 11 }, (_, i) => Records.record(i));
+		const source = Records.record(12, { project: OTHER });
+		const search = new SearchResults('tenant-one', {
+			excludeProjectId: PROJECT,
+			models: { notes: new Records([...docs, source]) },
+			search: async (host, type, query, options) => {
+				assert.equal(options.filter_by, 'tags:=`api` && project_id:!=`' + PROJECT + '`');
+				return { found: 2, hits: [docs[0], source].map(({ _id }) => ({ document: { source_id: _id } })) };
+			},
+		});
+		for (const query of ['', 'billing']) {
+			const { items, total } = await search.list({ query, tags: ['api'] }, ['notes']);
+			assert.deepEqual(items.map((item) => item.id), [source._id]);
+			assert.equal(total, query ? 2 : 1);
+		}
+	});
 	it('selects 10,000 indexed notes in 105 calls with five empty collections and bounded projections', async () => {
 		const calls = [];
 		const notes = {

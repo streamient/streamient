@@ -277,7 +277,10 @@ function initChat() {
 				olderMessages.button.remove();
 				olderMessages = null;
 			}
-			if (!terminal.search_filters && terminal.results?.length && terminal.display_in === 'panel') renderResults(terminal.results, resultsList, resultsPanel);
+			if (!terminal.search_filters && terminal.display_in === 'panel') {
+				if (terminal.results?.length) renderResults(terminal.results, resultsList, resultsPanel);
+				else dismissChatResults();
+			}
 			if (terminal.action?.type === 'move_to_project' && terminal.action.failed_items?.length) {
 				const failed = new Set(terminal.action.failed_items.map((item) => `${item.type}:${item.id}`));
 				for (const card of resultsList.querySelectorAll('.chat-result-card')) {

@@ -1,7 +1,7 @@
 import { searchAll, conversationSearch, prepareAnalysisTurn } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
 import { SearchFilters } from '../modules/search_filters.js';
-import { nlSearchCompletion, chatModelCompletion, parseStreamChunks, hasLlmApiKey } from '../modules/llm_client.js';
+import { chatCompletion, nlSearchCompletion, chatModelCompletion, parseStreamChunks, hasLlmApiKey } from '../modules/llm_client.js';
 import * as noteService from './note_service.js';
 import * as memoryService from './memory_service.js';
 import * as urlService from './url_service.js';
@@ -81,7 +81,8 @@ For action intents, extract params from the user message:
 /**
  * Classify user intent using the lightweight NL search model.
  */
-async function classifyIntent(hostId, query) {
+async function classifyIntent(hostId, query, signal) {
+	signal?.throwIfAborted();
 	const fallbackIntent = inferActionIntent(query);
 
 	try {
@@ -92,6 +93,7 @@ async function classifyIntent(hostId, query) {
 			],
 			maxTokens: 256,
 			hostId,
+			signal,
 		});
 
 		// Parse JSON from response
@@ -113,6 +115,7 @@ async function classifyIntent(hostId, query) {
 			return parsed;
 		}
 	} catch (err) {
+		signal?.throwIfAborted();
 		log.error({ err }, 'Intent classification failed');
 	}
 
@@ -213,7 +216,8 @@ export function normalizeIntentForConversationFollowup(intent, query, conversati
  * @param {string} opts.projectId - Scope to project (optional)
  * @returns {{ answer: string, results: object, action: object|null, conversationId: string, displayIn: 'panel'|'chat' }}
  */
-export async function processChat({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, ctx = {} }) {
+export async function processChat({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, mcp = false, signal, ctx = {} }) {
+	signal?.throwIfAborted();
 	// Free (BYOK) tenants with no key configured: short-circuit with guidance.
 	const exactSearch = SearchFilters.intent(query);
 	if (!exactSearch && !(await hasLlmApiKey({ hostId }))) {
@@ -221,25 +225,26 @@ export async function processChat({ hostId, userId, query, conversationId, proje
 	}
 
 	// Classify intent
-	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query), query, conversationId);
+	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query, signal), query, conversationId);
+	signal?.throwIfAborted();
 	const llmScope = getLlmScopeForIntent(intent);
 
 	switch (intent.intent) {
 		case 'action':
-			return handleAction({ hostId, userId, query, conversationId, projectId, contextResults, intent, includeEmails, ctx });
+			return handleAction({ hostId, userId, query, conversationId, projectId, contextResults, intent, includeEmails, mcp, signal, ctx });
 
 		case 'stats':
-			return handleStats({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope });
+			return handleStats({ hostId, userId, query, conversationId, projectId, intent, includeEmails, signal, llmScope });
 
 		case 'analysis':
-			return handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope });
+			return handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails, signal, llmScope });
 
 		case 'conversation':
-			return handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails, llmScope });
+			return handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails, signal, llmScope });
 
 		case 'search':
 		default:
-			return handleSearch({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope });
+			return handleSearch({ hostId, query, projectId, intent, includeEmails });
 	}
 }
 
@@ -249,7 +254,8 @@ export async function processChat({ hostId, userId, query, conversationId, proje
  * If stream is set, the caller should iterate it for text tokens; answer will be null.
  * If answer is set, the response is already complete (no streaming needed).
  */
-export async function processChatStream({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, allowActions = true, webSearch = false, ctx = {} }) {
+export async function processChatStream({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, allowActions = true, webSearch = false, signal, ctx = {} }) {
+	signal?.throwIfAborted();
 	// Free (BYOK) tenants with no key configured: short-circuit with guidance
 	// (the non-stream answer path renders it as a normal assistant message).
 	const exactSearch = SearchFilters.intent(query);
@@ -257,28 +263,29 @@ export async function processChatStream({ hostId, userId, query, conversationId,
 		return { stream: null, answer: NO_AI_KEY_ANSWER, metadata: { results: [], action: null, conversationId: conversationId || null, displayIn: 'chat' } };
 	}
 
-	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query), query, conversationId);
+	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query, signal), query, conversationId);
+	signal?.throwIfAborted();
 	const llmScope = getLlmScopeForIntent(intent);
 
 	switch (intent.intent) {
 		case 'action': {
 			if (!allowActions) return { stream: null, answer: 'AI actions are unavailable in the mobile app. Use the Add button to save a note, URL, or document.', metadata: { results: [], action: null, conversationId: conversationId || null, displayIn: 'chat' } };
-			const result = await handleAction({ hostId, userId, query, conversationId, projectId, contextResults, intent, includeEmails, ctx });
+			const result = await handleAction({ hostId, userId, query, conversationId, projectId, contextResults, intent, includeEmails, signal, ctx });
 			return { stream: null, answer: result.answer, metadata: { results: result.results, action: result.action, conversationId: result.conversationId, displayIn: result.displayIn } };
 		}
 
 		case 'stats': {
-			const result = await handleStatsStream({ hostId, query, conversationId, projectId, includeEmails, llmScope });
+			const result = await handleStatsStream({ hostId, query, conversationId, projectId, includeEmails, signal, llmScope });
 			return { stream: result.stream, answer: null, metadata: { results: [], action: null, conversationId: result.conversationId, displayIn: 'chat' } };
 		}
 
 		case 'analysis': {
-			const result = await handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope, stream: true });
+			const result = await handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails, signal, llmScope, stream: true });
 			return { stream: result.stream, answer: null, metadata: { results: result.results, action: null, conversationId: result.conversationId, displayIn: 'panel' } };
 		}
 
 		case 'conversation': {
-			const result = await handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails, llmScope });
+			const result = await handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails, signal, llmScope });
 			return { stream: null, answer: result.answer, metadata: { results: result.results, action: result.action, conversationId: result.conversationId, displayIn: result.displayIn } };
 		}
 
@@ -315,7 +322,7 @@ async function handleSearch({ hostId, query, projectId, intent, includeEmails = 
 // Stats Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleStats({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global' }) {
+async function handleStats({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global', signal }) {
 	const statsContext = await getStatsContext(hostId, projectId, includeEmails);
 
 	const answer = await chatModelCompletion({
@@ -329,6 +336,7 @@ async function handleStats({ hostId, query, conversationId, projectId, includeEm
 		maxTokens: 256,
 		hostId,
 		scope: llmScope,
+		signal,
 	});
 
 	return {
@@ -344,21 +352,11 @@ async function handleStats({ hostId, query, conversationId, projectId, includeEm
 // Analysis Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false }) {
+async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false, signal }) {
 	const filters = SearchFilters.parse({ query: intent.query ?? query, types: intent.types ?? undefined, tags: intent.tags, project_id: projectId || undefined }, { strictTypes: true });
-	const results = flattenResults(await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true }));
+	const results = flattenResults(await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true, signal }));
 	const turn = await prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope });
-	const context = results.map((item) => {
-		const title = item.subject || item.title || item.url || item.path || 'Untitled';
-		const path = item.path && item.path !== title ? ' (' + item.path.slice(0, 200) + ')' : '';
-		const body = item.text_content || item.content || item.description || '';
-		const attachment = item.attachment_text_content;
-		// Current email chunks contain one field. Older hits can contain both.
-		const snippets = [body, attachment && 'Attachment: ' + attachment].filter(Boolean);
-		if (item.match_field === 'attachment_text_content') snippets.reverse();
-		const snippet = snippets.map((text) => text.slice(0, snippets.length > 1 ? 249 : 500)).join(' ');
-		return `[${item._type}] ${title.slice(0, 200)}${path}: ${snippet}`;
-	}).join('\n\n');
+	const context = buildChatContext(results);
 
 	const response = await chatModelCompletion({
 		messages: [
@@ -372,6 +370,7 @@ async function handleAnalysis({ hostId, userId, query, conversationId, projectId
 		maxTokens: 2048,
 		hostId,
 		scope: llmScope,
+		signal,
 	});
 
 	async function* streamAnswer() {
@@ -380,10 +379,12 @@ async function handleAnalysis({ hostId, userId, query, conversationId, projectId
 			answer += text;
 			yield text;
 		}
+		signal?.throwIfAborted();
 		await turn.save(answer);
 	}
 
 	if (stream) return { stream: streamAnswer(), results, conversationId: turn.conversationId };
+	signal?.throwIfAborted();
 	await turn.save(response);
 	return { answer: response, results, action: null, conversationId: turn.conversationId, displayIn: 'panel' };
 }
@@ -392,7 +393,7 @@ async function handleAnalysis({ hostId, userId, query, conversationId, projectId
 // Streaming Stats Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleStatsStream({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global' }) {
+async function handleStatsStream({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global', signal }) {
 	const statsContext = await getStatsContext(hostId, projectId, includeEmails);
 
 	const body = await chatModelCompletion({
@@ -407,6 +408,7 @@ async function handleStatsStream({ hostId, query, conversationId, projectId, inc
 		maxTokens: 256,
 		hostId,
 		scope: llmScope,
+		signal,
 	});
 
 	return {
@@ -469,28 +471,6 @@ function findProjectByName(projects, name) {
 	return matches.length === 1 ? matches[0] : null;
 }
 
-async function resolveActionProject(hostId, params = {}, selectedProjectId = null) {
-	const candidate = params.project_id || '';
-	if (!candidate && !params.project_name && !selectedProjectId) return { projectId: null, project: null };
-
-	const projects = await listProjects(hostId);
-	if (candidate) {
-		const project = projects.find((p) => p._id.toString() === String(candidate))
-			|| findProjectByName(projects, candidate);
-		if (project) return { projectId: project._id.toString(), project };
-	}
-	if (params.project_name) {
-		const project = findProjectByName(projects, params.project_name);
-		if (project) return { projectId: project._id.toString(), project };
-	}
-	if (!candidate && !params.project_name && selectedProjectId) {
-		const project = projects.find((p) => p._id.toString() === String(selectedProjectId));
-		if (project) return { projectId: project._id.toString(), project };
-	}
-
-	return { projectId: null, project: null };
-}
-
 function getMoveUpdateFn(type, includeEmails) {
 	return {
 		notes: noteService.updateNote,
@@ -533,8 +513,8 @@ export function normalizeContextMoveResults(results = [], finalProjectId = null,
 	return normalized.slice(0, 100);
 }
 
-async function moveContextResultsToProject({ hostId, finalProjectId, resolvedProject, contextResults, itemType, includeEmails, ctx }) {
-	const items = normalizeContextMoveResults(contextResults, finalProjectId, itemType);
+async function moveContextResultsToProject({ hostId, finalProjectId, target, contextResults, includeEmails, signal, ctx }) {
+	const items = normalizeContextMoveResults(contextResults, finalProjectId);
 	if (!items.length) {
 		return {
 			answer: 'No movable chat cards. For search results, select the records in Search and choose Move.',
@@ -544,12 +524,22 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 		};
 	}
 
+	// Indexed analysis and conversation cards have no reviewed MongoDB version.
+	if (items.some((item) => !item.project_id || !Number.isFinite(Date.parse(item.version)) || new Date(item.version).toISOString() !== item.version)) {
+		return {
+			answer: 'These cards lack a verified version or source project. Nothing moved. Open Search, review the current records, select them and choose Move.',
+			results: [],
+			action: { type: 'move_to_project', completed: false, attempted: 0, moved: 0 },
+			displayIn: 'chat',
+		};
+	}
+
 	const movedByType = {};
 	const failedItems = [];
 	for (const item of items) {
+		signal?.throwIfAborted();
 		const updateFn = getMoveUpdateFn(item.type, includeEmails);
-		const reviewed = item.project_id && Number.isFinite(Date.parse(item.version)) && new Date(item.version).toISOString() === item.version;
-		const result = reviewed && updateFn && await updateFn(hostId, item.id, { project: finalProjectId }, { ...ctx, expected_updated_at: item.version, expected_project: item.project_id }).catch((err) => {
+		const result = updateFn && await updateFn(hostId, item.id, { project: finalProjectId }, { ...ctx, expected_updated_at: item.version, expected_project: item.project_id }).catch((err) => {
 			log.warn({ err, host_id: hostId, item_id: item.id, type: item.type }, 'Chat move failed');
 			return null;
 		});
@@ -557,7 +547,6 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 		else movedByType[item.type] = (movedByType[item.type] || 0) + 1;
 	}
 
-	const target = resolvedProject.project.name;
 	const failed = failedItems.length;
 	const moved = items.length - failed;
 	return {
@@ -569,45 +558,38 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 }
 
 async function findMoveCandidates({ hostId, query, searchProjectId, excludeProjectId, includeEmails, itemType }) {
-	if (searchProjectId && String(searchProjectId) === String(excludeProjectId)) return [];
+	if (searchProjectId && String(searchProjectId).trim().toLowerCase() === excludeProjectId) return { items: [], total: 0 };
 	// Use Mongo-backed rows so the preview carries the exact version reviewed by the user.
 	const types = itemType ? [itemType] : [...MOVABLE_ITEM_TYPES];
-	const { items } = await new SearchResults(hostId, { includeEmails }).list({ query, project_id: searchProjectId }, types);
-	return items.filter((item) => item.project_id !== String(excludeProjectId));
+	return new SearchResults(hostId, { includeEmails, excludeProjectId }).list({ query, project_id: searchProjectId }, types);
 }
 
-export async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, ctx = {} }) {
+export async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, mcp = false, signal, ctx = {} }) {
 	const actionType = intent.action_type;
 	const params = intent.params || {};
+	const moving = actionType === 'move_to_project';
+	const moveCards = moving && resultReferenceMoveRequest(query);
+	const reply = { results: [], action: null, conversationId, displayIn: moving && !moveCards ? 'panel' : 'chat' };
+	if (actionType === 'delete') return { ...reply, answer: 'Chat cannot delete records. Open Search, select the records and choose Delete. Confirm to move them to Trash.' };
+	if (mcp && moveCards) return { ...reply, answer: 'MCP chat cannot move previous results. Open Search in the Streamient web app, select the records and choose Move.' };
 
-	// Resolve project — use explicit param, or chat projectId, or ask user
-	const selected = actionType === 'move_to_project' ? null : projectId;
-	const resolvedProject = await resolveActionProject(hostId, params, selected);
-	if (!resolvedProject.projectId && (selected || params.project_id || params.project_name)) {
-		return { answer: 'I could not identify a single matching project. Please specify the exact project name.', results: [], action: null, conversationId, displayIn: 'chat' };
+	// A classifier's project fields cannot authorize a create in another project.
+	const projects = await listProjects(hostId);
+	signal?.throwIfAborted();
+	let project;
+	if (moving) {
+		project = findProjectByName(projects, params.project_name);
+	} else {
+		const destination = String(query || '').trim().match(/\s(?:in|into|to|under)\s+(?:the\s+)?(?:project\s+(.+?)|(.+?)\s+project)[.!]?$/i);
+		if (destination) {
+			const name = (destination[1] || destination[2]).trim().replace(/^["'“](.+)["'”]$/, '$1');
+			project = findProjectByName(projects, name);
+			if (project && projectId && project._id.toString() !== String(projectId)) return { ...reply, answer: 'The requested project differs from the selected project. Select the requested project and try again. Nothing was saved.' };
+		} else if (projectId) project = projects.find((p) => p._id.toString() === String(projectId));
+		else project = projects.find((p) => p.is_default) || projects[0];
 	}
-	if (resolvedProject.projectId) params.project_id = resolvedProject.projectId;
-
-	const effectiveProjectId = params.project_id || null;
-
-	if (!effectiveProjectId && ['create_note', 'create_memory', 'save_url'].includes(actionType)) {
-		// Try to get default project
-		const projects = await listProjects(hostId);
-		const defaultProject = projects.find((p) => p.is_default) || projects[0];
-		if (defaultProject) {
-			params.project_id = defaultProject._id.toString();
-		} else {
-			return {
-				answer: 'Please specify a project for this action. Which project should I use?',
-				results: [],
-				action: { type: actionType, params, confirmation_required: true },
-				conversationId,
-				displayIn: 'chat',
-			};
-		}
-	}
-
-	const finalProjectId = params.project_id || effectiveProjectId;
+	if (!project) return { ...reply, answer: 'I could not identify a single matching project. Select the exact project or check its name.' };
+	const finalProjectId = project._id.toString();
 
 	try {
 		switch (actionType) {
@@ -616,7 +598,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 					title: params.title || 'Untitled Note',
 					content: params.content || '',
 					project: finalProjectId,
-			}, ctx);
+				}, ctx);
 				return {
 					answer: `Note "${note.title}" created.`,
 					results: [{ ...note.toObject?.() || note, _type: 'notes' }],
@@ -632,7 +614,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 					content: params.content || query,
 					project: finalProjectId,
 					source: 'chat',
-			}, ctx);
+				}, ctx);
 				return {
 					answer: `Memory "${memory.title}" stored.`,
 					results: [{ ...memory.toObject?.() || memory, _type: 'memory' }],
@@ -666,61 +648,18 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 			}
 
 			case 'move_to_project': {
-				if (!finalProjectId) {
-					return {
-						answer: 'Which project should I move the items to?',
-						results: [],
-						action: null,
-						conversationId,
-						displayIn: 'chat',
-					};
-				}
-				if (resultReferenceMoveRequest(query)) {
-					const result = await moveContextResultsToProject({
-						hostId,
-						finalProjectId,
-						resolvedProject,
-						contextResults,
-						includeEmails,
-						ctx,
-					});
+				if (moveCards) {
+					const result = await moveContextResultsToProject({ hostId, finalProjectId, target: project.name, contextResults, includeEmails, signal, ctx });
 					return { ...result, conversationId };
 				}
-				const candidates = await findMoveCandidates({
-					hostId,
-					query: intent.query ?? query,
-					searchProjectId: projectId,
-					excludeProjectId: finalProjectId,
-					includeEmails,
-					itemType: normalizeActionItemType(params.item_type),
-				});
-				if (!candidates.length) {
-					return {
-						answer: 'No matching movable records found.',
-						results: [],
-						action: null,
-						conversationId,
-						displayIn: 'chat',
-					};
+				const { items, total } = await findMoveCandidates({ hostId, query: intent.query ?? query, searchProjectId: projectId, excludeProjectId: finalProjectId, includeEmails, itemType: normalizeActionItemType(params.item_type) });
+				if (!items.length) {
+					const answer = total ? 'None of the matches on this page could be verified. Review the current records in Search.' : 'No matching movable records found.';
+					return { ...reply, answer };
 				}
-				return {
-					answer: `Found ${candidates.length} matching item${candidates.length === 1 ? '' : 's'}. Review the results before sending this command. Move these results to project ${resolvedProject.project.name}.`,
-					results: candidates,
-					action: null,
-					conversationId,
-					displayIn: 'panel',
-				};
-			}
-
-			case 'delete': {
-				// Destructive — always require confirmation
-				return {
-					answer: `Are you sure you want to delete ${params.item_ids?.length || 'these'} items? This action cannot be undone.`,
-					results: [],
-					action: { type: 'delete', params, confirmation_required: true },
-					conversationId,
-					displayIn: 'chat',
-				};
+				const summary = items.length < total ? `Partial preview. Showing ${items.length} of ${total} matches.` : `Found ${items.length} matching item${items.length === 1 ? '' : 's'}.`;
+				const next = mcp ? `To move records to ${project.name}, open Search in the Streamient web app, select the records and choose Move.` : `Review the cards. This command moves only the records shown. Move these results to project ${project.name}.`;
+				return { ...reply, answer: summary + ' ' + next, results: items };
 			}
 
 			default:
@@ -733,14 +672,9 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 				};
 		}
 	} catch (err) {
+		signal?.throwIfAborted();
 		log.error({ err, action_type: actionType }, 'Action failed');
-		return {
-			answer: `Action failed: ${err.message}`,
-			results: [],
-			action: null,
-			conversationId,
-			displayIn: 'chat',
-		};
+		return { ...reply, answer: `Action failed: ${err.message}` };
 	}
 }
 
@@ -748,7 +682,7 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 // Conversation Handler (follow-ups)
 // ────────────────────────────────────────────────────────────────────
 
-async function handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails = true, llmScope = 'global' }) {
+async function handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails = true, llmScope = 'global', signal }) {
 	// Use the conversation model for context-aware follow-up
 	const { results, conversation, action } = await conversationSearch(hostId, userId, query, {
 		conversationId,
@@ -756,6 +690,7 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
 		perPage: 5,
 		includeEmails,
 		llmScope,
+		signal,
 	});
 
 	const flatResults = flattenResults(results);
@@ -819,11 +754,10 @@ function flattenResults(results, types = null) {
  * Use processChat() for new code.
  * @deprecated
  */
-export async function aiChatSearch(host_id, query, { stream = false, includeEmails = true } = {}) {
-	const results = await searchAll(host_id, query, { perPage: 5, includeEmails, strict: true });
-	const context = buildLegacyContext(results);
-
-	const { chatCompletion } = await import('../modules/llm_client.js');
+export async function aiChatSearch(host_id, query, { stream = false, includeEmails = true, signal } = {}) {
+	signal?.throwIfAborted();
+	const results = await searchAll(host_id, query, { perPage: 5, includeEmails, strict: true, signal });
+	const context = buildChatContext(flattenResults(results)) || 'No relevant information found in your knowledge base.';
 	const messages = [
 		{
 			role: 'system',
@@ -832,36 +766,20 @@ export async function aiChatSearch(host_id, query, { stream = false, includeEmai
 		{ role: 'user', content: query },
 	];
 
-	return chatCompletion({ messages, stream, hostId: host_id });
+	return chatCompletion({ messages, stream, hostId: host_id, signal });
 }
 
-function buildLegacyContext(results) {
-	const sections = [];
-
-	if (results.notes?.found > 0) {
-		const noteItems = results.notes.hits.map((h) => `[Note] ${h.document.title}: ${h.document.text_content?.slice(0, 500)}`);
-		sections.push('NOTES:\n' + noteItems.join('\n'));
-	}
-
-	if (results.memory?.found > 0) {
-		const memItems = results.memory.hits.map((h) => `[Memory] ${h.document.title}: ${h.document.content?.slice(0, 500)}`);
-		sections.push('MEMORIES:\n' + memItems.join('\n'));
-	}
-
-	if (results.urls?.found > 0) {
-		const urlItems = results.urls.hits.map((h) => `[URL] ${h.document.title} (${h.document.url}): ${h.document.text_content?.slice(0, 500)}`);
-		sections.push('SAVED URLS:\n' + urlItems.join('\n'));
-	}
-
-	if (results.emails?.found > 0) {
-		const emailItems = results.emails.hits.map((h) => `[Email] ${h.document.subject || '(No subject)'}: ${(h.document.text_content || '').slice(0, 500)}`);
-		sections.push('EMAILS:\n' + emailItems.join('\n'));
-	}
-
-	if (results.pages?.found > 0) {
-		const pageItems = results.pages.hits.map((h) => `[Page] ${h.document.title} (${h.document.url}): ${h.document.text_content?.slice(0, 500)}`);
-		sections.push('CRAWLED PAGES:\n' + pageItems.join('\n'));
-	}
-
-	return sections.join('\n\n') || 'No relevant information found in your knowledge base.';
+function buildChatContext(results) {
+	return results.map((item) => {
+		const title = item.subject || item.title || item.url || item.path || 'Untitled';
+		const location = item.path || item.url;
+		const path = location && location !== title ? ' (' + location.slice(0, 200) + ')' : '';
+		const body = item.text_content || item.content || item.description || '';
+		const attachment = item.attachment_text_content;
+		// Current email chunks contain one field. Older hits can contain both.
+		const snippets = [body, attachment && 'Attachment: ' + attachment].filter(Boolean);
+		if (item.match_field === 'attachment_text_content') snippets.reverse();
+		const snippet = snippets.map((text) => text.slice(0, snippets.length > 1 ? 249 : 500)).join(' ');
+		return `[${item._type}] ${title.slice(0, 200)}${path}: ${snippet}`;
+	}).join('\n\n');
 }

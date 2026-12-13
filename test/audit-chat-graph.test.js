@@ -120,6 +120,105 @@ test('chat requires the preview version and source, and never retries stale writ
 	assert.equal(calls, 2);
 });
 
+test('chat previews mark empty and partial result sets, and MCP directs moves to web Search', async () => {
+	const { chat, send, writes } = chatFixture();
+	const query = 'Move notes about onboarding to project Archive';
+	const empty = await send(query);
+	assert.equal(empty.metadata.displayIn, 'panel');
+	assert.equal(empty.metadata.results.length, 0);
+	const items = [{ id: 'a', type: 'notes', project_id: 'p1', version }];
+	chat.SearchResults.prototype.list = async () => ({ items, total: 12 });
+	const preview = await send(query);
+	assert.match(preview.answer, /Partial preview.*1 of 12.*only the records shown/);
+	for (const command of [query, 'Move these results to project Archive']) {
+		const result = await chat.processChat({ query: command, mcp: true, contextResults: items });
+		assert.match(result.answer, /Search in the Streamient web app.*choose Move/);
+		assert.doesNotMatch(result.answer, /Move these results/);
+		assert.equal(result.action, null);
+	}
+	assert.deepEqual(writes, []);
+});
+
+test('chat directs deletes to Search and Trash and never confirms them', async () => {
+	const { chat, send, writes } = chatFixture();
+	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'action', action_type: 'delete', params: { item_ids: ['a'] } });
+	const result = await send('Delete these records');
+	assert.match(result.answer, /Search.*Delete.*Trash/);
+	assert.equal(result.metadata.action, null);
+	assert.deepEqual(writes, []);
+});
+
+test('chat keeps the selected or default project even if the model names another project', async () => {
+	const { chat, projects, writes } = chatFixture();
+	projects[1].is_default = true;
+	chat.noteService.createNote = chat.memoryService.storeMemory = chat.urlService.saveUrl = async (_, host, data) => { writes.push(data.project); return data; };
+	for (const [action_type, query] of [['create_note', 'Create a note about billing'], ['create_memory', 'Remember the billing date'], ['save_url', 'Save https://example.org']]) {
+		chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'action', action_type, params: { project_name: 'Default', project_id: 'p1', url: 'https://example.org' } });
+		await chat.processChat({ query, projectId: 'p2' });
+		await chat.processChatStream({ query });
+		await chat.processChatStream({ query, projectId: 'retired' });
+	}
+	assert.deepEqual(writes, Array(6).fill('p2'));
+});
+
+test('explicit creation destinations must be unique and agree with the selected scope', async () => {
+	const { chat, projects, writes } = chatFixture();
+	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'action', action_type: 'create_note', params: { project_name: 'Default', project_id: 'p1' } });
+	chat.noteService.createNote = async (_, host, data) => { writes.push(data.project); return data; };
+	const query = 'Create a note about onboarding in project Archive';
+	const conflict = await chat.processChat({ query, projectId: 'p1' });
+	assert.match(conflict.answer, /Select the requested project/);
+	assert.equal(conflict.action, null);
+	await chat.processChat({ query });
+	await chat.processChatStream({ query: 'Create a note about onboarding in the "Archive" project.', projectId: 'p2' });
+	projects.push({ _id: 'p3', name: 'Archive' });
+	assert.equal((await chat.processChat({ query })).action, null);
+	assert.equal((await chat.processChat({ query: query + 'X' })).action, null);
+	assert.deepEqual(writes, ['p2', 'p2']);
+});
+
+test('mixed versionless cards require review in Search before any writes', async () => {
+	const { chat, writes } = chatFixture();
+	const contextResults = [{ id: 'a', type: 'notes', project_id: 'p1', version }, { id: 'b_0', source_id: 'b', _type: 'notes', project_id: 'p1', updated_at: 1700000000 }];
+	const result = await chat.processChat({ query: 'Move these results to project Archive', contextResults });
+	assert.match(result.answer, /Nothing moved.*Search.*choose Move/);
+	assert.equal(result.action.attempted, 0);
+	assert.deepEqual(writes, []);
+});
+
+test('chat cancellation during classification or project lookup stops before writing', async () => {
+	for (const method of ['processChat', 'processChatStream']) {
+		for (const step of ['classify', 'projects']) {
+			const { chat, writes, projects } = chatFixture();
+			const controller = new AbortController();
+			chat.nlSearchCompletion = async ({ signal }) => {
+				assert.equal(signal, controller.signal);
+				if (step === 'classify') controller.abort();
+				return JSON.stringify({ intent: 'action', action_type: 'create_note' });
+			};
+			chat.listProjects = async () => { if (step === 'projects') controller.abort(); return projects; };
+			chat.noteService.createNote = async () => { writes.push('created'); return {}; };
+			await assert.rejects(chat[method]({ query: 'Create a note about billing', signal: controller.signal }), { name: 'AbortError' });
+			assert.deepEqual(writes, []);
+		}
+	}
+});
+
+test('chat forwards cancellation to both analysis and legacy retrieval and completions', async () => {
+	const { chat } = chatFixture();
+	const { signal } = new AbortController();
+	const received = [];
+	chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'analysis', query: 'billing' });
+	chat.prepareAnalysisTurn = async () => ({ save: async () => {} });
+	chat.searchAll = async (_, query, options) => { received.push(options.signal); return {}; };
+	chat.chatCompletion = chat.chatModelCompletion = async options => { received.push(options.signal); return 'Done'; };
+	await chat.processChatStream({ query: 'Summarize billing', signal });
+	await chat.processChat({ query: 'Summarize billing', signal });
+	await chat.aiChatSearch('host', 'billing', { signal });
+	assert.equal(received.length, 6);
+	assert.ok(received.every(value => value === signal));
+});
+
 test('graph cache respects each threshold, including zero', async () => {
 	const cache = new Map();
 	const graphService = loadService('graph', {

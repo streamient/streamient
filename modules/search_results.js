@@ -14,9 +14,10 @@ import * as urls from '../services/url_service.js';
 import * as emails from '../services/email_ingest_service.js';
 
 export class SearchResults {
-	constructor(hostId, { includeEmails = true, models, search = searchCollection, secret = config.sessionSecret } = {}) {
+	constructor(hostId, { includeEmails = true, excludeProjectId, models, search = searchCollection, secret = config.sessionSecret } = {}) {
 		this.hostId = hostId;
 		this.includeEmails = includeEmails;
+		this.excludeProjectId = excludeProjectId;
 		this.models = models || { notes: Note, memory: Memory, urls: Url, emails: Email, vault_files: ObsidianFile };
 		this.search = search;
 		this.secret = secret;
@@ -42,13 +43,15 @@ export class SearchResults {
 	async collection(type, filters, page, perPage, selectionOnly = false, knownCount) {
 		const Model = this.models[type];
 		const mongo = SearchFilters.mongo(this.hostId, filters);
+		if (this.excludeProjectId && !mongo.project) mongo.project = { $ne: this.excludeProjectId };
 		if (!filters.query && Model) {
 			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
 			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
 			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) })) };
 		}
 		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
-		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by: SearchFilters.typesense(filters), page, perPage, paginate: true, strict: true, ...projection });
+		const filter_by = [SearchFilters.typesense(filters), this.excludeProjectId && 'project_id:!=' + SearchFilters.exact(this.excludeProjectId)].filter(Boolean).join(' && ');
+		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by, page, perPage, paginate: true, strict: true, ...projection });
 		let hits = indexed.hits || [];
 		if (Model && hits.length) {
 			const ids = hits.map((hit) => hit.document.source_id || hit.document.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
