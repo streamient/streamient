@@ -31,16 +31,16 @@ test('Git import does not overwrite a note edited during the git-history await',
 	const row = { _id: 'note', title: 'old', content: 'old', updatedAt: new Date(1000), git_source: { file_path: 'notes/a.md', last_sha: 'old', last_synced_at: new Date(2000), origin: 'import' } };
 	const conflicts = [];
 	const Note = {
-		find: () => ({ lean: async () => [structuredClone(row)] }),
+		find: () => ({ select() { return this; }, lean: async () => [structuredClone(row)] }),
 		findOneAndUpdate: async (filter, update) => {
 			if (filter.updatedAt.getTime() !== row.updatedAt.getTime()) return null;
 			for (const [key, value] of Object.entries(update.$set || {})) setValue(row, key, value);
 			return row;
 		},
 	};
-	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'importedTags', 'pullFromGit'], {
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'importedTags', 'pullFromGit'], {
 		Note,
-		Memory: { find: () => ({ lean: async () => [] }) },
+		Memory: { find: () => ({ select() { return this; }, lean: async () => [] }) },
 		findMarkdownFiles: () => ['notes/a.md'],
 		containedRepoPath: (...parts) => path.join(...parts),
 		fs: { constants: fs.constants, openSync: () => 1, readFileSync: () => 'remote content', closeSync: () => {} },
@@ -65,15 +65,15 @@ test('Git import does not overwrite a note edited during the git-history await',
 test('Git import does not overwrite a memory edited during the git-history await', async () => {
 	const row = { _id: 'memory', title: 'old', content: 'old', updatedAt: new Date(1000), git_source: { file_path: 'memories/a.md', last_sha: 'old', last_synced_at: new Date(2000), origin: 'import' } };
 	const Memory = {
-		find: () => ({ lean: async () => [structuredClone(row)] }),
+		find: () => ({ select() { return this; }, lean: async () => [structuredClone(row)] }),
 		findOneAndUpdate: async (filter, update) => {
 			if (filter.updatedAt.getTime() !== row.updatedAt.getTime()) return null;
 			for (const [key, value] of Object.entries(update.$set || {})) setValue(row, key, value);
 			return row;
 		},
 	};
-	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'importedTags', 'pullFromGit'], {
-		Note: { find: () => ({ lean: async () => [] }) },
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'importedTags', 'pullFromGit'], {
+		Note: { find: () => ({ select() { return this; }, lean: async () => [] }) },
 		Memory,
 		findMarkdownFiles: () => ['memories/a.md'],
 		containedRepoPath: (...parts) => path.join(...parts),
@@ -98,12 +98,12 @@ test('Git import does not duplicate a note whose path was claimed but whose cont
 	const row = { _id: 'note', title: 'Title', content: 'new local B', updatedAt: new Date(9000), git_source: { repo_id: 'repo', file_path: 'notes/Title.md', origin: 'push' } };
 	let created = 0;
 	const Note = {
-		find: () => ({ lean: async () => [structuredClone(row)] }),
+		find: () => ({ select() { return this; }, lean: async () => [structuredClone(row)] }),
 		create: async () => { created++; return [{}]; },
 	};
-	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'importedTags', 'pullFromGit'], {
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'importedTags', 'pullFromGit'], {
 		Note,
-		Memory: { find: () => ({ lean: async () => [] }) },
+		Memory: { find: () => ({ select() { return this; }, lean: async () => [] }) },
 		findMarkdownFiles: () => ['notes/Title.md'],
 		containedRepoPath: (...parts) => path.join(...parts),
 		fs: { constants: fs.constants, openSync: () => 1, readFileSync: () => 'snapshot A', closeSync: () => {} },
@@ -131,14 +131,14 @@ test('trashDeletedGitItems preserves a note edited after the local-change check'
 		findOneAndUpdate: async () => { row.updatedAt = new Date(9000); return null; },
 	};
 	const Memory = { find: async () => [] };
-	const context = load(['isLocalChangeNewer', 'trashDeletedGitItems'], {
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'trashDeletedGitItems'], {
 		Note,
 		Memory,
 		syncMutation: (callback) => callback(undefined),
 		recordConflict: (summary) => { summary.conflicts = (summary.conflicts || 0) + 1; },
 	});
 	const summary = { trashed_items: 0, conflicts: 0, skipped: 0 };
-	await context.trashDeletedGitItems({ _id: 'repo', trash_on_delete: true }, 'host', new Set(), summary, [row], []);
+	await context.trashDeletedGitItems({ _id: 'repo', trash_on_delete: true }, 'host', new Set(['still-present.md']), summary, [row], []);
 	assert.equal(summary.trashed_items, 0, 'the concurrent edit wins and the note is not trashed');
 	assert.equal(summary.conflicts, 1);
 	assert.equal(row.in_trash, undefined);

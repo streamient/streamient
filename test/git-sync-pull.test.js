@@ -60,11 +60,11 @@ for (const type of ['note', 'memory']) test(`batched ${type} snapshot preserves 
 	const row = { _id: type, title: 'old', content: 'old', updatedAt: new Date(1000), git_source: { file_path: 'a.md', last_sha: 'old', last_synced_at: new Date(2000), origin: 'import' } };
 	let reads = 0;
 	const model = (present) => ({
-		find: () => ({ lean: async () => { reads++; return present ? [structuredClone(row)] : []; } }),
+		find: () => ({ select() { return this; }, lean: async () => { reads++; return present ? [structuredClone(row)] : []; } }),
 		findOne: () => { throw new Error('per-file lookup'); },
 		findOneAndUpdate: async (filter) => filter.updatedAt.getTime() === row.updatedAt.getTime() ? row : null,
 	});
-	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'importedTags', 'pullFromGit'], {
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'importedTags', 'pullFromGit'], {
 		Note: model(type === 'note'), Memory: model(type === 'memory'),
 		findMarkdownFiles: () => ['a.md'], containedRepoPath: (...parts) => path.join(...parts),
 		fs: { constants: { O_RDONLY: 0, O_NOFOLLOW: 0 }, openSync: () => 1, readFileSync: () => 'remote', closeSync: () => {} },
@@ -84,22 +84,22 @@ for (const type of ['note', 'memory']) test(`batched ${type} snapshot preserves 
 
 test('batched trash pass keeps the concurrent-update fence and excludes commit memories', async () => {
 	const note = { _id: 'note', updatedAt: new Date(1000), git_source: { file_path: 'a.md', last_synced_at: new Date(2000) } };
-	const context = load(['isLocalChangeNewer', 'trashDeletedGitItems'], {
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'trashDeletedGitItems'], {
 		Note: { findOneAndUpdate: async () => null },
 		Memory: { findOneAndUpdate: () => { throw new Error('commit memory must not be trashed'); } },
 		syncMutation: (callback) => callback(), recordConflict: (summary) => { summary.conflicts++; },
 	});
 	const summary = { trashed_items: 0, conflicts: 0 };
-	await context.trashDeletedGitItems({ trash_on_delete: true }, 'host', new Set(), summary, [note], [{ ...note, git_commit: { repo_id: 'repo' } }]);
+	await context.trashDeletedGitItems({ trash_on_delete: true }, 'host', new Set(['still-present.md']), summary, [note], [{ ...note, git_commit: { repo_id: 'repo' } }]);
 	assert.equal(summary.trashed_items, 0);
 	assert.equal(summary.conflicts, 1);
 });
 
 test('batched import recognizes a claimed path with pending local edits', async () => {
 	const row = { _id: 'note', title: 'Title', content: 'local edit', updatedAt: new Date(9000), git_source: { file_path: 'a.md', origin: 'push' } };
-	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'importedTags', 'pullFromGit'], {
-		Note: { find: () => ({ lean: async () => [structuredClone(row)] }), create: () => { throw new Error('claimed path must not be duplicated'); } },
-		Memory: { find: () => ({ lean: async () => [] }) },
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'importedTags', 'pullFromGit'], {
+		Note: { find: () => ({ select() { return this; }, lean: async () => [structuredClone(row)] }), create: () => { throw new Error('claimed path must not be duplicated'); } },
+		Memory: { find: () => ({ select() { return this; }, lean: async () => [] }) },
 		findMarkdownFiles: () => ['a.md'], containedRepoPath: (...parts) => path.join(...parts),
 		fs: { constants: { O_RDONLY: 0, O_NOFOLLOW: 0 }, openSync: () => 1, readFileSync: () => 'remote', closeSync: () => {} },
 		fileSha: () => 'remote', parseMarkdownFile: () => ({ type: 'note', title: 'Title', body: 'remote', tags: [] }),

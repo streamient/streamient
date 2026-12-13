@@ -135,10 +135,10 @@ function installModelMocks(state) {
 	GitRepo.countDocuments = async (query) => state.repos.filter((repo) => matches(repo, query)).length;
 
 	for (const [Model, collection] of [[Note, state.notes], [Memory, state.memories]]) {
-		Model.findOne = async (query) => collection.find((doc) => matches(doc, query)) || null;
+		Model.findOne = (query) => ({ lean: async () => collection.find((doc) => matches(doc, query)) || null });
 		Model.find = (query) => {
 			const result = collection.filter((doc) => matches(doc, query));
-			return Object.assign(Promise.resolve(result), { lean: async () => result.map((doc) => ({ ...doc, git_source: doc.git_source && { ...doc.git_source } })) });
+			return Object.assign(Promise.resolve(result), { select() { return this; }, lean: async () => result.map((doc) => ({ ...doc, git_source: doc.git_source && { ...doc.git_source } })) });
 		};
 		Model.countDocuments = async (query) => collection.filter((doc) => matches(doc, query)).length;
 		Model.create = async (data, options) => {
@@ -328,13 +328,33 @@ test('imports new commits incrementally without duplicates', async (t) => {
 	assert.equal(firstCommitCount >= 1, true);
 
 	fs.writeFileSync(path.join(remote.work, 'notes', 'b.md'), '---\ntitle: B\n---\n\nB\n');
-	await commitAll(remote.work, 'second note', now(-1 * 24 * 60 * 60 * 1000));
+	await commitAll(remote.work, 'backdated second note', now(-120 * 24 * 60 * 60 * 1000));
 	await git(remote.work, ['push']);
 	await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
 
 	const commitMemories = state.memories.filter((memory) => memory.git_commit?.sha);
 	assert.equal(commitMemories.length, firstCommitCount + 1);
 	assert.equal(new Set(commitMemories.map((memory) => memory.git_commit.sha)).size, firstCommitCount + 1);
+
+	const tip = (await git(remote.work, ['rev-parse', 'HEAD'])).stdout.trim();
+	assert.equal(repo.last_commit_sha, tip);
+	assert.equal((await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true })).imported_commits, 0);
+
+	const trashed = commitMemories.find((memory) => memory.git_commit.sha !== tip);
+	assert.ok(trashed);
+	trashed.in_trash = true;
+
+	await git(remote.work, ['commit', '--amend', '--reset-author', '-m', 'Rewritten tip'], { GIT_AUTHOR_DATE: now().toISOString(), GIT_COMMITTER_DATE: now().toISOString() });
+	await git(remote.work, ['push', '--force-with-lease']);
+	const rewritten = await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
+	assert.equal(rewritten.imported_commits, 1);
+	assert.equal(state.memories.filter((memory) => memory.git_commit?.sha === trashed.git_commit.sha).length, 1);
+	assert.notEqual(repo.last_commit_sha, tip);
+	assert.equal(repo.last_commit_sha, (await git(remote.work, ['rev-parse', 'HEAD'])).stdout.trim());
+
+	repo.last_commit_sha = '1'.repeat(40);
+	assert.equal((await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true })).imported_commits, 0);
+	assert.equal(repo.last_commit_sha, (await git(remote.work, ['rev-parse', 'HEAD'])).stdout.trim());
 });
 
 test('does not export local-only items when multiple enabled repos share a project', async (t) => {
@@ -835,4 +855,98 @@ test('repeated directory separators keep one canonical Git owner across syncs', 
 	assert.equal(second.exported_files, 0);
 	assert.equal(notes.length, 1);
 	assert.equal(memories.length, 1);
+});
+
+test('selects the fetched branch even when a stale local copy exists and rejects a tag-only branch', async (t) => {
+	const { notes, repo, remote, sync } = await syncFixture(t, { sync_mode: 'read_only' });
+	await sync();
+	const checkout = path.join('assets', 'git-repos', repo.host_id, repo._id.toString());
+	const original = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim();
+	await git(checkout, ['branch', 'topic']);
+	await git(remote.work, ['switch', '-c', 'topic']);
+	fs.writeFileSync(path.join(remote.work, 'topic.md'), 'Fetched topic');
+	await commitAll(remote.work, 'remote topic');
+	await git(remote.work, ['tag', 'only-a-tag']);
+	await git(remote.work, ['push', 'origin', 'topic', 'refs/tags/only-a-tag']);
+	repo.branch = 'topic';
+	assert.equal((await sync()).imported_files, 1);
+	assert.match(notes[0].content, /Fetched topic/);
+	assert.equal((await git(checkout, ['branch', '--show-current'])).stdout.trim(), 'topic');
+	assert.equal((await git(checkout, ['rev-parse', 'refs/heads/main'])).stdout.trim(), original);
+	assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim(), (await git(remote.work, ['rev-parse', 'HEAD'])).stdout.trim());
+	repo.branch = 'only-a-tag';
+	await assert.rejects(sync(), /couldn't find remote ref refs\/heads\/only-a-tag/);
+	assert.equal(repo.last_sync_status, 'failed');
+	assert.equal(notes.length, 1);
+});
+
+test('imports only tracked Markdown and commits only intended exports after a dirty checkout', async (t) => {
+	const { notes, remote, repo, local, publish, sync } = await syncFixture(t, { sync_path: 'sub' });
+	fs.mkdirSync(path.join(remote.work, 'sub'));
+	fs.writeFileSync(path.join(remote.work, 'sub', 'remote.md'), 'remote version');
+	await publish('tracked Markdown');
+	assert.equal((await sync()).imported_files, 1);
+	const checkout = path.join('assets', 'git-repos', repo.host_id, repo._id.toString());
+	const files = { 'remote.md': 'interrupted tracked change', 'staged.md': 'interrupted staged file', 'loose.md': 'interrupted loose file', 'loose.txt': 'unrelated loose file' };
+	for (const [file, value] of Object.entries(files)) fs.writeFileSync(path.join(checkout, 'sub', file), value);
+	await git(checkout, ['add', '--', 'sub/staged.md']);
+	notes.push(local('Bracket [a]', { text_content: 'intended export' }));
+	const summary = await sync();
+	assert.equal(summary.imported_files, 0);
+	assert.equal(summary.exported_files, 1);
+	assert.equal(notes.length, 2);
+	assert.match(notes[0].content, /remote version/);
+	assert.equal((await git(remote.bare, ['show', 'main:sub/remote.md'])).stdout, 'remote version');
+	const paths = (await git(remote.bare, ['ls-tree', '-r', '--name-only', 'main', '--', 'sub/'])).stdout.trim().split('\n');
+	assert.deepEqual(paths, ['sub/notes/Bracket [a].md', 'sub/remote.md']);
+	assert.equal(fs.readFileSync(path.join(checkout, 'sub', 'loose.md'), 'utf8'), files['loose.md']);
+});
+
+test('reports Git edits and deletions as conflicts for Obsidian-linked or pending records', async (t) => {
+	const { notes, memories, remote, sync, publish } = await syncFixture(t);
+	const files = { 'edit.md': 'Original note', 'delete.md': '---\ntype: memory\n---\nOriginal memory', 'pending.md': 'Original pending' };
+	for (const [file, contents] of Object.entries(files)) fs.writeFileSync(path.join(remote.work, file), contents);
+	await publish('create protected files');
+	await sync();
+	const edited = notes.find((doc) => doc.git_source.file_path === 'edit.md');
+	const pending = notes.find((doc) => doc.git_source.file_path === 'pending.md');
+	const deleted = memories[0];
+	edited.obsidian_source = { file_id: oid('vault-note') };
+	pending.obsidian_source = { export_pending: 'export-token' };
+	deleted.obsidian_source = { file_id: oid('vault-memory'), export_pending: 'export-token' };
+	fs.writeFileSync(path.join(remote.work, 'edit.md'), 'Git edit');
+	fs.writeFileSync(path.join(remote.work, 'pending.md'), 'Git pending edit');
+	fs.unlinkSync(path.join(remote.work, 'delete.md'));
+	await publish('edit and delete protected files');
+	const summary = await sync();
+	assert.equal(summary.imported_files + summary.exported_files + summary.trashed_items, 0);
+	assert.deepEqual(summary.conflict_details.map(({ file_path }) => file_path).sort(), Object.keys(files).sort());
+	assert.ok(summary.conflict_details.every(({ reason }) => /Obsidian/.test(reason)));
+	assert.match(edited.content, /Original note/);
+	assert.match(pending.content, /Original pending/);
+	assert.equal(deleted.in_trash, undefined);
+	assert.equal(deleted.obsidian_source.export_pending, 'export-token');
+});
+
+test('a vault link created without a version change fences a Git import or delete', async (t) => {
+	const { notes, memories, remote, sync, publish } = await syncFixture(t);
+	fs.writeFileSync(path.join(remote.work, 'edit.md'), 'Original note');
+	fs.writeFileSync(path.join(remote.work, 'delete.md'), '---\ntype: memory\n---\nOriginal memory');
+	await publish('create records');
+	await sync();
+	fs.writeFileSync(path.join(remote.work, 'edit.md'), 'Git edit');
+	fs.unlinkSync(path.join(remote.work, 'delete.md'));
+	await publish('edit and delete records');
+	for (const [Model, item] of [[Note, notes[0]], [Memory, memories[0]]]) {
+		const apply = Model.findOneAndUpdate;
+		Model.findOneAndUpdate = (...args) => {
+			item.obsidian_source = { file_id: oid('vault-file') };
+			return apply(...args);
+		};
+	}
+	const summary = await sync();
+	assert.equal(summary.conflicts, 2);
+	assert.equal(summary.imported_files + summary.trashed_items, 0);
+	assert.match(notes[0].content, /Original note/);
+	assert.equal(memories[0].in_trash, undefined);
 });
