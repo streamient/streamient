@@ -229,7 +229,7 @@ export async function getChanges(host_id, options = {}) {
 	}).slice(0, limit);
 	const changes = selected.map(({ type, doc }) => {
 		const record = normalizeRecord(type, doc);
-		return doc.in_trash ? { action: 'delete', key: record.key } : { action: 'upsert', key: record.key, record };
+		return doc.in_trash ? { action: 'delete', key: record.key, updated_at: record.updated_at } : { action: 'upsert', key: record.key, record };
 	});
 	const last = selected.at(-1);
 	const nextCursor = last ? encodeCursor(normalizeRecord(last.type, last.doc)) : options.cursor;

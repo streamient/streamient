@@ -9,6 +9,7 @@ import { simpleParser } from 'mailparser';
 
 import { textWindowProjection } from '../model/mongoose.js';
 import { Email } from '../model/email.js';
+import { Tenant } from '../modules/tenancy.js';
 import { GraphLink } from '../model/graph_link.js';
 import { Project } from '../model/project.js';
 import { extractText } from './import_service.js';
@@ -831,9 +832,16 @@ function emailBoundary(row) {
 	return crypto.createHash('sha256').update(emailSnapshotRecord(row)).digest('hex');
 }
 
-async function latestEmailVersion(query) {
-	const row = await Email.findOne(query, '_id updatedAt').sort({ updatedAt: -1, _id: -1 }).lean();
-	return JSON.stringify([row?._id, row?.updatedAt]);
+async function emailListVersion(host_id) {
+	// A mutation can remove a record from the requested project, mailbox or
+	// label. Read the indexed high-water mark on both sides of Trash.
+	const latest = (in_trash) => Email.findOne({ host_id, in_trash }, '_id updatedAt').sort({ updatedAt: -1, _id: -1 }).lean();
+	const [active, trashed, tenant] = await Promise.all([
+		latest(false),
+		latest(true),
+		Tenant.findOne({ host_id }, 'email_purge_revision').lean(),
+	]);
+	return JSON.stringify([active?._id, active?.updatedAt, trashed?._id, trashed?.updatedAt, tenant?.email_purge_revision ?? 0]);
 }
 
 export async function listEmailPage(host_id, projectId, { userId, cursor, page, limit = 50, mailbox, label, offset } = {}) {
@@ -850,8 +858,8 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 	const cached = cursor ? await cacheGet(EMAIL_LIST_SNAPSHOT_CACHE_PREFIX + cursor).catch(() => null) : null;
 	if (cursor && (!userId || !cached || cached.scope !== scope || cached.expiresAt <= Date.now())) throw invalidEmailCursor();
 
-	// Small lists validate all membership and thread edges. Large lists keep a
-	// fixed-size boundary, then re-expand threads under the original scope.
+	// Small lists validate all membership and thread edges. Large lists use
+	// a fixed-size boundary and check the tenant's version around the seek.
 	const snapshot = userId && !cached?.boundary && (cached || start === 0) ? await readEmailListSnapshot(query) : null;
 	const position = cached?.position ?? start;
 	let continuation;
@@ -866,9 +874,10 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 		has_more = position + limit < orderedIds.length;
 		continuation = { orderedIds, fingerprint: snapshot.fingerprint };
 	} else {
+		const version = userId ? await emailListVersion(host_id) : null;
 		let anchor;
 		if (cached) {
-			if (!cached.boundary) throw invalidEmailCursor();
+			if (!cached.boundary || cached.version !== version) throw invalidEmailCursor();
 			anchor = await Email.findOne({ ...query, _id: cached.id }, EMAIL_THREAD_FIELDS).lean();
 			if (!anchor || emailBoundary(anchor) !== cached.boundary) throw invalidEmailCursor();
 		}
@@ -877,9 +886,8 @@ export async function listEmailPage(host_id, projectId, { userId, cursor, page, 
 		emails = await loadMcpEmailPage(query, rows.slice(0, limit), MCP_THREAD_FIELDS);
 		has_more = rows.length > limit;
 		if (userId && (has_more || cached)) {
-			const latest = await latestEmailVersion(query);
-			if (cached && cached.latest !== latest) throw invalidEmailCursor();
-			if (has_more) continuation = { id: String(rows[limit]._id), boundary: emailBoundary(rows[limit]), latest };
+			if (version !== await emailListVersion(host_id)) throw invalidEmailCursor();
+			if (has_more) continuation = { id: String(rows[limit]._id), boundary: emailBoundary(rows[limit]), version };
 		}
 	}
 	const expiresAt = cached?.expiresAt ?? Date.now() + EMAIL_LIST_SNAPSHOT_TTL_SECONDS * 1000;

@@ -6,7 +6,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { accountWork } from '../modules/tenancy.js';
 import mobileRouter from '../routes/mobile_api.js';
-import { getRecord, searchRecords } from '../services/mobile_service.js';
+import { getChanges, getRecord, searchRecords } from '../services/mobile_service.js';
 import { updateNote } from '../services/note_service.js';
 import { updateMemory } from '../services/memory_service.js';
 import { mockActiveProject } from './helpers/active-project.js';
@@ -14,6 +14,19 @@ import { mockActiveProject } from './helpers/active-project.js';
 const id = '507f1f77bcf86cd799439011';
 const project = '507f1f77bcf86cd799439012';
 const host = 'mobile-contract-test';
+
+it('returns deletion keys with the stored record version in mobile changes', async (t) => {
+	const updatedAt = new Date('2026-10-24T00:00:00Z');
+	t.mock.method(Note.collection, 'find', (query) => {
+		assert.equal(query.host_id, host);
+		assert.equal(query.in_trash, undefined);
+		return { toArray: async () => [{ _id: id, project, in_trash: true, updatedAt }] };
+	});
+	const cursor = Buffer.from(JSON.stringify({ id, updated_at: '2026-10-23T00:00:00Z' })).toString('base64url');
+	const result = await getChanges(host, { cursor, type: 'notes' });
+	assert.deepEqual(result.changes, [{ action: 'delete', key: `notes:${id}`, updated_at: updatedAt.toISOString() }]);
+	assert.equal(JSON.parse(Buffer.from(result.next_cursor, 'base64url')).updated_at, updatedAt.toISOString());
+});
 
 it('requires a mobile edit version and rejects changed, trashed, and deleted records', async (t) => {
 	t.after(mockActiveProject());

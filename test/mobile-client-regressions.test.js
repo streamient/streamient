@@ -1400,6 +1400,94 @@ it('reconciles versionless deletes, rejects old versions and preserves restored 
 	assert.equal(rows.length, 0);
 });
 
+it('seeds the note editor with literal multiline text when rich HTML is absent', async () => {
+	const { exports: f, context } = await compile(block('function plainTextToEditorHtml', '\nfunction upsertRecord') + block('async function editDetail()', '\n\tuseEffect') + '\nexport { editDetail };', {
+		detail: { ...record('n'), content: '   ', text_content: 'a & <b>literal</b>\r\nnext\nlast', metadata: { editable: true } },
+		draftKey: noop, loadDraft: () => null, server: serverA, bootstrap: null, setDetail: noop, setAddMode: noop, setAddDrawer: noop,
+	});
+	let draft;
+	context.setNoteDraft = (value) => { draft = value; };
+	await f.editDetail();
+	assert.equal(draft.content, '<p>a &amp; &lt;b&gt;literal&lt;/b&gt;<br>next<br>last</p>');
+	assert.equal(draft.text, context.detail.text_content);
+	context.detail.content = '<p><strong>Rich formatting</strong></p>';
+	await f.editDetail();
+	assert.equal(draft.content, context.detail.content);
+});
+
+it('reconnect applies versioned tombstones without rereads and preserves a newer edit', async () => {
+	const old = '2026-10-23T00:00:00Z';
+	const deletedAt = '2026-10-24T00:00:00Z';
+	const newer = record('restored', 'P', '2026-10-25T00:00:00Z');
+	const deleted = Array.from({ length: 99 }, (_, id) => record(String(id)));
+	const original = record('restored', 'P', old);
+	const rows = [original, ...deleted];
+	let currentRows = rows;
+	let release;
+	const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges, applyFeedRecord };', {
+		api: { record: () => assert.fail('versioned deletions must not fetch individual records'), changes: () => new Promise((resolve) => { release = resolve; }) },
+		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', sessionEpoch: { current: 0 },
+		setRecords: (update) => { currentRows = update(currentRows); },
+	});
+	const pending = f.applyChanges();
+	await new Promise((resolve) => setImmediate(resolve));
+	f.applyFeedRecord(newer.key, newer);
+	release({ changes: rows.map(({ key }) => ({ action: 'delete', key, updated_at: deletedAt })), next_cursor: 'next', has_more: false });
+	await pending;
+	assert.deepEqual(Array.from(currentRows), [newer]);
+	f.applyFeedRecord(deleted[0].key, deleted[0]);
+	assert.deepEqual(Array.from(currentRows), [newer]);
+});
+
+it('checks legacy tombstones in sequence and preserves edits that land during a reread', async () => {
+	let release;
+	let calls = 0;
+	const original = record('restored');
+	const other = record('deleted');
+	const newer = record('restored', 'P', '2026-10-25T00:00:00Z');
+	let rows = [original, other];
+	const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges, applyFeedRecord };', {
+		api: {
+			record: async () => {
+				if (++calls === 1) await new Promise((resolve) => { release = resolve; });
+				return missingRecord();
+			},
+			changes: async () => ({ changes: rows.map(({ key }) => ({ action: 'delete', key })), next_cursor: 'next', has_more: false }),
+		},
+		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', sessionEpoch: { current: 0 },
+		setRecords: (update) => { rows = update(rows); },
+	});
+	const pending = f.applyChanges();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(calls, 1);
+	f.applyFeedRecord(newer.key, newer);
+	release();
+	await pending;
+	assert.equal(calls, 2);
+	assert.deepEqual(Array.from(rows), [newer]);
+});
+
+it('bounds socket rereads for legacy deletes across different records', async () => {
+	let rows = [record('first'), record('second')];
+	const handler = { current: null };
+	const pending = [];
+	await compile(feedUpdater + block('realtimeEventHandler.current =', '\n\tconst realtimeHostId'), {
+		api: { record: () => new Promise((_resolve, reject) => { pending.push(reject); }) },
+		sessionEpoch: { current: 0 }, realtimeEventHandler: handler, refreshCounts: noop,
+		setRecords: (update) => { rows = update(rows); },
+	});
+	handler.current('note:deleted', { id: 'first' });
+	handler.current('note:deleted', { id: 'second' });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(pending.length, 1);
+	pending[0](new ApiError('Record not found', 404));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(pending.length, 2);
+	pending[1](new ApiError('Record not found', 404));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(rows.length, 0);
+});
+
 it('reconnect resolves a versionless delete against the record and ignores an older overlapping page', async () => {
 	const original = record('n');
 	const restored = record('n', 'P', '2026-10-24T00:00:00Z');

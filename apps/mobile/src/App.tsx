@@ -49,6 +49,10 @@ function draftKey(server: ServerOption, userId: string, noteId = "new") {
 	return `${server.baseUrl}:${userId}:note:${noteId}`;
 }
 
+function plainTextToEditorHtml(value = "") {
+	return value ? `<p>${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>")}</p>` : "";
+}
+
 function upsertRecord(items: RecordSummary[], record: RecordSummary, activeProjectId: string, filter: FeedFilter) {
 	const without = items.filter((item) => item.key !== record.key);
 	if (record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) return without;
@@ -61,6 +65,19 @@ async function readFeedRecord(api: StreamientApi, type: string, id: string) {
 	} catch (error) {
 		if (error instanceof ApiError && error.status === 404) return null;
 		throw error;
+	}
+}
+
+const legacyDeleteReads = new WeakMap<StreamientApi, Promise<void>>();
+
+async function readLegacyDeletedRecord(api: StreamientApi, type: string, id: string, current: () => boolean) {
+	const read = (legacyDeleteReads.get(api) || Promise.resolve()).then(() => current() ? readFeedRecord(api, type, id) : null);
+	const tail = read.then(() => undefined, () => undefined);
+	legacyDeleteReads.set(api, tail);
+	try {
+		return await read;
+	} finally {
+		if (legacyDeleteReads.get(api) === tail) legacyDeleteReads.delete(api);
 	}
 }
 
@@ -441,22 +458,39 @@ export function App() {
 		if (!current()) return;
 		while (true) {
 			const cursor = changeCursor.current;
+			const stillCurrent = () => current() && changeCursor.current === cursor;
 			const intervening = new Set<string>();
 			catchupEvents.current.add(intervening);
 			let result;
-			let changes;
+			const legacyDeletes = new Map<string, { record: RecordSummary | null; version: number | undefined; previous: RecordSummary | null | undefined }>();
 			try {
 				result = await api.changes(cursor);
-				// Older servers omit delete versions. Also verify changes for rows already removed locally.
-				changes = await Promise.all(result.changes.map(async (change) => {
-					if (change.action === "upsert" && feedEvents.current.get(change.key) !== null) return { key: change.key, record: change.record };
+				// Old servers omit tombstone versions. Check these one at a time.
+				for (const change of result.changes) {
+					if (!stillCurrent()) return;
+					if (change.action !== "delete" || Number.isFinite(Date.parse(change.updated_at || "")) || intervening.has(change.key)) continue;
 					const [type, id] = change.key.split(":");
-					return { key: change.key, record: await readFeedRecord(api, type, id) };
-				}));
+					const version = feedVersions.current.get(change.key);
+					const previous = feedEvents.current.get(change.key);
+					legacyDeletes.set(change.key, { record: await readLegacyDeletedRecord(api, type, id, () => stillCurrent() && !intervening.has(change.key)), version, previous });
+				}
 				for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 			} finally { catchupEvents.current.delete(intervening); }
-			if (!current() || changeCursor.current !== cursor) return;
-			for (const change of changes) if (!intervening.has(change.key)) applyFeedRecord(change.key, change.record);
+			if (!stillCurrent()) return;
+			for (const change of result.changes) {
+				if (intervening.has(change.key)) continue;
+				if (change.action === "upsert") {
+					applyFeedRecord(change.key, change.record);
+				} else {
+					const version = Date.parse(change.updated_at || "");
+					if (Number.isFinite(version)) {
+						applyFeedRecord(change.key, null, version);
+						continue;
+					}
+					const found = legacyDeletes.get(change.key);
+					if (found && (found.record || (feedVersions.current.get(change.key) === found.version && feedEvents.current.get(change.key) === found.previous))) applyFeedRecord(change.key, found.record);
+				}
+			}
 			changeCursor.current = result.next_cursor;
 			if (!result.has_more) break;
 		}
@@ -478,7 +512,7 @@ export function App() {
 		const id = String(payload._id || payload.id || "");
 		if (!id) return;
 		const key = `${type}:${id}`;
-		const deleted = match[2] === "deleted";
+		const deleted = match[2] === "deleted" || payload.in_trash === true;
 		const version = Date.parse(String(payload.updatedAt || payload.updated_at || ""));
 		const pendingVersion = liveEvents.current.get(key)?.version;
 		if (version < (pendingVersion ?? -Infinity) || (deleted && version < (feedVersions.current.get(key) ?? -Infinity))) return;
@@ -490,8 +524,12 @@ export function App() {
 			if (!current()) return;
 			const latest = feedVersions.current.get(key);
 			if (deleted && latest !== undefined && version < latest) return;
+			if (deleted && Number.isFinite(version)) {
+				applyFeedRecord(key, null, version);
+				return;
+			}
 			const previous = feedEvents.current.get(key);
-			const record = await readFeedRecord(api, type, id);
+			const record = await (deleted ? readLegacyDeletedRecord(api, type, id, current) : readFeedRecord(api, type, id));
 			for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 			if (!current() || (!record && (feedEvents.current.get(key) !== previous || feedVersions.current.get(key) !== latest))) return;
 			applyFeedRecord(key, record, record ? undefined : version);
@@ -537,7 +575,7 @@ export function App() {
 	}
 
 	function fillSharedNote(title: string, body: string, projectId: string) {
-		setNoteDraft({ title, content: `<p>${body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`, text: body, tags: "", projectId });
+		setNoteDraft({ title, content: plainTextToEditorHtml(body), text: body, tags: "", projectId });
 	}
 
 	function openAdd(mode: AddMode = "chooser") {
@@ -773,7 +811,7 @@ export function App() {
 				draft = null;
 			}
 		}
-		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content, text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id });
+		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content?.trim() ? detail.content : plainTextToEditorHtml(detail.text_content), text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id });
 		setDetail(null);
 		setAddMode("note");
 		setAddDrawer(true);
@@ -999,7 +1037,7 @@ function FormActions({ saving, onCancel, onSave, saveLabel }: { saving: boolean;
 }
 
 function NoteForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: NoteDraft; projects: Project[]; saving: boolean; onChange: (draft: NoteDraft) => void; onCancel: () => void; onSave: () => void }) {
-	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor value={draft.content} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>comma separated</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
+	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor value={draft.content?.trim() ? draft.content : plainTextToEditorHtml(draft.text)} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>comma separated</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
 }
 
 function UrlForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: { url: string; title: string; projectId: string }; projects: Project[]; saving: boolean; onChange: (draft: { url: string; title: string; projectId: string }) => void; onCancel: () => void; onSave: () => void }) {
@@ -1023,7 +1061,7 @@ function FileForm({ draft, projects, saving, onChange, onCancel, onSave }: { dra
 }
 
 function RecordView({ record, onEdit }: { record: RecordDetail; onEdit: () => void }) {
-	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && record.metadata.editable === true && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "notes" && record.metadata.editable === false && <p>This note syncs with Obsidian. Edit it in Obsidian or in the Streamient web app.</p>}{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || `<p>${record.text_content}</p>`) }} /></article>;
+	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && record.metadata.editable === true && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "notes" && record.metadata.editable === false && <p>This note syncs with Obsidian. Edit it in Obsidian or in the Streamient web app.</p>}{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || plainTextToEditorHtml(record.text_content)) }} /></article>;
 }
 
 function SearchScreen(props: { query: string; setQuery: (value: string) => void; allProjects: boolean; setAllProjects: (value: boolean) => void; type: FeedFilter; setType: (value: FeedFilter) => void; filters: typeof FILTERS; results: RecordSummary[]; searching: boolean; onBack: () => void; onSearch: () => void; onOpen: (record: RecordSummary) => void }) {

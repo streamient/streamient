@@ -16,6 +16,7 @@ import { AuditLog } from '../model/audit_log.js';
 import { emailTools } from '../apps/mcp/tools/emails.js';
 import { GraphLink } from '../model/graph_link.js';
 import { Email } from '../model/email.js';
+import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { getCache } from '../modules/cache.js';
 import { applyProjectEmailFilterToInbox, getEmail, getEmailThread, ingestEmail, listEmailPage, listEmails, matchesEmailFilter, parseEmailInput, parseForwardedEmailInput } from '../services/email_ingest_service.js';
@@ -372,8 +373,30 @@ describe('Email ingest storage service', () => {
 	});
 
 	it('MCP merges indexed mailbox cursors and stops at the requested page across older bridges', async (t) => {
-		t.mock.method(getCache(), 'set', async () => false);
-		Email.findOne = () => ({ sort() { return this; }, lean: async () => docs[0] });
+		let retainCursor = false;
+		let purgeRevision = 0;
+		const cache = new Map();
+		t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+		t.mock.method(getCache(), 'set', async (key, value) => {
+			if (retainCursor) cache.set(key, value);
+			return retainCursor;
+		});
+		t.mock.method(Tenant, 'findOne', (filter, projection) => {
+			assert.deepEqual(filter, { host_id: 'host-1' });
+			assert.equal(projection, 'email_purge_revision');
+			return { lean: async () => ({ email_purge_revision: purgeRevision }) };
+		});
+		Email.findOne = (filter, projection) => ({
+			sort(order) {
+				assert.deepEqual(order, { updatedAt: -1, _id: -1 });
+				return this;
+			},
+			lean: async () => {
+				assert.equal(projection, '_id updatedAt');
+				assert.equal(filter.host_id, 'host-1');
+				return filter.in_trash ? docs.find((row) => row.in_trash) : docs[0];
+			},
+		});
 		const docs = Array.from({ length: 1000 }, (_, index) => ({ _id: `doc-${index}`, subject: `Email ${index}`, message_id: `m${index}`, createdAt: new Date(1000 - index), text_content: 'private body', attachment_text_content: 'private attachment' }));
 		docs[0].references = ['missing-root'];
 		docs[1].references = ['other-root'];
@@ -454,6 +477,24 @@ describe('Email ingest storage service', () => {
 		assert.equal(snapshotReads, 514);
 		assert.equal(snapshotClosed, 2);
 		assert.deepEqual({ has_more: v5.has_more, next_page: v5.next_page, next_cursor: v5.next_cursor }, { has_more: true, next_page: 2, next_cursor: null });
+
+		docs[0].references.pop();
+		retainCursor = true;
+		const options = { userId: 'reader', limit: 5 };
+		const large = await listEmailPage('host-1', project, options);
+		assert.ok(large.next_cursor);
+		const resume = { ...options, cursor: large.next_cursor };
+		const bridge = docs.at(-1);
+		bridge.in_trash = true;
+		bridge.updatedAt = new Date(2000);
+		const visitedBeforeResume = consumed;
+		await assert.rejects(listEmailPage('host-1', project, resume), { code: 'invalid_email_cursor', status: 409 });
+		assert.equal(consumed, visitedBeforeResume, 'reject without seeking the stale thread cursor');
+		docs.pop();
+		purgeRevision++;
+		await assert.rejects(listEmailPage('host-1', project, resume), { code: 'invalid_email_cursor', status: 409 });
+		assert.equal(consumed, visitedBeforeResume, 'purge revision also invalidates the cursor after the trashed row disappears');
+
 	});
 
 	it('MCP email continuations keep grouped ordering, dates and scope and reject changed or expired snapshots', async (t) => {
@@ -571,6 +612,8 @@ describe('Email ingest storage service', () => {
 
 	it('MCP email lists expose the next numeric page when the cache cannot retain a cursor', async (t) => {
 		t.mock.method(getCache(), 'set', async () => false);
+		t.mock.method(Tenant, 'findOne', () => ({ lean: async () => null }));
+		Email.findOne = () => ({ sort() { return this; }, lean: async () => null });
 		const docs = [
 			{ _id: 'a', message_id: 'a', updatedAt: new Date(3000) },
 			{ _id: 'b', message_id: 'b', updatedAt: new Date(2000) },
