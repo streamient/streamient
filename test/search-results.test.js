@@ -149,7 +149,7 @@ describe('search selection and bulk actions', () => {
 		const restoreWork = mockTenantWork();
 		try {
 			for (const [type, Model] of [['notes', Note], ['memory', Memory], ['urls', Url], ['emails', Email]]) {
-				mock.method(Model, 'findOne', () => ({ select: () => ({ lean: async () => ({ project: PROJECT }) }) }));
+				mock.method(Model, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: PROJECT }) }));
 				mock.method(Project, 'findOneAndUpdate', () => ({ select() { return this; }, read() { return this; }, lean: async () => ({ _id: OTHER }) }));
 				mock.method(Project, 'updateOne', async () => ({ matchedCount: 1 }));
 				const mutation = mock.method(Model, 'findOneAndUpdate', async (filter) => {
