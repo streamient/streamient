@@ -249,32 +249,40 @@ export class StreamientApi {
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = "";
-		let doneData: { conversation_id?: string; results?: SearchResult[] } = {};
-		while (true) {
-			const current = await reader.read();
-			if (current.done) break;
-			buffer += decoder.decode(current.value, { stream: true });
-			const blocks = buffer.split("\n\n");
-			buffer = blocks.pop() || "";
-			for (const block of blocks) {
-				const event = block.match(/^event:\s*(.+)$/m)?.[1] || "message";
-				const raw = block.match(/^data:\s*(.+)$/m)?.[1];
-				if (!raw) continue;
-				const data = JSON.parse(raw) as { text?: string; error?: string; conversation_id?: string; results?: SearchResult[] };
-				if (event === "token" && data.text) onToken(data.text);
-				if (event === "error") throw new Error(data.error || "AI request failed");
-				if (event === "done") doneData = data;
+		let doneData: { conversation_id?: string; results?: SearchResult[] } | undefined;
+		try {
+			while (true) {
+				const current = await reader.read();
+				if (current.done) break;
+				buffer += decoder.decode(current.value, { stream: true });
+				const blocks = buffer.split(/\r?\n\r?\n/);
+				buffer = blocks.pop() || "";
+				for (const block of blocks) {
+					const event = block.match(/^event:\s*(.+)$/m)?.[1] || "message";
+					const raw = block.match(/^data:\s*(.+)$/m)?.[1];
+					if (!raw) continue;
+					const data = JSON.parse(raw) as { text?: string; error?: string; conversation_id?: string; results?: SearchResult[] };
+					if (event === "token" && data.text) onToken(data.text);
+					if (event === "error") throw new Error(data.error || "AI request failed");
+					if (event === "done") doneData = data;
+				}
 			}
+			if (!doneData) throw new Error("The AI response ended before it was complete. Try again.");
+			return doneData;
+		} catch (error) {
+			void reader.cancel().catch(() => undefined);
+			throw error;
+		} finally {
+			reader.releaseLock();
 		}
-		return doneData;
 	}
 
 	conversations() {
 		return this.request<{ conversations: ChatConversation[] }>("/api/v1/mobile/chat/conversations");
 	}
 
-	conversationMessages(id: string) {
-		return this.request<{ messages: ChatMessage[] }>(`/api/v1/mobile/chat/conversations/${encodeURIComponent(id)}/messages`);
+	conversationMessages(id: string, page = 1) {
+		return this.request<{ messages: ChatMessage[]; has_more?: boolean }>(`/api/v1/mobile/chat/conversations/${encodeURIComponent(id)}/messages?page=${page}`);
 	}
 
 	profile() {

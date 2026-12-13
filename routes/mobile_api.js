@@ -18,7 +18,8 @@ import * as urlService from '../services/url_service.js';
 import * as noteImportService from '../services/note_import_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
 import { processChatStream, friendlyChatError } from '../services/ai_chat_service.js';
-import { listConversations, getConversationMessages } from '../modules/typesense.js';
+import { listConversations, getConversationPage } from '../modules/typesense.js';
+import { plainTextFromHtml } from '../modules/html_text.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('mobile-api');
@@ -47,11 +48,7 @@ function requireObjectId(req, res, next) {
 
 function tags(value) {
 	if (!Array.isArray(value)) return [];
-	return [...new Set(value.map((tag) => String(tag || '').trim().slice(0, 80)).filter(Boolean))].slice(0, 50);
-}
-
-function plainText(value) {
-	return String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+	return value.map((tag) => String(tag || '').trim()).filter(Boolean);
 }
 
 function sendError(res, err, fallback = 'Request failed') {
@@ -149,7 +146,7 @@ router.post('/notes', requireOAuthScopes('knowledge:write'), async (req, res) =>
 	try {
 		if (!await ensureProject(req, req.body.project_id)) return res.status(404).json({ error: 'Project not found' });
 		const content = String(req.body.content || '');
-		const note = await noteService.createNote(req.userId, req.host_id, { title: String(req.body.title || 'Untitled').trim().slice(0, 240), content, text_content: String(req.body.text_content || plainText(content)), tags: tags(req.body.tags), project: req.body.project_id }, auditCtx(req));
+		const note = await noteService.createNote(req.userId, req.host_id, { title: String(req.body.title || 'Untitled').trim(), content, text_content: String(req.body.text_content ?? plainTextFromHtml(content)), tags: tags(req.body.tags), project: req.body.project_id }, auditCtx(req));
 		res.status(201).json({ record: mobileService.normalizeRecord('notes', note) });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile note create error');
@@ -163,7 +160,7 @@ router.put('/notes/:id', requireOAuthScopes('knowledge:write'), requireObjectId,
 		if (!RECORD_VERSION.safeParse(expected_updated_at).success) return res.status(400).json({ error: 'The note version is required. Update the mobile app and reopen the note.', code: 'version_required' });
 		if (req.body.project_id && !await ensureProject(req, req.body.project_id)) return res.status(404).json({ error: 'Project not found' });
 		const content = req.body.content === undefined ? undefined : String(req.body.content);
-		const note = await noteService.updateNote(req.host_id, req.params.id, { title: req.body.title === undefined ? undefined : String(req.body.title).trim().slice(0, 240), content, text_content: req.body.text_content === undefined && content === undefined ? undefined : String(req.body.text_content || plainText(content)), tags: req.body.tags === undefined ? undefined : tags(req.body.tags), project: req.body.project_id }, { ...auditCtx(req), expected_updated_at });
+		const note = await noteService.updateNote(req.host_id, req.params.id, { title: req.body.title === undefined ? undefined : String(req.body.title).trim(), content, text_content: req.body.text_content === undefined && content === undefined ? undefined : String(req.body.text_content ?? plainTextFromHtml(content)), tags: req.body.tags === undefined ? undefined : tags(req.body.tags), project: req.body.project_id }, { ...auditCtx(req), expected_updated_at });
 		if (!note) return res.status(409).json({ error: 'This note changed or was deleted after you opened it. Your draft is still on this device.', code: 'stale_record' });
 		res.json({ record: mobileService.normalizeRecord('notes', note) });
 	} catch (err) {
@@ -277,7 +274,7 @@ router.post('/chat/stream', requireOAuthScopes('ai:chat'), aiDailyLimiter, async
 	res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
 	res.flushHeaders();
 	let closed = false;
-	req.on('close', () => { closed = true; });
+	res.once('close', () => { closed = true; });
 	const send = (event, data) => { if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
 	try {
 		const query = String(req.body.query || '').trim();
@@ -307,8 +304,10 @@ router.get('/chat/conversations', requireOAuthScopes('ai:chat'), async (req, res
 
 router.get('/chat/conversations/:id/messages', requireOAuthScopes('ai:chat'), async (req, res) => {
 	try {
-		const messages = await getConversationMessages(req.host_id, req.userId, req.params.id);
-		res.json({ messages: messages.map((message) => ({ ...message, timestamp: mobileService.normalizeMobileTimestamp(message.timestamp) })) });
+		const page = req.query.page === undefined ? 1 : Number(req.query.page);
+		if (!Number.isSafeInteger(page) || page < 1) return res.status(400).json({ error: 'Invalid page' });
+		const { messages, has_more } = await getConversationPage(req.host_id, req.userId, req.params.id, { page });
+		res.json({ messages: messages.map((message) => ({ ...message, timestamp: mobileService.normalizeMobileTimestamp(message.timestamp) })), has_more });
 	} catch (err) {
 		sendError(res, err, 'Chat messages failed');
 	}

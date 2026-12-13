@@ -13,8 +13,15 @@ class ApiError extends Error {
 }
 
 async function compile(src, globals = {}) {
+	if (src.includes('async function saveNote') && !src.includes('function readNoteTags')) src = noteHelpers + '\n' + src;
+	const workflows = {
+		noteSaving: { current: false }, historySeq: { current: 0 }, olderRequest: { current: null },
+		chatScroll: { current: null }, chatList: { current: null }, chatMessages: [], useLayoutEffect: noop,
+		setHistoryLoading: noop, setHistoryError: noop, setHistorySelection: noop, setHistorySelectionError: noop,
+		setOlderPage: noop, setOlderLoading: noop, setOlderError: noop,
+	};
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
-	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: globals.api ?? null }, sessionEpoch: { current: 0 }, catchupRequest: { current: null }, countRequest: { current: null }, countRevision: { current: 0 }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedPage: { current: 'empty' }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, setFeedUnavailable: noop, retryMissingFeed: noop, ...globals });
+	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: globals.api ?? null }, sessionEpoch: { current: 0 }, catchupRequest: { current: null }, countRequest: { current: null }, countRevision: { current: 0 }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedPage: { current: 'empty' }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, setFeedUnavailable: noop, retryMissingFeed: noop, ...workflows, ...globals });
 	if (context.api && !context.api.updateCachedRecords) context.api.updateCachedRecords = noop;
 	if (context.api && !context.api.cacheRecords) context.api.cacheRecords = noop;
 	if (context.api && !context.api.clearCache) context.api.clearCache = noop;
@@ -28,6 +35,7 @@ const record = (id, project = 'P', time = '2026-10-23T00:00:00Z') => ({ key: 'no
 
 function block(start, end) { return app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start))); }
 
+const noteHelpers = block('function plainTextToEditorHtml', '\nfunction upsertRecord');
 const feedUpdater = block('function upsertRecord(', '\nfunction relativeTime') + block('const trimFeedHistory = useCallback', '\n\tconst loadFeed');
 const missingRecord = () => { throw new ApiError('Record not found', 404); };
 
@@ -1333,7 +1341,7 @@ it('chat switching is blocked throughout streaming, including already-open histo
 	assert.equal(id, 'stream');
 	assert.equal(messages.at(-1).message, 'answer');
 	assert.match(app, /onNew=\{\(\) => \{ if \(chatBusy.current\) return;/);
-	assert.match(app, /className="history-row" disabled=\{chatting\}/);
+	assert.match(app, /className="history-row" disabled=\{chatting \|\| historySelection/);
 	assert.match(app, /aria-label="New chat" disabled=\{props.chatting\}/);
 });
 
@@ -1622,11 +1630,130 @@ it('seeds the note editor with literal multiline text when rich HTML is absent',
 	let draft;
 	context.setNoteDraft = (value) => { draft = value; };
 	await f.editDetail();
-	assert.equal(draft.content, '<p>a &amp; &lt;b&gt;literal&lt;/b&gt;<br>next<br>last</p>');
+	assert.equal(draft.content, '   ');
+	assert.equal(context.plainTextToEditorHtml(draft.text), '<p>a &amp; &lt;b&gt;literal&lt;/b&gt;<br>next<br>last</p>');
+	assert.match(app, /value=\{draft.content\?\.trim\(\) \? draft.content : plainTextToEditorHtml\(draft.text\)\}/);
 	assert.equal(draft.text, context.detail.text_content);
 	context.detail.content = '<p><strong>Rich formatting</strong></p>';
 	await f.editDetail();
 	assert.equal(draft.content, context.detail.content);
+});
+
+it('round-trips formatted tags and locks the note draft until the save finishes', async () => {
+	const tags = ['ordinary', 'design, mobile', 'quotes "and \\slashes"', 'tag'.repeat(100)];
+	const title = 'Long title '.repeat(40).trim();
+	const text = 'Literal <body>\nsecond line';
+	let sent = [], draft, wait, closed = 0, persisted = 0;
+	const noteSaving = { current: false };
+	const { exports: f, context } = await compile(noteHelpers + block('async function editDetail()', '\n\tuseEffect') + block('function updateNoteDraft(', '\n\tasync function saveEmail()') + '\nexport { editDetail, saveNote, updateNoteDraft };', {
+		noteSaving, saving: false, online: true, displayedShare: { current: null },
+		detail: { ...record('n'), title, content: '', text_content: text, metadata: { editable: true, tags } },
+		draftKey: noop, loadDraft: () => null, saveDraft: () => { persisted++; }, clearDraft: noop,
+		setNoteDraft: (value) => { draft = value; }, setAddMode: noop, setAddDrawer: noop, setDetail: noop,
+		setSaving: noop, applyFeedRecord: noop, refreshCounts: noop, closeAdd: () => { closed++; },
+		server: serverA, bootstrap: null,
+		api: { updateNote: async (id, payload) => { sent.push({ id, payload }); return new Promise((resolve) => { wait = resolve; }); } },
+		Swal: { fire: (dialog) => assert.fail(dialog.text) },
+	});
+	await f.editDetail();
+	context.noteDraft = draft;
+	const saving = f.saveNote();
+	assert.equal(noteSaving.current, true);
+	f.updateNoteDraft({ ...draft, title: 'late change' });
+	await f.saveNote();
+	assert.equal(draft.title, title);
+	assert.equal(persisted, 0);
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].payload.title, title);
+	assert.equal(sent[0].payload.content, '');
+	assert.equal(sent[0].payload.text_content, text);
+	assert.deepEqual([...sent[0].payload.tags], tags);
+	wait({ record: record('n') });
+	await saving;
+	assert.equal(noteSaving.current, false);
+	assert.equal(closed, 1);
+	assert.match(app, /<fieldset className="note-fields" disabled=\{saving\}>/);
+	assert.match(app, /<RichTextEditor disabled=\{saving\}/);
+});
+
+it('requires a complete done event before resolving a chat stream', async () => {
+	const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'));
+	const api = new StreamientApi(serverA, { access_token: 'test' }, noop);
+	const seen = [];
+	function respond(chunks) {
+		const stream = new ReadableStream({
+			start(controller) {
+				const encoder = new TextEncoder();
+				for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+				controller.close();
+			},
+		});
+		api.authorizedFetch = async () => new Response(stream);
+		return api.chat('query', {}, (token) => seen.push(token));
+	}
+	await assert.rejects(respond(['event: token\ndata: {"text":"partial"}\n\n']), /ended before it was complete/);
+	await assert.rejects(respond(['event: done\ndata: {"conversation_id":"missing delimiter"}']), /ended before it was complete/);
+	await assert.rejects(respond(['event: error\ndata: {"error":"Provider failed"}\n\n']), /Provider failed/);
+	const chat = await respond(['event: token\r\ndata: {"text":"answer"}\r\n\r', '\nevent: done\ndata: {"conversation_id":"thread"}\n\n']);
+	assert.equal(chat.conversation_id, 'thread');
+	assert.deepEqual(seen, ['partial', 'answer']);
+});
+
+it('preserves the chat list and thread on history failures, then prepends older pages once', async () => {
+	const state = { conversations: [], historyDrawer: false, historyError: '', historySelectionError: '', conversationId: 'current', chatMessages: [{ id: 'live', message: 'Current thread' }], olderPage: null };
+	const setters = {};
+	for (const name of Object.keys(state)) setters['set' + name[0].toUpperCase() + name.slice(1)] = (next) => { state[name] = typeof next === 'function' ? next(state[name]) : next; };
+	let listFailure = false, newestFailure = true, olderFailure = true, finish;
+	const pages = [];
+	const { exports: f, context } = await compile(block('async function openHistory()', '\n\tuseLayoutEffect') + '\nexport { openHistory, closeHistory, selectConversation, loadOlderMessages };', {
+		...setters, conversationId: state.conversationId, olderPage: null,
+		api: {
+			conversations: async () => {
+				if (listFailure) throw new Error('Unavailable');
+				return { conversations: [{ conversation_id: 'older' }] };
+			},
+			conversationMessages: async (id, page = 1) => {
+				pages.push([id, page]);
+				if (id === 'closed') return new Promise((resolve) => { finish = resolve; });
+				if (page === 1 && newestFailure) throw new Error('Unavailable');
+				if (page === 1) return { messages: [{ id: 'latest' }], has_more: true };
+				if (olderFailure) throw new Error('Unavailable');
+				return { messages: [{ id: 'oldest' }, { id: 'latest' }], has_more: false };
+			},
+		},
+	});
+	await f.openHistory();
+	listFailure = true;
+	await f.openHistory();
+	assert.equal(state.conversations[0].conversation_id, 'older');
+	assert.match(state.historyError, /Could not load chat history/);
+	await f.selectConversation(state.conversations[0]);
+	assert.equal(state.historyDrawer, true);
+	assert.equal(state.conversationId, 'current');
+	assert.match(state.historySelectionError, /Could not open conversation/);
+	assert.equal(state.chatMessages[0].id, 'live');
+
+	const closed = f.selectConversation({ conversation_id: 'closed' });
+	f.closeHistory();
+	finish({ messages: [{ id: 'unwanted' }] });
+	await closed;
+	assert.equal(state.conversationId, 'current');
+	assert.equal(state.chatMessages[0].id, 'live');
+	newestFailure = false;
+	await f.selectConversation(state.conversations[0]);
+	assert.equal(state.conversationId, 'older');
+	assert.equal(state.chatMessages[0].id, 'latest');
+	context.conversationId = state.conversationId;
+	context.olderPage = state.olderPage;
+	assert.equal(context.olderPage, 2);
+	await f.loadOlderMessages();
+	assert.equal(state.olderPage, 2);
+	assert.equal(state.chatMessages[0].id, 'latest');
+	olderFailure = false;
+	await f.loadOlderMessages();
+	assert.equal(state.olderPage, null);
+	assert.deepEqual(Array.from(state.chatMessages, ({ id }) => id), ['oldest', 'latest']);
+	assert.deepEqual(pages, [['older', 1], ['closed', 1], ['older', 1], ['older', 2], ['older', 2]]);
 });
 
 it('reconnect applies versioned tombstones without rereads and preserves a newer edit', async () => {

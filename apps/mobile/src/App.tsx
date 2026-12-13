@@ -2,7 +2,7 @@ import { Browser } from "@capacitor/browser";
 import { Network } from "@capacitor/network";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 import Swal from "sweetalert2";
 import { BottomNav } from "./components/BottomNav";
 import { Icon } from "./components/Icon";
@@ -51,6 +51,18 @@ function draftKey(server: ServerOption, userId: string, noteId = "new") {
 
 function plainTextToEditorHtml(value = "") {
 	return value ? `<p>${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>")}</p>` : "";
+}
+
+function formatNoteTags(tags: string[]) {
+	return tags.map((tag) => /[,"\r\n]/.test(tag) ? JSON.stringify(tag) : tag).join(", ");
+}
+
+function readNoteTags(value: string): string[] {
+	return [...value.matchAll(/\s*("(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)/g)].map((match) => {
+		const tag = match[1].trim();
+		if (!tag.startsWith('"') || !tag.endsWith('"')) return tag;
+		try { return JSON.parse(tag) as string; } catch { return tag; }
+	}).filter(Boolean);
 }
 
 function upsertRecord(keys: Set<string>, key: string, record: RecordSummary | null, activeProjectId: string, filter: FeedFilter) {
@@ -179,6 +191,13 @@ export function App() {
 	const [conversationId, setConversationId] = useState("");
 	const [conversations, setConversations] = useState<ChatConversation[]>([]);
 	const [historyDrawer, setHistoryDrawer] = useState(false);
+	const [historyLoading, setHistoryLoading] = useState(false);
+	const [historyError, setHistoryError] = useState("");
+	const [historySelection, setHistorySelection] = useState("");
+	const [historySelectionError, setHistorySelectionError] = useState("");
+	const [olderPage, setOlderPage] = useState<number | null>(null);
+	const [olderLoading, setOlderLoading] = useState(false);
+	const [olderError, setOlderError] = useState("");
 	const [appearance, setAppearance] = useState(localStorage.getItem("streamient_appearance") || "system");
 	const sessionApi = useRef<StreamientApi | null>(null);
 	const liveEvents = useRef(new Map<string, { version: number }>());
@@ -202,8 +221,13 @@ export function App() {
 	const feedSeq = useRef(0);
 	const detailSeq = useRef(0);
 	const searchSeq = useRef(0);
+	const noteSaving = useRef(false);
 	const chatBusy = useRef(false);
 	const chatSeq = useRef(0);
+	const historySeq = useRef(0);
+	const olderRequest = useRef<object | null>(null);
+	const chatList = useRef<HTMLDivElement>(null);
+	const chatScroll = useRef<"bottom" | { anchor: Element; top: number } | null>(null);
 	const uploadNamespaceRef = useRef("");
 	const realtimeEventHandler = useRef<(event: string, payload: Record<string, unknown>) => void>(() => undefined);
 
@@ -212,8 +236,12 @@ export function App() {
 		feedSeq.current++;
 		detailSeq.current++;
 		searchSeq.current++;
+		noteSaving.current = false;
 		chatBusy.current = false;
 		chatSeq.current++;
+		historySeq.current++;
+		olderRequest.current = null;
+		chatScroll.current = null;
 		setChatting(false);
 		feedEvents.current.clear();
 		feedVersions.current.clear();
@@ -246,6 +274,13 @@ export function App() {
 		setConversationId("");
 		setConversations([]);
 		setHistoryDrawer(false);
+		setHistoryLoading(false);
+		setHistoryError("");
+		setHistorySelection("");
+		setHistorySelectionError("");
+		setOlderPage(null);
+		setOlderLoading(false);
+		setOlderError("");
 		setSearchQuery("");
 		setSearchResults([]);
 		setSearching(false);
@@ -781,13 +816,20 @@ export function App() {
 		}
 	}
 
+	function updateNoteDraft(next: NoteDraft) {
+		if (noteSaving.current) return;
+		setNoteDraft(next);
+		if (!displayedShare.current) saveDraft(draftKey(server, bootstrap?.user._id || "", next.id), next);
+	}
+
 	async function saveNote() {
-		if (!api || !noteDraft.projectId || !online || saving) return;
+		if (!api || !noteDraft.projectId || !online || saving || noteSaving.current) return;
 		const epoch = sessionEpoch.current;
 		const apiRef = api;
+		noteSaving.current = true;
 		setSaving(true);
 		try {
-			const payload = { title: noteDraft.title || "Untitled", content: noteDraft.content, text_content: noteDraft.text, tags: noteDraft.tags.split(",").map((tag) => tag.trim()).filter(Boolean), project_id: noteDraft.projectId };
+			const payload = { title: noteDraft.title || "Untitled", content: noteDraft.content, text_content: noteDraft.text, tags: readNoteTags(noteDraft.tags), project_id: noteDraft.projectId };
 			const expectedUpdatedAt = noteDraft.expectedUpdatedAt;
 			if (noteDraft.id && !expectedUpdatedAt) throw new Error("This draft was created before version checks were available. Copy your changes, then reopen the note to start a fresh edit.");
 			const result = noteDraft.id && expectedUpdatedAt ? await apiRef.updateNote(noteDraft.id, { ...payload, expected_updated_at: expectedUpdatedAt }) : await apiRef.createNote(payload);
@@ -801,7 +843,12 @@ export function App() {
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
 			void Swal.fire({ icon: "error", title: "Note not saved", text: saveError instanceof Error ? saveError.message : "Try again." });
-		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
+		} finally {
+			if (epoch === sessionEpoch.current) {
+				noteSaving.current = false;
+				setSaving(false);
+			}
+		}
 	}
 
 	async function saveEmail() {
@@ -983,7 +1030,7 @@ export function App() {
 				draft = null;
 			}
 		}
-		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content?.trim() ? detail.content : plainTextToEditorHtml(detail.text_content), text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id });
+		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content || "", text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? formatNoteTags(detail.metadata.tags) : "", projectId: detail.project_id });
 		setDetail(null);
 		setAddMode("note");
 		setAddDrawer(true);
@@ -1018,6 +1065,7 @@ export function App() {
 		const epoch = sessionEpoch.current;
 		chatBusy.current = true;
 		chatSeq.current++;
+		setHistorySelection("");
 		const query = chatQuery.trim();
 		setChatQuery("");
 		setChatMessages((current) => [...current, { role: "user", message: query }, { role: "assistant", message: "" }]);
@@ -1043,27 +1091,97 @@ export function App() {
 	async function openHistory() {
 		if (!api || chatBusy.current) return;
 		const epoch = sessionEpoch.current;
+		const requestId = ++historySeq.current;
+		const current = () => epoch === sessionEpoch.current && requestId === historySeq.current;
 		setHistoryDrawer(true);
+		setHistoryLoading(true);
+		setHistoryError("");
+		setHistorySelection("");
+		setHistorySelectionError("");
 		try {
 			const result = await api.conversations();
-			if (epoch === sessionEpoch.current) setConversations(result.conversations);
-		} catch {
-			if (epoch === sessionEpoch.current) setConversations([]);
+			if (current()) setConversations(result.conversations);
+		} catch (error) {
+			if (current()) setHistoryError(`Could not load chat history. ${error instanceof Error ? error.message : ""}`.trim());
+		} finally {
+			if (current()) setHistoryLoading(false);
 		}
+	}
+
+	function closeHistory() {
+		historySeq.current++;
+		setHistoryDrawer(false);
+	}
+
+	function resetOlderMessages(page: number | null) {
+		olderRequest.current = null;
+		setOlderLoading(false);
+		setOlderPage(page);
+		setOlderError("");
 	}
 
 	async function selectConversation(conversation: ChatConversation) {
 		if (!api || chatBusy.current) return;
 		const epoch = sessionEpoch.current;
+		const history = historySeq.current;
 		const requestId = ++chatSeq.current;
-		let result;
-		try { result = await api.conversationMessages(conversation.conversation_id); } catch (error) { if (epoch === sessionEpoch.current && requestId === chatSeq.current) setError(String(error)); return; }
-		if (epoch !== sessionEpoch.current) return;
-		if (chatBusy.current || requestId !== chatSeq.current) return;
-		setConversationId(conversation.conversation_id);
-		setChatMessages(result.messages);
-		setHistoryDrawer(false);
+		const current = () => epoch === sessionEpoch.current && history === historySeq.current && requestId === chatSeq.current;
+		setHistorySelection(conversation.conversation_id);
+		setHistorySelectionError("");
+		try {
+			const result = await api.conversationMessages(conversation.conversation_id);
+			if (!current() || chatBusy.current) return;
+			setConversationId(conversation.conversation_id);
+			chatScroll.current = "bottom";
+			setChatMessages(result.messages);
+			resetOlderMessages(result.has_more ? 2 : null);
+			setHistorySelection("");
+			closeHistory();
+		} catch (error) {
+			if (current()) {
+				setHistorySelection("");
+				setHistorySelectionError(`Could not open conversation. ${error instanceof Error ? error.message : ""}`.trim());
+			}
+		}
 	}
+
+	async function loadOlderMessages() {
+		if (!api || !conversationId || !olderPage || chatBusy.current || olderRequest.current) return;
+		const epoch = sessionEpoch.current;
+		const requestId = chatSeq.current;
+		const request = {};
+		const current = () => epoch === sessionEpoch.current && requestId === chatSeq.current;
+		olderRequest.current = request;
+		setOlderLoading(true);
+		setOlderError("");
+		try {
+			const result = await api.conversationMessages(conversationId, olderPage);
+			if (!current()) return;
+			const anchor = chatList.current?.firstElementChild;
+			if (anchor) chatScroll.current = { anchor, top: anchor.getBoundingClientRect().top };
+			setChatMessages((messages) => {
+				const known = new Set(messages.map((message) => message.id));
+				return [...result.messages.filter((message) => !message.id || !known.has(message.id)), ...messages];
+			});
+			setOlderPage(result.has_more ? olderPage + 1 : null);
+		} catch (error) {
+			if (current()) setOlderError(`Could not load older messages. ${error instanceof Error ? error.message : ""}`.trim());
+		} finally {
+			if (olderRequest.current === request) {
+				olderRequest.current = null;
+				setOlderLoading(false);
+			}
+		}
+	}
+
+	useLayoutEffect(() => {
+		const scroll = chatScroll.current;
+		chatScroll.current = null;
+		if (scroll === "bottom") {
+			if (chatList.current) window.scrollTo(0, document.documentElement.scrollHeight);
+		}
+		else if (scroll?.anchor.isConnected) window.scrollBy(0, scroll.anchor.getBoundingClientRect().top - scroll.top);
+	}, [chatMessages]);
 
 	async function signOut() {
 		const confirmed = await Swal.fire({ icon: "question", title: "Sign out?", showCancelButton: true, confirmButtonText: "Sign out" });
@@ -1125,7 +1243,7 @@ export function App() {
 		</>}
 
 		{view === "search" && <SearchScreen query={searchQuery} setQuery={setSearchQuery} allProjects={searchAllProjects} setAllProjects={setSearchAllProjects} type={searchType} setType={setSearchType} filters={visibleFilters} results={searchResults} searching={searching} onBack={() => setView("projects")} onSearch={() => void runSearch()} onOpen={(record) => void openRecord(record)} />}
-		{view === "ai" && <AiScreen project={activeProject} allProjects={chatAllProjects} setAllProjects={setChatAllProjects} messages={chatMessages} query={chatQuery} setQuery={setChatQuery} chatting={chatting} onHome={showAllRecords} onSend={() => void sendChat()} onHistory={() => void openHistory()} onNew={() => { if (chatBusy.current) return; chatSeq.current++; setChatMessages([]); setConversationId(""); }} onOpen={(record) => void openRecord(record)} />}
+		{view === "ai" && <AiScreen project={activeProject} allProjects={chatAllProjects} setAllProjects={setChatAllProjects} messages={chatMessages} query={chatQuery} setQuery={setChatQuery} chatting={chatting} listRef={chatList} olderPage={olderPage} olderLoading={olderLoading} olderError={olderError} onLoadOlder={() => void loadOlderMessages()} onHome={showAllRecords} onSend={() => void sendChat()} onHistory={() => void openHistory()} onNew={() => { if (chatBusy.current) return; chatSeq.current++; setChatMessages([]); setConversationId(""); resetOlderMessages(null); }} onOpen={(record) => void openRecord(record)} />}
 		{view === "settings" && <SettingsScreen bootstrap={bootstrap} appearance={appearance} setAppearance={setAppearance} onBack={() => setView("projects")} onSave={async (data) => {
 			if (!api) return;
 			const epoch = sessionEpoch.current;
@@ -1154,7 +1272,7 @@ export function App() {
 
 		<Sheet open={projectDrawer} title="Switch project" onClose={() => setProjectDrawer(false)}>{bootstrap.projects.map((project) => <button key={project.id} className="project-row" onClick={() => chooseProject(project.id)}><span className="project-icon" style={{ background: `${project.color}20`, color: project.color }}><Icon name="folder" /></span><span className="project-info"><strong>{project.name}</strong><small>{countTotal(project)} records · {project.counts.notes} notes · {project.counts.memories} memories · {project.counts.urls} URLs{project.counts.emails === undefined ? "" : ` · ${project.counts.emails} emails`}</small></span>{project.id === activeProjectId && <Icon name="check_circle" className="check" />}</button>)}</Sheet>
 
-		<Sheet open={addDrawer} popover={addMode === "chooser"} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : addMode === "forward" ? "Forward email" : "Document"} onClose={() => { if (!saving) void closeAdd(); }} wide={addMode === "note"}>
+		<Sheet open={addDrawer} popover={addMode === "chooser"} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : addMode === "forward" ? "Forward email" : "Document"} onClose={() => { if (!saving && !noteSaving.current) void closeAdd(); }} wide={addMode === "note"}>
 			{addMode === "chooser" && <div className="add-options">
 				<button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong></span><Icon name="chevron_right" /></button>
 				<button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong></span><Icon name="chevron_right" /></button>
@@ -1175,7 +1293,7 @@ export function App() {
 				}}><Icon name="content_copy" />Copy address</button>
 			</div>}
 
-			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); if (!displayedShare.current) saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveNote()} />}
+			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={updateNoteDraft} onCancel={() => { if (!saving && !noteSaving.current) void closeAdd(); }} onSave={() => void saveNote()} />}
 			{addMode === "note" && displayedShare.current && bootstrap.features.emails && <button className="button subtle" disabled={saving} type="button" onClick={() => { setEmailDraft({ subject: noteDraft.title, body: noteDraft.text, projectId: noteDraft.projectId }); setAddMode("email"); }}>Import as email</button>}
 			{addMode === "email" && <EmailForm draft={emailDraft} projects={bootstrap.projects} available={bootstrap.features.emails} saving={saving} onChange={setEmailDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveEmail()} onUseNote={() => { fillSharedNote(emailDraft.subject, emailDraft.body, emailDraft.projectId); setAddMode("note"); }} />}
 			{addMode === "url" && <UrlForm draft={urlDraft} projects={bootstrap.projects} saving={saving} onChange={setUrlDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveUrl()} />}
@@ -1184,7 +1302,13 @@ export function App() {
 
 		<Sheet open={!!detail || detailLoading} title={detail?.title || "Record"} onClose={closeDetail} wide>{detailLoading && !detail ? <RecordSkeleton /> : detail && <RecordView record={detail} onEdit={editDetail} />}</Sheet>
 		<UploadTray open={uploadTray} uploads={uploads} onClose={() => setUploadTray(false)} onPause={(item) => { setUploads((current) => current.map((value) => value.localId === item.localId ? { ...value, paused: true, manualPause: true } : value)); uploadControllers.current.get(item.localId)?.abort(); }} onResume={(item) => void runUpload(item)} onCancel={(item) => cancelImport(item)} />
-		<Sheet open={historyDrawer} title="AI history" onClose={() => setHistoryDrawer(false)}>{conversations.length ? conversations.map((conversation) => <button className="history-row" disabled={chatting} key={conversation.conversation_id} onClick={() => void selectConversation(conversation)}><Icon name="chat_bubble" /><span><strong>{conversation.title}</strong><small>{new Date(conversation.timestamp).toLocaleDateString()}</small></span><Icon name="chevron_right" /></button>) : <div className="empty-mini">No previous conversations</div>}</Sheet>
+		<Sheet open={historyDrawer} title="AI history" onClose={closeHistory}>
+			{historyLoading && <div role="status" className="empty-mini">Loading chat history…</div>}
+			{historyError && <div className="empty-mini"><p role="alert">{historyError}</p><button className="button subtle" type="button" onClick={() => void openHistory()}>Retry</button></div>}
+			{historySelectionError && <div className="empty-mini" role="alert">{historySelectionError}</div>}
+			{conversations.map((conversation) => <button className="history-row" disabled={chatting || historySelection === conversation.conversation_id} key={conversation.conversation_id} onClick={() => void selectConversation(conversation)}><Icon name="chat_bubble" /><span><strong>{conversation.title}</strong><small>{new Date(conversation.timestamp).toLocaleDateString()}</small></span>{historySelection === conversation.conversation_id ? <i className="spinner dark" role="status" aria-label="Opening conversation" /> : <Icon name="chevron_right" />}</button>)}
+			{!historyLoading && !historyError && !conversations.length && <div className="empty-mini">No previous conversations</div>}
+		</Sheet>
 	</div>;
 }
 
@@ -1209,7 +1333,7 @@ function FormActions({ saving, onCancel, onSave, saveLabel }: { saving: boolean;
 }
 
 function NoteForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: NoteDraft; projects: Project[]; saving: boolean; onChange: (draft: NoteDraft) => void; onCancel: () => void; onSave: () => void }) {
-	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor value={draft.content?.trim() ? draft.content : plainTextToEditorHtml(draft.text)} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>comma separated</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
+	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><fieldset className="note-fields" disabled={saving}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor disabled={saving} value={draft.content?.trim() ? draft.content : plainTextToEditorHtml(draft.text)} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>Use commas to separate tags. Put tags that contain commas in double quotes.</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div></fieldset><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
 }
 
 function UrlForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: { url: string; title: string; projectId: string }; projects: Project[]; saving: boolean; onChange: (draft: { url: string; title: string; projectId: string }) => void; onCancel: () => void; onSave: () => void }) {
@@ -1240,8 +1364,8 @@ function SearchScreen(props: { query: string; setQuery: (value: string) => void;
 	return <><header className="top-bar search-bar"><button aria-label="Back to records" className="icon-button" onClick={props.onBack} type="button"><Icon name="arrow_back" /></button><form onSubmit={(event) => { event.preventDefault(); props.onSearch(); }}><Icon name="search" /><label className="sr-only" htmlFor="global-search">Search</label><input id="global-search" autoFocus value={props.query} onChange={(event) => props.setQuery(event.target.value)} /><button aria-label="Clear search" type="button" className="clear-search" onClick={() => props.setQuery("")}><Icon name="cancel" /></button></form></header><main className="content search-content"><div className="search-options"><label><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><span>All projects</span></label><select className="form-control" value={props.type} onChange={(event) => props.setType(event.target.value as FeedFilter)}>{props.filters.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select></div>{props.searching ? <RecordSkeleton /> : props.results.length ? <div className="record-list">{props.results.map((record) => <RecordRow key={record.key} record={record} onOpen={() => props.onOpen(record)} />)}</div> : <div className="search-prompt"><Icon name="manage_search" /><h1>Search your knowledge</h1><p>Find notes, memories, URLs, and email across Streamient.</p></div>}</main></>;
 }
 
-function AiScreen(props: { project: Project | null; allProjects: boolean; setAllProjects: (value: boolean) => void; messages: ChatMessage[]; query: string; setQuery: (value: string) => void; chatting: boolean; onHome: () => void; onSend: () => void; onHistory: () => void; onNew: () => void; onOpen: (record: SearchResult) => void }) {
-	return <><header className="top-bar"><div className="ai-title"><BrandHomeButton onClick={props.onHome} /><div><small>Streamient</small><strong>AI Assistant</strong></div></div><div className="top-actions"><button aria-label="Chat history" disabled={props.chatting} className="icon-button" onClick={props.onHistory} type="button"><Icon name="history" /></button><button aria-label="New chat" disabled={props.chatting} className="icon-button" onClick={props.onNew} type="button"><Icon name="add_comment" /></button></div></header><main className="content ai-content"><label className="scope-toggle"><Icon name="folder" /><span>{props.allProjects ? "All projects" : props.project?.name}</span><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><small>All</small></label>{props.messages.length ? <div className="chat-list">{props.messages.map((message, index) => <div className={`chat-message ${message.role}`} key={index}>{message.role === "assistant" && <span className="ai-avatar"><Icon name="auto_awesome" /></span>}<div><div className="chat-bubble" dangerouslySetInnerHTML={message.role === "assistant" ? markdown(message.message || (props.chatting ? "Thinking…" : "")) : { __html: DOMPurify.sanitize(message.message) }} />{!!message.sources?.length && <div className="chat-sources"><strong>Sources</strong>{message.sources.slice(0, 4).map((source) => <button type="button" key={source.key} onClick={() => props.onOpen(source)}><Icon name={TYPE_ICONS[source.type]} />{source.title}</button>)}</div>}</div></div>)}</div> : <div className="ai-welcome"><span><Icon name="auto_awesome" /></span><h1>Ask your knowledge</h1><p>Get answers grounded in everything saved to Streamient.</p><div className="suggestions">{["Summarize what changed recently", "Find decisions about our roadmap", "What should I follow up on?"].map((value) => <button key={value} onClick={() => props.setQuery(value)}>{value}<Icon name="north_east" /></button>)}</div></div>}</main><form className="chat-composer" onSubmit={(event) => { event.preventDefault(); props.onSend(); }}><label className="sr-only" htmlFor="chat-query">Ask Streamient</label><textarea id="chat-query" rows={1} value={props.query} onChange={(event) => props.setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); props.onSend(); } }} /><button aria-label="Send message" disabled={!props.query.trim() || props.chatting}><Icon name="arrow_upward" /></button></form></>;
+function AiScreen(props: { project: Project | null; allProjects: boolean; setAllProjects: (value: boolean) => void; messages: ChatMessage[]; query: string; setQuery: (value: string) => void; chatting: boolean; listRef: Ref<HTMLDivElement>; olderPage: number | null; olderLoading: boolean; olderError: string; onLoadOlder: () => void; onHome: () => void; onSend: () => void; onHistory: () => void; onNew: () => void; onOpen: (record: SearchResult) => void }) {
+	return <><header className="top-bar"><div className="ai-title"><BrandHomeButton onClick={props.onHome} /><div><small>Streamient</small><strong>AI Assistant</strong></div></div><div className="top-actions"><button aria-label="Chat history" disabled={props.chatting} className="icon-button" onClick={props.onHistory} type="button"><Icon name="history" /></button><button aria-label="New chat" disabled={props.chatting} className="icon-button" onClick={props.onNew} type="button"><Icon name="add_comment" /></button></div></header><main className="content ai-content"><label className="scope-toggle"><Icon name="folder" /><span>{props.allProjects ? "All projects" : props.project?.name}</span><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><small>All</small></label>{props.olderPage !== null && <div className="empty-mini">{props.olderError && <p role="alert">{props.olderError}</p>}<button className="button subtle" type="button" onClick={props.onLoadOlder} disabled={props.olderLoading || props.chatting}>{props.olderLoading ? "Loading older messages…" : "Load older messages"}</button></div>}{props.messages.length ? <div className="chat-list" ref={props.listRef}>{props.messages.map((message, index) => <div className={`chat-message ${message.role}`} key={message.id ?? index}>{message.role === "assistant" && <span className="ai-avatar"><Icon name="auto_awesome" /></span>}<div><div className="chat-bubble" dangerouslySetInnerHTML={message.role === "assistant" ? markdown(message.message || (props.chatting ? "Thinking…" : "")) : { __html: DOMPurify.sanitize(message.message) }} />{!!message.sources?.length && <div className="chat-sources"><strong>Sources</strong>{message.sources.slice(0, 4).map((source) => <button type="button" key={source.key} onClick={() => props.onOpen(source)}><Icon name={TYPE_ICONS[source.type]} />{source.title}</button>)}</div>}</div></div>)}</div> : <div className="ai-welcome"><span><Icon name="auto_awesome" /></span><h1>Ask your knowledge</h1><p>Get answers grounded in everything saved to Streamient.</p><div className="suggestions">{["Summarize what changed recently", "Find decisions about our roadmap", "What should I follow up on?"].map((value) => <button key={value} onClick={() => props.setQuery(value)}>{value}<Icon name="north_east" /></button>)}</div></div>}</main><form className="chat-composer" onSubmit={(event) => { event.preventDefault(); props.onSend(); }}><label className="sr-only" htmlFor="chat-query">Ask Streamient</label><textarea id="chat-query" rows={1} value={props.query} onChange={(event) => props.setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); props.onSend(); } }} /><button aria-label="Send message" disabled={!props.query.trim() || props.chatting}><Icon name="arrow_upward" /></button></form></>;
 }
 
 function SettingsScreen({ bootstrap, appearance, setAppearance, onBack, onSave, onRefresh, onSignOut }: { bootstrap: BootstrapResponse; appearance: string; setAppearance: (value: string) => void; onBack: () => void; onSave: (data: { name: string; timezone: string; time_format: string }) => Promise<void>; onRefresh: () => Promise<void>; onSignOut: () => void }) {

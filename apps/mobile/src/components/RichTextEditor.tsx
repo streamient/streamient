@@ -1,13 +1,19 @@
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import Image from "@tiptap/extension-image";
+import TaskItem from "@tiptap/extension-task-item";
+import TaskList from "@tiptap/extension-task-list";
+import { useLayoutEffect } from "react";
 import { Icon } from "./Icon";
 
-export function RichTextEditor({ value, onChange }: { value: string; onChange: (html: string, text: string) => void }) {
+export function RichTextEditor({ value, disabled, onChange }: { value: string; disabled: boolean; onChange: (html: string, text: string) => void }) {
 	const editor = useEditor({
-		extensions: [StarterKit.configure({ link: { openOnClick: false } })],
+		extensions: [StarterKit.configure({ link: { openOnClick: false } }), TaskList, TaskItem.configure({ nested: true }), Image],
 		content: value,
+		editable: !disabled,
 		onUpdate: ({ editor: current }) => onChange(current.getHTML(), current.getText()),
 	});
+	useLayoutEffect(() => { editor?.setEditable(!disabled, false); }, [editor, disabled]);
 	if (!editor) return null;
 	return <div className="editor-shell">
 		<div className="editor-toolbar">

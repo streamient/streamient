@@ -19,4 +19,4 @@ export type LocalUpload = UploadSession & { localId: string; source: Blob | { ur
 export type SharedFile = { uri: string; name: string; mimeType: string };
 export type SharePayload = { id: string; title: string; subject?: string; email?: boolean; texts: string[]; links?: string[]; files: SharedFile[] };
 export type ChatConversation = { conversation_id: string; title: string; timestamp: string };
-export type ChatMessage = { role: "user" | "assistant"; message: string; timestamp?: string; sources?: SearchResult[] };
+export type ChatMessage = { id?: string; role: "user" | "assistant"; message: string; timestamp?: string; sources?: SearchResult[] };
