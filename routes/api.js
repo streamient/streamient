@@ -1,7 +1,7 @@
 import { RECORD_VERSION } from '../apps/mcp/tools/retrieval.js';
 import { compactEmailWrite, compactWrite } from '../apps/mcp/tools/output.js';
 import { requestEmailChange } from '../services/profile_email_service.js';
-import { compactMetadata, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
+import { compactMetadata, slimChatResults, MCP_RETRIEVAL_VERSION } from '../apps/mcp/tools/search-results.js';
 import { attachItemHtml } from '../modules/item_html.js';
 import { Router } from 'express';
 import { verifySync } from 'otplib';
@@ -27,7 +27,7 @@ import { SearchResults } from '../modules/search_results.js';
 import { SearchFilters } from '../modules/search_filters.js';
 import { hasRequiredScopes } from '../modules/oauth.js';
 import { renderFile } from 'pug';
-import { listConversations, getConversationMessages, deleteConversation } from '../modules/typesense.js';
+import { listConversations, getConversationPage, deleteConversation } from '../modules/typesense.js';
 import * as trashService from '../services/trash_service.js';
 import { crawlSite } from '../modules/crawler.js';
 import { getProjectCounts } from '../services/project_service.js';
@@ -1387,7 +1387,7 @@ router.post('/chat', aiDailyLimiter, async (req, res) => {
 
 		res.json({
 			answer: result.answer,
-			results: result.results,
+			...(req.headers['x-mcp-client'] ? { results: slimChatResults(result.results), mcp_retrieval_version: MCP_RETRIEVAL_VERSION } : { results: result.results }),
 			search_filters: result.searchFilters,
 			action: result.action,
 			conversation_id: result.conversationId,
@@ -1409,7 +1409,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 	res.flushHeaders();
 
 	let closed = false;
-	req.on('close', () => { closed = true; });
+	res.on('close', () => { closed = true; });
 
 	function sendSSE(event, data) {
 		if (closed) return;
@@ -1425,6 +1425,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 		const emailEnabled = await getEmailFeatureAccess(req);
 
 		const { stream, answer, metadata } = await processChatStream({
+			webSearch: req.body.web_search === true,
 			hostId: req.host_id,
 			userId: req.userId,
 			query,
@@ -1473,25 +1474,29 @@ router.get('/chat/conversations', async (req, res) => {
 		res.json({ conversations });
 	} catch (err) {
 		log.error({ err }, 'List conversations error');
-		res.json({ conversations: [] });
+		res.status(503).json({ error: 'Conversation history unavailable. Please try again.' });
 	}
 });
 
 router.get('/chat/conversations/:id/messages', async (req, res) => {
 	try {
-		const messages = await getConversationMessages(req.host_id, req.userId, req.params.id);
-		res.json({ messages });
+		const page = Number(req.query.page ?? 1);
+		if (!Number.isSafeInteger(page) || page < 1) return res.status(400).json({ error: 'Use a positive page number.' });
+		res.json(await getConversationPage(req.host_id, req.userId, req.params.id, { page }));
 	} catch (err) {
+		if (err.code === 'invalid_conversation_id') return res.status(400).json({ error: err.message });
 		log.error({ err }, 'Get conversation messages error');
-		res.json({ messages: [] });
+		res.status(503).json({ error: 'Conversation unavailable. Please try again.' });
 	}
 });
 
 router.delete('/chat/conversations/:id', async (req, res) => {
 	try {
-		await deleteConversation(req.host_id, req.userId, req.params.id);
+		const result = await deleteConversation(req.host_id, req.userId, req.params.id);
+		if (!result) throw new Error('Missing conversation deletion acknowledgement');
 		res.json({ message: 'Conversation deleted' });
 	} catch (err) {
+		if (err.code === 'invalid_conversation_id') return res.status(400).json({ error: err.message });
 		log.error({ err }, 'Delete conversation error');
 		res.status(500).json({ error: 'Delete conversation failed' });
 	}
@@ -2080,9 +2085,11 @@ router.post('/export', requireRestrictedSettingsAccess, async (req, res) => {
 
 router.get('/export/status', requireRestrictedSettingsAccess, async (req, res) => {
 	try {
+		res.setHeader('Cache-Control', 'no-store');
 		const doc = await exportService.getExportStatus(req.host_id);
 		if (!doc) return res.json({ status: null });
-		res.json({ status: doc.status, error: doc.error || undefined, expires_at: doc.expires_at, token: doc.status === 'ready' ? doc.token : undefined });
+		if (doc.status === 'ready' && !(new Date(doc.expires_at).getTime() > Date.now())) return res.json({ status: 'expired' });
+		res.json({ status: doc.status, error: doc.error || undefined, expires_at: doc.expires_at, token: doc.status === 'ready' ? doc.token : undefined, email_sent: Boolean(doc.email_sent_at) });
 	} catch (err) {
 		log.error({ err }, 'Export status error');
 		res.status(500).json({ error: 'Failed to get export status' });

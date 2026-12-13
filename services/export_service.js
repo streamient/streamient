@@ -150,7 +150,7 @@ export async function getExportStatus(hostId) { return Export.findOne({ host_id:
 
 export async function getExportFile(token, hostId) {
 	const doc = await Export.findOneAndUpdate({ token, host_id: hostId, status: 'ready' }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
-	if (!doc || !doc.expires_at || doc.expires_at < new Date() || !fs.existsSync(doc.file_path)) return null;
+	if (!doc || !doc.expires_at || doc.expires_at <= new Date() || !fs.existsSync(doc.file_path)) return null;
 	return doc.file_path;
 }
 

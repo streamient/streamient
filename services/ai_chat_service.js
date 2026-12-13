@@ -30,6 +30,7 @@ function noAiKeyResult(conversationId = null) {
  */
 export function friendlyChatError(err) {
 	const msg = String(err?.message || '');
+	if (msg === 'AI response stopped before completion') return 'The AI response was interrupted. Please try again.';
 	if (/credits?\s+are\s+depleted|RESOURCE_EXHAUSTED|insufficient_quota|\bquota\b/i.test(msg)) {
 		return 'Your AI provider reports no remaining credits or quota for this API key. Add billing to your OpenAI/Gemini key in Settings → AI, or remove it to use the built-in AI.';
 	}
@@ -81,8 +82,6 @@ For action intents, extract params from the user message:
  * Classify user intent using the lightweight NL search model.
  */
 async function classifyIntent(hostId, query) {
-	const exactSearch = SearchFilters.intent(query);
-	if (exactSearch) return exactSearch;
 	const fallbackIntent = inferActionIntent(query);
 
 	try {
@@ -211,13 +210,13 @@ export function normalizeIntentForConversationFollowup(intent, query, conversati
  */
 export async function processChat({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, ctx = {} }) {
 	// Free (BYOK) tenants with no key configured: short-circuit with guidance.
-	if (!SearchFilters.intent(query) && !(await hasLlmApiKey({ hostId }))) {
+	const exactSearch = SearchFilters.intent(query);
+	if (!exactSearch && !(await hasLlmApiKey({ hostId }))) {
 		return noAiKeyResult(conversationId);
 	}
 
 	// Classify intent
-	const classifiedIntent = await classifyIntent(hostId, query);
-	const intent = normalizeIntentForConversationFollowup(classifiedIntent, query, conversationId);
+	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query), query, conversationId);
 	const llmScope = getLlmScopeForIntent(intent);
 
 	switch (intent.intent) {
@@ -245,15 +244,15 @@ export async function processChat({ hostId, userId, query, conversationId, proje
  * If stream is set, the caller should iterate it for text tokens; answer will be null.
  * If answer is set, the response is already complete (no streaming needed).
  */
-export async function processChatStream({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, allowActions = true, ctx = {} }) {
+export async function processChatStream({ hostId, userId, query, conversationId, projectId, contextResults = [], includeEmails = true, allowActions = true, webSearch = false, ctx = {} }) {
 	// Free (BYOK) tenants with no key configured: short-circuit with guidance
 	// (the non-stream answer path renders it as a normal assistant message).
-	if (!SearchFilters.intent(query) && !(await hasLlmApiKey({ hostId }))) {
+	const exactSearch = SearchFilters.intent(query);
+	if (!exactSearch && !(await hasLlmApiKey({ hostId }))) {
 		return { stream: null, answer: NO_AI_KEY_ANSWER, metadata: { results: [], action: null, conversationId: conversationId || null, displayIn: 'chat' } };
 	}
 
-	const classifiedIntent = await classifyIntent(hostId, query);
-	const intent = normalizeIntentForConversationFollowup(classifiedIntent, query, conversationId);
+	const intent = exactSearch || normalizeIntentForConversationFollowup(await classifyIntent(hostId, query), query, conversationId);
 	const llmScope = getLlmScopeForIntent(intent);
 
 	switch (intent.intent) {
@@ -280,7 +279,7 @@ export async function processChatStream({ hostId, userId, query, conversationId,
 
 		case 'search':
 		default: {
-			const result = await handleSearch({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope });
+			const result = await handleSearch({ hostId, query, projectId, intent, includeEmails, webSearch });
 			return { stream: null, answer: result.answer, metadata: { results: result.results, searchFilters: result.searchFilters, action: result.action, conversationId: result.conversationId, displayIn: result.displayIn } };
 		}
 	}
@@ -290,14 +289,17 @@ export async function processChatStream({ hostId, userId, query, conversationId,
 // Search Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleSearch({ hostId, query, projectId, intent, includeEmails = true }) {
+async function handleSearch({ hostId, query, projectId, intent, includeEmails = true, webSearch = false }) {
 	const filters = SearchFilters.parse({ query: intent.query ?? query, tags: intent.tags || [], types: intent.types, project_id: projectId });
 	const perPage = Math.min(100, Math.max(1, Number(intent.limit) || 10));
-	const data = await new SearchResults(hostId, { includeEmails }).list({ ...filters, per_page: perPage });
+	const searchFilters = { ...filters, per_page: perPage };
+	// The web results panel loads and renders the first page using these filters.
+	if (webSearch) return { answer: 'Opening matching records.', results: [], searchFilters, action: null, conversationId: null, displayIn: 'panel' };
+	const data = await new SearchResults(hostId, { includeEmails }).list(searchFilters);
 	return {
 		answer: `Found ${data.total} matching record${data.total === 1 ? '' : 's'}. Use the results list to select records and apply actions.`,
 		results: data.items,
-		searchFilters: { ...filters, per_page: perPage },
+		searchFilters,
 		action: null,
 		conversationId: null,
 		displayIn: 'panel',
@@ -309,10 +311,7 @@ async function handleSearch({ hostId, query, projectId, intent, includeEmails = 
 // ────────────────────────────────────────────────────────────────────
 
 async function handleStats({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global' }) {
-	const counts = await getActiveStats(hostId, projectId, includeEmails);
-	const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-
-	const statsContext = `Collection counts: ${counts.notes} notes, ${counts.memory} memories, ${counts.urls} URLs, ${counts.emails || 0} emails. Total items: ${total}.`;
+	const statsContext = await getStatsContext(hostId, projectId, includeEmails);
 
 	const answer = await chatModelCompletion({
 		messages: [
@@ -387,9 +386,7 @@ async function handleAnalysis({ hostId, userId, query, conversationId, projectId
 // ────────────────────────────────────────────────────────────────────
 
 async function handleStatsStream({ hostId, query, conversationId, projectId, includeEmails = true, llmScope = 'global' }) {
-	const counts = await getActiveStats(hostId, projectId, includeEmails);
-	const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-	const statsContext = `Collection counts: ${counts.notes} notes, ${counts.memory} memories, ${counts.urls} URLs, ${counts.emails || 0} emails. Total items: ${total}.`;
+	const statsContext = await getStatsContext(hostId, projectId, includeEmails);
 
 	const body = await chatModelCompletion({
 		messages: [
@@ -414,7 +411,7 @@ async function handleStatsStream({ hostId, query, conversationId, projectId, inc
 // Count active (non-trashed) records per project from MongoDB, scoped to a
 // single project when one is requested, instead of physical Typesense chunks.
 // Emails are gated by `includeEmails`; active vault files stay in the total.
-async function getActiveStats(hostId, projectId, includeEmails) {
+async function getStatsContext(hostId, projectId, includeEmails) {
 	const { project_id } = SearchFilters.parse({ project_id: projectId });
 	const perProject = await getProjectCounts(hostId, { includeEmails });
 	const scope = project_id ? [project_id] : Object.keys(perProject);
@@ -429,7 +426,8 @@ async function getActiveStats(hostId, projectId, includeEmails) {
 	const vaultFilter = { host_id: hostId, in_trash: { $ne: true } };
 	if (project_id) vaultFilter.project = project_id;
 	counts.vault_files = await ObsidianFile.countDocuments(vaultFilter);
-	return counts;
+	const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+	return `Collection counts: ${counts.notes} notes, ${counts.memory} memories, ${counts.urls} URLs, ${counts.emails} emails, ${counts.vault_files} vault files. Total items: ${total}.`;
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -823,7 +821,7 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
  */
 export async function searchKnowledge(hostId, query, options = {}) {
 	const { projectId, perPage = 5, includeEmails = true, include_fields, exclude_fields } = options;
-	return searchAll(hostId, query, { projectId, perPage, includeEmails, include_fields, exclude_fields });
+	return searchAll(hostId, query, { projectId, perPage, includeEmails, include_fields, exclude_fields, strict: true });
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -855,7 +853,7 @@ function flattenResults(results, types = null) {
  * @deprecated
  */
 export async function aiChatSearch(host_id, query, { stream = false, includeEmails = true } = {}) {
-	const results = await searchAll(host_id, query, { perPage: 5, includeEmails });
+	const results = await searchAll(host_id, query, { perPage: 5, includeEmails, strict: true });
 	const context = buildLegacyContext(results);
 
 	const { chatCompletion } = await import('../modules/llm_client.js');

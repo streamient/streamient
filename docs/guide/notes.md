@@ -19,6 +19,8 @@ If someone or an assistant changes the note while you edit, Streamient keeps you
 
 ### Editing on mobile
 
+On mobile, editing a note preserves images and checklist items. Separate tags with commas and put double quotes around a tag that contains a comma, such as `"Paris, France"`. The editor locks the fields while it saves. If the save fails, you can edit your draft and try again.
+
 You can edit plain-text notes created by an assistant on mobile. The editor opens with the saved text and line breaks. After you reconnect, the app removes deleted notes from your list in batches.
 
 If another person saves or deletes the note while you edit, Streamient keeps your draft on the device. Copy your changes before reopening the latest version. Update the mobile app if it asks for a note version when you save.

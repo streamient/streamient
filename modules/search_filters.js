@@ -44,13 +44,17 @@ export class SearchFilters {
 	static intent(query) {
 		const text = String(query || '').trim();
 		if (/^(?:show|find|list|search|get)\b/i.test(text) && /\b(?:move|delete|remove|add|create|save|remember)\b/i.test(text)) return null;
-		const match = text.match(/^(?:(?:show|find|list|get)(?:\s+me)?\s+)?(?:all\s+)?(?:the\s+)?(?:records|items|notes|memories|urls)\s+(?:with|having)\s+(?:the\s+)?tags?\s+(.+?)[.!?]?$/i);
+		const match = text.match(/^(?:(?:show|find|list|get)(?:\s+me)?\s+)?(?:all\s+)?(?:the\s+)?(records|items|notes|memories|urls)\s+(?:with|having)\s+(?:the\s+)?tags?\s+(.+?)[.!?]?$/i);
 		if (match) {
-			const values = [...match[1].matchAll(/"([^"]+)"|'([^']+)'/g)].map((item) => item[1] || item[2]);
-			if (!values.length && /^[\w.-]+$/.test(match[1])) values.push(match[1]);
-			if (!values.length) return null;
-			const type = text.match(/\b(notes|memories|urls)\b/i)?.[1]?.toLowerCase();
-			return { intent: 'search', query: '', tags: values, types: type ? [type === 'memories' ? 'memory' : type] : null, action_type: null, params: {} };
+			const values = [];
+			const tag = /(?:"([^"]+)"|'([^']+)'|([\w.-]+))(?:\s*,\s*(?:and\s+)?|\s+and\s+|$)/iy;
+			while (tag.lastIndex < match[2].length) {
+				const value = tag.exec(match[2]);
+				if (!value) return null;
+				values.push(value[1] || value[2] || value[3]);
+			}
+			const type = this.typeNames[match[1].toLowerCase()];
+			return { intent: 'search', query: '', tags: values, types: type ? [type] : null, action_type: null, params: {} };
 		}
 		if (/^(?:tag:|type:|"|')/i.test(text) || !/\b(move|delete|remove|add|create|save|remember)\b/i.test(text)) {
 			const parsed = this.parse({ query: text });

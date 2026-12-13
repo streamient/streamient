@@ -17,9 +17,13 @@ Ask questions in plain English. The AI searches across all your notes, memories,
 
 > "Find notes related to project planning"
 
+To match tags exactly, ask `Show me the notes with tag qa` or `List records with tags "New York" and travel`. Put quotes around tags with spaces. The word `notes` in `List records with tag "notes"` is a tag. You can also use `type:notes tag:qa`.
+
+An exact search uses the selected project even when you ask it during another conversation. Open a match in the results panel to read the record.
+
 ### Get Stats
 
-Ask about your data and the AI returns counts of active records. Trashed records and search-index chunks do not increase these totals. The selected project also applies to statistics; select "All" for account-wide totals.
+Ask about your data and the AI returns counts of active records. Trashed records and search-index chunks do not increase these totals. The breakdown includes vault files. Select a project for its counts or choose "All" for account totals.
 
 > "How many notes do I have?"
 
@@ -57,12 +61,7 @@ If the name matches more than one project or none at all, chat asks for clarific
 
 ## How It Works
 
-The chat uses a two-tier LLM architecture:
-
-1. **Intent classification** — A lightweight model (`NL_SEARCH_MODEL`) classifies your message as search, stats, action, analysis, or conversation
-2. **Execution** — Based on the intent, the system either searches Typesense, calls service functions, or routes to a heavier model (`CHAT_AI_MODEL`) for analysis
-
-Search results are powered by Typesense vector embeddings across all your data types.
+Streamient handles exact filters directly. For other messages, a model identifies whether you want to search, check counts, take an action, analyze records or continue a conversation. Streamient retrieves records and uses the chat model for analysis.
 
 ## Using the Chat
 
@@ -79,10 +78,10 @@ Use the project dropdown above the chat input to scope searches to a specific pr
 
 ### Conversation History
 
-- Click the history icon to browse your last 10 conversations
-- Click any previous conversation to resume it
-- Click the new conversation button to start fresh
+Open history to see your recent conversations. Each title comes from the first question. Select a conversation to resume it, or start a new chat to clear the current thread.
+
+Web and mobile show the latest 200 messages in reading order. Select **Load older messages** to see the previous page. If history fails to load, try again. If a reply stops early, treat the text as incomplete.
 
 ## Configuration
 
-AI Chat requires at least one LLM provider configured. See [Configuration](/selfhosted/configuration) for the relevant environment variables (`CHAT_AI_MODEL`, `NL_SEARCH_MODEL`, `GOOGLE_API_KEY`, etc.).
+Exact tag and type filters work without an AI key. For questions that need a model, see [Configuration](/selfhosted/configuration) for provider and model settings.

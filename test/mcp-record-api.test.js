@@ -5,6 +5,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { accountWork } from '../modules/tenancy.js';
 import { Url } from '../model/url.js';
+import { Export } from '../model/export.js';
 import { Email } from '../model/email.js';
 import { updateNote } from '../services/note_service.js';
 import { updateMemory } from '../services/memory_service.js';
@@ -246,4 +247,37 @@ test('repeated disabled crawl requests skip page cleanup and reject stale no-ops
 	assert.equal(reply.body.url.crawl_enabled, false);
 	assert.equal('deleted_pages' in reply.body, false);
 	assert.equal((await save('2026-11-01T12:00:00Z')).statusCode, 409);
+});
+
+test('MCP chat trims results before transport and leaves the regular API intact', async (t) => {
+	const row = { id, _type: 'notes', title: 'test', text_content: 'x'.repeat(3000) };
+	t.mock.method(SearchResults.prototype, 'list', async () => ({ total: 10, items: Array(10).fill(row) }));
+	const body = { query: 'tag:qa' };
+	const mcp = await request('post', '/chat', { body });
+	const full = await request('post', '/chat', { body, headers: {} });
+	assert.ok(mcp.body.mcp_retrieval_version);
+	assert.deepEqual(mcp.body.results[0].read_args, { id });
+	assert.equal(full.body.results[0].text_content, row.text_content);
+	assert.ok(JSON.stringify(mcp.body.results).length < JSON.stringify(full.body.results).length / 4);
+});
+
+test('export status withholds stale links and only confirms recorded email sends', async (t) => {
+	const doc = { status: 'ready', token: 'secret' };
+	t.mock.method(Export, 'findOne', () => ({ sort: () => ({ lean: async () => doc }) }));
+	const status = async () => (await request('get', '/export/status')).body;
+	assert.deepEqual(await status(), { status: 'expired' });
+	doc.expires_at = new Date(Date.now() - 1);
+	assert.deepEqual(await status(), { status: 'expired' });
+	doc.expires_at = new Date(Date.now() + 60000);
+	assert.equal((await status()).token, 'secret');
+	assert.equal((await status()).email_sent, false);
+	doc.email_sent_at = new Date();
+	assert.equal((await status()).email_sent, true);
+});
+
+test('conversation routes reject invalid ids and pages before fetching history', async () => {
+	const path = '/chat/conversations/:id/messages';
+	assert.equal((await request('get', path, { query: { page: '0' } })).statusCode, 400);
+	assert.equal((await request('get', path)).statusCode, 400);
+	assert.equal((await request('delete', '/chat/conversations/:id')).statusCode, 400);
 });

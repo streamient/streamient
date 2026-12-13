@@ -220,7 +220,9 @@ Pass both `parent_url_id` and `id` from a `pages` hit to read an indexed page. K
 Both tools accept `offset` (default 0) and `limit` (default 4,000, maximum 20,000 characters). Read `text_content` and pass `next_offset` as the next `offset` while `has_more` is true. `total_chars` counts Unicode code points.
 
 ### `chat`
-AI chat with intent classification — search, create items, or analyze. Maintains context across messages.
+Use `chat` to search, analyze records or create items. Pass the returned `conversation_id` to continue a conversation. For a read-only lookup, use `search_knowledge`.
+
+Chat results include record IDs and short excerpts when text is available. To read a source, call its `read_tool` with the supplied `read_args`. For example, a note result with `"read_tool": "read_note"` provides the note ID in `read_args.id`. Keep any parent ID or offset in the arguments.
 
 The `/mcp/app` app profile hides this broad chat tool. Public app submissions expose only private notes, memories, and project metadata tools; URL, email, git sync, graph, broad search, and chat orchestration tools stay on the full `/mcp` endpoint.
 

@@ -1,4 +1,8 @@
 import { avatarStyleValues } from './modules/avatar.js';
+const conversationPage = { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, description: 'Page 1 contains the latest 200 messages. Increase page to load older messages.' };
+function conversationPageResponse(timestamp) {
+	return { description: 'Messages in chronological order within the page', content: { 'application/json': { schema: { type: 'object', properties: { messages: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, role: { type: 'string' }, message: { type: 'string' }, timestamp } } }, has_more: { type: 'boolean' } } } } } };
+}
 const recordVersion = { type: 'string', format: 'date-time', description: 'Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits.' };
 const textRangeParameters = [
     { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Unicode code point offset.' },
@@ -2299,10 +2303,10 @@ const swaggerSpec = {
             post: {
                 tags: ['AI Chat'],
                 summary: 'AI-powered chat with streaming SSE response',
-                description: 'Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. A final "done" event contains metadata (conversation_id, results, action, display_in).',
+                description: 'Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. Only a "done" event confirms completion. It contains metadata (conversation_id, results, action, display_in).',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string', description: 'User message or query' }, conversation_id: { type: 'string', description: 'Continue an existing conversation (optional)' }, project_id: { type: 'string', description: 'Scope search/actions to a project (optional)' } }, required: ['query'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { web_search: { type: 'boolean', default: false, description: 'Return search_filters and let the web panel fetch matches once. Only applies to searches.' }, query: { type: 'string', description: 'User message or query' }, conversation_id: { type: 'string', description: 'Continue an existing conversation (optional)' }, project_id: { type: 'string', description: 'Scope search/actions to a project (optional)' } }, required: ['query'] } } },
                 },
                 responses: {
                     200: {
@@ -2317,9 +2321,22 @@ const swaggerSpec = {
             get: {
                 tags: ['AI Chat'],
                 summary: 'List recent conversations',
-                parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', default: 10 } }],
+                parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 10 } }],
                 responses: {
+                    503: { description: 'Conversation history unavailable' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { conversations: { type: 'array', items: { type: 'object', properties: { conversation_id: { type: 'string' }, title: { type: 'string' }, timestamp: { type: 'integer' } } } } } } } } },
+                },
+            },
+        },
+        '/chat/conversations/{id}/messages': {
+            get: {
+                tags: ['AI Chat'],
+                summary: 'Read a page of conversation messages',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, conversationPage],
+                responses: {
+                    200: conversationPageResponse({ type: 'integer' }),
+                    400: { description: 'Invalid conversation ID or page' },
+                    503: { description: 'Conversation unavailable' },
                 },
             },
         },
@@ -2329,6 +2346,8 @@ const swaggerSpec = {
                 summary: 'Delete a conversation',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 responses: {
+                    400: { description: 'Invalid conversation ID' },
+                    500: { description: 'Deletion failed or could not be confirmed' },
                     200: { description: 'Deleted', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } } },
                 },
             },
@@ -2638,7 +2657,8 @@ const swaggerSpec = {
                                 schema: {
                                     type: 'object',
                                     properties: {
-                                        status: { type: 'string', nullable: true },
+                                        status: { type: 'string', nullable: true, description: 'Only ready includes a download token. Request a new export if expired.' },
+                                        email_sent: { type: 'boolean', description: 'A notification send was recorded.' },
                                         error: { type: 'string' },
                                         expires_at: { type: 'string', format: 'date-time' },
                                         token: { type: 'string' },
@@ -2981,7 +3001,7 @@ Object.assign(swaggerSpec.paths, {
 		get: { tags: ['Mobile AI'], summary: 'List the signed-in user’s AI conversation history', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50 } }], responses: { ...mobileErrorResponses, 200: { description: 'Newest conversations first' } } },
 	},
 	'/mobile/chat/conversations/{id}/messages': {
-		get: { tags: ['Mobile AI'], summary: 'Read one scoped AI conversation', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Oldest-to-newest conversation messages' } } },
+		get: { tags: ['Mobile AI'], summary: 'Read one scoped AI conversation', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, conversationPage], responses: { ...mobileErrorResponses, 200: conversationPageResponse({ type: 'string', format: 'date-time' }) } },
 	},
 	'/mobile/profile': {
 		get: { tags: ['Mobile'], summary: 'Get the mobile profile', security: mobileReadSecurity, responses: { ...mobileErrorResponses, 200: { description: 'Profile' } } },

@@ -188,6 +188,9 @@ importers:
       cytoscape-fcose:
         specifier: ^2.2.0
         version: 2.2.0(cytoscape@3.35.0)
+      dompurify:
+        specifier: ^3.5.0
+        version: 3.5.0
       express:
         specifier: ^5.3.0
         version: 5.3.0(supports-color@5.5.0)
@@ -378,6 +381,15 @@ importers:
       '@fontsource-variable/material-symbols-outlined':
         specifier: ^5.3.9
         version: 5.3.9
+      '@tiptap/extension-image':
+        specifier: ^3.35.1
+        version: 3.35.1
+      '@tiptap/extension-task-item':
+        specifier: ^3.35.1
+        version: 3.35.1
+      '@tiptap/extension-task-list':
+        specifier: ^3.35.1
+        version: 3.35.1
       '@tiptap/react':
         specifier: ^3.35.1
         version: 3.35.1(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))(@tiptap/pm@3.35.1)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

@@ -81,7 +81,7 @@ const emailTemplates = {
 		subject: 'Your Streamient trial ends in 3 days',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>To keep using Streamient without interruption, add billing before your trial ends.</p>
+<p>When your Pro trial ends, your workspace returns to Free. You keep your data. Choose Pro to continue using Pro features.</p>
 <p><a href="{{subscriptionUrl}}">Manage your subscription</a></p>
 <p>If you have any questions, just reply to this email.</p>
 <p></p>`,
@@ -95,9 +95,8 @@ const emailTemplates = {
 		subject: 'Your Streamient trial ends in 24 hours',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>Add billing now to keep your Streamient account active. If the trial ends without billing, your account will be locked.</p>
+<p>Your workspace will return to Free unless you choose Pro. You can still access your account and keep your data.</p>
 <p><a href="{{subscriptionUrl}}">Add billing</a></p>
-<p>Accounts without billing are deleted 3 days after the trial ends.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
@@ -108,10 +107,9 @@ const emailTemplates = {
 	trial_expired: {
 		subject: 'Your Streamient trial has ended',
 		html: `<p>Hi {{name}},</p>
-<p>Your Streamient free trial ended on <strong>{{trialEndDate}}</strong>, and your account is now locked.</p>
-<p>Add billing to unlock your account and keep using Streamient.</p>
+<p>Your Pro trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
+<p>You keep your workspace data. You can upgrade to Pro again at any time.</p>
 <p><a href="{{subscriptionUrl}}">Add billing</a></p>
-<p>If billing is not added, this account and all workspace data will be deleted 3 days after the trial end date.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },

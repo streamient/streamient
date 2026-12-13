@@ -226,7 +226,11 @@ async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, t
 	if (stream) return response.body;
 
 	const data = await response.json();
-	return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+	return geminiText(data.candidates?.[0]);
+}
+
+function geminiText(candidate) {
+	return (candidate?.content?.parts || []).filter((part) => !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
 }
 
 /**
@@ -264,35 +268,33 @@ export async function chatModelCompletion({ messages, stream = false, maxTokens 
  * Parse an LLM streaming response body into an async iterator of text chunks.
  * Handles both OpenAI-compatible SSE and Google Gemini SSE formats.
  */
-export async function* parseStreamChunks(body, providerName) {
+export async function* parseStreamChunks(body) {
 	const decoder = new TextDecoder();
 	let buffer = '';
-	const isGoogle = providerName === 'google';
+	let finished = false;
 
 	for await (const chunk of body) {
 		buffer += decoder.decode(chunk, { stream: true });
 		const lines = buffer.split('\n');
 		buffer = lines.pop() || '';
-
 		for (const line of lines) {
-			if (!line.startsWith('data: ')) continue;
-			const payload = line.slice(6).trim();
+			if (!line.startsWith('data:')) continue;
+			const payload = line.slice(5).trim();
 			if (payload === '[DONE]') return;
-
-			try {
-				const json = JSON.parse(payload);
-				let text;
-				if (isGoogle) {
-					text = json.candidates?.[0]?.content?.parts?.[0]?.text || json.choices?.[0]?.delta?.content;
-				} else {
-					text = json.choices?.[0]?.delta?.content || json.candidates?.[0]?.content?.parts?.[0]?.text;
-				}
-				if (text) yield text;
-			} catch {
-				// skip malformed chunks
-			}
+			if (!payload) continue;
+			const json = JSON.parse(payload);
+			if (json.error) throw new Error(json.error.message || 'AI provider stream failed');
+			const candidate = json.candidates?.[0];
+			const choice = json.choices?.[0];
+			const reason = candidate?.finishReason || choice?.finish_reason;
+			if (reason && reason.toLowerCase() !== 'stop') throw new Error('AI response stopped before completion');
+			if (reason) finished = true;
+			const text = choice?.delta?.content || geminiText(candidate);
+			if (text) yield text;
 		}
 	}
+	// Gemini closes after a finishReason. Compatible providers may send [DONE].
+	if (!finished || buffer.trim()) throw new Error('AI response stopped before completion');
 }
 
 /**

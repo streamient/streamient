@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { slimChatResults } from './search-results.js';
 import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
@@ -108,7 +109,7 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
     search_knowledge: mcpSearchTool(api, '/search/knowledge', 'Search across collections. Use this first for retrieval. per_page defaults to 5 per collection.', undefined, retrievalVersion),
 
     chat: {
-      description: 'Chat with context. Can search, analyze and create items.',
+      description: 'Chat with context. Can search, analyze and create items. Use read_tool and read_args on a result for the full record.',
       annotations: BROAD_CHAT_ACTION,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
@@ -122,7 +123,9 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
           conversation_id: args.conversation_id,
           project_id: args.project_id,
         });
-        return mcpJson(res);
+        const { mcp_retrieval_version, ...response } = res;
+        if (!mcp_retrieval_version && Array.isArray(response.results)) response.results = slimChatResults(response.results, retrievalVersion);
+        return mcpJson(response);
       },
     },
   };

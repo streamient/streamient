@@ -83,6 +83,18 @@ export function slimSearchResults(results, { type, perPage, retrievalVersion = M
 	return Object.fromEntries(Object.entries(results).map(([key, value]) => [key, slimSearchResults(value, { type: key, perPage, retrievalVersion })]));
 }
 
+// Chat mixes indexed hits and newly created records in a single array.
+export function slimChatResults(rows, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+	return rows.map((row) => {
+		const type = row._type || row.type;
+		const hit = slimSearchHit(row, type, retrievalVersion);
+		if (type === 'emails' && row.title && !hit.subject) hit.subject = truncate(row.title);
+		if (row.project && !hit.project_id) hit.project_id = String(row.project._id || row.project);
+		if (hit.read_tool && hit.id && !hit.read_args && (type !== 'pages' || hit.parent_url_id)) hit.read_args = { id: hit.id, ...(type === 'pages' ? { parent_url_id: hit.parent_url_id } : {}) };
+		return { _type: type, ...hit };
+	});
+}
+
 function slimSearchCollection(collection, type, perPage, retrievalVersion) {
 	const hits = collection.hits || collection.grouped_hits.map((group) => group.hits?.[0]).filter(Boolean);
 	const found = collection.found ?? 0;

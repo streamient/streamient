@@ -105,6 +105,7 @@
     "croner": "^10.0.1",
     "cytoscape": "^3.35.0",
     "cytoscape-fcose": "^2.2.0",
+    "dompurify": "^3.5.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "express-session": "^1.19.0",

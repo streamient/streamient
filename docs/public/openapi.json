@@ -7980,7 +7980,7 @@
           "AI Chat"
         ],
         "summary": "AI-powered chat with streaming SSE response",
-        "description": "Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. A final \"done\" event contains metadata (conversation_id, results, action, display_in). Search responses include search_filters for the shared selectable results page. Exact tag and type requests preserve project_id and never use prior conversation results to expand scope.",
+        "description": "Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. Only a \"done\" event confirms completion. It contains metadata (conversation_id, results, action, display_in). Search responses include search_filters for the shared selectable results page. Exact tag and type requests preserve project_id and never use prior conversation results to expand scope.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7988,6 +7988,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "web_search": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Return search_filters and let the web panel fetch matches once. Only applies to searches."
+                  },
                   "query": {
                     "type": "string",
                     "description": "User message or query"
@@ -8037,6 +8042,8 @@
             "in": "query",
             "schema": {
               "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
               "default": 10
             }
           }
@@ -8070,6 +8077,80 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Conversation history unavailable"
+          }
+        }
+      }
+    },
+    "/chat/conversations/{id}/messages": {
+      "get": {
+        "tags": [
+          "AI Chat"
+        ],
+        "summary": "Read a page of conversation messages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page 1 contains the latest 200 messages. Increase page to load older messages."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages in chronological order within the page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "timestamp": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid conversation ID or page"
+          },
+          "503": {
+            "description": "Conversation unavailable"
           }
         }
       }
@@ -8105,6 +8186,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid conversation ID"
+          },
+          "500": {
+            "description": "Deletion failed or could not be confirmed"
           }
         }
       }
@@ -9277,7 +9364,12 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "nullable": true
+                      "nullable": true,
+                      "description": "Only ready includes a download token. Request a new export if expired."
+                    },
+                    "email_sent": {
+                      "type": "boolean",
+                      "description": "A notification send was recorded."
                     },
                     "error": {
                       "type": "string"
@@ -11326,11 +11418,54 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page 1 contains the latest 200 messages. Increase page to load older messages."
           }
         ],
         "responses": {
           "200": {
-            "description": "Oldest-to-newest conversation messages"
+            "description": "Messages in chronological order within the page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "timestamp": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",

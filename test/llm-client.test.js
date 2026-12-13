@@ -2,7 +2,22 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import config from '../config.js';
-import { chatCompletion } from '../modules/llm_client.js';
+import { chatCompletion, parseStreamChunks } from '../modules/llm_client.js';
+
+const parts = [{ text: 'left' }, { thought: true, text: 'private' }, { text: ' right' }];
+const candidate = { content: { parts }, finishReason: 'STOP' };
+
+it('reads all visible Gemini parts and handles split SSE frames', async () => {
+	const frame = 'data:' + JSON.stringify({ candidates: [candidate] }) + '\r\n\r\n';
+	assert.deepEqual(await Array.fromAsync(parseStreamChunks([Buffer.from(frame.slice(0, 9)), Buffer.from(frame.slice(9))])), ['left right']);
+	assert.deepEqual(await Array.fromAsync(parseStreamChunks([Buffer.from('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')])), ['ok']);
+});
+
+it('fails on provider errors, missing completion and truncated responses', async () => {
+	for (const payload of [{ error: { message: 'unavailable' } }, { choices: [{ delta: { content: 'partial' } }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]) {
+		await assert.rejects(Array.fromAsync(parseStreamChunks([Buffer.from('data: ' + JSON.stringify(payload) + '\n\n')])), /unavailable|stopped before completion/);
+	}
+});
 
 describe('LLM client model routing', () => {
 	const originalFetch = globalThis.fetch;
@@ -24,6 +39,12 @@ describe('LLM client model routing', () => {
 				json: async () => ({ choices: [{ message: { content: 'ok' } }], candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
 			};
 		};
+	});
+
+	it('joins visible parts in a nonstreaming Gemini response', async () => {
+		config.llm.googleApiKey = 'test';
+		globalThis.fetch = async () => ({ ok: true, json: async () => ({ candidates: [candidate] }) });
+		assert.equal(await chatCompletion({ provider: 'google', messages: [{ role: 'user', content: 'hi' }] }), 'left right');
 	});
 
 	afterEach(() => {
