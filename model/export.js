@@ -7,6 +7,7 @@ const exportSchema = new mongoose.Schema(
 		owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 		host_id: { type: String, required: true, index: true },
 		file_path: { type: String, default: '' },
+		attempt_path: { type: String, select: false },
 		user_email: { type: String, default: '' },
 		user_name: { type: String, default: '' },
 		email_sent_at: { type: Date, default: null },

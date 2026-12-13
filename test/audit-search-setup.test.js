@@ -508,3 +508,33 @@ test('reindex fails closed on a broken metadata stream and the queued source rem
 	assert.equal(queued, true);
 	assert.equal(deletes, 0);
 });
+
+test('large purge limits filters, retains claim scope and propagates a failed batch', async (t) => {
+	const ts = await import('../modules/typesense.js?bounded-purge');
+	const calls = [];
+	const states = [];
+	const ids = Array.from({ length: 151 }, (_, i) => String(i).padStart(24, '0'));
+	t.mock.method(CrawlState, 'deleteMany', async (query) => states.push(query.parent_url_id.$in));
+	t.mock.method(ts.getTypesenseClient(), 'collections', (name) => ({ documents: () => ({
+		delete: async ({ filter_by }) => {
+			calls.push([name, filter_by]);
+			return { num_deleted: 0 };
+		},
+	}) }));
+	await ts.removeDocumentsBySourceIds('tenant', 'urls', [...ids, ids[0]]);
+	assert.deepEqual(states.map((batch) => batch.length), [75, 75, 1]);
+	assert.deepEqual(states.flat(), ids);
+	for (const [type, field] of [['urls', 'source_id'], ['pages', 'parent_url_id']]) {
+		const filters = calls.filter(([name]) => name === ts.buildCollectionName(type, 'tenant')).map(([, filter]) => filter);
+		assert.deepEqual(filters, states.map((batch) => field + ':=[' + batch.map((id) => '`' + id + '`').join(',') + ']'));
+	}
+	calls.length = 0;
+	await ts.removeDocumentsBySourceIds('tenant', 'urls', ids, { claim: 'old' });
+	assert.equal(calls.length, 3);
+	assert.ok(calls.every(([, filter]) => filter.endsWith(' && claim:=`old`')));
+	assert.equal(states.length, 3);
+	t.mock.method(CrawlState, 'deleteMany', async (query) => {
+		if (query.parent_url_id.$in[0] === ids[75]) throw new Error('state cleanup failed');
+	});
+	await assert.rejects(ts.bulkRemoveDocuments('tenant', 'urls', ids), /state cleanup failed/);
+});

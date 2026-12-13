@@ -133,7 +133,9 @@ test('isolated Mongo queue cancellation, leases, atomic export admission, restar
 	await exportWorker.processJob(await MongoQueue.getJob(String(doc._id)));
 	assert.deepEqual(await fs.readFile(ready.file_path), archive, 'Retry reuses the already published immutable archive');
 	await Export.updateOne({ _id: doc._id }, { $set: { expires_at: new Date(0) } });
-	assert.equal(await cleanupExpiredExports(), 1);
+	// The worker's directory is shared. This disposable DB owns only the fixture archive.
+	const listing = t.mock.method(fs, 'readdir', async () => []);
+	try { assert.equal(await cleanupExpiredExports(), 1); } finally { listing.mock.restore(); }
 	assert.equal(await Export.countDocuments({ _id: doc._id }), 0);
 	await assert.rejects(fs.stat(ready.file_path), { code: 'ENOENT' });
 });

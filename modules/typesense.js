@@ -1262,28 +1262,24 @@ export async function removeDocumentsByFilter(host_id, type, filterBy, options =
 	);
 }
 
-/**
- * Bulk-remove all chunks for a set of source documents in a SINGLE
- * delete-by-filter request (mirrors helpmonks' bulk delete-by-query).
- *
- * Every chunk carries its parent's `source_id`, so one `source_id:=[...]`
- * filter clears every chunk for the whole batch at once. This replaces the
- * previous per-document fan-out (one delete request per doc), which round-
- * robined ~N/3 writes onto each Typesense node and stalled an entire batch
- * whenever a single node was momentarily slow.
- */
+// Typesense sends filter_by in the URL. Its batch_size only controls server-side work.
 export async function removeDocumentsBySourceIds(host_id, type, sourceIds, options = {}) {
-	const ids = [...new Set((sourceIds || []).map((id) => String(id)).filter(Boolean))];
-	if (!ids.length) return null;
-	if (type === 'urls' && !options.claim) {
-		const outcomes = await Promise.allSettled([removeCrawledPages(host_id, ids), CrawlState.deleteMany({ host_id, parent_url_id: { $in: ids } }), removeDocumentsByFilter(host_id, type, `source_id:=[${ids.map(exactFilterValue).join(',')}]`, { batch_size: 250 })]);
+	const unique = [...new Set((sourceIds || []).map((id) => String(id)).filter(Boolean))];
+	let total = null;
+	for (let i = 0; i < unique.length; i += INDEX_CLEANUP_BATCH_SIZE) {
+		const ids = unique.slice(i, i + INDEX_CLEANUP_BATCH_SIZE);
+		const filters = [`source_id:=[${ids.map(exactFilterValue).join(',')}]`];
+		if (options.claim) filters.push(`claim:=${exactFilterValue(options.claim)}`);
+		const tasks = [];
+		if (type === 'urls' && !options.claim) tasks.push(removeCrawledPages(host_id, ids), CrawlState.deleteMany({ host_id, parent_url_id: { $in: ids } }));
+		tasks.push(removeDocumentsByFilter(host_id, type, filters.join(' && '), { batch_size: 250 }));
+		const outcomes = await Promise.allSettled(tasks);
 		const failures = outcomes.filter((entry) => entry.status === 'rejected');
-		if (failures.length) throw new AggregateError(failures.map((entry) => entry.reason), 'URL cleanup failed');
-		return outcomes[2].value;
+		if (failures.length) throw failures.length === 1 ? failures[0].reason : new AggregateError(failures.map((entry) => entry.reason), 'URL cleanup failed');
+		const result = outcomes.at(-1).value;
+		if (result) total = { num_deleted: (total?.num_deleted || 0) + (result.num_deleted || 0) };
 	}
-	const filters = [`source_id:=[${ids.map(exactFilterValue).join(',')}]`];
-	if (options.claim) filters.push(`claim:=${exactFilterValue(options.claim)}`);
-	return removeDocumentsByFilter(host_id, type, filters.join(' && '), { batch_size: 250 });
+	return total;
 }
 
 export async function syncCrawledPageProject(url) {

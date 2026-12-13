@@ -258,3 +258,19 @@ test('v4 note and memory receipts keep the version, project, title and warnings 
 		}
 	}
 });
+
+test('list_notes and list_urls share pagination and keep their distinct response formats', async () => {
+	const project = '507f1f77bcf86cd799439011';
+	const item = { _id: project, updatedAt: '2026-12-12T00:00:00.000Z', title: 'Item' };
+	const api = createMockApi({ get: async () => ({ notes: [{ ...item, content: 'body', text_content: 'plain' }], urls: [{ ...item, url: 'https://example.org' }] }) });
+	const catalog = createMcpToolCatalog(api);
+	for (const collection of ['notes', 'urls']) {
+		const tool = catalog['list_' + collection];
+		assert.equal(tool.inputSchema.limit.safeParse(101).success, false);
+		assert.equal(tool.inputSchema.page.safeParse(0).success, false);
+		const result = await tool.handler({ project_id: project, page: 3, limit: 100 });
+		assert.equal(api.lastCall.path, '/' + collection + '?mcp=true&project=' + project + '&page=3&limit=100');
+		const expected = collection === 'notes' ? { content: 'body', updated_at: item.updatedAt } : { url: 'https://example.org' };
+		assert.deepEqual(result.structuredContent.data, [{ id: project, title: 'Item', ...expected }]);
+	}
+});

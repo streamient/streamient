@@ -31,6 +31,27 @@ export const MCP_READ_WINDOW_SCHEMA = {
 	limit: MCP_OPTIONAL_WINDOW.limit.unwrap().default(4000).describe('Maximum code points'),
 };
 
+export function mcpListTool(api, collection, description, format) {
+	return {
+		description,
+		annotations: readOnly,
+		outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+		inputSchema: {
+			project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
+			page: z.number().int().min(1).optional(),
+			limit: z.number().int().min(1).max(100).optional(),
+		},
+		handler: async ({ project_id, page, limit }) => {
+			const params = new URLSearchParams({ mcp: 'true' });
+			if (project_id) params.set('project', project_id);
+			if (page) params.set('page', page);
+			if (limit) params.set('limit', limit);
+			const result = await api.get(`/${collection}?${params}`);
+			return format(result[collection]);
+		},
+	};
+}
+
 export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 	const knowledge = type === undefined;
 	return {

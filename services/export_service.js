@@ -101,7 +101,7 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 	try {
 		if (doc.status !== 'ready') {
 			await assertOwnership?.();
-			await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: 'processing', error: '' } }, { session }));
+			await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: 'processing', attempt_path: filePath, error: '' } }, { session }));
 			// Each attempt owns an immutable file; only its fenced metadata transaction can publish it.
 			if (!await fs.promises.stat(filePath).then(() => true, (err) => { if (err.code === 'ENOENT') return false; throw err; })) {
 				await writeExportArchive(temporaryPath, hostId, signal);
@@ -113,7 +113,7 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			signal?.throwIfAborted();
 			await assertOwnership?.();
 			doc.expires_at = new Date(Date.now() + EXPIRY_MS);
-			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: doc.expires_at, error: '' } }, { session }));
+			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: doc.expires_at, error: '' }, $unset: { attempt_path: '' } }, { session }));
 			if (!result.matchedCount) throw new Error('Export publication changed');
 			published = true;
 		}
@@ -133,7 +133,7 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));
 		}
 	} catch (err) {
-		if (!isOwner || await isOwner()) await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: attempts < maxAttempts ? 'pending' : 'failed', error: String(err.message || err).slice(0, 1000) } }, { session }), { allowAborted: true });
+		if (!isOwner || await isOwner()) await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: attempts < maxAttempts ? 'pending' : 'failed', error: String(err.message || err).slice(0, 1000) }, $unset: { attempt_path: '' } }, { session }), { allowAborted: true });
 		throw err;
 	} finally {
 		await fs.promises.rm(temporaryPath, { force: true });
@@ -175,8 +175,13 @@ export async function cleanupExpiredExports() {
 		if (!entry.isFile() || !/^export-.+-(?:[a-f0-9]{64}(?:\.[a-f0-9-]{36})?|[0-9]{13})\.zip(?:\.[a-f0-9-]{36})?(?:\.part)?$/.test(entry.name)) continue;
 		const filePath = path.join(EXPORT_DIR, entry.name);
 		const hostId = entry.name.replace(/^export-/, '').replace(/-(?:[a-f0-9]{64}(?:\.[a-f0-9-]{36})?|[0-9]{13})\.zip.*$/, '');
-		if (await Export.findOneAndUpdate({ $or: [{ file_path: filePath }, { host_id: hostId, status: { $in: ACTIVE_STATUSES } }, { host_id: hostId, expires_at: { $gte: now } }] }, { $inc: { __v: 0 } }, { timestamps: false })) continue;
-		try { if ((await fs.promises.stat(filePath)).mtimeMs < now.getTime() - EXPIRY_MS) await fs.promises.unlink(filePath); }
+		try {
+			if ((await fs.promises.stat(filePath)).mtimeMs >= now.getTime() - EXPIRY_MS) continue;
+			const archivePath = filePath.replace(/\.part$/, '');
+			const owner = { host_id: hostId, $or: [{ file_path: filePath }, { status: 'processing', attempt_path: archivePath }] };
+			if (await Export.findOneAndUpdate(owner, { $inc: { __v: 0 } }, { timestamps: false })) continue;
+			await fs.promises.unlink(filePath);
+		}
 		catch (err) { if (err.code !== 'ENOENT') log.warn({ err, file_path: filePath }, 'Orphan export cleanup failed'); }
 	}
 	return cleaned;

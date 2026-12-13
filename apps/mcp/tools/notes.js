@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
-import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpListTool, mcpSearchTool } from './retrieval.js';
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -89,24 +89,7 @@ export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVA
       handler: (args) => deleteRecord(api, 'notes', args, 'Note deleted'),
     },
 
-    list_notes: {
-      description: 'List notes, optionally filtered by project',
-      annotations: READ_ONLY,
-      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
-      inputSchema: {
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional(),
-        page: z.number().int().min(1).optional(),
-        limit: z.number().int().min(1).max(100).optional(),
-      },
-      handler: async (args) => {
-        const params = new URLSearchParams({ mcp: 'true' });
-        if (args.project_id) params.set('project', args.project_id);
-        if (args.page) params.set('page', args.page);
-        if (args.limit) params.set('limit', args.limit);
-        const { notes } = await api.get(`/notes?${params}`);
-        return mcpJson(notes.map(preferredNote), { versioned: true });
-      },
-    },
+    list_notes: mcpListTool(api, 'notes', 'List notes, optionally filtered by project', (notes) => mcpJson(notes.map(preferredNote), { versioned: true })),
 
     search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specs and documentation. per_page defaults to 5.', 'notes', retrievalVersion),
   };

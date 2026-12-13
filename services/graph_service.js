@@ -127,22 +127,22 @@ export async function getConnectionsForItem(hostId, itemId) {
 	return { links: manualLinks, tag_connections: tagConnections };
 }
 
-export async function removeLinksForItems(hostId, itemIds) {
+export async function removeLinksForItems(hostId, itemIds, session) {
 	const ids = [...new Set((itemIds || []).map((itemId) => itemId?.toString ? itemId.toString() : String(itemId || '')).filter(Boolean))];
 	if (!ids.length) return { acknowledged: true, deletedCount: 0 };
 
 	const result = await GraphLink.deleteMany({
 		host_id: hostId,
 		$or: [{ source_id: { $in: ids } }, { target_id: { $in: ids } }],
-	});
-	if (result.deletedCount > 0) {
+	}, { session });
+	if (!session && result.deletedCount > 0) {
 		invalidateGraphCache(hostId).catch(() => {});
 	}
 	return result;
 }
 
-export async function removeLinksForItem(hostId, itemId) {
-	return removeLinksForItems(hostId, [itemId]);
+export async function removeLinksForItem(hostId, itemId, session) {
+	return removeLinksForItems(hostId, [itemId], session);
 }
 
 // ---- Graph Data Assembly ----
