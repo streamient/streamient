@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mockTenantWork } from './helpers/tenant-work.js';
 import { Note } from '../model/note.js';
 import router, { processBatch, resolveBatchIds } from '../routes/api.js';
 
@@ -160,6 +161,7 @@ test('large batches retain exact counts and bounded visible outcomes and failure
 });
 
 test('batch move and delete put the original version in the atomic write filter', async (t) => {
+	t.after(mockTenantWork());
 	const { Project } = await import('../model/project.js');
 	const { projectWork } = await import('../services/project_service.js');
 	const query = (doc) => ({ select() { return this; }, lean: async () => doc });

@@ -110,7 +110,7 @@ export async function trashSyncedItem(host_id, type, id, ctx) {
 	const resource = eventTypeForTrashType(type);
 	const item = await mongoose.connection.transaction(async session => {
 		const deleted = await model.findOneAndUpdate(
-			{ _id: id, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: ctx.expected_updated_at } : {}) },
+			{ _id: id, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
 			{ returnDocument: 'after', session },
 		);
