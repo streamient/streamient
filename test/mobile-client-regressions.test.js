@@ -405,7 +405,7 @@ describe('Streamient Mobile client regressions', () => {
 		let capturedOnTokens = null;
 		const sessionEpoch = { current: 5 };
 		await compile(block('const api = useMemo', 'const activeProject ='), {
-			useMemo: (fn) => fn(),
+			useMemo: (fn) => fn(), useEffect: (fn) => fn(),
 			StreamientApi: class { constructor(server, tokens, onTokens) { capturedOnTokens = onTokens; } },
 			server: serverA, tokens: { access_token: 'A' }, handleTokens: (next) => calls.push(next), sessionEpoch,
 		});
@@ -809,6 +809,7 @@ it('renewed tokens persist without resetting React session state or API identity
 		setTokens: () => assert.fail('renewal must not reset session state'),
 		resetSessionState: async () => assert.fail('renewal must not sign out'),
 		saveTokens: async (value) => saved.push(value), useCallback: (fn) => fn,
+		useEffect: (fn) => fn(),
 		useMemo: (fn, deps) => { if (!dependencies || deps.some((value, index) => value !== dependencies[index])) { api = fn(); dependencies = deps; } return api; },
 		StreamientApi: class { constructor(server, value, onTokens) { constructions++; this.onTokens = onTokens; } },
 	};
@@ -819,6 +820,18 @@ it('renewed tokens persist without resetting React session state or API identity
 	assert.equal(saved[0].access_token, 'new');
 	assert.equal(constructions, 1);
 	assert.equal(f.api, original);
+});
+
+it('Strict Mode keeps count refreshes bound to the committed API', async () => {
+	const calls = [];
+	const { exports: f } = await compile(block('const api = useMemo', 'const activeProject =') + block('const refreshCounts = useCallback', '\n\tconst applyChanges') + '\nexport { api, refreshCounts };', {
+		useMemo: (fn) => { const committed = fn(); fn(); return committed; },
+		useEffect: (fn) => fn(),
+		StreamientApi: class { async projectCounts() { calls.push(this); return { projects: [] }; } },
+		server: serverA, tokens: { access_token: 'A' }, handleTokens: noop, setBootstrap: noop,
+	});
+	await f.refreshCounts();
+	assert.deepEqual(calls, [f.api]);
 });
 
 it('signout clears only its cache and pending requests cannot repopulate it', async () => {

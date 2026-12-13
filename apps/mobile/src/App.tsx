@@ -273,11 +273,13 @@ export function App() {
 	const api = useMemo(() => {
 		if (!tokens) return null;
 		const epoch = sessionEpoch.current;
-		return sessionApi.current = new StreamientApi(server, tokens, (next) => {
+		return new StreamientApi(server, tokens, (next) => {
 			if (epoch !== sessionEpoch.current) return;
 			handleTokens(next);
 		});
 	}, [server, tokens, handleTokens]);
+	// Strict Mode can discard an API constructed during render. Track only the committed one.
+	useEffect(() => { sessionApi.current = api; }, [api]);
 	const activeProject = bootstrap?.projects.find((project) => project.id === activeProjectId) || bootstrap?.projects[0] || null;
 	const forwardingAddress = activeProject && bootstrap?.features.emails && bootstrap.email_forward_domain ? `${activeProject.id}@${bootstrap.email_forward_domain}` : "";
 	const projects = bootstrap?.projects;
