@@ -1777,8 +1777,9 @@ export async function exportTrashDocuments(host_id, type, deps = {}) {
  */
 export async function searchAll(host_id, query, options = {}) {
 	const ts = getTypesenseClient();
-	const includeEmails = options.includeEmails !== false;
-	const types = includeEmails ? ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'] : ['notes', 'memory', 'urls', 'pages', 'vault_files'];
+	const filters = { project_id: options.projectId, tags: options.tags || [], types: options.types };
+	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (options.includeEmails !== false || type !== 'emails') && SearchFilters.includesType(filters, type));
+	if (!types.length) return {};
 	if (options.strict) await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const requested = options.perPage || 5;
@@ -1788,10 +1789,8 @@ export async function searchAll(host_id, query, options = {}) {
 	const searchRequests = {
 		searches: types.map((type) => {
 			const includeFields = resolveIncludeFields(options.include_fields, type);
-			const search = { collection: buildCollectionName(type, host_id) };
-			const filters = [];
-			if (options.projectId) filters.push(`project_id:=${exactFilterValue(options.projectId)}`);
-			const filterBy = applyActiveTrashFilter(type, filters.join(' && '));
+			const search = { collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
+			const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters));
 			if (filterBy) search.filter_by = filterBy;
 			if (includeFields) {
 				search.include_fields = _chunk_fields[type] ? includeSourceIdField(includeFields) : includeFields;
@@ -1802,8 +1801,7 @@ export async function searchAll(host_id, query, options = {}) {
 		}),
 	};
 	const commonSearchParams = {
-		q: query,
-		query_by: 'embedding',
+		q: query || '*',
 		prefix: false,
 		per_page: fetchSize,
 	};
@@ -2786,6 +2784,58 @@ async function _updateConversationModel(modelId, fields) {
 	return resp.json();
 }
 
+// Typesense loads follow-up history by conversation_id. Only reuse a thread
+// after verifying its owner in the shared history collection.
+async function ownedConversationId(hostId, userId, conversationId) {
+	if (!conversationId) return null;
+	const filter_by = conversationFilter(hostId, userId, conversationId);
+	const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
+	try {
+		const result = await withTypesenseResilience('check conversation owner', async () => validateSearchPage(await documents.search({
+			q: '*', query_by: 'conversation_id', filter_by, include_fields: 'conversation_id', per_page: 1,
+		}), 1));
+		return result.found ? conversationId : null;
+	} catch (err) {
+		if (err.httpStatus !== 404) throw err;
+		await ensureConversationModel(hostId, userId, { force: true });
+		return null;
+	}
+}
+
+// Analysis uses the chat model directly. Write the same history pair as a
+// Typesense conversation only once the whole answer is available.
+export async function prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope }) {
+	if (conversationId) assertValidConversationId(conversationId);
+	await ensureConversationModel(hostId, userId, { llmScope });
+	const id = await ownedConversationId(hostId, userId, conversationId) || randomUUID();
+	const model_id = getConversationModelId(hostId, userId, llmScope);
+	return {
+		conversationId: id,
+		async save(answer) {
+			const common = { conversation_id: id, model_id, timestamp: Math.floor(Date.now() / 1000) };
+			const pair = [
+				{ ...common, id: randomUUID(), role: 'user', message: query },
+				{ ...common, id: randomUUID(), role: 'assistant', message: JSON.stringify({ response: answer }) },
+			];
+			const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
+			const writePair = () => documents.import(pair, { action: 'upsert', throwOnFail: false });
+			const releaseAccountWork = await acquireTenantWork(hostId);
+			try {
+				const results = await writePair().catch(async (err) => {
+					if (err.httpStatus !== 404) throw err;
+					await ensureConversationModel(hostId, userId, { llmScope, force: true });
+					return writePair();
+				});
+				if (results?.length !== pair.length || !results.every((row) => row?.success)) throw new Error('Incomplete Typesense conversation write');
+			} catch (err) {
+				// Import can succeed for only one row. Never touch any other turn.
+				await documents.delete({ filter_by: `${conversationFilter(hostId, userId, id)} && id:=[${pair.map((row) => row.id).join(',')}]` });
+				throw err;
+			} finally { await releaseAccountWork(); }
+		},
+	};
+}
+
 /**
  * Conversational search across all collections for a host using the Typesense conversation model.
  * Returns search results + LLM-generated conversational answer.
@@ -2834,9 +2884,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};
-	if (conversationId) {
-		searchParams.conversation_id = conversationId;
-	}
+	if (await ownedConversationId(hostId, userId, conversationId)) searchParams.conversation_id = conversationId;
 
 	function isInvalidConversationIdError(err) {
 		const message = err?.message || '';
@@ -2949,7 +2997,7 @@ function parseConversationAnswer(raw) {
 	}
 
 	// 4. Fallback: return raw text as response
-	return { response: raw.replace(/```[\s\S]*?```/g, '').trim(), item_ids: [], action: null };
+	return { response: raw.trim(), item_ids: [], action: null };
 }
 
 function conversationModelFilter(hostId, userId) {

@@ -37,7 +37,7 @@ describe('LLM client model routing', () => {
 			requests.push({ url, options, body: JSON.parse(options.body) });
 			return {
 				ok: true,
-				json: async () => ({ choices: [{ message: { content: 'ok' } }], candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
+				json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }], candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }] }),
 			};
 		};
 	});
@@ -46,6 +46,17 @@ describe('LLM client model routing', () => {
 		config.llm.googleApiKey = 'test';
 		globalThis.fetch = async () => ({ ok: true, json: async () => ({ candidates: [candidate] }) });
 		assert.equal(await chatCompletion({ provider: 'google', messages: [{ role: 'user', content: 'hi' }] }), 'left right');
+	});
+
+	it('rejects nonstreaming responses without a successful finish and visible text', async () => {
+		config.llm.googleApiKey = 'test';
+		for (const provider of ['openai', 'google']) {
+			for (const [reason, text] of [[undefined, 'partial'], ['length', 'partial'], ['max_tokens', 'partial'], ['content_filter', 'blocked'], ['stop', ' '], ['stop', null]]) {
+				const response = provider === 'google' ? { candidates: [{ finishReason: reason?.toUpperCase(), content: { parts: [{ text }, { thought: true, text: 'private' }] } }] } : { choices: [{ finish_reason: reason, message: { content: text } }] };
+				globalThis.fetch = async () => Response.json(response);
+				await assert.rejects(chatCompletion({ provider, messages: [{ role: 'user', content: 'hi' }] }), /stopped before completion/);
+			}
+		}
 	});
 
 	afterEach(() => {

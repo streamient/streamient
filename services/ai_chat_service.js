@@ -1,4 +1,4 @@
-import { searchAll, conversationSearch } from '../modules/typesense.js';
+import { searchAll, conversationSearch, prepareAnalysisTurn } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
 import { SearchFilters } from '../modules/search_filters.js';
 import { nlSearchCompletion, chatModelCompletion, parseStreamChunks, hasLlmApiKey } from '../modules/llm_client.js';
@@ -270,7 +270,7 @@ export async function processChatStream({ hostId, userId, query, conversationId,
 		}
 
 		case 'analysis': {
-			const result = await handleAnalysisStream({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope });
+			const result = await handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails, llmScope, stream: true });
 			return { stream: result.stream, answer: null, metadata: { results: result.results, action: null, conversationId: result.conversationId, displayIn: 'panel' } };
 		}
 
@@ -341,46 +341,48 @@ async function handleStats({ hostId, query, conversationId, projectId, includeEm
 // Analysis Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global' }) {
-	const searchQuery = intent.query || query;
-
-	// First, search for relevant items
-	const { results, conversation } = await conversationSearch(hostId, userId, searchQuery, {
-		conversationId,
-		projectId,
-		perPage: 10,
-		includeEmails,
-		llmScope,
-	});
-
-	const flatResults = flattenResults(results);
-
-	// Build context for deeper analysis
-	const context = flatResults.map((r) => {
-		const snippet = (r.text_content || r.content || r.description || '').slice(0, 500);
-		return `[${r._type}] ${r.title || r.url || 'Untitled'}: ${snippet}`;
+async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false }) {
+	const filters = SearchFilters.parse({ query: intent.query ?? query, types: intent.types ?? undefined, tags: intent.tags, project_id: projectId || undefined }, { strictTypes: true });
+	const results = flattenResults(await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true }));
+	const turn = await prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope });
+	const context = results.map((item) => {
+		const title = item.subject || item.title || item.url || item.path || 'Untitled';
+		const path = item.path && item.path !== title ? ' (' + item.path.slice(0, 200) + ')' : '';
+		const body = item.text_content || item.content || item.description || '';
+		const attachment = item.attachment_text_content;
+		// Current email chunks contain one field. Older hits can contain both.
+		const snippets = [body, attachment && 'Attachment: ' + attachment].filter(Boolean);
+		if (item.match_field === 'attachment_text_content') snippets.reverse();
+		const snippet = snippets.map((text) => text.slice(0, snippets.length > 1 ? 249 : 500)).join(' ');
+		return `[${item._type}] ${title.slice(0, 200)}${path}: ${snippet}`;
 	}).join('\n\n');
 
-	const analysisAnswer = await chatModelCompletion({
+	const response = await chatModelCompletion({
 		messages: [
 			{
 				role: 'system',
-				content: `You are Streamient, a knowledge assistant. The user wants an analysis of their knowledge items. Be concise and insightful. Use the context below.\n\nCONTEXT:\n${context}`,
+				content: `You are Streamient, a knowledge assistant. Analyze only the knowledge items below. Be concise and insightful. If no items match, say so.\n\nCONTEXT:\n${context}`,
 			},
 			{ role: 'user', content: query },
 		],
+		stream,
 		maxTokens: 2048,
 		hostId,
 		scope: llmScope,
 	});
 
-	return {
-		answer: analysisAnswer,
-		results: flatResults,
-		action: null,
-		conversationId: conversation.conversationId,
-		displayIn: 'panel',
-	};
+	async function* streamAnswer() {
+		let answer = '';
+		for await (const text of parseStreamChunks(response)) {
+			answer += text;
+			yield text;
+		}
+		await turn.save(answer);
+	}
+
+	if (stream) return { stream: streamAnswer(), results, conversationId: turn.conversationId };
+	await turn.save(response);
+	return { answer: response, results, action: null, conversationId: turn.conversationId, displayIn: 'panel' };
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -430,49 +432,6 @@ async function getStatsContext(hostId, projectId, includeEmails) {
 	counts.vault_files = await ObsidianFile.countDocuments(vaultFilter);
 	const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
 	return `Collection counts: ${counts.notes} notes, ${counts.memory} memories, ${counts.urls} URLs, ${counts.emails} emails, ${counts.vault_files} vault files. Total items: ${total}.`;
-}
-
-// ────────────────────────────────────────────────────────────────────
-// Streaming Analysis Handler
-// ────────────────────────────────────────────────────────────────────
-
-async function handleAnalysisStream({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global' }) {
-	const searchQuery = intent.query || query;
-
-	const { results, conversation } = await conversationSearch(hostId, userId, searchQuery, {
-		conversationId,
-		projectId,
-		perPage: 10,
-		includeEmails,
-		llmScope,
-	});
-
-	const flatResults = flattenResults(results);
-
-	const context = flatResults.map((r) => {
-		const snippet = (r.text_content || r.content || r.description || '').slice(0, 500);
-		return `[${r._type}] ${r.title || r.url || 'Untitled'}: ${snippet}`;
-	}).join('\n\n');
-
-	const body = await chatModelCompletion({
-		messages: [
-			{
-				role: 'system',
-				content: `You are Streamient, a knowledge assistant. The user wants an analysis of their knowledge items. Be concise and insightful. Use the context below.\n\nCONTEXT:\n${context}`,
-			},
-			{ role: 'user', content: query },
-		],
-		stream: true,
-		maxTokens: 2048,
-		hostId,
-		scope: llmScope,
-	});
-
-	return {
-		stream: parseStreamChunks(body),
-		results: flatResults,
-		conversationId: conversation.conversationId,
-	};
 }
 
 // ────────────────────────────────────────────────────────────────────

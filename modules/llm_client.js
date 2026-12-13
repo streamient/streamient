@@ -174,7 +174,9 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		if (stream) return response.body;
 
 		const data = await response.json();
-		const content = data.choices[0].message.content;
+		const choice = data?.choices?.[0];
+		const content = choice?.message?.content;
+		if (data?.error || choice?.finish_reason !== 'stop' || typeof content !== 'string' || !content.trim()) throw new Error('AI response stopped before completion');
 		span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(content));
 		if (data.usage) {
 			span.setAttribute('gen_ai.usage.input_tokens', data.usage.prompt_tokens || 0);
@@ -226,11 +228,16 @@ async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, t
 	if (stream) return response.body;
 
 	const data = await response.json();
-	return geminiText(data.candidates?.[0]);
+	const candidate = data?.candidates?.[0];
+	const content = geminiText(candidate);
+	if (data?.error || candidate?.finishReason !== 'STOP' || !content.trim()) throw new Error('AI response stopped before completion');
+	return content;
 }
 
 function geminiText(candidate) {
-	return (candidate?.content?.parts || []).filter((part) => !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
+	const parts = candidate?.content?.parts;
+	if (!Array.isArray(parts)) return '';
+	return parts.filter((part) => part && !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
 }
 
 /**
