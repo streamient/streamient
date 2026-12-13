@@ -143,3 +143,24 @@ test('trashDeletedGitItems preserves a note edited after the local-change check'
 	assert.equal(summary.conflicts, 1);
 	assert.equal(row.in_trash, undefined);
 });
+
+test('Git trash removes graph links only for a successful write and uses its transaction', async () => {
+	const row = { _id: 'note', updatedAt: new Date(1000), git_source: { file_path: 'note.md', last_synced_at: new Date(2000) } };
+	const links = [];
+	const session = {};
+	const context = load(['isLocalChangeNewer', 'importVersionGuard', 'hasObsidianSource', 'withoutObsidianSource', 'trashDeletedGitItems'], {
+		Note: { findOneAndUpdate: async (query, update, options) => {
+			assert.equal(options.session, session);
+			return query._id === row._id ? row : null;
+		} },
+		Memory: {},
+		syncMutation: (callback) => callback(session),
+		removeLinksForItem: async (...args) => links.push(args),
+		recordConflict: (summary) => { summary.conflicts++; },
+	});
+	const summary = { trashed_items: 0, conflicts: 0 };
+	await context.trashDeletedGitItems({ trash_on_delete: true }, 'host', new Set(['keep.md']), summary, [row, { ...row, _id: 'concurrent-edit' }], []);
+	assert.deepEqual(links, [['host', 'note', session]]);
+	assert.equal(summary.trashed_items, 1);
+	assert.equal(summary.conflicts, 1);
+});

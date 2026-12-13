@@ -9,7 +9,7 @@ const gitRepoSchema = new mongoose.Schema(
 		repo_url: { type: String, required: true },
 		branch: { type: String, default: 'main' },
 		auth_token: { type: String, default: '' }, // encrypted PAT
-		sync_interval: { type: Number, default: 10, min: 5 }, // minutes
+		sync_interval: { type: Number, default: 10, min: 5, validate: Number.isSafeInteger }, // minutes
 		enabled: { type: Boolean, default: true },
 		// read_only: import-only (never writes back to git). read_write: also export notes/memories to git.
 		sync_mode: { type: String, enum: ['read_only', 'read_write'], default: 'read_only' },
@@ -18,7 +18,7 @@ const gitRepoSchema = new mongoose.Schema(
 		sync_path: { type: String, default: '/' }, // subfolder within repo
 		trash_on_delete: { type: Boolean, default: true },
 		commit_sync_enabled: { type: Boolean, default: true },
-		commit_history_days: { type: Number, default: 90, min: 1 },
+		commit_history_days: { type: Number, default: 90, min: 1, validate: Number.isSafeInteger },
 		last_commit_synced_at: { type: Date, default: null },
 		last_commit_sha: { type: String, default: '' },
 		last_synced_at: { type: Date, default: null },

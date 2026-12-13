@@ -17,12 +17,13 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 
-import { createGitRepo, syncRepo, backfillGitSyncMode, updateGitRepo, runScheduledSync } from '../services/git_sync_service.js';
+import { createGitRepo, deleteGitRepo, syncRepo, backfillGitSyncMode, updateGitRepo, runScheduledSync } from '../services/git_sync_service.js';
 import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { getMongoCoordinator } from '../modules/cache.js';
 import { AuditLog } from '../model/audit_log.js';
 import { GitRepo } from '../model/git_repo.js';
+import { GraphLink } from '../model/graph_link.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 
@@ -110,6 +111,8 @@ function installModelMocks(state) {
 	};
 	originals.Note = {
 		findOne: Note.findOne,
+		updateOne: Note.updateOne,
+		exists: Note.exists,
 		find: Note.find,
 		create: Note.create,
 		findByIdAndUpdate: Note.findByIdAndUpdate,
@@ -118,6 +121,8 @@ function installModelMocks(state) {
 	};
 	originals.Memory = {
 		findOne: Memory.findOne,
+		updateOne: Memory.updateOne,
+		exists: Memory.exists,
 		find: Memory.find,
 		create: Memory.create,
 		findByIdAndUpdate: Memory.findByIdAndUpdate,
@@ -125,7 +130,7 @@ function installModelMocks(state) {
 		countDocuments: Memory.countDocuments,
 	};
 
-	GitRepo.findOne = async (query) => state.repos.find((repo) => matches(repo, query)) || null;
+	GitRepo.findOne = (query) => ({ lean: async () => state.repos.find((repo) => matches(repo, query)) || null });
 	GitRepo.findOneAndUpdate = async (query, update) => {
 		const repo = state.repos.find((candidate) => matches(candidate, query));
 		if (!repo) return null;
@@ -135,6 +140,14 @@ function installModelMocks(state) {
 	GitRepo.countDocuments = async (query) => state.repos.filter((repo) => matches(repo, query)).length;
 
 	for (const [Model, collection] of [[Note, state.notes], [Memory, state.memories]]) {
+		Model.exists = async (query) => collection.some((doc) => matches(doc, query));
+		Model.updateOne = async (query, update, options) => {
+			assert.equal(options.timestamps, false);
+			const doc = collection.find((row) => matches(row, query));
+			if (!doc) return { matchedCount: 0 };
+			for (const [key, value] of Object.entries(update.$set)) setValue(doc, key, value);
+			return { matchedCount: 1 };
+		};
 		Model.findOne = (query) => ({ lean: async () => collection.find((doc) => matches(doc, query)) || null });
 		Model.find = (query) => {
 			const result = collection.filter((doc) => matches(doc, query));
@@ -236,7 +249,21 @@ test.afterEach(() => {
 	restoreModelMocks();
 });
 
-test('updates Git repo from a lean plain-object result', async () => {
+function mockSyncLease(t) {
+	const db = mongoose.connection.db;
+	mongoose.connection.db ||= { collection: () => ({}) };
+	const coordinator = getMongoCoordinator();
+	const collection = coordinator.collection;
+	t.after(() => { coordinator.collection = collection; mongoose.connection.db = db; });
+	coordinator.collection = { updateOne: async () => ({ matchedCount: 1 }) };
+	t.mock.method(coordinator, 'acquireLock', async (key) => ({ key, token: 'owner', expiresAt: now(600000) }));
+	t.mock.method(coordinator, 'releaseLock', async () => {});
+	t.mock.method(AuditLog, 'create', async () => ({}));
+	return coordinator;
+}
+
+test('updates Git repo from a lean plain-object result', async (t) => {
+	mockSyncLease(t);
 	const originalFindOneAndUpdate = GitRepo.findOneAndUpdate;
 	const originalAuditCreate = AuditLog.create;
 	const plainRepo = { _id: 'repo-1', host_id: 'host-1', name: 'Updated', auth_token: 'encrypted-token' };
@@ -252,7 +279,7 @@ test('updates Git repo from a lean plain-object result', async () => {
 		assert.deepEqual(captured, {
 			query: { _id: 'repo-1', host_id: 'host-1' },
 			update: { $set: { name: 'Updated' } },
-			options: { returnDocument: 'after' },
+			options: { returnDocument: 'after', runValidators: true, session: 'unit-session' },
 		});
 		assert.deepEqual(result, { ...plainRepo, auth_token: '••••••••' });
 	} finally {
@@ -384,6 +411,7 @@ test('does not export local-only items when multiple enabled repos share a proje
 });
 
 test('trashes synced items when their git file is deleted', async (t) => {
+	const remove = t.mock.method(GraphLink, 'deleteMany', async () => ({ deletedCount: 0 }));
 	const remote = await createRemoteRepo();
 	t.after(() => fs.rmSync(remote.root, { recursive: true, force: true }));
 	fs.mkdirSync(path.join(remote.work, 'notes'), { recursive: true });
@@ -404,7 +432,20 @@ test('trashes synced items when their git file is deleted', async (t) => {
 	const summary = await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
 
 	assert.equal(summary.trashed_items, 1);
-	assert.equal(state.notes.find((note) => note.title === 'Delete Me').in_trash, true);
+	const deleted = state.notes.find((note) => note.title === 'Delete Me');
+	assert.equal(deleted.in_trash, true);
+	assert.equal(remove.mock.callCount(), 1);
+	assert.equal(remove.mock.calls[0].arguments[0].host_id, repo.host_id);
+	assert.deepEqual(remove.mock.calls[0].arguments[0].$or, [{ source_id: { $in: [deleted._id.toString()] } }, { target_id: { $in: [deleted._id.toString()] } }]);
+	await git(remote.work, ['restore', '--source=HEAD~1', '--', 'notes/delete-me.md']);
+	await commitAll(remote.work, 'recreate note');
+	await git(remote.work, ['push']);
+	const restored = await syncRepo(repo._id.toString(), 'user-1', repo.host_id, { skip_lock: true, skip_audit: true });
+	assert.equal(restored.conflicts, 1);
+	assert.match(restored.conflict_details[0].reason, /trash/);
+	assert.equal(restored.exported_files + restored.imported_files, 0);
+	assert.equal(deleted.in_trash, true);
+	assert.equal(state.notes.length, 2);
 });
 
 test('records conflict and skips overwrite when git and local item both changed', async (t) => {
@@ -558,6 +599,7 @@ test('rejects traversal in stored export identities without writing or trashing'
 });
 
 test('configuration updates reject existing checkout symlink directories before saving', async (t) => {
+	mockSyncLease(t);
 	const host = `host-config-${crypto.randomUUID()}`;
 	const clone = path.join(process.cwd(), 'assets', 'git-repos', host, 'repo');
 	fs.mkdirSync(clone, { recursive: true });
@@ -949,4 +991,191 @@ test('a vault link created without a version change fences a Git import or delet
 	assert.equal(summary.imported_files + summary.trashed_items, 0);
 	assert.match(notes[0].content, /Original note/);
 	assert.equal(memories[0].in_trash, undefined);
+});
+
+test('Git schedule validation applies to create and update before writes', async (t) => {
+	for (const [field, min] of [['sync_interval', 5], ['commit_history_days', 1]]) {
+		for (const value of [min - 1, 0, min + 0.01, String(min), null, true, Infinity]) {
+			const expected = { status: 400, message: new RegExp(field) };
+			await assert.rejects(createGitRepo('user', 'host', { [field]: value }), expected);
+			await assert.rejects(updateGitRepo('host', 'repo', { [field]: value }), expected);
+		}
+	}
+	mockSyncLease(t);
+	const values = { sync_interval: 5, commit_history_days: 1 };
+	const update = t.mock.method(GitRepo, 'findOneAndUpdate', async () => values);
+	await updateGitRepo('host', 'repo', values);
+	assert.deepEqual(update.mock.calls[0].arguments[1].$set, values);
+	assert.equal(update.mock.calls[0].arguments[2].runValidators, true);
+});
+
+test('settings and deletion use the sync lock and workers load settings only under that lock', async (t) => {
+	const coordinator = mockSyncLease(t);
+	let busy = true;
+	coordinator.acquireLock.mock.mockImplementation(async (key) => {
+		assert.equal(key, 'git-sync:abc');
+		return busy ? null : { key, token: 'worker', expiresAt: now(600000) };
+	});
+	const load = t.mock.method(GitRepo, 'findOne', async () => ({ enabled: false }));
+	const remove = t.mock.method(GitRepo, 'findOneAndDelete', async () => null);
+	const update = t.mock.method(GitRepo, 'findOneAndUpdate', async () => null);
+	const rejected = { code: 'git_sync_busy', status: 409 };
+	await assert.rejects(updateGitRepo('host', 'ABC', { sync_mode: 'read_only' }), rejected);
+	await assert.rejects(deleteGitRepo('host', 'abc'), rejected);
+	await assert.rejects(syncRepo('abc', 'user', 'host'), rejected);
+	assert.equal(load.mock.callCount() + remove.mock.callCount() + update.mock.callCount(), 0);
+	busy = false;
+	await assert.rejects(syncRepo('abc', 'user', 'host'), /disabled/);
+	assert.equal(load.mock.callCount(), 1);
+	assert.equal(await deleteGitRepo('host', 'abc'), null);
+	assert.equal(remove.mock.calls[0].arguments[1].session, 'unit-session');
+	assert.equal(coordinator.releaseLock.mock.callCount(), 2);
+});
+
+test('source changes require an unlinked repo and include trashed records and commit memories', async (t) => {
+	mockSyncLease(t);
+	const repo = makeRepo({ bare: 'https://example.com/source' }, { sync_path: 'files' });
+	const state = { repos: [repo], notes: [], memories: [] };
+	installModelMocks(state);
+	const update = (data) => updateGitRepo(repo.host_id, repo._id.toString(), data);
+	for (const [rows, field] of [[state.notes, 'git_source'], [state.memories, 'git_source'], [state.memories, 'git_commit']]) {
+		rows.push({ host_id: repo.host_id, [field]: { repo_id: repo._id }, in_trash: true });
+		for (const value of [{ sync_path: 'other' }, { repo_url: 'https://example.com/new' }, { branch: 'other' }]) {
+			await assert.rejects(update(value), { status: 409, code: 'git_source_linked' });
+		}
+		assert.equal((await update({ sync_path: 'files/', branch: 'main', sync_mode: 'read_only' })).sync_mode, 'read_only');
+		rows.pop();
+	}
+	assert.equal((await update({ branch: 'other' })).branch, 'other');
+});
+
+test('metadata changes preserve exact table Markdown, custom YAML, comments and memory bodies', async (t) => {
+	const { remote, notes, memories, sync, publish, read } = await syncFixture(t);
+	const body = '\n| Left | Right |\n| :--- | ---: |\n| **x** | [link](url) |  \n\n';
+	const custom = '# keep this\npublished: 2026-04-01\nextra:\n  flag: true\n  names: [one, two]\n';
+	for (const type of ['note', 'memory']) {
+		fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntitle: Original\n' + custom + 'type: ' + type + '\ntags:\n  - alpha\n---\n' + body);
+	}
+	await publish('original');
+	await sync();
+	for (const item of [notes[0], memories[0]]) {
+		item.title = 'New: title';
+		item.tags = ['tag-1', 'tag-2'];
+		item.updatedAt = now(5000);
+	}
+	assert.equal((await sync()).exported_files, 2);
+	for (const type of ['note', 'memory']) {
+		const raw = await read(type + '.md');
+		assert.ok(raw.endsWith('---\n' + body));
+		assert.ok(raw.includes(custom));
+		assert.match(raw, /title: "New: title"/);
+		assert.match(raw, /tags: \["tag-1","tag-2"\]/);
+	}
+	const before = await read('note.md');
+	notes[0].content = notes[0].content.replace('Left', 'Edited');
+	notes[0].updatedAt = now(10000);
+	const summary = await sync();
+	assert.equal(summary.conflicts, 1);
+	assert.equal(summary.exported_files, 0);
+	assert.equal(await read('note.md'), before);
+});
+
+test('adds missing YAML to a linked file without altering its body, then exports a safe body edit', async (t) => {
+	const { remote, notes, sync, publish, read } = await syncFixture(t);
+	fs.writeFileSync(path.join(remote.work, 'original.md'), '**hello**');
+	await publish('original');
+	await sync();
+	const note = notes[0];
+	note.title = 'Edited';
+	note.updatedAt = now(5000);
+	assert.equal((await sync()).exported_files, 1);
+	assert.equal(await read('original.md'), '---\ntitle: "Edited"\n---\n**hello**');
+	note.content = '<p>Updated body</p>';
+	note.updatedAt = now(10000);
+	assert.equal((await sync()).exported_files, 1);
+	assert.equal(await read('original.md'), '---\ntitle: "Edited"\n---\nUpdated body\n');
+});
+
+function interruptAfterPush() {
+	const apply = Note.findOneAndUpdate;
+	Note.findOneAndUpdate = (...args) => {
+		if (!args[0]['git_source.pending_commit']) return apply(...args);
+		Note.findOneAndUpdate = apply;
+		throw new Error('simulated crash after push');
+	};
+}
+
+test('interrupted exports recover new and linked paths and preserve newer local edits', async (t) => {
+	const { remote, notes, memories, sync, local, publish, read } = await syncFixture(t);
+	fs.writeFileSync(path.join(remote.work, 'linked.md'), '---\ntype: memory\n---\nOriginal\n');
+	await publish('original');
+	await sync();
+	const memory = memories[0];
+	memory.content = 'edited memory';
+	memory.updatedAt = now(5000);
+	const note = local('New', { text_content: 'first version' });
+	notes.push(note);
+	interruptAfterPush();
+	await assert.rejects(sync(), /simulated crash/);
+	const commit = (await git(remote.bare, ['rev-parse', 'main'])).stdout.trim();
+	for (const item of [note, memory]) {
+		const source = item.git_source;
+		assert.equal(source.pending_version, item.updatedAt);
+		assert.equal(source.pending_commit, commit);
+		assert.equal(source.pending_sha, crypto.createHash('sha1').update(await read(source.file_path)).digest('hex'));
+	}
+	note.text_content = 'newer local edit';
+	note.updatedAt = now(10000);
+	const retry = await sync();
+	assert.equal(retry.imported_files + retry.conflicts, 0);
+	assert.equal(notes.length, 1);
+	assert.equal(memories.length, 1);
+	assert.match(await read('notes/New.md'), /newer local edit/);
+	assert.match(await read('linked.md'), /edited memory/);
+	assert.equal((await sync()).exported_files, 0);
+	for (const item of [note, memory]) {
+		assert.equal(item.git_source.synced_version, item.updatedAt);
+		assert.equal(item.git_source.pending_sha, undefined);
+	}
+});
+
+test('remote edits or deletion after an interrupted push produce conflicts without recreating files', async (t) => {
+	const { remote, notes, sync, local, publish, read } = await syncFixture(t);
+	notes.push(local('Edit', { text_content: 'old' }), local('Delete', { text_content: 'old' }));
+	interruptAfterPush();
+	await assert.rejects(sync(), /simulated crash/);
+	await git(remote.work, ['pull', '--ff-only']);
+	fs.writeFileSync(path.join(remote.work, 'notes/Edit.md'), 'different remote edit\n');
+	fs.unlinkSync(path.join(remote.work, 'notes/Delete.md'));
+	await publish('change and delete remotely');
+	const retry = await sync();
+	assert.equal(retry.conflicts, 2);
+	assert.equal(retry.imported_files + retry.exported_files + retry.trashed_items, 0);
+	assert.equal(notes.length, 2);
+	assert.equal(await read('notes/Edit.md'), 'different remote edit\n');
+	await assert.rejects(read('notes/Delete.md'));
+});
+
+test('an interrupted reservation retries an unpushed path even if a new item wants that name', async (t) => {
+	const { notes, sync, local, read } = await syncFixture(t);
+	const first = local('Draft', { text_content: 'reserved' });
+	const second = local('Other', { text_content: 'second' });
+	notes.push(first, second);
+	const write = Note.updateOne;
+	Note.updateOne = (...args) => {
+		if (args[0]._id !== second._id) return write(...args);
+		Note.updateOne = write;
+		return { matchedCount: 0 };
+	};
+	await assert.rejects(sync(), /changed before Git export/);
+	assert.ok(first.git_source.pending_sha);
+	assert.equal(first.git_source.last_sha, undefined);
+	await assert.rejects(read('notes/Draft.md'));
+	second.title = 'Draft';
+	notes.reverse();
+	const retry = await sync();
+	assert.equal(retry.conflicts, 0);
+	assert.equal(retry.exported_files, 2);
+	assert.match(await read('notes/Draft.md'), /reserved/);
+	assert.match(await read('notes/Draft-2.md'), /second/);
 });

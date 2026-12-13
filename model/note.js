@@ -19,6 +19,9 @@ const noteSchema = new mongoose.Schema(
 			repo_id: { type: mongoose.Schema.Types.ObjectId, ref: 'GitRepo' },
 			file_path: { type: String },
 			last_sha: { type: String },
+			pending_sha: String,
+			pending_version: Date,
+			pending_commit: String,
 			last_synced_at: { type: Date },
 			updated_at: { type: Date }, // Last imported Git history date
 			synced_version: { type: Date }, // Record updatedAt represented by last_sha

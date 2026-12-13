@@ -37,6 +37,15 @@ describe('MCP Tools — Git Sync', () => {
 		tools = gitSyncTools(api, FIXTURES.project._id);
 	});
 
+	for (const name of ['add_git_repo', 'update_git_repo']) it(name + ' enforces integer schedule minima', () => {
+		for (const [field, min] of [['sync_interval', 5], ['commit_history_days', 1]]) {
+			const input = tools[name].inputSchema[field];
+			for (const value of [min - 1, min + 0.1, String(min), null]) assert.equal(input.safeParse(value).success, false);
+			assert.equal(input.safeParse(min).success, true);
+			assert.equal(input.safeParse(undefined).success, true);
+		}
+	});
+
 	it('add_git_repo passes commit sync options', async () => {
 		await tools.add_git_repo.handler({
 			repo_url: repo.repo_url,
