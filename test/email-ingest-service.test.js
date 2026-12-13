@@ -78,6 +78,14 @@ describe('Email ingest storage service', () => {
 		assert.match(normalized.html_content, /<p>Hello <strong>mail<\/strong><\/p>/);
 	});
 
+	it('preserves literal angle brackets in imported attachment text', async () => {
+		const content = 'Sender <sender@example.com> wrote code with List<T>';
+		const normalized = await parseEmailInput({ parsed_email: {
+			attachments: [{ filename: 'message.txt', contentType: 'text/plain', content: Buffer.from(content) }],
+		} });
+		assert.equal(normalized.attachment_text_content, content);
+	});
+
 	it('normalizes forwarded email input without attachment extraction', () => {
 		const normalized = parseForwardedEmailInput({
 			messageId: '<forwarded@example.com>',

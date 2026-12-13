@@ -54,26 +54,29 @@ export async function extractText(filePath, mimeType, originalName, { signal } =
  */
 async function extractPdfContent(filePath, signal) {
 	return new Promise((resolve, reject) => {
-		const process = spawn('pdftotext', ['-layout', filePath, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
-		const abort = () => process.kill('SIGKILL');
+		const child = spawn('pdftotext', ['-layout', filePath, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
+		const abort = () => child.kill('SIGKILL');
 		signal?.addEventListener('abort', abort, { once: true });
 		if (signal?.aborted) abort();
 		let text = '';
 		let stderr = '';
 		let truncated = false;
-		process.stdout.setEncoding('utf8');
-		process.stdout.on('data', (chunk) => {
+		child.stdout.setEncoding('utf8');
+		child.stdout.on('data', (chunk) => {
 			const remaining = MAX_EXTRACTED_CHARACTERS - text.length;
 			text += chunk.slice(0, remaining);
 			if (chunk.length > remaining) truncated = true;
 		});
-		process.stderr.setEncoding('utf8');
-		process.stderr.on('data', (chunk) => { if (stderr.length < 4000) stderr += chunk.slice(0, 4000 - stderr.length); });
-		process.on('error', reject);
-		process.on('close', (code) => {
+		child.stderr.setEncoding('utf8');
+		child.stderr.on('data', (chunk) => { if (stderr.length < 4000) stderr += chunk.slice(0, 4000 - stderr.length); });
+		let spawnError;
+		child.on('error', (error) => { spawnError = error; });
+		child.on('close', (code, exitSignal) => {
 			signal?.removeEventListener('abort', abort);
 			if (signal?.aborted) return reject(signal.reason);
-			if (code && !text) return reject(new Error(stderr.trim() || `PDF extraction failed with exit code ${code}`));
+			if (spawnError) return reject(spawnError);
+			if (exitSignal) return reject(new Error(stderr.trim() || `PDF extraction terminated by ${exitSignal}`));
+			if (code !== 0) return reject(new Error(stderr.trim() || `PDF extraction failed with exit code ${code}`));
 			resolve(extractedResult(text, truncated));
 		});
 	});
@@ -128,8 +131,7 @@ async function extractTextContent(filePath, signal) {
 function extractedResult(value, truncated = false) {
 	const suffix = truncated ? `\n\n${TRUNCATION_WARNING}` : '';
 	const raw = `${String(value || '').trim()}${suffix}`;
-	let text = striptags(raw, [], ' ');
-	text = collapseWhitespace(text);
+	const text = collapseWhitespace(raw);
 	const html = raw.split(/\n{2,}/).map((block) => `<p>${escapeHtml(block.trim()).replace(/\n/g, '<br>')}</p>`).join('');
 	return { text, html, truncated };
 }

@@ -775,6 +775,46 @@ test('exports plain notes and literal frontmatter, filters ignored files and pro
 	assert.equal(memories.length, 1);
 });
 
+test('push batches ignore checks across export paths and preserves literal file names', async (t) => {
+	const { notes, remote, sync, local, publish, read } = await syncFixture(t, { notes_path: '-notes' });
+	fs.writeFileSync(path.join(remote.work, '.gitignore'), '-notes/-skip*private.md\n-notes/-skip space.md\n');
+	await publish('exclude paths with punctuation and whitespace');
+	const kept = ['-keep space', '-keep\npublic', ...Array.from({ length: 127 }, (_, index) => 'entry-' + index)];
+	const rejected = ['-skip\nprivate', '-skip space'];
+	for (const title of [...rejected, ...kept]) notes.push(local(title, { text_content: 'Local text for ' + title }));
+	const trace = path.join(remote.root, 'git-trace.log');
+	const originalTrace = process.env.GIT_TRACE;
+	process.env.GIT_TRACE = trace;
+	t.after(() => {
+		if (originalTrace === undefined) delete process.env.GIT_TRACE;
+		else process.env.GIT_TRACE = originalTrace;
+	});
+	const result = await sync();
+	assert.equal(result.exported_files, kept.length, JSON.stringify(result));
+	assert.deepEqual(result.conflict_details.map(({ file_path }) => file_path), rejected.map((title) => '-notes/' + title + '.md'));
+	const calls = fs.readFileSync(trace, 'utf8').split('\n').filter((line) => line.includes('built-in: git check-ignore'));
+	assert.equal(calls.length, 2);
+	assert.ok(calls.every((line) => line.includes('check-ignore --stdin -z')));
+	for (const title of kept.slice(0, 2)) assert.ok((await read('-notes/' + title + '.md')).endsWith('Local text for ' + title + '\n'));
+});
+
+test('a Git ignore check failure prevents publishing the export batch', async (t) => {
+	const { notes, memories, remote, repo, sync, local, read } = await syncFixture(t, { memories_path: 'submodule' });
+	const head = (await git(remote.work, ['rev-parse', 'HEAD'])).stdout.trim();
+	await git(remote.work, ['update-index', '--add', '--cacheinfo', '160000,' + head + ',submodule']);
+	await git(remote.work, ['commit', '-m', 'Add a gitlink']);
+	await git(remote.work, ['push']);
+	const note = local('Safe note', { text_content: 'Draft' });
+	const memory = local('Submodule memory', { content: 'Draft' });
+	notes.push(note);
+	memories.push(memory);
+	await assert.rejects(sync(), /is in submodule/);
+	assert.equal(repo.last_sync_status, 'failed');
+	assert.equal(note.git_source, undefined);
+	assert.equal(memory.git_source, undefined);
+	await assert.rejects(read('notes/Safe note.md'), /does not exist/);
+});
+
 test('a full pull and push retries new and linked records edited while Git was pushing', async (t) => {
 	const { notes, memories, remote, sync, local, publish, read } = await syncFixture(t);
 	fs.mkdirSync(path.join(remote.work, 'memories'));
@@ -1249,11 +1289,28 @@ test('Git keeps leading code indentation on import and metadata-only edits and r
 	for (const type of ['note', 'memory']) assert.ok((await read(type + '.md')).endsWith('---\n' + code));
 	events.length = 0;
 	await git(remote.work, ['pull', '--ff-only']);
-	fs.writeFileSync(path.join(remote.work, 'a-good.md'), 'Committed before failure');
-	fs.writeFileSync(path.join(remote.work, 'z-bad.md'), '---\ntags: [broken\n---\n');
-	await publish('partial import');
-	await assert.rejects(sync(), /unexpected end|flow collection|missed comma/i);
-	assert.equal(repo.last_sync_summary.imported_files, 1);
+	const malformed = '---\ntags: [broken\n---\n';
+	const unclosed = '---\ntitle: Missing closing delimiter\n';
+	fs.writeFileSync(path.join(remote.work, 'note.md'), malformed);
+	fs.writeFileSync(path.join(remote.work, 'unclosed.md'), unclosed);
+	fs.writeFileSync(path.join(remote.work, 'z-good.md'), 'Imported after the malformed files');
+	await publish('add malformed frontmatter and another note');
+	const linked = notes[0];
+	const previousSource = { ...linked.git_source };
+	linked.tags = ['pending edit'];
+	linked.updatedAt = now(10_000);
+	const result = await sync();
+	assert.equal(repo.last_sync_status, 'success');
+	assert.equal(result.imported_files, 1);
+	assert.equal(result.exported_files, 0);
+	assert.equal(result.trashed_items, 0);
+	assert.deepEqual(result.conflict_details.map(({ file_path }) => file_path), ['note.md', 'unclosed.md']);
+	assert.equal(notes.some((note) => note.git_source.file_path === 'z-good.md'), true);
+	assert.equal(notes.some((note) => note.git_source.file_path === 'unclosed.md'), false);
+	assert.deepEqual(linked.git_source, previousSource);
+	assert.deepEqual(linked.tags, ['pending edit']);
+	assert.equal(await read('note.md'), malformed);
+	assert.equal(await read('unclosed.md'), unclosed);
 	assert.deepEqual(events, ['counts:refresh', 'records:refresh'].map((event) => ['tenant:' + repo.host_id, event]));
 });
 
