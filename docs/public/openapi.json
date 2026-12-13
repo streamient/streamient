@@ -1229,7 +1229,8 @@
             "description": "Masked — never returned in full"
           },
           "sync_interval": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 5
           },
           "enabled": {
             "type": "boolean"
@@ -1258,7 +1259,8 @@
             "type": "boolean"
           },
           "commit_history_days": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "last_commit_synced_at": {
             "type": "string",
@@ -9442,6 +9444,7 @@
                   },
                   "sync_interval": {
                     "type": "integer",
+                    "minimum": 5,
                     "default": 10,
                     "description": "Sync interval in minutes (min 5)"
                   },
@@ -9471,6 +9474,7 @@
                   },
                   "commit_history_days": {
                     "type": "integer",
+                    "minimum": 1,
                     "default": 90,
                     "description": "Days of commit history to backfill on first sync"
                   }
@@ -9600,7 +9604,8 @@
                     "type": "string"
                   },
                   "sync_interval": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 5
                   },
                   "enabled": {
                     "type": "boolean"
@@ -9629,7 +9634,8 @@
                     "type": "boolean"
                   },
                   "commit_history_days": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -9652,6 +9658,9 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository settings"
+          },
           "404": {
             "description": "Not found",
             "content": {
@@ -9661,6 +9670,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Repository is syncing or linked records prevent a source change"
           }
         }
       },
@@ -9704,6 +9716,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Repository is syncing"
           }
         }
       }
@@ -10060,15 +10075,9 @@
           {
             "name": "type",
             "in": "query",
+            "description": "Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.",
             "schema": {
-              "type": "string",
-              "enum": [
-                "all",
-                "notes",
-                "memories",
-                "urls",
-                "emails"
-              ]
+              "type": "string"
             }
           },
           {
@@ -10135,7 +10144,7 @@
         "tags": [
           "Mobile"
         ],
-        "summary": "Fetch incremental record changes after reconnect",
+        "summary": "Fetch record changes after reconnect",
         "security": [
           {
             "MobileOAuth": [
@@ -10155,15 +10164,115 @@
           {
             "name": "project_id",
             "in": "query",
-            "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Idempotent change list and next cursor. Each delete includes key and updated_at. Ignore a delete older than the local record."
+            "description": "Apply each change by key. Ignore deletes older than the local record. Follow next_cursor while has_more is true. Git imports retain their historical dates. When supports_reconcile is true, check loaded keys for permanent deletions."
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired OAuth access token"
+          },
+          "403": {
+            "description": "Insufficient OAuth scope or tenant access"
+          }
+        }
+      }
+    },
+    "/mobile/records/reconcile": {
+      "post": {
+        "tags": [
+          "Mobile"
+        ],
+        "summary": "Check loaded records for removals from a project",
+        "security": [
+          {
+            "MobileOAuth": [
+              "knowledge:read"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "project_id",
+                  "keys"
+                ],
+                "properties": {
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "keys": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string",
+                      "example": "notes:507f1f77bcf86cd799439011"
+                    },
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Keys no longer visible in this project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "missing"
+                  ],
+                  "properties": {
+                    "missing": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "string",
+                        "example": "notes:507f1f77bcf86cd799439011"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",

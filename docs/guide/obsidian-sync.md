@@ -42,6 +42,10 @@ The free and flexible app for your private thoughts.
 
 Edit the frontmatter to change the title or tags. Save a different address as a new URL so the extracted text stays with its source. Edit the body to change the saved description. Streamient's extracted page text and optional crawl results are not copied into the file and cannot be overwritten from Obsidian.
 
+Keep the `.md` extension when you rename a linked note, memory or URL. To convert it to another file type, create a separate file. Use YAML for metadata. Streamient rejects executable JavaScript headers.
+
+Edits keep the original record owner. Moving a project folder refreshes searchable paths. Moving a linked record to Trash removes its manual knowledge links.
+
 ## Install the Plugin
 
 Install the stable plugin from Obsidian Community Plugins:

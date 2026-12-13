@@ -452,7 +452,7 @@ const swaggerSpec = {
                     repo_url: { type: 'string' },
                     branch: { type: 'string' },
                     auth_token: { type: 'string', description: 'Masked — never returned in full' },
-                    sync_interval: { type: 'integer' },
+                    sync_interval: { type: 'integer', minimum: 5 },
                     enabled: { type: 'boolean' },
                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], description: 'read_only imports only; read_write also exports back to git' },
                     notes_path: { type: 'string' },
@@ -460,7 +460,7 @@ const swaggerSpec = {
                     sync_path: { type: 'string' },
                     trash_on_delete: { type: 'boolean' },
                     commit_sync_enabled: { type: 'boolean' },
-                    commit_history_days: { type: 'integer' },
+                    commit_history_days: { type: 'integer', minimum: 1 },
                     last_commit_synced_at: { type: 'string', format: 'date-time', nullable: true },
                     last_commit_sha: { type: 'string' },
                     last_sync_status: { type: 'string', enum: ['success', 'failed', 'in_progress'], nullable: true },
@@ -2693,13 +2693,13 @@ const swaggerSpec = {
                                     branch: { type: 'string', default: 'main' },
                                     auth_token: { type: 'string', description: 'Personal access token (stored encrypted)' },
                                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], default: 'read_only', description: 'read_only (default) imports only; read_write also exports notes/memories back to git' },
-                                    sync_interval: { type: 'integer', default: 10, description: 'Sync interval in minutes (min 5)' },
+                                    sync_interval: { type: 'integer', minimum: 5, default: 10, description: 'Sync interval in minutes (min 5)' },
                                     notes_path: { type: 'string', default: 'notes', description: 'Directory mapped to notes' },
                                     memories_path: { type: 'string', default: 'memories', description: 'Directory mapped to memories' },
                                     sync_path: { type: 'string', default: '/', description: 'Subfolder within repo to sync' },
                                     trash_on_delete: { type: 'boolean', default: true },
                                     commit_sync_enabled: { type: 'boolean', default: true, description: 'Import git commits as memories' },
-                                    commit_history_days: { type: 'integer', default: 90, description: 'Days of commit history to backfill on first sync' },
+                                    commit_history_days: { type: 'integer', minimum: 1, default: 90, description: 'Days of commit history to backfill on first sync' },
                                 },
                                 required: ['repo_url'],
                             },
@@ -2738,7 +2738,7 @@ const swaggerSpec = {
                                     repo_url: { type: 'string' },
                                     branch: { type: 'string' },
                                     auth_token: { type: 'string' },
-                                    sync_interval: { type: 'integer' },
+                                    sync_interval: { type: 'integer', minimum: 5 },
                                     enabled: { type: 'boolean' },
                                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], description: 'read_only imports only; read_write also exports back to git' },
                                     notes_path: { type: 'string' },
@@ -2746,7 +2746,7 @@ const swaggerSpec = {
                                     sync_path: { type: 'string' },
                                     trash_on_delete: { type: 'boolean' },
                                     commit_sync_enabled: { type: 'boolean' },
-                                    commit_history_days: { type: 'integer' },
+                                    commit_history_days: { type: 'integer', minimum: 1 },
                                 },
                             },
                         },
@@ -2754,7 +2754,9 @@ const swaggerSpec = {
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repo: { $ref: '#/components/schemas/GitRepo' } } } } } },
+                    400: { description: 'Invalid repository settings' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'Repository is syncing or linked records prevent a source change' },
                 },
             },
             delete: {
@@ -2764,6 +2766,7 @@ const swaggerSpec = {
                 responses: {
                     200: { description: 'Deleted', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'Repository is syncing' },
                 },
             },
         },
@@ -2901,6 +2904,10 @@ const mobileErrorResponses = {
 	403: { description: 'Insufficient OAuth scope or tenant access' },
 };
 
+const mobileTypeFilter = { name: 'type', in: 'query', description: 'Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.', schema: { type: 'string' } };
+const mobilePageLimit = { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } };
+const mobileRecordKeys = { type: 'array', maxItems: 100, items: { type: 'string', example: 'notes:507f1f77bcf86cd799439011' } };
+
 Object.assign(swaggerSpec.paths, {
 	'/mobile/bootstrap': {
 		get: { tags: ['Mobile'], summary: 'Bootstrap the saved mobile account', security: mobileReadSecurity, responses: { ...mobileErrorResponses, 200: { description: 'User, projects, feature flags, and changes cursor' } } },
@@ -2914,12 +2921,23 @@ Object.assign(swaggerSpec.paths, {
 	'/mobile/records': {
 		get: {
 			tags: ['Mobile'], summary: 'List the stable-cursor unified record feed', security: mobileReadSecurity,
-			parameters: [{ name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }, { name: 'type', in: 'query', schema: { type: 'string', enum: ['all', 'notes', 'memories', 'urls', 'emails'] } }, { name: 'cursor', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } }],
+			parameters: [{ name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }, mobileTypeFilter, { name: 'cursor', in: 'query', schema: { type: 'string' } }, mobilePageLimit],
 			responses: { ...mobileErrorResponses, 200: { description: 'Newest-updated records', content: { 'application/json': { schema: { type: 'object', properties: { records: { type: 'array', items: { $ref: '#/components/schemas/MobileRecordSummary' } }, next_cursor: { type: 'string', nullable: true } } } } } } },
 		},
 	},
 	'/mobile/records/changes': {
-		get: { tags: ['Mobile'], summary: 'Fetch incremental record changes after reconnect', security: mobileReadSecurity, parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Idempotent change list and next cursor. Each delete includes key and updated_at. Ignore a delete older than the local record.' } } },
+		get: {
+			tags: ['Mobile'], summary: 'Fetch record changes after reconnect', security: mobileReadSecurity,
+			parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', schema: { type: 'string' } }, mobileTypeFilter, mobilePageLimit],
+			responses: { ...mobileErrorResponses, 200: { description: 'Apply each change by key. Ignore deletes older than the local record. Follow next_cursor while has_more is true. Git imports retain their historical dates. When supports_reconcile is true, check loaded keys for permanent deletions.' } },
+		},
+	},
+	'/mobile/records/reconcile': {
+		post: {
+			tags: ['Mobile'], summary: 'Check loaded records for removals from a project', security: mobileReadSecurity,
+			requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['project_id', 'keys'], properties: { project_id: { type: 'string' }, keys: { ...mobileRecordKeys, minItems: 1 } } } } } },
+			responses: { ...mobileErrorResponses, 200: { description: 'Keys no longer visible in this project', content: { 'application/json': { schema: { type: 'object', required: ['missing'], properties: { missing: mobileRecordKeys } } } } } },
+		},
 	},
 	'/mobile/records/{type}/{id}': {
 		get: { tags: ['Mobile'], summary: 'Get a mobile record detail', security: mobileReadSecurity, parameters: [{ name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } }, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Record detail' }, 404: { description: 'Record not found' } } },

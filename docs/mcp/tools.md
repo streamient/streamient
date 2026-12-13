@@ -117,7 +117,7 @@ Delete a note by ID.
 | `expected_updated_at` | ISO timestamp | no |
 
 ### `list_notes`
-List notes, optionally filtered by project.
+List notes, optionally filtered by project. Start at page 1. Use a limit of 1 to 100 records.
 
 | Parameter    | Type   | Required |
 | ------------ | ------ | -------- |
@@ -244,7 +244,7 @@ Save a URL with auto-extracted content. Set `crawl_enabled` for URL path crawlin
 | `project_id`    | string  | no       | Project ID (default: auto)      |
 
 ### `list_urls`
-List saved URLs, optionally filtered by project.
+List saved URLs, optionally filtered by project. Start at page 1. Use a limit of 1 to 100 records.
 
 | Parameter    | Type   | Required |
 | ------------ | ------ | -------- |
@@ -463,13 +463,13 @@ Add a git repository to sync with a project. Imports markdown files as notes/mem
 | `notes_path`    | string | no       | Directory in repo mapped to notes (default: notes) |
 | `memories_path` | string | no       | Directory in repo mapped to memories               |
 | `sync_path`     | string | no       | Subfolder within repo to sync (default: /)         |
-| `sync_interval` | number | no       | Sync interval in minutes (default: 10)             |
+| `sync_interval` | number | no       | Whole minutes, minimum 5 (default 10)             |
 | `commit_sync_enabled` | boolean | no | Import git commits as memories (default: true)     |
-| `commit_history_days` | number | no | Days of commit history to backfill (default: 90)   |
+| `commit_history_days` | number | no | Whole days to backfill, minimum 1 (default 90)   |
 | `project_id`    | string | no       | Project ID (default: auto)                         |
 
 ### `update_git_repo`
-Update settings of a configured git repo.
+Wait until `git_sync_status` shows that the current sync has finished. Keep the repository URL, branch and sync folder unchanged once records are linked. For a different source, use `add_git_repo`. Set `sync_interval` to at least 5 whole minutes and `commit_history_days` to at least 1 whole day.
 
 | Parameter        | Type    | Required |
 | ---------------- | ------- | -------- |

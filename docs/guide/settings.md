@@ -61,6 +61,8 @@ Signing out revokes the current browser session. Revoking a session signs that b
 
 If the mobile app cannot load your account, select **Retry** to reconnect with the same session. Choose **Sign out** to switch accounts. Once the list loads, open a record to read the full text behind its preview.
 
+When the app reconnects, it checks loaded records for permanent deletions and picks up new Git imports. Imported records keep their original Git dates, so an older file can appear farther down the list.
+
 In the mobile app, choose **Settings > Refresh data** to reload your projects and the records in the selected project.
 
 Open **Settings** to sign out. Signing out clears the current account's records, chat, search results, and upload tray from the app. Saved upload progress belongs to the account and server that started it.
@@ -120,7 +122,7 @@ If results look incomplete, click **Reindex All My Data** and confirm. You can k
 
 Owners and admins can start account exports from **Settings > Export**. Exports include active notes, memories, URLs, and emails; records in trash are excluded.
 
-Download your export from Settings within 24 hours of completion. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first.
+Download your export from Settings within 24 hours of completion. Cleanup removes expired archives and abandoned files independently of newer exports. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first.
 
 ## Usage
 

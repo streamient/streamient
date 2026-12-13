@@ -33,6 +33,12 @@ Choose visible directories for sync. Hidden directories are excluded. If Git ign
 
 You can change the mode any time from the repo's settings or via the API/MCP `sync_mode` field. Existing repos created before sync modes were introduced keep read/write behavior.
 
+### Changing a connected repository
+
+Wait for an active sync to finish before you change settings or disconnect the repository. If Streamient returns HTTP 409, check the sync status before retrying.
+
+Once the repository has linked records, keep its URL, branch and sync folder unchanged. Create a separate connection for a different source. Otherwise a missing path could look like a deleted file.
+
 ### Conflict Resolution
 
 Git Sync uses guarded conflict handling. If the same item changed in both Streamient and Git since the last sync, Streamient skips the overwrite and records a conflict in the sync summary.
@@ -41,11 +47,17 @@ If a Git edit or deletion affects a record linked to Obsidian, Streamient keeps 
 
 Streamient checks the exact version it exported. An edit saved during a push stays pending for the next sync, even if you made it within the same second. An edit during an import can cause a conflict. Changing a linked file from a note to a memory or vice versa also raises a conflict. Keep the original type to continue syncing that file.
 
+When you edit only the title or tags, Streamient keeps the original Markdown body, including tables, and preserves other frontmatter fields. Use YAML for frontmatter. Streamient rejects JavaScript headers. If a body edit cannot be exported safely, check the conflict summary and edit the original file in Git.
+
+If a push stops before Streamient saves the result, run sync again. Streamient checks the intended path and content before creating another file.
+
 New imports use dates from Git history. A later import that changes the content advances the Streamient edit timestamp even if the Git commit has an earlier date. For guarded edits, use the latest `updated_at` returned by the read tool.
 
 ### Deleted Files
 
 When a previously synced Markdown file is deleted from Git, Streamient moves the linked Note or Memory to trash by default. If the Streamient item has newer local edits, the item is kept and a conflict is recorded.
+
+If the file returns while its linked record is still in Trash, Streamient reports a conflict. Restore the record in Streamient and check its contents before syncing again. Moving a record to Trash removes its manual knowledge links.
 
 ### Commit Memories
 
@@ -156,7 +168,7 @@ auth_token: ghp_xxxx
 | `sync_path`     | `/`        | Subfolder within the repo to sync (for monorepos)        |
 | `trash_on_delete`| `true`    | Move items to trash when their `.md` file is deleted     |
 | `commit_sync_enabled`| `true` | Import Git commits as searchable Memories                |
-| `commit_history_days`| `90`   | Days of commit history to backfill on first sync         |
+| `commit_history_days`| `90`   | Whole days to backfill on first sync (minimum 1)         |
 | `enabled`       | `true`     | Enable/disable automatic sync                            |
 
 ## Manual Sync
