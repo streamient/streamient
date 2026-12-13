@@ -86,8 +86,9 @@ test('bounds project export work and exposes resumable continuation routes', () 
 test('reconciles only managed and selected manifest paths', () => {
 	const scope = syncTest.normalizeSyncScope({ vault_mode: 'selected', selected_paths: [{ path: 'Work', kind: 'folder' }], excluded_paths: [] }, { streamient_folder: 'Streamient/Project' });
 	const remoteFiles = [
-		{ _id: 'remote-managed', path: 'Streamient/Project/Remote.md', kind: 'markdown', size: 20, sha256: 'b'.repeat(64), revision: 1, modified_at: new Date(), in_trash: false },
-		{ _id: 'remote-dormant', path: 'Personal/Dormant.md', kind: 'markdown', size: 30, sha256: 'c'.repeat(64), revision: 1, modified_at: new Date(), in_trash: false },
+		{ _id: 'unfinished', path: 'Streamient/Project/Reserved.md', kind: 'markdown', blob: null, revision: 0, in_trash: false },
+		{ _id: 'remote-managed', blob: 'published', path: 'Streamient/Project/Remote.md', kind: 'markdown', size: 20, sha256: 'b'.repeat(64), revision: 1, modified_at: new Date(), in_trash: false },
+		{ _id: 'remote-dormant', blob: 'other', path: 'Personal/Dormant.md', kind: 'markdown', size: 30, sha256: 'c'.repeat(64), revision: 1, modified_at: new Date(), in_trash: false },
 	];
 	const actions = syncTest.reconcileManifestEntries([
 		{ path: 'Work/Local.md', size: 10, sha256: 'a'.repeat(64), modified_at: new Date(), base_revision: 0, in_trash: false },
@@ -421,4 +422,32 @@ test('hidden destination folders cannot strand synchronized files', async () => 
 		await assert.rejects(updateConnection('host', 'connection', { streamient_folder }), { code: 'path_excluded' });
 		await assert.rejects(relocateConnectionFolder('host', 'connection', { streamient_folder }), { code: 'path_excluded' });
 	}
+});
+
+test('metadata edits preserve YAML comments, custom fields, body bytes and valid long tags', () => {
+	for (const newline of ['\n', '\r\n']) {
+		const tags = ['x'.repeat(90), 'y'.repeat(200)];
+		const custom = 'created: 2026-01-01 # date' + newline + 'custom: [ one, two ] # keep';
+		const body = '    code' + newline + 'more  ';
+		const raw = ['---', '# file', 'title: Old # title', '  # extra', 'tags: [alpha] # tags', custom, '---', body].join(newline);
+		const updated = syncTest.itemMarkdown('note', { title: 'New', tags }, raw);
+		assert.ok(updated.includes(['# file', 'title: New # title', '  # extra'].join(newline)));
+		assert.ok(updated.includes('# tags' + newline + custom));
+		const parsed = syncTest.parsedMarkdown(updated, 'New.md');
+		assert.equal(parsed.body, body);
+		assert.deepEqual(parsed.tags, tags);
+		assert.equal(syncTest.itemMarkdown('note', { title: 'New', tags }, updated), updated);
+	}
+	const block = '---\ntitle: Old\ntags:\n  - alpha # one\n  - beta # two\ncustom: value\n---\nBody';
+	const updated = syncTest.itemMarkdown('note', { title: 'New', tags: [] }, block);
+	assert.match(updated, /# one\n# two\ncustom: value/);
+	assert.deepEqual(syncTest.parsedMarkdown(updated, 'New.md').tags, []);
+});
+
+test('new Obsidian exports preserve table cells and spans without executable HTML', () => {
+	const content = '<p>Before</p><table><tr><th colspan="2">Header</th></tr><tr><td>A</td><td><strong>B</strong></td></tr></table><p>After</p>';
+	const raw = syncTest.itemMarkdown('note', { title: 'Table', content: content + '<script>alert(1)</script>' });
+	const { body } = syncTest.parsedMarkdown(raw, 'Table.md');
+	assert.equal(body.trim(), content);
+	assert.equal(syncTest.renderCanonicalMarkdown(body).trim(), content);
 });

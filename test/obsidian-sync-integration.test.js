@@ -114,6 +114,9 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	const insertedBatchItems = await Note.insertMany(batchItems);
 	const incompleteFile = await ObsidianFile.create({ connection: accounts[1].connection.id, project: accounts[1].project._id, host_id: accounts[1].hostId, path: 'Streamient/Personal/incomplete.md', kind: 'markdown', mime_type: 'text/markdown', size: 0, sha256: '', revision: 0, modified_at: new Date(), last_source: 'streamient', note: insertedBatchItems[1]._id, blob: null });
 	await Note.updateOne({ _id: insertedBatchItems[1]._id }, { $set: { obsidian_source: { connection_id: accounts[1].connection.id, file_id: incompleteFile._id } } });
+	const orphan = await ObsidianFile.create({ connection: accounts[1].connection.id, project: accounts[1].project._id, host_id: accounts[1].hostId, path: 'Streamient/Personal/Batch note 2.md', kind: 'markdown', modified_at: new Date(), last_source: 'streamient', note: insertedBatchItems[2]._id });
+	const preview = await reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[1].connection.id, { files: [], preview: true });
+	assert.ok(!preview.actions.some((action) => [String(incompleteFile._id), String(orphan._id)].includes(action.id)));
 	const firstBatchStartedAt = Date.now();
 	const firstBatch = await reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[1].connection.id, { files: [], preview: false, scope: { vault_mode: 'off', selected_paths: [], excluded_paths: [] }, device_id: 'device-1', device_name: 'Integration test', platform: 'desktop' });
 	assert.ok(Date.now() - firstBatchStartedAt < 30_000);
@@ -129,6 +132,8 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	}
 	assert.equal(exported, batchItems.length);
 	assert.equal(await ObsidianFile.exists({ _id: incompleteFile._id }), null);
+	assert.equal(await ObsidianFile.exists({ _id: orphan._id }), null);
+	assert.ok(await ObsidianFile.exists({ connection: accounts[1].connection.id, path: orphan.path, revision: 1, blob: { $ne: null } }));
 	assert.equal(await ObsidianFile.countDocuments({ connection: accounts[1].connection.id }), batchItems.length);
 	let relocated = 0;
 	let relocationPending = true;

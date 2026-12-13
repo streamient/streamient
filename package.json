@@ -140,7 +140,8 @@
     "tom-select": "^2.7.0",
     "turndown": "^7.2.5",
     "typesense": "^3.3.0",
-    "vitepress-openapi": "^0.2.21"
+    "vitepress-openapi": "^0.2.21",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -255,3 +255,44 @@ it('leaves a stale export untouched if the project is deactivated before repair'
 	assert.equal(lookup.mock.callCount(), 0);
 	assert.equal(unlink.mock.callCount(), 0);
 });
+
+it('refuses unversioned linked Markdown type changes before deleting either projection', async () => {
+	for (const [from, to, Original] of [['note', 'memory', Note], ['memory', 'note', Memory]]) {
+		const file = { _id: 'file', [from]: 'record', path: 'Draft.md' };
+		const remove = mock.method(Original, 'findOneAndDelete', async () => null);
+		const markdown = to === 'note' ? 'Body without type' : '---\nstreamient_type: memory\n---\nBody';
+		await assert.rejects(syncTest.projectMarkdownFile(file, markdown, 'owner', {}, undefined, true), { code: 'stale_record', status: 409 });
+		assert.equal(remove.mock.callCount(), 0);
+	}
+});
+
+it('retires abandoned revision-zero reservations only after rechecking the file and every binding in the transaction', async () => {
+	const connection = { host_id: 'host', project: 'project', _id: 'conn' };
+	const session = {};
+	mock.method(mongoose.connection, 'transaction', async (callback) => callback(session));
+	mock.method(ObsidianFile, 'find', (scope) => {
+		assert.equal(scope.revision, 0);
+		assert.equal(scope.blob, null);
+		assert.equal(scope.last_source, 'streamient');
+		return { select() { return this; }, limit() { return this; }, lean: async () => ['orphan', 'bound', 'completed'].map((_id) => ({ _id })) };
+	});
+	mock.method(ObsidianFile, 'findOneAndUpdate', async (query, update, options) => {
+		assert.equal(options.session, session);
+		assert.equal(query.blob, null);
+		assert.equal(query.revision, 0);
+		return query._id === 'completed' ? null : query;
+	});
+	for (const Model of [Note, Memory, Url]) mock.method(Model, 'findOneAndUpdate', (query, update, options) => {
+		assert.equal(options.session, session);
+		assert.equal(query['obsidian_source.connection_id'], connection._id);
+		return { select() { return this; }, lean: async () => Model === Url && query['obsidian_source.file_id'] === 'bound' ? { _id: 'owner' } : null };
+	});
+	const remove = mock.method(ObsidianFile, 'deleteOne', async (filter, options) => {
+		assert.equal(options.session, session);
+		assert.equal(filter._id, 'orphan');
+		assert.equal(filter.revision, 0);
+		assert.equal(filter.blob, null);
+	});
+	await syncTest.removeOrphanReservations(connection, 25);
+	assert.equal(remove.mock.callCount(), 1);
+});

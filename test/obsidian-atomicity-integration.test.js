@@ -60,6 +60,32 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.equal(await Note.countDocuments({ host_id: hostId }), 1, 'no duplicate projection was minted');
 	});
 
+	await t.test('a failed first export rolls back both the binding and path, then retries without an empty file', async () => {
+		const scope = { host_id: hostId, project: project._id };
+		const note = await Note.create({ ...scope, owner: user._id, title: 'Atomic table', content: '<table><tr><td>A</td><td>B</td></tr></table>' });
+		const filter = { ...scope, connection: connection._id, note: note._id };
+		const limit = config.obsidian.maxVaultBytes;
+		try {
+			config.obsidian.maxVaultBytes = 1;
+			await assert.rejects(syncStreamientItem('note', note._id, hostId), { code: 'vault_too_large' });
+		} finally {
+			config.obsidian.maxVaultBytes = limit;
+		}
+		assert.equal(await ObsidianFile.countDocuments(filter), 0);
+		assert.equal(await Note.countDocuments({ _id: note._id, 'obsidian_source.file_id': { $ne: null } }), 0);
+		const file = await syncStreamientItem('note', note._id, hostId);
+		assert.equal(file.path, 'Streamient/Atomic table.md');
+		assert.equal(file.revision, 1);
+		assert.ok(file.blob);
+		assert.equal(await ObsidianFile.countDocuments(filter), 1);
+		assert.equal(await Note.countDocuments({ _id: note._id, 'obsidian_source.file_id': file._id }), 1);
+		const collision = await Note.create({ ...scope, owner: user._id, title: note.title, content: '<p>Second</p>' });
+		const other = await syncStreamientItem('note', collision._id, hostId);
+		assert.equal(other.path, 'Streamient/Atomic table-2.md');
+		assert.equal(other.revision, 1);
+		assert.ok(other.blob);
+	});
+
 	await t.test('simultaneous retries record one losing upload, conflict count and sequence', async () => {
 		const scope = { connection: connection._id, host_id: hostId };
 		const file = await ObsidianFile.create({ ...scope, project: project._id, path: 'Notes/duplicate.md', kind: 'markdown', revision: 2, modified_at: new Date() });
@@ -96,6 +122,9 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.match(storedNote.content, /After edit/);
 
 		const { updateNote } = await import('../services/note_service.js');
+		await assert.rejects(updateNote(hostId, note._id, { markdown_content: '---\nstreamient_type: memory\n---\nConvert' }), { code: 'stale_record' });
+		assert.equal(await Note.countDocuments({ _id: note._id, updatedAt: storedNote.updatedAt }), 1);
+		assert.equal(await ObsidianFile.countDocuments({ _id: file._id, revision: 1, note: note._id }), 1);
 		const edits = await Promise.allSettled(['# Left', '# Right'].map((markdown_content) => updateNote(hostId, note._id, { markdown_content }, { channel: 'mcp', expected_updated_at: storedNote.updatedAt.toISOString() })));
 		const winner = edits.find((edit) => edit.status === 'fulfilled')?.value;
 		assert.ok(winner?.updatedAt > storedNote.updatedAt, edits.map((edit) => edit.reason?.stack || edit.value?.updatedAt).join('\n'));

@@ -147,14 +147,15 @@ function parseMarkdownFile(content) {
 		title: frontmatter.title || '',
 		tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
 		type: frontmatter.type || '', // 'note' | 'memory' — overrides directory mapping
-		body: body.trim(),
+		body: body.replace(/\r?\n$/, ''),
 	};
 }
 
 function gitNoteBody(item, previous = '') {
 	const body = noteMarkdownBody(item);
 	const rendered = marked.parse(body).trim();
-	if (item.content && rendered !== item.content.trim()) return null;
+	// Marked inserts a newline between paragraphs. TipTap serializes adjacent paragraphs directly.
+	if (item.content && rendered !== item.content.trim() && rendered.replaceAll('</p>\n<p>', '</p><p>') !== item.content.trim()) return null;
 	if ((previous.match(/<table\b/gi) || []).length > (rendered.match(/<table\b/gi) || []).length) return null;
 	return body;
 }
@@ -171,12 +172,13 @@ function itemToMarkdown(type, item) {
 // Patch only owned fields. Verify the result so unusual YAML cannot silently change other keys.
 function linkedMarkdown(type, item, raw) {
 	const { data, content } = parseFrontmatter(raw);
-	const original = content.trim();
+	const original = content.replace(/\r?\n$/, '');
 	const note = type === 'note';
 	const existingBody = note ? marked.parse(original).trim() : original;
 	const localBody = note ? item.content || item.text_content || '' : item.content || '';
+	const unchanged = note && item.content ? existingBody === localBody.trim() : original === localBody || content === localBody;
 	let body = content;
-	if ((note && !item.content ? original : existingBody) !== localBody.trim()) {
+	if (!unchanged) {
 		const edited = note ? gitNoteBody(item, existingBody) : item.content || '';
 		if (edited === null) return null;
 		body = edited.endsWith('\n') ? edited : edited + '\n';
@@ -762,6 +764,7 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		await logSyncEvent(gitRepoDoc, summary.conflicts ? 'warning' : 'success', run.message, syncLogDetails(summary));
 
 		emitToTenant(hostId, 'counts:refresh');
+		if (summary.imported_files || summary.imported_commits || summary.trashed_items || summary.exported_files) emitToTenant(hostId, 'records:refresh', { project: String(gitRepoDoc.project) });
 		if (!ctx.skip_audit) audit.log({ action: 'import', resource: 'git_repo', resource_id: repoId, user_id: userId, host_id: hostId, ...ctx });
 		return { ...syncSummaryForStorage(summary), conflict_details: summary.conflict_details };
 	} catch (err) {

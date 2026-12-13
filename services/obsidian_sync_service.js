@@ -3,6 +3,8 @@ import { acquireTenantWork } from '../modules/tenancy.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import matter from 'gray-matter';
+import { Lexer, parseDocument, stringify } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
 import { marked } from 'marked';
 import striptags from 'striptags';
 import { noteMarkdownBody, parseFrontmatter } from '../modules/markdown.js';
@@ -236,7 +238,7 @@ function publicChange(change) {
 
 function normalizeTags(value) {
 	const source = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,]+/) : [];
-	return [...new Set(source.map((tag) => String(tag || '').trim().replace(/^#/, '').slice(0, 80)).filter(Boolean))].slice(0, 50);
+	return [...new Set(source.map((tag) => String(tag || '').trim().replace(/^#/, '').slice(0, 200)).filter(Boolean))].slice(0, 50);
 }
 
 function parsedMarkdown(raw, filePath) {
@@ -271,17 +273,45 @@ function exportFilePath(connection, type, title) {
 	return filePath;
 }
 
+// Replace only owned YAML values. Keep custom fields, aliases, comments and the original body verbatim.
+function updateFrontmatter(raw, parsed, fields, body) {
+	const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+	let header = (parsed.matter || '').replace(/^\r?\n/, '').replace(/\r$/, '');
+	const document = parseDocument(header);
+	const changes = [];
+	for (const [key, value] of Object.entries(fields)) {
+		if (isDeepStrictEqual(parsed.data[key], value)) continue;
+		const node = document.get(key, true);
+		let text = typeof value === 'string' && !value.includes('\n') ? stringify(value, { compat: 'yaml-1.1', lineWidth: 0 }).trimEnd() : JSON.stringify(value);
+		if (!node) {
+			header += (header ? newline : '') + key + ': ' + text;
+			continue;
+		}
+		const [start, end] = node.range;
+		const original = header.slice(start, end);
+		// Inline comments follow the value range. Block lists can also contain comments inside it.
+		for (const token of new Lexer().lex(original)) if (token.startsWith('#')) text += newline + token;
+		if (original.endsWith('\n')) text += newline;
+		if (header[start - 1] === ':' || header[start - 1] === '\n') text = ' ' + text;
+		changes.push({ start, end, text });
+	}
+	for (const { start, end, text } of changes.sort((a, b) => b.start - a.start)) header = header.slice(0, start) + text + header.slice(end);
+	const result = ['---', header, '---', body].join(newline);
+	const check = parseFrontmatter(result);
+	if (check.content !== body || !isDeepStrictEqual(check.data, { ...parsed.data, ...fields })) throw new ObsidianSyncError('Cannot safely update this Markdown frontmatter.', 409, 'frontmatter_conflict');
+	return result;
+}
+
 function itemMarkdown(type, item, existingRaw = '') {
 	if (existingRaw) {
 		const parsed = parseFrontmatter(existingRaw);
-		parsed.data.title = item.title;
-		parsed.data.tags = item.tags || [];
-		parsed.data.streamient_type = type;
-		if (type === 'url') parsed.data.url = item.url;
-		const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : parsed.content;
-		return matter.stringify({ content: body, data: {} }, parsed.data);
+		const fields = { title: item.title, tags: item.tags || [], streamient_type: type };
+		if (type === 'url') fields.url = item.url;
+		const edited = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : parsed.content;
+		return updateFrontmatter(existingRaw, parsed, fields, edited === parsed.content.trim() ? parsed.content : edited);
 	}
-	const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : noteMarkdownBody(item);
+	// Markdown accepts HTML blocks. Turndown otherwise removes the table and its cell boundaries.
+	const body = type === 'memory' ? item.content || '' : type === 'url' ? item.description || '' : /<table\b/i.test(item.content) ? sanitizeNoteHtml(item.content) : noteMarkdownBody(item);
 	const frontmatter = { title: item.title, streamient_type: type };
 	if (type === 'url') frontmatter.url = item.url;
 	if (item.tags?.length) frontmatter.tags = item.tags;
@@ -289,9 +319,13 @@ function itemMarkdown(type, item, existingRaw = '') {
 }
 
 function renderCanonicalMarkdown(body) {
-	return sanitizeHtml(marked.parse(body || ''), {
+	return sanitizeNoteHtml(marked.parse(body || ''));
+}
+
+function sanitizeNoteHtml(html) {
+	return sanitizeHtml(html, {
 		allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img'],
-		allowedAttributes: { ...sanitizeHtml.defaults.allowedAttributes, a: ['href', 'name', 'target', 'rel'], img: ['src', 'alt', 'title'] },
+		allowedAttributes: { ...sanitizeHtml.defaults.allowedAttributes, a: ['href', 'name', 'target', 'rel'], img: ['src', 'alt', 'title'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan', 'scope'] },
 		allowedSchemes: ['http', 'https', 'mailto'],
 		allowProtocolRelative: false,
 	});
@@ -397,11 +431,11 @@ async function updateLinkedProjection(file, projection, data, session, expectedU
 	return updated;
 }
 
-async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt) {
+async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt, returnRecord) {
 	if (file.projection_detached) return null;
 	const parsed = parsedMarkdown(raw, file.path);
 	const currentProjectionType = file.url ? 'url' : file.memory ? 'memory' : file.note ? 'note' : '';
-	if (expectedUpdatedAt && currentProjectionType !== parsed.type) throw staleRecord();
+	if ((returnRecord || expectedUpdatedAt) && currentProjectionType !== parsed.type) throw staleRecord();
 	const changesUrlBoundary = Boolean(currentProjectionType) && (currentProjectionType === 'url') !== (parsed.type === 'url');
 	if (changesUrlBoundary) throw new ObsidianSyncError('Create a separate file instead of changing a saved URL record type', 409, 'url_type_change');
 	await removeOtherMarkdownProjections(file, parsed.type, session);
@@ -470,7 +504,7 @@ async function extractFileText(file, blob, signal) {
 	}
 }
 
-async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
+async function updateProjection(file, ownerId, session, options) {
 	if (file.projection_detached) return;
 	if (file.in_trash) {
 		file.extraction_status = 'not_needed';
@@ -488,7 +522,7 @@ async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 	if (!blob) return;
 	if (file.kind === 'markdown') {
 		const raw = (await readBlobBuffer(blob, file.host_id)).toString('utf8');
-		const record = await projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt);
+		const record = await projectMarkdownFile(file, raw, ownerId, session, options.expectedUpdatedAt, options.returnRecord);
 		file.text_content = '';
 		file.extraction_status = 'not_needed';
 		file.extraction_error = '';
@@ -609,7 +643,7 @@ async function commitFile(connection, file, operation, options, { session } = {}
 		file.extraction_status = 'not_needed';
 		file.extraction_error = '';
 		file.is_indexed = true;
-	} else record = await updateProjection(file, connection.owner, session, options.expectedUpdatedAt);
+	} else record = await updateProjection(file, connection.owner, session, options);
 	if (options.returnRecord && !record) throw staleRecord();
 
 	// Acknowledge this exact export in the file transaction. A newer edit owns its own token.
@@ -878,54 +912,36 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 
 async function exportProjectItem(connection, type, item, options = {}, publish = plainTransaction) {
 	const filePath = exportFilePath(connection, type, item.title);
-	const file = new ObsidianFile({
-		connection: connection._id,
-		project: connection.project,
-		host_id: connection.host_id,
-		path: filePath,
-		kind: 'markdown',
-		mime_type: 'text/markdown',
-		size: 0,
-		revision: 0,
-		modified_at: item.updatedAt || new Date(),
-		last_source: 'streamient',
-		[type]: item._id,
-	});
-	for (let suffix = 2; ; suffix++) {
-		try { await file.save(); break; }
-		catch (err) {
-			if (err.code !== 11000 || !err.keyPattern?.path) throw err;
-			file.path = `${filePath.slice(0, -3)}-${suffix}.md`;
+	const { Model } = markdownProjection(type);
+	const raw = typeof options.markdown === 'string' ? options.markdown : itemMarkdown(type, item, options.existingRaw);
+	const blob = await storeBuffer(connection.host_id, Buffer.from(raw), 'text/markdown');
+	const modifiedAt = item.updatedAt || new Date();
+	const scope = { project: connection.project, host_id: connection.host_id };
+	for (let suffix = 1; ; suffix++) {
+		const path = suffix === 1 ? filePath : `${filePath.slice(0, -3)}-${suffix}.md`;
+		const file = new ObsidianFile({ ...scope, connection: connection._id, path, kind: 'markdown', mime_type: 'text/markdown', modified_at: modifiedAt, last_source: 'streamient', [type]: item._id });
+		// Claim the exact version serialized above and create the complete file in one transaction.
+		// A path collision aborts the claim as well. Retry with a fresh, unmodified file.
+		const bindAndPublish = (persist) => publish(async (session) => {
+			const filter = { ...scope, _id: item._id, updatedAt: item.updatedAt, in_trash: { $ne: true }, 'obsidian_source.connection_id': null, 'obsidian_source.file_id': null };
+			const binding = { connection_id: connection._id, file_id: file._id };
+			const claimed = await Model.updateOne(filter, { $set: { obsidian_source: binding } }, { timestamps: false, session });
+			if (!claimed.matchedCount) throw staleRecord();
+			return persist(session);
+		});
+		try {
+			await commitFileAtomic(connection, file, 'create', {
+				blob, modifiedAt, source: 'streamient', updateRecord: typeof options.markdown === 'string',
+				operationId: `streamient:${type}:${item._id}:create:${file._id}`,
+			}, bindAndPublish);
+			return file;
+		} catch (err) {
+			if (err.code === 11000 && err.keyPattern?.path) continue;
+			if (err.code !== 'stale_record') throw err;
+			const current = await Model.findOneAndUpdate({ ...scope, _id: item._id, 'obsidian_source.connection_id': connection._id }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).select('obsidian_source').lean();
+			if (!current?.obsidian_source?.file_id) return null;
+			return ObsidianFile.findOneAndUpdate({ ...scope, _id: current.obsidian_source.file_id, connection: connection._id, [type]: item._id, blob: { $ne: null } }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' });
 		}
-	}
-
-	const Model = markdownProjection(type)?.Model;
-	if (!Model) throw new ObsidianSyncError('Unsupported Streamient projection type', 400, 'invalid_projection_type');
-	const claimed = await Model.findOneAndUpdate(
-		{ _id: item._id, host_id: connection.host_id, project: connection.project, updatedAt: item.updatedAt, $or: [{ 'obsidian_source.connection_id': { $exists: false } }, { 'obsidian_source.connection_id': null }] },
-		{ $set: { obsidian_source: { connection_id: connection._id, file_id: file._id } } },
-		{ returnDocument: 'after', timestamps: false },
-	);
-	if (!claimed) {
-		await ObsidianFile.deleteOne({ _id: file._id, revision: 0 });
-		const current = await Model.findOneAndUpdate({ _id: item._id, host_id: connection.host_id }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).select('obsidian_source').lean();
-		return current?.obsidian_source?.file_id ? ObsidianFile.findOneAndUpdate({ _id: current.obsidian_source.file_id, connection: connection._id, host_id: connection.host_id }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' }) : null;
-	}
-	try {
-		const raw = typeof options.markdown === 'string' ? options.markdown : itemMarkdown(type, claimed, options.existingRaw || '');
-		const blob = await storeBuffer(connection.host_id, Buffer.from(raw), 'text/markdown');
-		await commitFileAtomic(connection, file, 'create', {
-			blob,
-			modifiedAt: claimed.updatedAt || new Date(),
-			source: 'streamient',
-			updateRecord: typeof options.markdown === 'string',
-			operationId: `streamient:${type}:${item._id}:create:${file._id}`,
-		}, publish);
-		item.obsidian_source = claimed.obsidian_source;
-		return file;
-	} catch (err) {
-		if (!(await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' }))) await Model.updateOne({ _id: item._id, host_id: connection.host_id, 'obsidian_source.file_id': file._id }, { $unset: { obsidian_source: '' } }, { timestamps: false });
-		throw err;
 	}
 }
 
@@ -1015,13 +1031,33 @@ async function hasStaleProjectItems(connection) {
 	return false;
 }
 
+// Older exports could stop after reserving the path but before binding the record.
+// Only retire empty reservations. The existing stale-binding repair handles linked files.
+async function removeOrphanReservations(connection, limit) {
+	const scope = { host_id: connection.host_id, connection: connection._id, project: connection.project, kind: 'markdown', last_source: 'streamient', revision: 0, blob: null, size: 0, sha256: '', in_trash: false, projection_detached: { $ne: true } };
+	const candidates = await ObsidianFile.find(scope).select('_id').limit(limit).lean();
+	for (const { _id } of candidates) {
+		await withProjectGate(connection, (publish) => publish(async (session) => {
+			const options = { timestamps: false, session, returnDocument: 'after' };
+			const file = await ObsidianFile.findOneAndUpdate({ ...scope, _id }, { $inc: { revision: 0 } }, options);
+			if (!file) return;
+			for (const { Model } of MARKDOWN_PROJECTIONS) {
+				const linked = await Model.findOneAndUpdate({ host_id: scope.host_id, 'obsidian_source.connection_id': connection._id, 'obsidian_source.file_id': _id }, { $inc: { __v: 0 } }, options).select('_id').lean();
+				if (linked) return;
+			}
+			await ObsidianFile.deleteOne({ ...scope, _id }, { session });
+		}));
+	}
+}
+
 async function exportProjectBatch(connection, limit = OBSIDIAN_EXPORT_BATCH_SIZE) {
 	const files = [];
+	await removeOrphanReservations(connection, limit);
 	const candidates = await staleProjectItemBatch(connection, limit);
 	candidates.push(...await pendingProjectItemBatch(connection, limit - candidates.length, candidates));
 	for (const { type, item } of candidates) {
 		const file = await syncStreamientItem(type, item._id, connection.host_id);
-		if (file && String(file.connection) === String(connection._id)) files.push(file);
+		if (file && (file.in_trash || file.blob) && String(file.connection) === String(connection._id)) files.push(file);
 	}
 	return { files, hasMore: await hasPendingProjectItems(connection) || await hasStaleProjectItems(connection) };
 }
@@ -1032,14 +1068,15 @@ async function connectionFiles(connection, scope) {
 	while (true) {
 		const query = { connection: connection._id, host_id: connection.host_id, ...scopeMongoFilter(scope) };
 		if (lastId) query._id = { $gt: lastId };
-		const batch = await ObsidianFile.find(query).select('_id path kind mime_type size sha256 revision modified_at in_trash note memory url').sort({ _id: 1 }).limit(OBSIDIAN_REMOTE_BATCH_SIZE).lean();
+		const batch = await ObsidianFile.find(query).select('_id path kind mime_type size sha256 revision modified_at in_trash note memory url blob').sort({ _id: 1 }).limit(OBSIDIAN_REMOTE_BATCH_SIZE).lean();
 		files.push(...batch);
 		if (batch.length < OBSIDIAN_REMOTE_BATCH_SIZE) return files;
 		lastId = batch.at(-1)._id;
 	}
 }
 
-function reconcileManifestEntries(entries, remoteFiles, scope) {
+function reconcileManifestEntries(entries, files, scope) {
+	const remoteFiles = files.filter((file) => file.in_trash || file.blob);
 	const remoteByPath = new Map(remoteFiles.map((file) => [file.path, file]));
 	const localPaths = new Set();
 	const actions = [];
@@ -1417,10 +1454,10 @@ export async function resolveVaultPaths(hostId, connectionId, values) {
 			continue;
 		}
 		const candidates = [normalized, ...(path.posix.extname(normalized) ? [] : [`${normalized}.md`])];
-		let file = await ObsidianFile.findOne({ connection: connectionId, host_id: hostId, in_trash: false, path: { $in: candidates } }).lean();
+		let file = await ObsidianFile.findOne({ connection: connectionId, host_id: hostId, in_trash: false, blob: { $ne: null }, path: { $in: candidates } }).lean();
 		if (!file && !normalized.includes('/')) {
 			const suffix = path.posix.extname(normalized) ? normalized : `${normalized}.md`;
-			file = await ObsidianFile.findOne({ connection: connectionId, host_id: hostId, in_trash: false, path: { $regex: `(?:^|/)${escapeRegExp(suffix)}$`, $options: 'i' } }).lean();
+			file = await ObsidianFile.findOne({ connection: connectionId, host_id: hostId, in_trash: false, blob: { $ne: null }, path: { $regex: `(?:^|/)${escapeRegExp(suffix)}$`, $options: 'i' } }).lean();
 		}
 		if (!file) continue;
 		results.push({ input: value, file_id: String(file._id), path: file.path, mime_type: file.mime_type, note_id: file.note ? String(file.note) : null, memory_id: file.memory ? String(file.memory) : null, url_id: file.url ? String(file.url) : null, download_url: `/api/v1/obsidian/files/${file._id}/content` });
@@ -1556,4 +1593,4 @@ export async function deleteObsidianHostDirectory(hostId) {
 	for (const area of ['blobs', 'uploads', 'server', 'extract']) await rm(path.resolve(config.obsidian.vaultsDir, area, String(hostId)), { recursive: true, force: true });
 }
 
-export const __test = { staleProjectItemBatch, exportFilePath, pendingProjectQuery, normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };
+export const __test = { removeOrphanReservations, staleProjectItemBatch, exportFilePath, pendingProjectQuery, normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };

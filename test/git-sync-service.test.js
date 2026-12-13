@@ -1109,6 +1109,10 @@ test('metadata changes preserve exact table Markdown, custom YAML, comments and 
 	assert.equal(summary.conflicts, 1);
 	assert.equal(summary.exported_files, 0);
 	assert.equal(await read('note.md'), before);
+	notes[0].content = '';
+	notes[0].text_content = 'Flattened';
+	assert.equal((await sync()).conflicts, 1);
+	assert.equal(await read('note.md'), before);
 });
 
 test('adds missing YAML to a linked file without altering its body, then exports a safe body edit', async (t) => {
@@ -1209,4 +1213,52 @@ test('an interrupted reservation retries an unpushed path even if a new item wan
 	assert.equal(retry.exported_files, 2);
 	assert.match(await read('notes/Draft.md'), /reserved/);
 	assert.match(await read('notes/Draft-2.md'), /second/);
+});
+
+test('Git keeps leading code indentation on import and metadata-only edits and refreshes changed records', async (t) => {
+	const { remote, repo, notes, memories, sync, publish, read } = await syncFixture(t);
+	const { setupSocketIO } = await import('../modules/socket.js');
+	const { createServer } = await import('node:http');
+	const { adapter } = config.socketIO;
+	const delay = config.socketEmitDelay;
+	config.socketIO.adapter = 'memory';
+	config.socketEmitDelay = 0;
+	const io = await setupSocketIO(createServer());
+	t.after(async () => {
+		config.socketIO.adapter = adapter;
+		config.socketEmitDelay = delay;
+		await io.close();
+	});
+	const events = [];
+	t.mock.method(io, 'to', (room) => ({ emit: (event) => events.push([room, event]) }));
+	const code = '    code example\n    second line\n';
+	for (const type of ['note', 'memory']) fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntype: ' + type + '\n---\n' + code);
+	await publish('indented markdown');
+	assert.equal((await sync()).imported_files, 2);
+	assert.match(notes[0].content, /^<pre><code>code example\nsecond line/);
+	assert.equal(memories[0].content, code.slice(0, -1));
+	assert.deepEqual(events, ['counts:refresh', 'records:refresh'].map((event) => ['tenant:' + repo.host_id, event]));
+	events.length = 0;
+	await sync();
+	assert.deepEqual(events, [['tenant:' + repo.host_id, 'counts:refresh']]);
+	for (const item of [notes[0], memories[0]]) {
+		item.tags = ['edited'];
+		item.updatedAt = now(5000);
+	}
+	assert.equal((await sync()).exported_files, 2);
+	for (const type of ['note', 'memory']) assert.ok((await read(type + '.md')).endsWith('---\n' + code));
+});
+
+test('Git exports adjacent paragraphs but rejects formatting that Markdown cannot reproduce', async (t) => {
+	const { notes, sync, local, read } = await syncFixture(t);
+	const note = local('Paragraphs', { content: '<p>First</p><p>Second</p>' });
+	notes.push(note, local('Unsupported', { content: '<p>First</p><p><u>Second</u></p>' }));
+	const first = await sync();
+	assert.equal(first.exported_files, 1);
+	assert.equal(first.conflicts, 1);
+	assert.ok((await read(note.git_source.file_path)).endsWith('First\n\nSecond\n'));
+	note.content = '<p>First</p><p>Edited</p>';
+	note.updatedAt = now(5000);
+	assert.equal((await sync()).exported_files, 1);
+	assert.ok((await read(note.git_source.file_path)).endsWith('First\n\nEdited\n'));
 });
