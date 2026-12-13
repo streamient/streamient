@@ -5782,6 +5782,15 @@
         "summary": "Get a URL",
         "parameters": [
           {
+            "name": "full_metadata",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Include complete editable metadata in a windowed MCP read."
+          },
+          {
             "name": "id",
             "in": "path",
             "required": true,
@@ -5879,6 +5888,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Copy updatedAt from the last URL read to reject stale edits."
+                  },
                   "url": {
                     "type": "string",
                     "format": "uri"
@@ -5937,7 +5951,7 @@
             }
           },
           "409": {
-            "description": "Save a different address as a new URL.",
+            "description": "The record changed since the last read, or the edit changes its address. Save a different address as a new URL.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6228,7 +6242,7 @@
           "URLs"
         ],
         "summary": "Resync crawled URL pages",
-        "description": "Deletes existing crawled page documents for this URL, then starts URL path crawling in the background.",
+        "description": "Starts a background crawl. Existing pages remain searchable until their replacements are ready.",
         "parameters": [
           {
             "name": "id",
@@ -6252,7 +6266,7 @@
                     },
                     "deleted_pages": {
                       "type": "integer",
-                      "description": "Number of crawled page documents removed before resync."
+                      "description": "Always zero. Starting a resync preserves the existing pages."
                     }
                   }
                 }

@@ -311,6 +311,8 @@ test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout:
 		assert.equal(Boolean(properties.search_knowledge.cursor), version >= 2);
 		assert.equal(Boolean(properties.read_email.include_attachment_text), version >= 2);
 		assert.equal(Boolean(properties.read_url.offset), version >= 3);
+		assert.equal(Boolean(properties.read_url.full_metadata), version >= 5);
+		assert.equal(Boolean(properties.update_url.expected_updated_at), version >= 5);
 		assert.equal(Boolean(properties.get_email_thread.page), version >= 3);
 		assert.equal(Boolean(properties.get_graph.node_limit), version >= 3);
 		for (const name of ['read_note', 'read_memory', 'read_email']) assert.equal(Boolean(properties[name].offset), version >= 5);

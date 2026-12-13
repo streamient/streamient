@@ -37,6 +37,28 @@ test('MCP v5 keeps retry keys and delete guards on distinct paths and preserves 
 	for (const limit of [0, -1, 1.5, 101]) assert.equal(tools.suggest_memory_tags.inputSchema.limit.safeParse(limit).success, false);
 });
 
+test('URL tools preserve versions on receipts and fail closed on older servers', async () => {
+	const item = { _id: id, updatedAt, crawl_resync: 'private' };
+	const tools = createMcpToolCatalog({
+		get: async path => {
+			assert.equal(path, '/urls/' + id + '?mcp=true&offset=0&limit=1&full_metadata=true');
+			return { url: item };
+		},
+		post: async () => ({ url: item }),
+		put: async (path, body) => {
+			assert.equal(path, '/urls/' + id + '/guarded?mcp=true');
+			assert.deepEqual(body, { title: 'Edit', expected_updated_at: updatedAt });
+			return { url: item };
+		},
+	});
+	assert.equal(tools.update_url.inputSchema.expected_updated_at.safeParse('invalid').success, false);
+	for (const reply of [
+		await tools.read_url.handler({ id, full_metadata: true, limit: 1 }),
+		await tools.save_url.handler({ url: 'https://example.org', project_id: id }),
+		await tools.update_url.handler({ id, title: 'Edit', expected_updated_at: updatedAt }),
+	]) assert.deepEqual(reply.structuredContent.data, { id, updated_at: updatedAt });
+});
+
 test('typed and combined email search expose ISO dates only on v5', async () => {
 	const result = { hits: [{ document: { id, created_at: 1, updated_at: 2 } }] };
 	for (const retrievalVersion of [4, 5]) {

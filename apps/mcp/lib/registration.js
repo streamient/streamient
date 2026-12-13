@@ -25,6 +25,7 @@ export function needsDefaultProject(request) {
 }
 
 function requiredRetrievalVersion(name, params = {}) {
+	if (params.full_metadata !== undefined || (name === 'update_url' && params.expected_updated_at !== undefined)) return 5;
 	if (params.idempotency_key !== undefined || (name.startsWith('delete_') && params.expected_updated_at !== undefined)) return 5;
 	if (['read_note', 'read_memory', 'read_email'].includes(name) && (params.offset !== undefined || params.limit !== undefined)) return 5;
 	if ((name === 'list_emails' && params.cursor !== undefined) || (name === 'ingest_email' && params.return_full !== undefined)) return 5;

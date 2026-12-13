@@ -109,6 +109,8 @@ Check `text_content`. If you need more, pass `next_offset` as `offset` with the 
 
 Choose a unique `idempotency_key` before calling `create_note` or `store_memory`. If the connection drops, repeat the same arguments with that key. A replay returns the existing record ID and `duplicate: true`. If `search_pending` or `sync_warning` appears, keep the ID and check the saved record before taking another action.
 
+Before replacing URL tags, call `read_url` with `full_metadata: true` and `limit: 1`. Keep any tags you still need. Pass the full tag list and the returned `updated_at` as `expected_updated_at` to `update_url`. If the server returns `stale_record`, read the URL again and merge your changes.
+
 For a guarded delete, read the record first and pass its `updated_at` as `expected_updated_at`. If you get `stale_record`, check what changed before deciding whether to delete it.
 
 For paging, attachment windows and retries, see [Search and follow-up reads](/mcp/tools#search-and-follow-up-reads).

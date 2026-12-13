@@ -11,7 +11,7 @@ export function buildInstructions(tools, retrievalVersion = MCP_RETRIEVAL_VERSIO
 	const pages = scoped ? `${continuation ? ' Without a cursor, follow' : ' Follow'} \`has_more\` with the next page.` : '';
 	const ranges = tools.read_page || tools.read_vault_file || (retrievalVersion >= 3 && tools.read_url) ? ' Use `next_offset` for longer source reads.' : '';
 	const readArgs = tools.read_page || tools.read_vault_file || (retrievalVersion >= 2 && tools.read_email) ? ' Use `read_args` when a search hit provides them.' : '';
-	const guardedEdits = scoped && (tools.update_note || tools.update_memory) ? '\n- Before editing a note or memory, read it and pass its `updated_at` as `expected_updated_at`.' : '';
+	const guardedEdits = scoped && (tools.update_note || tools.update_memory) ? '\n- Before editing a ' + (retrievalVersion >= 5 && tools.update_url ? 'note, memory or URL' : 'note or memory') + ', read it and pass its `updated_at` as `expected_updated_at`.' : '';
 	const writeVisibility = retrievalVersion >= 3 ? '\n- A write with `search_pending: true` can be read by ID while search indexing is pending.' : '';
 	const receipts = retrievalVersion >= 4 ? ' Note and memory writes return receipts. Set \`return_full\` only if you need the saved body.' : '';
 	const windows = retrievalVersion >= 5 ? ' For a short plain text read, set a limit. Read the full source before editing.' : '';

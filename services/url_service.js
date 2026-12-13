@@ -181,7 +181,7 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 		title: 1, url: 1, description: 1, tags: 1, project: 1, crawl_enabled: 1, last_crawled: 1, updatedAt: 1,
 		...textWindowProjection('$text_content', range),
 	}).lean();
-	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_frontier -crawl_visited -screenshot -og_image').lean();
+	if (mcp) return Url.findOne({ _id: urlId, host_id, in_trash: { $ne: true } }).select('-crawl_resync -crawl_frontier -crawl_visited -screenshot -og_image').lean();
 	const doc = await Url.findOne({ _id: urlId, host_id }).lean();
 	return attachScreenshotUrl(doc);
 }
@@ -211,6 +211,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	if (data.crawl_enabled === true) update.page_cleanup_pending = null;
 	if (!changesSearchFields && data.crawl_enabled === undefined) throw Object.assign(new Error('Provide at least one URL field to update.'), { status: 400, code: 'empty_url_update' });
 	update.is_indexed = false;
+	if (ctx.expected_updated_at) update.updatedAt = new Date(Math.max(Date.now(), Date.parse(ctx.expected_updated_at) + 1));
 	if (current.obsidian_source?.file_id) update['obsidian_source.export_pending'] = randomUUID();
 
 	const before = ctx.user_id ? await Url.findOne({ _id: urlId, host_id }).lean() : null;
@@ -223,7 +224,7 @@ export async function updateUrl(host_id, urlId, data, ctx = {}) {
 		const apply = (session) => Url.findOneAndUpdate(
 			{ _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: update },
-			{ returnDocument: 'after', ...(session ? { session } : {}) },
+			{ returnDocument: 'after', ...(ctx.expected_updated_at ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);
 		urlDoc = write ? await write.publish(apply) : await apply();
 	} finally {

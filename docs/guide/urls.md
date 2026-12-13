@@ -55,4 +55,6 @@ Crawl-enabled URLs are processed by Crawlee's CheerioCrawler, which fetches the 
 
 Moving a saved URL to trash removes its crawled pages from search and stops scheduled crawling. Permanently deleting it also removes its stored crawl state.
 
+Choose **Resync now** to start a new crawl. If a page fails to load or indexing fails, you can still search its last indexed content.
+
 Overlapping crawls publish one at a time for each saved URL. A failed publication removes only its own search chunks. Cleanup failures are retained and retried by the scheduled crawler. Restoring a URL and crawling it again keeps the new pages safe from an older trash operation.

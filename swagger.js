@@ -1570,7 +1570,7 @@ const swaggerSpec = {
             get: {
                 tags: ['URLs'],
                 summary: 'Get a URL',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Supply offset or limit for a section of text with has_more, total_chars and next_offset.' }, ...textRangeParameters],
+                parameters: [{ name: 'full_metadata', in: 'query', schema: { type: 'boolean', default: false }, description: 'Include complete editable metadata in a windowed MCP read.' }, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Supply offset or limit for a section of text with has_more, total_chars and next_offset.' }, ...textRangeParameters],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1583,12 +1583,12 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Copy updatedAt from the last URL read to reject stale edits.' }, url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed when crawling was disabled.' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    409: { description: 'Save a different address as a new URL.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'The record changed since the last read, or the edit changes its address. Save a different address as a new URL.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
@@ -1656,10 +1656,10 @@ const swaggerSpec = {
             post: {
                 tags: ['URLs'],
                 summary: 'Resync crawled URL pages',
-                description: 'Deletes existing crawled page documents for this URL, then starts URL path crawling in the background.',
+                description: 'Starts a background crawl. Existing pages remain searchable until their replacements are ready.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 responses: {
-                    200: { description: 'Resync started', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed before resync.' } } } } } },
+                    200: { description: 'Resync started', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted_pages: { type: 'integer', description: 'Always zero. Starting a resync preserves the existing pages.' } } } } } },
                     400: { description: 'Crawling disabled', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },

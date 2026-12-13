@@ -604,7 +604,9 @@ router.get('/urls/:id', async (req, res) => {
 	const { mcp, range } = readOptions(req.query);
 	const url = await urlService.getUrl(req.host_id, req.params.id, { mcp, range });
 	if (!url) return res.status(404).json({ error: 'URL not found' });
-	res.json({ url: range ? compactMetadata(textRange(url, range)) : url });
+	if (!range) return res.json({ url });
+	const window = textRange(url, range);
+	res.json({ url: req.query.full_metadata === 'true' ? window : compactMetadata(window) });
 });
 
 router.get('/urls/:id/pages', async (req, res) => {
@@ -724,14 +726,8 @@ router.post('/urls/:id/resync', async (req, res) => {
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 	if (!url.crawl_enabled) return res.status(400).json({ error: 'Crawling is not enabled for this URL' });
 
-	try {
-		const deletedPages = await removeUrlPages(req.host_id, req.params.id);
-		crawlSite(url, { resetFailed: true }).catch((err) => log.error({ err }, 'Manual URL resync error'));
-		res.json({ message: 'URL crawl resync started', deleted_pages: deletedPages });
-	} catch (err) {
-		log.error({ err }, 'URL resync cleanup error');
-		res.status(500).json({ error: 'Failed to clear crawled pages before resync' });
-	}
+	crawlSite(url, { resetFailed: true }).catch((err) => log.error({ err }, 'Manual URL resync error'));
+	res.json({ message: 'URL crawl resync started', deleted_pages: 0 });
 });
 
 router.delete('/urls/:id/pages', async (req, res) => {
@@ -747,9 +743,16 @@ router.delete('/urls/:id/pages', async (req, res) => {
 	}
 });
 
-router.put('/urls/:id', async (req, res) => {
+function validRecordVersion(version) {
+	return typeof version === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(version) && Number.isFinite(Date.parse(version));
+}
+
+const updateSavedUrl = (guarded) => async (req, res) => {
+	const version = req.body.expected_updated_at;
+	if ((guarded || version !== undefined) && !validRecordVersion(version)) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
 	const before = req.body.crawl_enabled === true ? await Url.findOne({ host_id: req.host_id, _id: req.params.id }).select('crawl_enabled').lean() : null;
-	const url = await urlService.updateUrl(req.host_id, req.params.id, req.body, auditCtx(req));
+	const url = await urlService.updateUrl(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: version });
+	if (!url && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
 	if (!url) return res.status(404).json({ error: 'URL not found' });
 
 	const shouldStartFirstCrawl = req.body.crawl_enabled === true && url.crawl_enabled && !before?.crawl_enabled;
@@ -769,7 +772,11 @@ router.put('/urls/:id', async (req, res) => {
 	}
 
 	res.json({ url: urlWriteResult(req, url) });
-});
+};
+
+router.put('/urls/:id', updateSavedUrl(false));
+// An older server must reject a guarded write instead of ignoring the precondition.
+router.put('/urls/:id/guarded', updateSavedUrl(true));
 
 for (const [path, label, remove] of [
 	['/notes/:id', 'Note', noteService.deleteNote],
@@ -779,7 +786,7 @@ for (const [path, label, remove] of [
 ]) {
 	const removeRecord = (guarded) => async (req, res) => {
 		const version = req.query?.expected_updated_at;
-		if ((guarded || version !== undefined) && (typeof version !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(version) || !Number.isFinite(Date.parse(version)))) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
+		if ((guarded || version !== undefined) && !validRecordVersion(version)) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
 		const record = await remove(req.host_id, req.params.id, { ...auditCtx(req), compact: true, expected_updated_at: version });
 		if (!record && version) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before deleting.' });
 		if (!record) return res.status(404).json({ error: label + ' not found' });

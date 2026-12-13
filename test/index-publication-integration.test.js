@@ -241,6 +241,11 @@ test('MCP API guards edits and reads only active vault text for this account', i
 	assert.equal(readUrl.body.url.text_content, '🎉');
 	assert.equal(readUrl.body.url.next_offset, 2);
 	assert.equal(readUrl.body.url.total_chars, 4);
+	const editUrl = (title, path) => request('put', path, url._id, { body: { title, expected_updated_at: readUrl.body.url.updatedAt.toISOString() } });
+	const urlEdits = await Promise.all([editUrl('Left', '/urls/:id'), editUrl('Right', '/urls/:id/guarded')]);
+	assert.deepEqual(urlEdits.map(res => res.statusCode).sort(), [200, 409]);
+	assert.equal(urlEdits.find(res => res.statusCode === 409).body.code, 'stale_record');
+	assert.ok(urlEdits.find(res => res.statusCode === 200).body.url.updatedAt > readUrl.body.url.updatedAt);
 	await Url.updateOne({ _id: url._id }, { $set: { in_trash: true } });
 	assert.equal((await request('put', '/urls/:id', url._id, { body: { title: 'Ignored' } })).statusCode, 404);
 	const created = (await request('post', '/notes', '', { userId: owner, body: { title: 'HTML', content: '<p>First &amp; last</p><p>Second</p><script>ignore</script>', text_content: 'stale', project: project._id } })).body.note;

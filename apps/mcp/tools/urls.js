@@ -12,6 +12,7 @@ const FETCH_EXTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldH
  */
 export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
   const bounded = retrievalVersion >= 3;
+  const versioned = retrievalVersion >= 5;
   const writeQuery = bounded ? '?mcp=true' : '';
   return {
     save_url: {
@@ -29,7 +30,7 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
       handler: async (args) => {
         const { project_id, ...rest } = args;
         const { url, duplicate } = await api.post(`/urls${writeQuery}`, { ...rest, project: project_id || defaultProjectId });
-        return mcpIndexedWrite({ ...url, ...(typeof duplicate === 'boolean' ? { duplicate } : {}) });
+        return mcpIndexedWrite({ ...url, ...(typeof duplicate === 'boolean' ? { duplicate } : {}) }, { versioned });
       },
     },
 
@@ -44,11 +45,12 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
       inputSchema: {
         id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         ...(bounded ? MCP_READ_WINDOW_SCHEMA : {}),
+        ...(versioned ? { full_metadata: z.boolean().optional().describe('Read complete title, description and tags before editing. Text stays paginated.') } : {}),
       },
-      handler: async ({ id, offset = 0, limit = 4000 }) => {
+      handler: async ({ id, offset = 0, limit = 4000, full_metadata }) => {
         const window = bounded ? `&offset=${offset}&limit=${limit}` : '';
-        const { url } = await api.get(`/urls/${id}?mcp=true${window}`);
-        return mcpJson(url, { versioned: retrievalVersion >= 5 });
+        const { url } = await api.get(`/urls/${id}?mcp=true${window}${full_metadata ? '&full_metadata=true' : ''}`);
+        return mcpJson(url, { versioned });
       },
     },
 
@@ -79,11 +81,13 @@ export function urlTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL
         description: z.string().optional(),
         tags: z.array(z.string()).optional(),
         crawl_enabled: z.boolean().optional(),
+        ...(versioned ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
       },
       handler: async (args) => {
         const { id, ...data } = args;
-        const { url } = await api.put(`/urls/${id}${writeQuery}`, data);
-        return mcpIndexedWrite(url);
+        const guard = data.expected_updated_at ? '/guarded' : '';
+        const { url } = await api.put(`/urls/${id}${guard}${writeQuery}`, data);
+        return mcpIndexedWrite(url, { versioned });
       },
     },
 

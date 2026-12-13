@@ -59,7 +59,7 @@ In version 4, note and memory writes return a short receipt with the ID, project
 
 After a write, `search_pending: true` means the record is saved and indexing is still in progress. Keep the returned ID. Use the saved result or read by ID if you need to verify it immediately. Avoid repeating the write when search has no match yet.
 
-When you edit a note or memory, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
+When you edit a note, memory or saved URL, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
 Version 5 lets you pass a unique `idempotency_key` to `create_note` and `store_memory`. Reuse the key and original input after a timeout. The key belongs to one account, user and tool. A replay returns `duplicate: true`. If the input changes, the server returns `idempotency_conflict`. If the item moved, was trashed or no longer exists, check the original destination before creating another item. A `sync_warning` means the change was saved but Obsidian sync is pending.
 
@@ -267,9 +267,12 @@ Read a saved URL by ID. Version 3 returns up to 4,000 characters by default. Con
 | `id`      | string | yes      |
 | `offset`  | number | no (default 0) |
 | `limit`   | number | no (1 to 20,000) |
+| `full_metadata` | boolean | no (default false) |
+
+On v5, set `full_metadata: true` before editing tags or a long description. This returns the complete fields even when the preview shows `metadata_truncated: true`. Set `limit: 1` if you only need metadata.
 
 ### `update_url`
-Update a saved URL. If `cleanup_pending` is true, the URL was saved and the indexer will retry removing crawled pages. Keep the saved result and avoid repeating the edit.
+Update a saved URL. On v5, pass the latest `updated_at` from `read_url` as `expected_updated_at`. A successful edit returns a new `updated_at`. If `cleanup_pending` is true, the URL was saved and the indexer will retry removing crawled pages. Keep the saved result and avoid repeating the edit.
 
 | Parameter       | Type    | Required |
 | --------------- | ------- | -------- |
@@ -277,6 +280,8 @@ Update a saved URL. If `cleanup_pending` is true, the URL was saved and the inde
 | `title`         | string  | no       |
 | `description`   | string  | no       |
 | `crawl_enabled` | boolean | no       |
+| `tags` | string[] | no |
+| `expected_updated_at` | ISO timestamp | no |
 
 ### `delete_url`
 Delete a saved URL by ID.

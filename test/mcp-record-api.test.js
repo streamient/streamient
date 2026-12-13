@@ -3,6 +3,7 @@ import test from 'node:test';
 import api from '../routes/api.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
+import { accountWork } from '../modules/tenancy.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
 import { updateNote } from '../services/note_service.js';
@@ -111,6 +112,43 @@ test('URL duplicate responses omit the body and windowed URL reads select only r
 	const { description, ...fields } = result.body.url;
 	assert.equal(description.length, 400);
 	assert.deepEqual(fields, { _id: id, text_content: '😀', offset: 1, total_chars: 3, has_more: true, next_offset: 2, metadata_truncated: true });
+});
+
+test('explicit URL metadata reads preserve all editable fields with a bounded text window', async (t) => {
+	const record = { _id: id, title: 'T'.repeat(410), description: 'D'.repeat(500), tags: Array.from({ length: 25 }, (_, i) => 'tag' + i), total_chars: 3000, text_content: 'x' };
+	t.mock.method(Url, 'findOne', () => ({ select: () => ({ lean: async () => record }) }));
+	const query = { mcp: 'true', limit: '1' };
+	const compact = (await request('get', '/urls/:id', { query })).body.url;
+	assert.equal(compact.tags.length, 20);
+	assert.equal(compact.metadata_truncated, true);
+	const full = (await request('get', '/urls/:id', { query: { ...query, full_metadata: 'true' } })).body.url;
+	assert.deepEqual(full, { ...record, offset: 0, next_offset: 1, has_more: true });
+});
+
+test('manual resync does not delete pages when the crawl cannot start', async (t) => {
+	t.mock.method(Url, 'findOne', () => ({ lean: async () => ({ _id: id, host_id: host, url: 'https://example.org', crawl_enabled: true }) }));
+	const start = t.mock.method(accountWork, 'acquire', async () => { throw new Error('unavailable'); });
+	const reply = await request('post', '/urls/:id/resync');
+	assert.equal(start.mock.callCount(), 1);
+	assert.equal(reply.body.deleted_pages, 0);
+});
+
+test('guarded URL writes reject missing, invalid and stale versions before triggering crawl changes', async (t) => {
+	t.after(mockActiveProject());
+	const path = '/urls/:id/guarded';
+	for (const expected_updated_at of [undefined, null, '1', 'invalid']) {
+		assert.equal((await request('put', path, { body: { expected_updated_at, title: 'Denied' } })).statusCode, 400);
+	}
+	const version = '2099-01-01T00:00:00.000Z';
+	t.mock.method(Url, 'findOne', () => ({ select() { return this; }, lean: async () => ({ project: id }) }));
+	const write = t.mock.method(Url, 'findOneAndUpdate', async () => null);
+	const result = await request('put', path, { body: { expected_updated_at: version, crawl_enabled: false } });
+	assert.equal(result.statusCode, 409);
+	assert.equal(result.body.code, 'stale_record');
+	const [filter, update, options] = write.mock.calls[0].arguments;
+	assert.deepEqual(filter.updatedAt, new Date(version));
+	assert.equal(update.$set.updatedAt.getTime(), Date.parse(version) + 1);
+	assert.equal(options.timestamps, false);
 });
 
 test('MCP read limits reject invalid values before contacting storage', async () => {

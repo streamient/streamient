@@ -35,6 +35,10 @@ To search only by tag, supply an empty query explicitly.
 streamient-cli tools call search_knowledge --query= --tags release
 ```
 
+### Edit a saved URL safely
+
+Use `streamient-cli urls read <id> --full-metadata --limit 1` to get all tags and the current version. When you run `streamient-cli urls update`, pass the returned `updated_at` with `--expected-updated-at`. If the URL has changed, read it again before retrying.
+
 ## JSON, stdin, and files
 
 Use literal JSON:
