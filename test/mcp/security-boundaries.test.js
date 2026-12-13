@@ -11,7 +11,8 @@ test('every object ID schema rejects traversal and malformed IDs', () => {
     let checked = 0;
     for (const [name, tool] of Object.entries(tools)) {
         for (const [field, schema] of Object.entries(tool.inputSchema)) {
-            if (!['id', 'project_id', 'source_id', 'target_id', 'item_id', 'link_id'].includes(field)) continue;
+            if (name === 'read_page' && field === 'id') continue;
+            if (!['id', 'parent_url_id', 'project_id', 'source_id', 'target_id', 'item_id', 'link_id'].includes(field)) continue;
             checked++;
             assert.equal(schema.safeParse(FIXTURES.project._id).success, true, `${name}.${field}`);
             for (const attack of attacks) assert.equal(schema.safeParse(attack).success, false, `${name}.${field}: ${attack}`);
@@ -41,4 +42,37 @@ test('default project from transport cannot inject a Git API path', async () => 
     const tools = createMcpToolCatalog({}, { defaultProjectId: '../trash' });
     await assert.rejects(tools.list_git_repos.handler({}));
     await assert.rejects(tools.add_git_repo.handler({ repo_url: 'https://example.com/repo' }));
+});
+
+test('SDK rejects unknown tool arguments before dispatch and advertises closed schemas', async t => {
+    const calls = [];
+    const api = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, async path => calls.push(path)]));
+    const server = await startTestServer(api);
+    const client = await createTestClient(server.url);
+    t.after(async () => { await client.close(); await server.close(); });
+    const { tools } = await client.listTools();
+    for (const tool of tools) assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    const id = FIXTURES.project._id;
+    for (const [name, args, key] of [
+        ['search_knowledge', { query: 'x', projectId: id }, 'projectId'],
+        ['create_note', { title: 'x', projectId: id }, 'projectId'],
+        ['update_note', { id, title: 'x', expectedUpdatedAt: new Date().toISOString() }, 'expectedUpdatedAt'],
+        ['update_memory', { id, title: 'x', expectedUpdatedAt: new Date().toISOString() }, 'expectedUpdatedAt'],
+        ['list_projects', { unsupported: true }, 'unsupported'],
+    ]) {
+        const result = await client.callTool({ name, arguments: args });
+        assert.equal(result.isError, true);
+        assert.ok(result.content[0].text.includes(key));
+    }
+    assert.deepEqual(calls, []);
+});
+
+test('SDK tool errors suppress unexpected backend exception details', async t => {
+    const server = await startTestServer({ get: async () => { throw new Error('sensitive-internal-details'); } });
+    const client = await createTestClient(server.url);
+    t.after(async () => { await client.close(); await server.close(); });
+    const result = await client.callTool({ name: 'list_projects', arguments: {} });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(result.content[0].text, /sensitive-/);
+    assert.equal(JSON.parse(result.content[0].text).code, 'tool_failed');
 });

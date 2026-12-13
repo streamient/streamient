@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import config from '../config.js';
+import mongoose from '../model/mongoose.js';
 import { ObsidianUpload } from '../model/obsidian_upload.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import { ObsidianConnection } from '../model/obsidian_connection.js';
@@ -69,6 +70,7 @@ test('upload cleanup keeps a live directory omitted by a replica', async (t) => 
 });
 
 test('retention revalidates trash state atomically before clearing file content', async (t) => {
+	t.mock.method(mongoose.connection, 'transaction', async (callback) => callback('session'));
 	t.mock.method(ObsidianFile, 'find', () => { throw new Error('Must not save a stale trash snapshot'); });
 	t.mock.method(ObsidianFile, 'findOneAndUpdate', (filter) => { assert.equal(filter.in_trash, true); assert.ok(filter.trashed_at.$lte instanceof Date); return query(null); });
 	t.mock.method(ObsidianRevision, 'deleteMany', async () => ({}));
@@ -87,4 +89,25 @@ test('mobile orphan cleanup uses current write results rather than replica absen
 	t.mock.method(NoteImportUpload, 'findOneAndUpdate', (filter) => query({ _id: filter._id }));
 	assert.equal(await cleanupOrphanedImportFiles(), 0);
 	await access(path.join(directory, 'part'));
+});
+
+test('retention releases storage in the same transaction and aborts a missing connection update', async (t) => {
+	const sessions = [];
+	const session = {};
+	t.mock.method(mongoose.connection, 'transaction', async (callback) => callback(session));
+	t.mock.method(ObsidianFile, 'findOneAndUpdate', (filter, update, opts) => {
+		sessions.push(opts.session);
+		assert.equal(update.$set.blob, null);
+		assert.equal(update.$set.size, 0);
+		assert.equal(opts.returnDocument, 'before');
+		return query({ connection: 'connection', host_id: 'host', size: 20 });
+	});
+	t.mock.method(ObsidianConnection, 'updateOne', async (filter, update, opts) => {
+		assert.deepEqual(filter, { _id: 'connection', host_id: 'host' });
+		assert.deepEqual(update.$inc, { storage_bytes: -20 });
+		sessions.push(opts.session);
+		return { matchedCount: 0 };
+	});
+	await assert.rejects(cleanupObsidianRetention(), { code: 'connection_not_found' });
+	assert.deepEqual(sessions, [session, session]);
 });

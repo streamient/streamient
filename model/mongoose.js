@@ -15,6 +15,11 @@ export function queryForSave(query) {
 	return typeof query?.lean === 'function' ? query.lean(false) : query;
 }
 
+export function textWindowProjection(field, { offset, limit }) {
+	const text = { $ifNull: [field, ''] };
+	return { text_content: { $substrCP: [text, Math.min(offset, 2147483647), limit] }, total_chars: { $strLenCP: text } };
+}
+
 function applySchemaDefaults(schema) {
 	if (schema[STREAMIENT_SCHEMA_DEFAULTS]) return;
 	schema[STREAMIENT_SCHEMA_DEFAULTS] = true;

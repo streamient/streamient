@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import config from '../config.js';
 import { SearchFilters } from './search_filters.js';
-import { searchCollection } from './typesense.js';
+import { compactSearchHit, searchCollection } from './typesense.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -14,9 +14,10 @@ import * as urls from '../services/url_service.js';
 import * as emails from '../services/email_ingest_service.js';
 
 export class SearchResults {
-	constructor(hostId, { includeEmails = true, models, search = searchCollection, secret = config.sessionSecret } = {}) {
+	constructor(hostId, { includeEmails = true, excludeProjectId, models, search = searchCollection, secret = config.sessionSecret } = {}) {
 		this.hostId = hostId;
 		this.includeEmails = includeEmails;
+		this.excludeProjectId = excludeProjectId;
 		this.models = models || { notes: Note, memory: Memory, urls: Url, emails: Email, vault_files: ObsidianFile };
 		this.search = search;
 		this.secret = secret;
@@ -29,41 +30,57 @@ export class SearchResults {
 		return createHmac('sha256', this.secret).update(JSON.stringify([String(this.hostId), item.type, item.id, item.version, SearchFilters.parse(filters)])).digest('hex');
 	}
 
-	row(type, doc, filters) {
+	row(type, doc, filters, selectionOnly = false) {
 		const value = doc.toObject ? doc.toObject() : doc;
 		const id = String(value.source_id || value._id || value.id);
 		const version = value.updatedAt ? new Date(value.updatedAt).toISOString() : String(value.updated_at || value.crawled_at || '');
-		const item = { id, type, _type: type, title: value.title || value.subject || value.url || value.path || 'Untitled', project_id: String(value.project || value.project_id || ''), tags: value.tags || [], updated_at: value.updatedAt ? Math.floor(new Date(value.updatedAt).getTime() / 1000) : value.updated_at || value.crawled_at, version, excerpt: String(value.text_content || value.content || value.description || '').replace(/<[^>]*>/g, '').slice(0, 260), url: value.url || '', parent_url_id: value.parent_url_id || '', actions: type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
+		const item = { id, type, version, actions: type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
 		item.ticket = this.ticket(item, filters);
-		return item;
+		if (selectionOnly) return item;
+		return { ...item, _type: type, title: value.title || value.subject || value.url || value.path || 'Untitled', project_id: String(value.project || value.project_id || ''), tags: value.tags || [], updated_at: value.updatedAt ? Math.floor(new Date(value.updatedAt).getTime() / 1000) : value.updated_at || value.crawled_at, excerpt: String(value.text_content || value.content || value.description || '').replace(/<[^>]*>/g, '').slice(0, 260), url: value.url || '', parent_url_id: value.parent_url_id || '' };
 	}
 
-	async collection(type, filters, page, perPage) {
+	async collection(type, filters, page, perPage, selectionOnly = false, knownCount) {
 		const Model = this.models[type];
 		const mongo = SearchFilters.mongo(this.hostId, filters);
+		if (this.excludeProjectId && !mongo.project) mongo.project = { $ne: this.excludeProjectId };
 		if (!filters.query && Model) {
-			const [found, docs] = await Promise.all([Model.countDocuments(mongo), Model.find(mongo).select('-embedding -content -text_content -attachment_text_content -html_content').sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
-			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters) })) };
+			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
+			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
+			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) })) };
 		}
-		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by: SearchFilters.typesense(filters), page, perPage, paginate: true, strict: true });
+		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
+		const filter_by = [SearchFilters.typesense(filters), this.excludeProjectId && 'project_id:!=' + SearchFilters.exact(this.excludeProjectId)].filter(Boolean).join(' && ');
+		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by, page, perPage, paginate: true, strict: true, ...projection });
 		let hits = indexed.hits || [];
 		if (Model && hits.length) {
 			const ids = hits.map((hit) => hit.document.source_id || hit.document.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
-			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select('-embedding -html_content').lean();
+			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select(selectionOnly ? '_id updatedAt' : '-embedding -html_content -attachment_text_content').lean();
 			const byId = new Map(docs.map((doc) => [String(doc._id), doc]));
+			const pattern = type === 'emails' && !selectionOnly ? new RegExp(RegExp.escape(filters.query), 'iu') : null;
 			hits = hits.flatMap((hit) => {
 				const doc = byId.get(String(hit.document.source_id || hit.document.id));
-				return doc ? [{ document: this.row(type, doc, filters) }] : [];
+				if (!doc) return [];
+				const item = this.row(type, doc, filters, selectionOnly);
+				if (pattern && hit.document.attachment_text_content) {
+					const { match_field, match_offset, excerpt } = compactSearchHit(hit, (text) => text.search(pattern)).document;
+					if (match_field === 'attachment_text_content') Object.assign(item, { match_field, match_offset, excerpt });
+				}
+				return [{ document: item }];
 			});
-		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters) }));
+		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters, selectionOnly) }));
 		return { found: indexed.found || 0, page, hits };
 	}
 
-	async list(input = {}, allowedTypes = Object.keys(SearchResults.fields)) {
+	types(filters, allowedTypes = Object.keys(SearchResults.fields)) {
+		return allowedTypes.filter((type) => (this.includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
+	}
+
+	async list(input = {}, allowedTypes) {
 		const filters = SearchFilters.parse(input);
 		const page = Math.max(1, Math.floor(Number(input.page) || 1));
 		const perPage = Math.min(100, Math.max(1, Math.floor(Number(input.per_page) || 10)));
-		const types = allowedTypes.filter((type) => (this.includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
+		const types = this.types(filters, allowedTypes);
 		const collections = await Promise.all(types.map(async (type) => [type, await this.collection(type, filters, page, perPage)]));
 		const results = Object.fromEntries(collections);
 		const items = collections.flatMap(([, data]) => data.hits.map((hit) => hit.document));
@@ -73,16 +90,34 @@ export class SearchResults {
 	}
 
 	async selection(input) {
-		const items = new Map();
-		let page = 1;
-		let pages = 1;
-		do {
-			const result = await this.list({ ...input, page, per_page: 100 });
-			pages = result.pages;
-			for (const item of result.items) items.set(item.type + ':' + item.id, { id: item.id, type: item.type, version: item.version, ticket: item.ticket, actions: item.actions });
-			page++;
-		} while (page <= pages);
-		return [...items.values()];
+		const filters = SearchFilters.parse(input);
+		const batchSize = 100;
+		const collections = await Promise.all(this.types(filters).map(async (type) => {
+			const items = new Map();
+			let count;
+			let page = 1;
+			do {
+				const result = await this.collection(type, filters, page, batchSize, true, count);
+				count = result.found;
+				for (const { document } of result.hits) items.set(document.id, document);
+			} while (page++ * batchSize < count);
+			return [...items.values()];
+		}));
+		return collections.flat();
+	}
+
+	// Re-read only the displayed cards, in batches, before asking for move confirmation.
+	async movePreview(items, projectId) {
+		const filters = SearchFilters.parse({ project_id: projectId });
+		const mongo = SearchFilters.mongo(this.hostId, filters);
+		const groups = Object.groupBy(items, (item) => item.type);
+		const rows = await Promise.all(this.types(filters, Object.keys(SearchResults.operations)).map(async (type) => {
+			const ids = groups[type]?.map((item) => item.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
+			if (!ids?.length) return [];
+			const docs = await this.models[type].find({ ...mongo, _id: { $in: ids } }).select('title subject url project updatedAt tags').lean();
+			return docs.filter((doc) => doc.project && doc.updatedAt && String(doc.project) !== this.excludeProjectId).map((doc) => this.row(type, doc, filters));
+		}));
+		return rows.flat();
 	}
 
 	async refresh(input) {

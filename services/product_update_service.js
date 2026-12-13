@@ -40,10 +40,11 @@ function safeHttpUrl(value) {
 
 function mapGhostPost(post, overrides = {}) {
 	const settings = productUpdateConfig(overrides);
-	const ghostId = String(post?.id || '').trim();
-	const title = String(post?.title || '').trim();
-	const slug = String(post?.slug || '').trim();
-	const publishedAt = new Date(post?.published_at || '');
+	if (typeof post?.id !== 'string' || typeof post.title !== 'string' || typeof post.slug !== 'string' || typeof post.published_at !== 'string') return null;
+	const ghostId = post.id.trim();
+	const title = post.title.trim();
+	const slug = post.slug.trim();
+	const publishedAt = new Date(post.published_at);
 	if (!ghostId || !title || !slug || Number.isNaN(publishedAt.getTime())) return null;
 	const excerpt = striptags(String(post.custom_excerpt || post.excerpt || '')).trim();
 	return {
@@ -65,26 +66,48 @@ async function fetchGhostJson(fetchImpl, url) {
 	return response.json();
 }
 
+function readGhostPagination(pagination, page, count) {
+	if (pagination === undefined) return null;
+	const invalid = () => new Error(`Ghost Content API returned invalid pagination on page ${page}`);
+	if (!pagination || typeof pagination !== 'object' || Array.isArray(pagination)) throw invalid();
+	const { pages, total, limit = GHOST_PAGE_LIMIT } = pagination;
+	if (!Number.isSafeInteger(pages) || pages < 0 || page > Math.max(1, pages) || !Number.isSafeInteger(limit) || limit < 1 || limit > GHOST_PAGE_LIMIT) throw invalid();
+	if (pagination.page !== undefined && pagination.page !== page) throw invalid();
+	if (pagination.next !== undefined && pagination.next !== (page < pages ? page + 1 : null)) throw invalid();
+	if (pagination.prev !== undefined && pagination.prev !== (page > 1 ? page - 1 : null)) throw invalid();
+	if (count > limit || (page < pages && count !== limit) || (page > 1 && count === 0) || (pages === 0 && count !== 0)) throw invalid();
+	if (total !== undefined) {
+		if (!Number.isSafeInteger(total) || total < 0 || Math.max(1, pages) !== Math.max(1, Math.ceil(total / limit)) || count !== Math.min(limit, total - (page - 1) * limit)) throw invalid();
+	}
+	return { pages, total, limit };
+}
+
 export async function syncProductUpdates({ fetchImpl = fetch, productUpdateModel = ProductUpdate, config: configOverrides = {} } = {}) {
 	const settings = productUpdateConfig(configOverrides);
 	if (!settings.contentApiKey) return { enabled: false, fetched: 0, upserted: 0, deactivated: 0 };
 
-	const mappedById = new Map();
-	let page = 1;
-	let totalPages = 1;
-	do {
+	const updates = [];
+	const ghostIds = new Set();
+	let previousPagination;
+	for (let page = 1; ; page++) {
 		const payload = await fetchGhostJson(fetchImpl, buildGhostPostsUrl(page, settings));
-		if (!Array.isArray(payload?.posts)) throw new Error('Ghost Content API returned an invalid posts payload');
+		if (!Array.isArray(payload?.posts) || payload.posts.length > GHOST_PAGE_LIMIT) throw new Error('Ghost Content API returned an invalid posts payload');
+		const { meta, errors } = payload;
+		if (errors !== undefined && (!Array.isArray(errors) || errors.length)) throw new Error('Ghost Content API returned errors alongside posts');
+		if (meta !== undefined && (!meta || typeof meta !== 'object' || Array.isArray(meta))) throw new Error(`Ghost Content API returned invalid pagination on page ${page}`);
+		const pagination = readGhostPagination(meta?.pagination, page, payload.posts.length);
+		if (page > 1 && (previousPagination?.pages !== pagination?.pages || previousPagination?.total !== pagination?.total || previousPagination?.limit !== pagination?.limit)) throw new Error(`Ghost Content API returned inconsistent pagination on page ${page}`);
+		previousPagination = pagination;
 		for (const post of payload.posts) {
 			const mapped = mapGhostPost(post, settings);
-			if (mapped) mappedById.set(mapped.ghost_id, mapped);
+			if (!mapped) throw new Error(`Ghost Content API returned an invalid post on page ${page}`);
+			if (ghostIds.has(mapped.ghost_id)) throw new Error(`Ghost Content API returned a duplicate post on page ${page}`);
+			ghostIds.add(mapped.ghost_id);
+			updates.push(mapped);
 		}
-		const reportedPages = Number(payload?.meta?.pagination?.pages);
-		totalPages = Number.isInteger(reportedPages) && reportedPages > 0 ? reportedPages : (payload.posts.length === GHOST_PAGE_LIMIT ? page + 1 : page);
-		page += 1;
-	} while (page <= totalPages);
+		if (pagination ? page >= pagination.pages : payload.posts.length < GHOST_PAGE_LIMIT) break;
+	}
 
-	const updates = [...mappedById.values()];
 	let bulkResult = null;
 	if (updates.length) {
 		bulkResult = await productUpdateModel.bulkWrite(updates.map((update) => ({
@@ -96,7 +119,7 @@ export async function syncProductUpdates({ fetchImpl = fetch, productUpdateModel
 		})), { ordered: false });
 	}
 
-	const activeGhostIds = updates.map((update) => update.ghost_id);
+	const activeGhostIds = [...ghostIds];
 	const staleQuery = activeGhostIds.length ? { active: true, ghost_id: { $nin: activeGhostIds } } : { active: true };
 	const staleResult = await productUpdateModel.updateMany(staleQuery, { $set: { active: false, show_modal: false } });
 	return {

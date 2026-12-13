@@ -52,16 +52,18 @@ export class CliArgumentParser {
 			const equalsAt = token.indexOf('=');
 			const rawName = token.slice(2, equalsAt === -1 ? undefined : equalsAt);
 			const inlineValue = equalsAt === -1 ? undefined : token.slice(equalsAt + 1);
+			const next = argv[index + 1];
+			const hasNextValue = next !== undefined && !next.startsWith('--') && next !== '-h' && next !== '-v';
 			if (rawName === 'token') throw usageError('UNSAFE_TOKEN_OPTION', 'Do not pass secrets with --token; use --account or --token-env');
 			if (rawName === 'file') {
-				const value = inlineValue ?? argv[++index];
+				const value = inlineValue ?? (hasNextValue ? argv[++index] : undefined);
 				if (!value) throw usageError('MISSING_OPTION_VALUE', '--file requires field=path');
 				options.files.push(value);
 				continue;
 			}
 			if (VALUE_OPTIONS.has(rawName)) {
-				const value = inlineValue ?? argv[++index];
-				if (value === undefined) throw usageError('MISSING_OPTION_VALUE', `--${rawName} requires a value`);
+				const value = inlineValue ?? (hasNextValue ? argv[++index] : undefined);
+				if (!value?.trim()) throw usageError('MISSING_OPTION_VALUE', `--${rawName} requires a value`);
 				if (rawName === 'project-id') options.projectId = value;
 				else if (rawName === 'token-env') options.tokenEnv = value;
 				else if (rawName === 'timeout') options.timeout = Number(value);
@@ -77,7 +79,7 @@ export class CliArgumentParser {
 			const negative = rawName.startsWith('no-');
 			const name = negative ? rawName.slice(3) : rawName;
 			let value = negative ? false : inlineValue;
-			if (value === undefined && argv[index + 1] !== undefined && !argv[index + 1].startsWith('--')) value = argv[++index];
+			if (value === undefined && hasNextValue) value = argv[++index];
 			if (value === undefined) value = true;
 			const values = flags.get(name) || [];
 			values.push(value);
@@ -149,6 +151,7 @@ export class ToolArgumentBuilder {
 
 	coerceScalar(name, value, schema) {
 		const type = valueType(schema);
+		if (type !== 'boolean' && typeof value === 'boolean') throw usageError('MISSING_OPTION_VALUE', `--${name.replace(/_/g, '-')} requires a value`);
 		let output = value;
 		if (type === 'boolean') {
 			if (value === true || value === false) output = value;
@@ -156,7 +159,7 @@ export class ToolArgumentBuilder {
 			else throw usageError('INVALID_BOOLEAN', `${name} must be true or false`);
 		} else if (type === 'number' || type === 'integer') {
 			output = Number(value);
-			if (!Number.isFinite(output) || type === 'integer' && !Number.isInteger(output)) throw usageError('INVALID_NUMBER', `${name} must be a valid ${type}`);
+			if (value.trim() === '' || !Number.isFinite(output) || type === 'integer' && !Number.isInteger(output)) throw usageError('INVALID_NUMBER', `${name} must be a valid ${type}`);
 		} else if (type === 'object') {
 			try {
 				output = JSON.parse(value);
@@ -174,7 +177,7 @@ export class ToolArgumentBuilder {
 
 	validateInput(input, schema) {
 		for (const required of schema.required || []) {
-			if (input[required] === undefined || input[required] === null || input[required] === '') throw usageError('MISSING_REQUIRED_ARGUMENT', `Missing required argument: ${required}`);
+			if (!Object.hasOwn(input, required) || input[required] === undefined) throw usageError('MISSING_REQUIRED_ARGUMENT', `Missing required argument: ${required}`);
 		}
 		for (const key of Object.keys(input)) {
 			if (schema.properties && !schema.properties[key]) throw usageError('UNKNOWN_ARGUMENT', `Unknown tool argument: ${key}`);
@@ -196,6 +199,7 @@ export class ToolArgumentBuilder {
 		if (schema.enum && !schema.enum.includes(value)) throw usageError('INVALID_ENUM', `${name} must be one of: ${schema.enum.join(', ')}`);
 		if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) throw usageError('ARGUMENT_TOO_SMALL', `${name} must be at least ${schema.minimum}`);
 		if (typeof value === 'number' && schema.maximum !== undefined && value > schema.maximum) throw usageError('ARGUMENT_TOO_LARGE', `${name} must be at most ${schema.maximum}`);
+		if (typeof value === 'string' && schema.minLength !== undefined && value.length < schema.minLength) throw usageError('ARGUMENT_TOO_SHORT', `${name} must contain at least ${schema.minLength} characters`);
 		if (typeof value === 'string' && schema.maxLength !== undefined && value.length > schema.maxLength) throw usageError('ARGUMENT_TOO_LONG', `${name} must contain at most ${schema.maxLength} characters`);
 	}
 }

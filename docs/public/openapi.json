@@ -786,6 +786,11 @@
           "content": {
             "type": "string"
           },
+          "sync_warning": {
+            "type": "string",
+            "readOnly": true,
+            "description": "MCP reads return the current note without Markdown during a pending vault export. Read again after sync before editing Markdown."
+          },
           "markdown_content": {
             "type": "string",
             "readOnly": true,
@@ -1000,6 +1005,27 @@
           "attachment_text_content": {
             "type": "string"
           },
+          "attachment_text": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "total_chars": {
+                "type": "integer"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "next_offset": {
+                "type": "integer",
+                "nullable": true
+              }
+            }
+          },
           "excerpt": {
             "type": "string",
             "description": "Compact list excerpt. Typesense-backed list rows return this without Mongo hydration."
@@ -1203,7 +1229,8 @@
             "description": "Masked — never returned in full"
           },
           "sync_interval": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 5
           },
           "enabled": {
             "type": "boolean"
@@ -1232,7 +1259,8 @@
             "type": "boolean"
           },
           "commit_history_days": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "last_commit_synced_at": {
             "type": "string",
@@ -2952,6 +2980,16 @@
           "Projects"
         ],
         "summary": "List projects",
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return only active project IDs, names, colors and default status."
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -3042,6 +3080,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return only active project IDs, names, colors and default status."
           }
         ],
         "responses": {
@@ -3472,7 +3518,8 @@
                   },
                   "email": {
                     "type": "string",
-                    "format": "email"
+                    "format": "email",
+                    "description": "Requests a single-use confirmation link at the new address. The current address stays active until confirmed within 15 minutes."
                   },
                   "timezone": {
                     "type": "string",
@@ -3539,6 +3586,9 @@
                   "properties": {
                     "user": {
                       "$ref": "#/components/schemas/UserProfile"
+                    },
+                    "email_change_pending": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4073,6 +4123,19 @@
             }
           }
         },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
+          }
+        ],
         "responses": {
           "201": {
             "description": "Created",
@@ -4115,6 +4178,34 @@
               "default": false
             },
             "description": "Include original Markdown for Obsidian-synced notes."
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -4143,7 +4234,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Omit both for a full read."
       },
       "put": {
         "tags": [
@@ -4158,6 +4250,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
           }
         ],
         "requestBody": {
@@ -4167,6 +4270,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -4176,7 +4284,7 @@
                   },
                   "markdown_content": {
                     "type": "string",
-                    "description": "Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied."
+                    "description": "Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields."
                   },
                   "text_content": {
                     "type": "string"
@@ -4222,7 +4330,7 @@
             }
           },
           "409": {
-            "description": "Obsidian-synced content requires markdown_content; returns code markdown_required.",
+            "description": "The record changed (stale_record) or synced content requires Markdown (markdown_required).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4447,6 +4555,19 @@
             }
           }
         },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
+          }
+        ],
         "responses": {
           "201": {
             "description": "Created",
@@ -4480,6 +4601,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -4508,7 +4657,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Omit both for a full read."
       },
       "put": {
         "tags": [
@@ -4523,6 +4673,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            },
+            "description": "Use compact to get a write receipt without the record body."
           }
         ],
         "requestBody": {
@@ -4532,6 +4693,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -4571,6 +4737,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The record changed. Read it again before editing."
           }
         }
       },
@@ -4782,7 +4951,7 @@
           "Emails"
         ],
         "summary": "List emails",
-        "description": "Typesense-backed mailbox results grouped by thread_key and ordered by email created date descending. Mongo is used for detail, thread, and write paths only.",
+        "description": "Returns one message per thread, newest first. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -4822,6 +4991,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "continuation",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Use instead of page or offset. Expires after two minutes."
           }
         ],
         "responses": {
@@ -4837,11 +5030,25 @@
                       "items": {
                         "$ref": "#/components/schemas/Email"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "next_page": {
+                      "type": "integer",
+                      "nullable": true
                     }
                   }
                 }
               }
             }
+          },
+          "409": {
+            "description": "invalid_email_cursor. Restart at page 1."
           }
         }
       },
@@ -4850,6 +5057,7 @@
           "Emails"
         ],
         "summary": "Ingest an email (raw or parsed)",
+        "description": "Repeat deliveries preserve the saved message and mailbox. A link_warning means the email was saved but some thread links failed after retry.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4902,8 +5110,36 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The message already exists in another project or a concurrent import saved it. MCP retries return email_in_trash for a matching message in Trash.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use the MCP projection."
+          },
+          {
+            "name": "return_full",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Use false with mcp=true to request a compact receipt."
+          }
+        ]
       }
     },
     "/emails/ids": {
@@ -4975,6 +5211,72 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Omit raw attachment text."
+          },
+          {
+            "name": "include_attachment_text",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Return a window of extracted attachment text."
+          },
+          {
+            "name": "attachment_offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Requires include_attachment_text. Counts Unicode code points."
+          },
+          {
+            "name": "attachment_limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            },
+            "description": "Requires include_attachment_text."
+          },
+          {
+            "name": "attachment_only",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Requires include_attachment_text. Returns only IDs and the attachment section."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
           }
         ],
         "responses": {
@@ -4993,6 +5295,9 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid attachment window"
+          },
           "404": {
             "description": "Not found",
             "content": {
@@ -5003,7 +5308,8 @@
               }
             }
           }
-        }
+        },
+        "description": " With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true. Body pagination is inside body_text. Omit body parameters for attachment_only."
       },
       "put": {
         "tags": [
@@ -5176,7 +5482,6 @@
           {
             "name": "order",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "string",
               "enum": [
@@ -5185,26 +5490,92 @@
               ],
               "default": "asc"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Return one page of message summaries."
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          },
+          {
+            "name": "thread_snapshot",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "With mcp=true, reuse a validated thread order when available."
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Full conversation or a page of summaries with mcp=true",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "thread": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Email"
-                      }
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Email"
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "emails": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "page": {
+                              "type": "integer"
+                            },
+                            "limit": {
+                              "type": "integer"
+                            },
+                            "total": {
+                              "type": "integer"
+                            },
+                            "has_more": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      ]
                     }
                   }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid page or limit"
           }
         }
       }
@@ -5311,6 +5682,17 @@
           "URLs"
         ],
         "summary": "Save a URL",
+        "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Return saved URL metadata without extracted text or rendered HTML."
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -5378,6 +5760,9 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "duplicate": {
+                      "type": "boolean"
+                    },
                     "url": {
                       "$ref": "#/components/schemas/Url"
                     }
@@ -5397,11 +5782,49 @@
         "summary": "Get a URL",
         "parameters": [
           {
+            "name": "full_metadata",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Include complete editable metadata in a windowed MCP read."
+          },
+          {
             "name": "id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Supply offset or limit for a section of text with has_more, total_chars and next_offset."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
             }
           }
         ],
@@ -5438,7 +5861,7 @@
           "URLs"
         ],
         "summary": "Update a URL",
-        "description": "Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.",
+        "description": "Save a new URL to change the address. Set crawl_enabled to false to stop crawling and remove crawled pages. When cleanup_pending is true, the edit succeeded and the indexer will retry cleanup.",
         "parameters": [
           {
             "name": "id",
@@ -5447,6 +5870,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Return saved URL metadata without extracted text or rendered HTML."
           }
         ],
         "requestBody": {
@@ -5456,6 +5888,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                  },
                   "url": {
                     "type": "string",
                     "format": "uri"
@@ -5505,6 +5942,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The record changed since the last read, or the edit changes its address. Save a different address as a new URL.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5646,6 +6093,56 @@
         }
       }
     },
+    "/vault-files/{id}": {
+      "get": {
+        "tags": [
+          "Obsidian Sync"
+        ],
+        "summary": "Read extracted text from a vault file",
+        "description": "Use the ID from a vault_files search hit. Follow next_offset while has_more is true. Markdown sources use their own record endpoints.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File metadata, text_content, offset, total_chars, next_offset and has_more."
+          },
+          "400": {
+            "description": "Invalid ID or text range."
+          },
+          "404": {
+            "description": "Vault file not found."
+          }
+        }
+      }
+    },
     "/urls/{id}/pages/{pageId}": {
       "get": {
         "tags": [
@@ -5654,6 +6151,35 @@
         "summary": "Get indexed crawled-page text",
         "description": "Returns one crawled page with its full indexed text reconstructed from ordered, overlapping Typesense chunks.",
         "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Use offset and limit to return a section with next_offset and has_more."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Unicode code point offset."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20000,
+              "default": 4000
+            }
+          },
           {
             "name": "id",
             "in": "path",
@@ -5716,7 +6242,7 @@
           "URLs"
         ],
         "summary": "Resync crawled URL pages",
-        "description": "Deletes existing crawled page documents for this URL, then starts URL path crawling in the background.",
+        "description": "Starts a background crawl. Existing pages remain searchable until their replacements are ready.",
         "parameters": [
           {
             "name": "id",
@@ -5740,7 +6266,7 @@
                     },
                     "deleted_pages": {
                       "type": "integer",
-                      "description": "Number of crawled page documents removed before resync."
+                      "description": "Always zero. Starting a resync preserves the existing pages."
                     }
                   }
                 }
@@ -5934,7 +6460,7 @@
           "Batch"
         ],
         "summary": "Get total item count for select-all",
-        "description": "Returns the total number of items of a given type, optionally filtered by project. Uses Typesense for performance.",
+        "description": "Review active records of one type, optionally within a project. Use the database count, timestamp and selection token together for a select-all action.",
         "parameters": [
           {
             "name": "type",
@@ -5968,9 +6494,23 @@
                   "type": "object",
                   "properties": {
                     "count": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "selected_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "selection_token": {
+                      "type": "string",
+                      "description": "Copy this value and the matching count and timestamp from GET /batch/count."
                     }
-                  }
+                  },
+                  "required": [
+                    "count",
+                    "selected_at",
+                    "selection_token"
+                  ]
                 }
               }
             }
@@ -6005,7 +6545,17 @@
                     "type": "array",
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "description": "Explicit selection. Omit for select-all."
+                  },
+                  "expected_updated_at": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                    },
+                    "description": "Map each selected ID to the edit timestamp you reviewed. Required for explicit moves and deletions."
                   },
                   "visible_ids": {
                     "type": "array",
@@ -6014,19 +6564,68 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only"
+                    "description": "Return outcomes for these IDs. Pass an empty array for counts only."
                   },
                   "all": {
                     "type": "boolean",
-                    "description": "When true, delete all items of the given type (ids is ignored)"
+                    "description": "Set true only for a reviewed selection from GET /batch/count."
                   },
                   "filterProject": {
                     "type": "string",
-                    "description": "Filter by project ID when all=true"
+                    "description": "Pass the same source project used to count items."
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "selected_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "selection_token": {
+                    "type": "string",
+                    "description": "Copy this value and the matching count and timestamp from GET /batch/count."
                   }
                 },
                 "required": [
                   "type"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "ids",
+                      "expected_updated_at"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          false
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "all",
+                      "count",
+                      "selected_at",
+                      "selection_token"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          true
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "ids"
+                      ]
+                    }
+                  }
                 ]
               }
             }
@@ -6057,6 +6656,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid selection or missing record versions"
+          },
+          "409": {
+            "description": "Refresh the selection and review it again before retrying."
           }
         }
       }
@@ -6088,7 +6693,17 @@
                     "type": "array",
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "description": "Explicit selection. Omit for select-all."
+                  },
+                  "expected_updated_at": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                    },
+                    "description": "Map each selected ID to the edit timestamp you reviewed. Required for explicit moves and deletions."
                   },
                   "visible_ids": {
                     "type": "array",
@@ -6097,23 +6712,73 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only"
+                    "description": "Return outcomes for these IDs. Pass an empty array for counts only."
                   },
                   "all": {
                     "type": "boolean",
-                    "description": "When true, move all items of the given type (ids is ignored)"
+                    "description": "Set true only for a reviewed selection from GET /batch/count."
                   },
                   "filterProject": {
                     "type": "string",
-                    "description": "Filter by source project ID when all=true"
+                    "description": "Pass the same source project used to count items."
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "selected_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "selection_token": {
+                    "type": "string",
+                    "description": "Copy this value and the matching count and timestamp from GET /batch/count."
                   },
                   "project": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Destination project ID"
                   }
                 },
                 "required": [
                   "type",
                   "project"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "ids",
+                      "expected_updated_at"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          false
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "all",
+                      "count",
+                      "selected_at",
+                      "selection_token"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          true
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "ids"
+                      ]
+                    }
+                  }
                 ]
               }
             }
@@ -6144,6 +6809,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid selection or missing record versions"
+          },
+          "409": {
+            "description": "Refresh the selection and review it again before retrying."
           }
         }
       }
@@ -6175,7 +6846,17 @@
                     "type": "array",
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "description": "Explicit selection. Omit for select-all."
+                  },
+                  "expected_updated_at": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                    },
+                    "description": "Map each selected ID to the edit timestamp you reviewed. Required for explicit moves and deletions."
                   },
                   "visible_ids": {
                     "type": "array",
@@ -6184,23 +6865,72 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only"
+                    "description": "Return outcomes for these IDs. Pass an empty array for counts only."
                   },
                   "all": {
                     "type": "boolean",
-                    "description": "When true, copy all items of the given type (ids is ignored)"
+                    "description": "Set true only for a reviewed selection from GET /batch/count."
                   },
                   "filterProject": {
                     "type": "string",
-                    "description": "Filter by source project ID when all=true"
+                    "description": "Pass the same source project used to count items."
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "selected_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "selection_token": {
+                    "type": "string",
+                    "description": "Copy this value and the matching count and timestamp from GET /batch/count."
                   },
                   "project": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Destination project ID"
                   }
                 },
                 "required": [
                   "type",
                   "project"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "ids"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          false
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "all",
+                      "count",
+                      "selected_at",
+                      "selection_token"
+                    ],
+                    "properties": {
+                      "all": {
+                        "type": "boolean",
+                        "enum": [
+                          true
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "ids"
+                      ]
+                    }
+                  }
                 ]
               }
             }
@@ -6231,6 +6961,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid selection or missing record versions"
+          },
+          "409": {
+            "description": "Refresh the selection and review it again before retrying."
           }
         }
       }
@@ -6326,7 +7062,8 @@
         "tags": [
           "Search"
         ],
-        "summary": "Search knowledge (notes + memories + URLs + emails + pages)",
+        "summary": "Search notes, memories, URLs, emails, pages and vault files",
+        "description": "Set options.mcp to true for compact results, mode, max_results and cursor. Inline types cannot expand explicit MCP types. For capped searches across collections, send next_cursor as cursor with the same filters and limits instead of page. Restart after five minutes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6346,8 +7083,29 @@
                     "type": "integer",
                     "description": "Results per collection (default 5)"
                   },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "keyword",
+                      "semantic"
+                    ]
+                  },
+                  "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
                   "options": {
-                    "type": "object"
+                    "type": "object",
+                    "properties": {
+                      "mcp": {
+                        "type": "boolean"
+                      }
+                    }
                   },
                   "tags": {
                     "type": "array",
@@ -6396,6 +7154,9 @@
                   "properties": {
                     "results": {
                       "type": "object"
+                    },
+                    "next_cursor": {
+                      "type": "string"
                     }
                   }
                 }
@@ -6404,6 +7165,9 @@
           },
           "400": {
             "description": "Invalid search filters"
+          },
+          "409": {
+            "description": "Search changed or returned an incomplete page. Restart at page 1."
           }
         }
       }
@@ -7426,7 +8190,7 @@
           "AI Chat"
         ],
         "summary": "AI-powered chat with streaming SSE response",
-        "description": "Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. A final \"done\" event contains metadata (conversation_id, results, action, display_in). Search responses include search_filters for the shared selectable results page. Exact tag and type requests preserve project_id and never use prior conversation results to expand scope.",
+        "description": "Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. Only a \"done\" event confirms completion. It contains metadata (conversation_id, results, action, display_in). Search responses include search_filters for the shared selectable results page. Exact tag and type requests preserve project_id and never use prior conversation results to expand scope.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7434,6 +8198,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "web_search": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Return search_filters and let the web panel fetch matches once. Only applies to searches."
+                  },
                   "query": {
                     "type": "string",
                     "description": "User message or query"
@@ -7483,6 +8252,8 @@
             "in": "query",
             "schema": {
               "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
               "default": 10
             }
           }
@@ -7516,6 +8287,80 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Conversation history unavailable"
+          }
+        }
+      }
+    },
+    "/chat/conversations/{id}/messages": {
+      "get": {
+        "tags": [
+          "AI Chat"
+        ],
+        "summary": "Read a page of conversation messages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page 1 contains the latest 200 messages. Increase page to load older messages."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages in chronological order within the page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "timestamp": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid conversation ID or page"
+          },
+          "503": {
+            "description": "Conversation unavailable"
           }
         }
       }
@@ -7551,6 +8396,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid conversation ID"
+          },
+          "500": {
+            "description": "Deletion failed or could not be confirmed"
           }
         }
       }
@@ -7562,7 +8413,7 @@
         ],
         "summary": "AI-powered chat search (legacy)",
         "deprecated": true,
-        "description": "Deprecated. Use POST /chat instead.",
+        "description": "Use POST /chat or /chat/stream. Legacy streams send JSON text events, then [DONE] on success or an error event on failure.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7613,7 +8464,7 @@
           "Trash"
         ],
         "summary": "List trashed items",
-        "description": "Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending.",
+        "description": "Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending. Keep the exact trashed_at and updatedAt timestamps, including milliseconds, for permanent deletion.",
         "parameters": [
           {
             "name": "type",
@@ -7817,7 +8668,7 @@
           "Trash"
         ],
         "summary": "Permanently delete a trashed item",
-        "description": "Idempotent. Always removes the requested Typesense source ID and returns success when Mongo already removed the record.",
+        "description": "Idempotent. Copy both timestamps from the selected GET /trash item. If the item changed, refresh Trash and ask the user to confirm again.",
         "parameters": [
           {
             "name": "type",
@@ -7839,6 +8690,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "trashed_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "updatedAt",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         ],
@@ -7863,6 +8732,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid ID or missing or invalid timestamps"
+          },
+          "409": {
+            "description": "The item changed. Nothing was deleted."
           }
         }
       }
@@ -7930,6 +8805,7 @@
           "Trash"
         ],
         "summary": "Batch permanently delete trashed items",
+        "description": "Copy each ID, type (_type), trashed_at and updatedAt from GET /trash. All deletions commit together. Already absent items count separately. If an item changed, refresh Trash and confirm the selection again.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7939,14 +8815,35 @@
                 "properties": {
                   "items": {
                     "type": "array",
+                    "minItems": 1,
                     "items": {
                       "type": "object",
+                      "required": [
+                        "type",
+                        "id",
+                        "trashed_at",
+                        "updatedAt"
+                      ],
                       "properties": {
                         "type": {
-                          "type": "string"
+                          "type": "string",
+                          "enum": [
+                            "notes",
+                            "memories",
+                            "urls",
+                            "emails"
+                          ]
                         },
                         "id": {
                           "type": "string"
+                        },
+                        "trashed_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
                         }
                       }
                     }
@@ -7972,11 +8869,20 @@
                     },
                     "deleted": {
                       "type": "integer"
+                    },
+                    "already_missing": {
+                      "type": "integer"
                     }
                   }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid or duplicate selection. Nothing was deleted."
+          },
+          "409": {
+            "description": "An item changed. Nothing was deleted."
           }
         }
       }
@@ -8085,7 +8991,7 @@
         "tags": [
           "Graph"
         ],
-        "summary": "Get all links for an item",
+        "summary": "Get direct links for an item",
         "parameters": [
           {
             "name": "itemId",
@@ -8094,6 +9000,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return one page of links, newest first."
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page number when mcp=true."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "description": "Page size when mcp=true."
           }
         ],
         "responses": {
@@ -8125,6 +9060,35 @@
         ],
         "summary": "Get the knowledge graph data (nodes and edges)",
         "parameters": [
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Apply node and edge limits."
+          },
+          {
+            "name": "node_limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "edge_limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
           {
             "name": "project_id",
             "in": "query",
@@ -8179,6 +9143,45 @@
                       "type": "array",
                       "items": {
                         "type": "object"
+                      }
+                    },
+                    "metadata": {
+                      "type": "object",
+                      "properties": {
+                        "partial": {
+                          "type": "boolean"
+                        },
+                        "failed_sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        },
+                        "node_limit": {
+                          "type": "integer"
+                        },
+                        "total_nodes": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "nodes_truncated": {
+                          "type": "boolean"
+                        },
+                        "edge_limit": {
+                          "type": "integer"
+                        },
+                        "edges_truncated": {
+                          "type": "boolean"
+                        },
+                        "tags_truncated": {
+                          "type": "boolean"
+                        },
+                        "semantic_truncated": {
+                          "type": "boolean"
+                        }
                       }
                     }
                   }
@@ -8626,7 +9629,12 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "nullable": true
+                      "nullable": true,
+                      "description": "Only ready includes a download token. Request a new export if expired."
+                    },
+                    "email_sent": {
+                      "type": "boolean",
+                      "description": "A notification send was recorded."
                     },
                     "error": {
                       "type": "string"
@@ -8807,6 +9815,7 @@
                   },
                   "sync_interval": {
                     "type": "integer",
+                    "minimum": 5,
                     "default": 10,
                     "description": "Sync interval in minutes (min 5)"
                   },
@@ -8836,6 +9845,7 @@
                   },
                   "commit_history_days": {
                     "type": "integer",
+                    "minimum": 1,
                     "default": 90,
                     "description": "Days of commit history to backfill on first sync"
                   }
@@ -8965,7 +9975,8 @@
                     "type": "string"
                   },
                   "sync_interval": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 5
                   },
                   "enabled": {
                     "type": "boolean"
@@ -8994,7 +10005,8 @@
                     "type": "boolean"
                   },
                   "commit_history_days": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -9017,6 +10029,9 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository settings"
+          },
           "404": {
             "description": "Not found",
             "content": {
@@ -9026,6 +10041,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Repository is syncing or linked records prevent a source change"
           }
         }
       },
@@ -9069,6 +10087,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Repository is syncing"
           }
         }
       }
@@ -9079,7 +10100,7 @@
           "Git Sync"
         ],
         "summary": "Trigger manual sync",
-        "description": "Immediately syncs the git repo (pull + push). Returns when complete unless background is true.",
+        "description": "Pulls changes and can move imported records to Trash. Only read_write repositories push commits. Set background to true to start the sync and check the status endpoint for the outcome.",
         "parameters": [
           {
             "name": "id",
@@ -9425,15 +10446,9 @@
           {
             "name": "type",
             "in": "query",
+            "description": "Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.",
             "schema": {
-              "type": "string",
-              "enum": [
-                "all",
-                "notes",
-                "memories",
-                "urls",
-                "emails"
-              ]
+              "type": "string"
             }
           },
           {
@@ -9500,7 +10515,7 @@
         "tags": [
           "Mobile"
         ],
-        "summary": "Fetch incremental record changes after reconnect",
+        "summary": "Fetch record changes after reconnect",
         "security": [
           {
             "MobileOAuth": [
@@ -9520,15 +10535,115 @@
           {
             "name": "project_id",
             "in": "query",
-            "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Idempotent upsert/delete change list and next cursor"
+            "description": "Apply each change by key. Ignore deletes older than the local record. Follow next_cursor while has_more is true. Git imports retain their historical dates. When supports_reconcile is true, check loaded keys for permanent deletions."
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired OAuth access token"
+          },
+          "403": {
+            "description": "Insufficient OAuth scope or tenant access"
+          }
+        }
+      }
+    },
+    "/mobile/records/reconcile": {
+      "post": {
+        "tags": [
+          "Mobile"
+        ],
+        "summary": "Check loaded records for removals from a project",
+        "security": [
+          {
+            "MobileOAuth": [
+              "knowledge:read"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "project_id",
+                  "keys"
+                ],
+                "properties": {
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "keys": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string",
+                      "example": "notes:507f1f77bcf86cd799439011"
+                    },
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Keys no longer visible in this project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "missing"
+                  ],
+                  "properties": {
+                    "missing": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "string",
+                        "example": "notes:507f1f77bcf86cd799439011"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",
@@ -9653,6 +10768,16 @@
             "in": "query",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 50
             }
           }
         ],
@@ -9821,7 +10946,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "expected_updated_at"
+                ],
+                "properties": {
+                  "expected_updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+                  },
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "text_content": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -9846,8 +10999,8 @@
           "403": {
             "description": "Insufficient OAuth scope or tenant access"
           },
-          "404": {
-            "description": "Note not found"
+          "409": {
+            "description": "Note changed, was deleted, or requires Markdown editing"
           }
         }
       }
@@ -10530,11 +11683,54 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "Page 1 contains the latest 200 messages. Increase page to load older messages."
           }
         ],
         "responses": {
           "200": {
-            "description": "Oldest-to-newest conversation messages"
+            "description": "Messages in chronological order within the page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "timestamp": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",
@@ -12273,7 +13469,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SearchFilters"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SearchFilters"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "compact": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Keep items and HTML but omit the duplicate grouped results."
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -12512,6 +13722,436 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/notes/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Delete a note if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+            },
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/notes/idempotent": {
+      "post": {
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Create a note with a retry key",
+        "parameters": [
+          {
+            "name": "X-MCP-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "text_content": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "idempotency_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replay of the same input. Returns the existing item with duplicate set to true."
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "note": {
+                      "$ref": "#/components/schemas/Note"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused with different input or original record unavailable."
+          }
+        }
+      }
+    },
+    "/memories/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Memories"
+        ],
+        "summary": "Delete a memory if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+            },
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/memories/idempotent": {
+      "post": {
+        "tags": [
+          "Memories"
+        ],
+        "summary": "Store a memory with a retry key",
+        "parameters": [
+          {
+            "name": "X-MCP-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mcp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compact"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "idempotency_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replay of the same input. Returns the existing item with duplicate set to true."
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "memory": {
+                      "$ref": "#/components/schemas/Memory"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused with different input or original record unavailable."
+          }
+        }
+      }
+    },
+    "/emails/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Delete an email if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+            },
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
+          }
+        }
+      }
+    },
+    "/urls/{id}/guarded": {
+      "delete": {
+        "tags": [
+          "URLs"
+        ],
+        "summary": "Delete a URL if unchanged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_updated_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+            },
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid timestamp"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_record. Read the record again before deleting."
           }
         }
       }

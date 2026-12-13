@@ -2,7 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import type { StreamientApi } from "./api";
 import type { ServerOption } from "../types";
 
-const RECORD_EVENTS = ["note:created", "note:updated", "note:deleted", "memory:created", "memory:updated", "memory:deleted", "url:created", "url:updated", "url:deleted", "email:created", "email:updated", "email:deleted", "counts:refresh", "note-import:progress", "note-import:processing", "note-import:complete", "note-import:failed"] as const;
+const RECORD_EVENTS = ["note:created", "note:updated", "note:deleted", "memory:created", "memory:updated", "memory:deleted", "url:created", "url:updated", "url:deleted", "email:created", "email:updated", "email:deleted", "counts:refresh", "records:refresh", "note-import:progress", "note-import:processing", "note-import:complete", "note-import:failed"] as const;
 
 export function startRealtime(api: StreamientApi, server: ServerOption, identity: { hostId: string; userId: string }, onEvent: (event: string, payload: Record<string, unknown>) => void) {
 	let socket: Socket | null = null;

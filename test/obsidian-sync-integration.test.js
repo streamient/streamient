@@ -1,46 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import mongoose, { connectDB } from '../db.js';
-import { AuditLog } from '../model/audit_log.js';
+import express from 'express';
+import { once } from 'node:events';
+import config from '../config.js';
+import mongoose from '../model/mongoose.js';
 import { Note } from '../model/note.js';
 import { Url } from '../model/url.js';
-import { ObsidianConnection } from '../model/obsidian_connection.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import { getApiResourceUrl, OBSIDIAN_ALL_SCOPES, OBSIDIAN_CLIENT_ID, signMcpAccessToken } from '../modules/oauth.js';
-import { createConnection, deleteObsidianHostDirectory, getMarkdownContent, materializeProjectExports, OBSIDIAN_EXPORT_BATCH_SIZE, OBSIDIAN_RELOCATION_BATCH_SIZE, reconcileManifest, relocateConnectionFolder, removeConnection, __test as syncTest } from '../services/obsidian_sync_service.js';
+import { createConnection, deleteObsidianHostDirectory, getMarkdownContent, materializeProjectExports, OBSIDIAN_EXPORT_BATCH_SIZE, OBSIDIAN_RELOCATION_BATCH_SIZE, reconcileManifest, relocateConnectionFolder, __test as syncTest } from '../services/obsidian_sync_service.js';
 import { updateUrl } from '../services/url_service.js';
 
 const enabled = process.env.RUN_OBSIDIAN_INTEGRATION === '1';
 
 test('reconciles scoped projects from two isolated accounts', { skip: !enabled }, async (t) => {
-	await connectDB();
 	const suffix = `${Date.now()}-${process.pid}`;
+	const dbName = 'streamient_scope_test_' + suffix;
+	await mongoose.connect(config.mongoUri, { ...config.mongoOptions, dbName });
+	assert.equal(mongoose.connection.name, dbName);
 	const accounts = [
 		{ name: 'Work', hostId: `obsidian-integration-work-${suffix}`, user: null, tenant: null, project: null, connection: null },
 		{ name: 'Personal', hostId: `obsidian-integration-personal-${suffix}`, user: null, tenant: null, project: null, connection: null },
 	];
+	let server;
 	t.after(async () => {
-		for (const account of accounts) {
-			if (account.connection) await removeConnection(account.hostId, account.connection.id, { channel: 'obsidian', user_id: account.user?._id }).catch(() => {});
-			await Promise.all([
-				Note.deleteMany({ host_id: account.hostId }),
-				Url.deleteMany({ host_id: account.hostId }),
-				Project.deleteMany({ host_id: account.hostId }),
-				ObsidianConnection.deleteMany({ host_id: account.hostId }),
-				AuditLog.deleteMany({ host_id: account.hostId }),
-				TenantMember.deleteMany({ host_id: account.hostId }),
-			]);
-			if (account.tenant) await Tenant.deleteOne({ _id: account.tenant._id });
-			if (account.user) await User.deleteOne({ _id: account.user._id });
-			await deleteObsidianHostDirectory(account.hostId);
-		}
+		server?.close();
+		for (const account of accounts) await deleteObsidianHostDirectory(account.hostId);
+		await mongoose.connection.dropDatabase();
 		await mongoose.disconnect();
 	});
+	// Use the real API router in the same disposable database as the sync service.
+	const { default: api } = await import('../routes/api.js');
+	server = express().use('/api/v1', api).listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	const endpoint = `http://127.0.0.1:${server.address().port}`;
 
 	for (const [index, account] of accounts.entries()) {
 		account.user = await User.create({ email: `obsidian-${account.name.toLowerCase()}-${suffix}@example.com`, password: 'integration-password', name: `${account.name} user`, is_active: true, is_verified: true });
@@ -51,7 +49,6 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 		account.connection = await createConnection(account.user._id, account.hostId, { project_id: account.project._id, name: 'Disposable vault', streamient_folder: `Streamient/${account.project.name}`, device_id: `device-${index}`, device_name: 'Integration test', platform: 'desktop' }, { channel: 'obsidian', user_id: account.user._id });
 	}
 
-	const endpoint = process.env.OBSIDIAN_API_TEST_URL || 'http://127.0.0.1:3000';
 	for (const account of accounts) {
 		const token = signMcpAccessToken({ userId: account.user._id, tenantId: account.tenant._id, host_id: account.hostId, clientId: OBSIDIAN_CLIENT_ID, clientName: 'Streamient Sync', scopes: OBSIDIAN_ALL_SCOPES, audience: getApiResourceUrl() });
 		const [identityResponse, projectsResponse] = await Promise.all([
@@ -86,10 +83,11 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	assert.equal(parsedUrlMarkdown.url, 'https://example.com/reference');
 	assert.doesNotMatch(exportedUrlMarkdown, /Crawler-owned page text/);
 	urlFile.modified_at = new Date();
-	await syncTest.projectMarkdownFile(urlFile, '---\ntitle: Edited reference\nstreamient_type: url\nurl: https://example.org/edited\ntags: [obsidian]\n---\nEdited description', accounts[0].user._id);
+	await assert.rejects(syncTest.projectMarkdownFile(urlFile, '---\nstreamient_type: url\nurl: https://example.org/edited\n---\nChanged address', accounts[0].user._id), { code: 'url_address_change' });
+	await syncTest.projectMarkdownFile(urlFile, '---\ntitle: Edited reference\nstreamient_type: url\nurl: https://example.com/reference\ntags: [obsidian]\n---\nEdited description', accounts[0].user._id);
 	const editedUrl = await Url.findById(urlFile.url).lean();
 	assert.equal(editedUrl.title, 'Edited reference');
-	assert.equal(editedUrl.url, 'https://example.org/edited');
+	assert.equal(editedUrl.url, 'https://example.com/reference');
 	assert.equal(editedUrl.description, 'Edited description');
 	assert.deepEqual(editedUrl.tags, ['obsidian']);
 	assert.equal(editedUrl.text_content, 'Crawler-owned page text');
@@ -116,6 +114,9 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	const insertedBatchItems = await Note.insertMany(batchItems);
 	const incompleteFile = await ObsidianFile.create({ connection: accounts[1].connection.id, project: accounts[1].project._id, host_id: accounts[1].hostId, path: 'Streamient/Personal/incomplete.md', kind: 'markdown', mime_type: 'text/markdown', size: 0, sha256: '', revision: 0, modified_at: new Date(), last_source: 'streamient', note: insertedBatchItems[1]._id, blob: null });
 	await Note.updateOne({ _id: insertedBatchItems[1]._id }, { $set: { obsidian_source: { connection_id: accounts[1].connection.id, file_id: incompleteFile._id } } });
+	const orphan = await ObsidianFile.create({ connection: accounts[1].connection.id, project: accounts[1].project._id, host_id: accounts[1].hostId, path: 'Streamient/Personal/Batch note 2.md', kind: 'markdown', modified_at: new Date(), last_source: 'streamient', note: insertedBatchItems[2]._id });
+	const preview = await reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[1].connection.id, { files: [], preview: true });
+	assert.ok(!preview.actions.some((action) => [String(incompleteFile._id), String(orphan._id)].includes(action.id)));
 	const firstBatchStartedAt = Date.now();
 	const firstBatch = await reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[1].connection.id, { files: [], preview: false, scope: { vault_mode: 'off', selected_paths: [], excluded_paths: [] }, device_id: 'device-1', device_name: 'Integration test', platform: 'desktop' });
 	assert.ok(Date.now() - firstBatchStartedAt < 30_000);
@@ -131,6 +132,8 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	}
 	assert.equal(exported, batchItems.length);
 	assert.equal(await ObsidianFile.exists({ _id: incompleteFile._id }), null);
+	assert.equal(await ObsidianFile.exists({ _id: orphan._id }), null);
+	assert.ok(await ObsidianFile.exists({ connection: accounts[1].connection.id, path: orphan.path, revision: 1, blob: { $ne: null } }));
 	assert.equal(await ObsidianFile.countDocuments({ connection: accounts[1].connection.id }), batchItems.length);
 	let relocated = 0;
 	let relocationPending = true;
@@ -158,5 +161,12 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	});
 	assert.equal(personalPreview.summary.counts.upload, 1);
 	assert.equal(personalPreview.summary.counts.ignore, 1);
+
+	// A file rebound to a different record must not keep the repair queue open.
+	const moved = await ObsidianFile.updateOne({ note: insertedBatchItems[0]._id }, { $set: { blob: null, note: new mongoose.Types.ObjectId() } });
+	assert.equal(moved.matchedCount, 1);
+	const done = await materializeProjectExports(accounts[1].hostId, accounts[1].connection.id, { device_id: 'device-1', device_name: 'Integration test', platform: 'desktop' });
+	assert.equal(done.has_more, false);
+	assert.equal(done.actions.length, 0);
 	await assert.rejects(() => reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[0].connection.id, { files: [], preview: true, scope: { vault_mode: 'off', selected_paths: [], excluded_paths: [] } }), /connection not found/i);
 });

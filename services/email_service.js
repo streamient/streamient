@@ -55,20 +55,22 @@ export function createSystemTransport() {
 	return { transporter: getTransporter(picked.server), server: picked.server };
 }
 
-async function sendMail({ to, subject, html, text, from, replyTo }) {
-	const servers = getConfiguredSmtpServers();
-	const picked = pickSmtpServer(servers, smtpRoundRobinIndex);
-	smtpRoundRobinIndex = picked.nextIndex;
+export function wasEmailAccepted(delivery) {
+	return Array.isArray(delivery?.accepted) && delivery.accepted.length > 0 && !delivery.rejected?.length;
+}
 
-	if (!picked.server) {
+async function sendMail({ to, subject, html, text, from, replyTo }) {
+	const transport = createSystemTransport();
+
+	if (!transport) {
 		log.info({ to, subject }, 'Email (no SMTP)');
 		return { accepted: [], rejected: [to] };
 	}
 
-	const t = getTransporter(picked.server);
-	const mailOptions = { from: from || picked.server.from || config.smtp.from, to, subject, html, text, replyTo };
+	const { transporter, server } = transport;
+	const mailOptions = { from: from || server.from || config.smtp.from, to, subject, html, text, replyTo };
 
-	return t.sendMail(mailOptions);
+	return transporter.sendMail(mailOptions);
 }
 
 async function resolveTemplate(templateKey) {
@@ -127,22 +129,6 @@ export async function sendMagicLinkEmail(email, token, baseUrl = null) {
 export async function sendEmailChangeEmail(email, token) {
 	const url = buildUrl(null, `/profile/email-confirm?token=${encodeURIComponent(token)}`);
 	return sendMail({ to: email, subject: 'Confirm your Streamient email address', text: `Confirm your new email address: ${url}\nThis link expires in 15 minutes. Sign in to the account that requested this change before confirming. If you did not request it, ignore this email.` });
-}
-
-export async function sendTeamInviteEmail(email, token, tenantName, inviterName, name) {
-	const url = `${config.appUrl}/team-invite?token=${encodeURIComponent(token)}`;
-	const { subject, html } = await resolveTemplate('team_invite');
-	const templateData = {
-		url,
-		tenantName,
-		inviterName,
-		name: name || 'there',
-	};
-	return sendMail({
-		to: email,
-		subject: renderTemplate(subject, templateData),
-		html: renderTemplate(html, templateData),
-	});
 }
 
 export async function sendTeamMemberAddedEmail(email, name, tenantName) {
@@ -230,9 +216,11 @@ export async function sendExportReadyEmail(email, name, token) {
 
 export async function sendTestEmail(to, templateKey, sampleVariables) {
 	const { subject, html } = await resolveTemplate(templateKey);
-	return sendMail({
+	const delivery = await sendMail({
 		to,
 		subject: renderTemplate(subject, sampleVariables),
 		html: renderTemplate(html, sampleVariables),
 	});
+	if (!wasEmailAccepted(delivery)) throw new Error('Test email was not accepted by SMTP');
+	return delivery;
 }

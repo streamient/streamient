@@ -16,10 +16,13 @@ import { EmailLabel } from '../model/email_label.js';
 import { GitSyncLog } from '../model/git_sync_log.js';
 import fs from 'node:fs';
 import { User } from '../model/user.js';
+import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
+import { McpWriteReceipt } from '../model/mcp_write_receipt.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { CrawlState } from '../model/crawl_state.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { CrawlPublication } from '../model/crawl_publication.js';
 import { Email } from '../model/email.js';
 import { Project } from '../model/project.js';
@@ -50,7 +53,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('account-cleanup');
 
-export const HOST_SCOPED_MODELS = { Note, Memory, Url, CrawlState, CrawlPublication, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
+export const HOST_SCOPED_MODELS = { Note, Memory, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
 
 const TENANT_COLLECTION_TYPES = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 
@@ -276,7 +279,7 @@ export async function processAccountDeletion(data, options = {}) {
 				if (membership || owned) {
 					if (user.host_id === hostId || String(user.tenant) === String(tenant._id)) {
 						const next = owned || { _id: membership.tenant, host_id: membership.host_id };
-						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', subscription_status: '', trial_source: '', trial_ends_at: '' } }, { session });
+						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', stripe_free_subscription_attempt: '', subscription_status: '', trial_source: '', trial_ends_at: '' } }, { session });
 					}
 					return;
 				}

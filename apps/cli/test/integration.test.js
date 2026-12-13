@@ -24,15 +24,17 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	before(async () => {
 		api = createMockApi({
 			get: async (path) => {
-				if (path === '/notes/507f1f77bcf86cd799439022') return { note: FIXTURES.note };
-				if (path === '/notes/507f1f77bcf86cd799439022?include_markdown=true') return { note: { ...FIXTURES.note, markdown_content: '---\ntitle: Original\n---\nBody' } };
+				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true') return { note: FIXTURES.note };
+				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true&include_markdown=true') return { note: { ...FIXTURES.note, markdown_content: '---\ntitle: Original\n---\nBody' } };
 				if (path === '/git-repos/507f1f77bcf86cd799439066/status') return { status: 'idle', id: '507f1f77bcf86cd799439066' };
+				if (path === '/urls/507f1f77bcf86cd799439022/pages/page-1?offset=2&limit=5&mcp=true') return { page: { text_content: 'Hello' } };
+				if (path === '/vault-files/507f1f77bcf86cd799439022?offset=0&limit=4000') return { file: { text_content: 'Vault' } };
 				if (path.startsWith('/graph?')) return { nodes: [], edges: [] };
 				return {};
 			},
 			post: async (path, body) => {
-				if (path === '/memories') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
-				if (path === '/search/knowledge') return { results: { notes: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }] } };
+				if (path === '/memories?mcp=compact') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
+				if (path === '/search/knowledge') return { results: { notes: { hits: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }], found: 4, page: 1 } }, next_cursor: 'next-results' };
 				if (path.endsWith('/git-repos')) return { repo: { _id: '507f1f77bcf86cd799439066', repo_url: body.repo_url } };
 				return {};
 			},
@@ -57,7 +59,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	it('discovers the full catalog and runs note, memory, search, graph, and Git commands', async () => {
 		const tools = await run(['tools', 'list']);
 		assert.equal(tools.code, EXIT_CODES.SUCCESS);
-		assert.equal(JSON.parse(tools.stdout).length, 44);
+		assert.equal(JSON.parse(tools.stdout).length, 46);
 
 		const note = await run(['notes', 'read', '507f1f77bcf86cd799439022']);
 		assert.equal(note.code, EXIT_CODES.SUCCESS);
@@ -69,7 +71,12 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 
 		const search = await run(['knowledge', 'search', 'release decision', '--per-page', '3']);
 		assert.equal(search.code, EXIT_CODES.SUCCESS);
-		assert.equal(JSON.parse(search.stdout).notes[0].title, 'Release decision');
+		assert.equal(JSON.parse(search.stdout).notes.hits[0].title, 'Release decision');
+		const searchTable = await run(['knowledge', 'search', 'release decision', '--per-page', '3', '--table']);
+		assert.equal(searchTable.code, EXIT_CODES.SUCCESS);
+		assert.match(searchTable.stdout, /notes\s+507f1f77bcf86cd799439022\s+Release decision/);
+		assert.match(searchTable.stdout, /notes\s+page: 1\s+found: 4\s+has_more: true/);
+		assert.match(searchTable.stdout, /next_cursor: next-results/);
 
 		const graph = await run(['graph', 'show']);
 		assert.equal(graph.code, EXIT_CODES.SUCCESS);
@@ -97,6 +104,15 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 		const confirmedGit = await run(['git', 'add', '--repo-url', 'https://example.com/repo.git', '--yes']);
 		assert.equal(confirmedGit.code, EXIT_CODES.SUCCESS);
 		assert.equal(JSON.parse(confirmedGit.stdout).repo_url, 'https://example.com/repo.git');
+	});
+
+	it('maps both text readers and passes range arguments', async () => {
+		const page = await run(['urls', 'read-page', '507f1f77bcf86cd799439022', 'page-1', '--offset', '2', '--limit', '5']);
+		assert.equal(page.code, EXIT_CODES.SUCCESS, page.stderr);
+		assert.equal(JSON.parse(page.stdout).text_content, 'Hello');
+		const file = await run(['knowledge', 'read-vault-file', '507f1f77bcf86cd799439022']);
+		assert.equal(file.code, EXIT_CODES.SUCCESS, file.stderr);
+		assert.equal(JSON.parse(file.stdout).text_content, 'Vault');
 	});
 
 	it('reports rejected tokens without exposing them', async () => {

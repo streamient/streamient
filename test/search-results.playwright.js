@@ -3,6 +3,7 @@
 async (page) => {
 	if (!/^https?:\/\/[^/]+\.lan(?:\/|$)/.test(page.url())) throw new Error('This regression creates fixtures; use a development .lan host.');
 	const origin = page.url().match(/^https?:\/\/[^/]+/)[0];
+	const headers = { 'X-CSRF-Token': await page.locator('meta[name="csrf-token"]').getAttribute('content'), Origin: origin };
 	const stamp = Date.now();
 	const tag = 'search-regression-' + stamp;
 	const projects = [];
@@ -16,7 +17,13 @@ async (page) => {
 	};
 	page.on('request', onRequest);
 	const call = async (method, path, data) => {
-		const response = await page.request.fetch(origin + '/api/v1' + path, { method, data, ignoreHTTPSErrors: true });
+		const request = () => page.request.fetch(origin + '/api/v1' + path, { method, data, headers, ignoreHTTPSErrors: true });
+		let response = await request();
+		const delay = Number(response.headers()['retry-after']);
+		if (response.status() === 429 && delay > 0 && delay <= 60) {
+			await page.waitForTimeout(delay * 1000 + 250);
+			response = await request();
+		}
 		if (method === 'DELETE' && response.status() === 404) return {};
 		if (!response.ok()) throw new Error(method + ' ' + path + ': ' + response.status() + ' ' + (await response.text()).slice(0, 200));
 		return response.json();
@@ -66,7 +73,7 @@ async (page) => {
 		await page.getByRole('button', { name: 'Next', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-page-number')?.textContent === 'Page 2 of 2');
 		if (await page.locator('#search-selected').textContent() !== '1 selected') throw new Error('Selection lost across pagination');
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '12 selected');
 		mutation = true;
 		await page.getByRole('button', { name: 'Add tags', exact: true }).click();
@@ -83,7 +90,7 @@ async (page) => {
 			const note = (await call('GET', '/notes/' + id)).note;
 			if (!note.tags.includes('bulk-regression') || !note.tags.includes(tag) || !note.tags.includes('api')) throw new Error('Tag action lost or missed tags');
 		}
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '12 selected');
 		await page.evaluate(() => window.__kkSocket?.disconnect());
 		mutation = true;
@@ -104,7 +111,7 @@ async (page) => {
 		await page.locator('#search-project').selectOption(projects[1]);
 		await page.locator('#search-submit').click();
 		await page.waitForFunction(() => document.querySelector('#search-total')?.textContent === '13 matching records');
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '13 selected');
 		mutation = true;
 		await page.getByRole('button', { name: 'Remove tags', exact: true }).click();
@@ -123,19 +130,42 @@ async (page) => {
 		await page.waitForFunction(() => document.querySelector('#search-total')?.textContent === '12 matching records');
 		if (forbidden.length) throw new Error('Mutation reloaded search/page: ' + forbidden.join(', '));
 		return { passed: ['exact AI scope in REST and chat UI', 'search modal View all results', 'type syntax and picker', 'filters survive refresh', 'extra tags', 'all-page selection', 'bulk tag/move/remove/trash', 'immediate row updates and counts without sockets', 'stale socket events', 'no page/section reloads'], forbiddenReloads: forbidden.length };
+	} catch (error) {
+		failures.push(error.message);
 	} finally {
 		mutation = false;
 		page.off('request', onRequest);
-		await page.evaluate(() => window.__kkSocket?.connect());
-		for (const id of records) {
-			try { await call('DELETE', '/notes/' + id); await call('DELETE', '/trash/notes/' + id); } catch (error) { failures.push(error.message); }
+		// Leave Search before cleanup so live events cannot trigger a request per fixture.
+		await page.goto(origin + '/dashboard').catch(error => failures.push(error.message));
+		const items = [];
+		for (const [type, ids] of [['notes', records], ['memories', memories]]) {
+			if (!ids.length) continue;
+			try {
+				const expected_updated_at = {};
+				for (const id of ids) {
+					const response = await call('GET', '/' + type + '/' + id);
+					const item = response[type === 'notes' ? 'note' : 'memory'];
+					if (!item.in_trash) expected_updated_at[id] = item.updatedAt;
+					else items.push({ type, id, trashed_at: item.trashed_at, updatedAt: item.updatedAt });
+				}
+				const active = Object.keys(expected_updated_at);
+				if (active.length) await call('POST', '/batch/delete', { type, ids: active, expected_updated_at, visible_ids: [] });
+				for (const id of active) {
+					const response = await call('GET', '/' + type + '/' + id);
+					const item = response[type === 'notes' ? 'note' : 'memory'];
+					items.push({ type, id, trashed_at: item.trashed_at, updatedAt: item.updatedAt });
+				}
+			} catch (error) { failures.push(error.message); }
 		}
-		for (const id of memories) {
-			try { await call('DELETE', '/memories/' + id); await call('DELETE', '/trash/memories/' + id); } catch (error) { failures.push(error.message); }
+		if (items.length) {
+			try {
+				const cleanup = await call('POST', '/trash/batch/delete', { items });
+				if (cleanup.deleted !== items.length) failures.push('Incomplete fixture cleanup: ' + cleanup.deleted + ' of ' + items.length);
+			} catch (error) { failures.push(error.message); }
 		}
 		for (const id of projects) {
 			try { await call('DELETE', '/projects/' + id); } catch (error) { failures.push(error.message); }
 		}
-		if (failures.length) throw new Error('Fixture cleanup: ' + failures.join('\n'));
+		if (failures.length) throw new Error(failures.join('\n'));
 	}
 }

@@ -38,8 +38,9 @@ export function mockTenantWork() {
 		return findOne.call(this, filter, ...args);
 	};
 	Tenant.updateOne = function (filter, update, options) {
+		if (update.$inc?.email_list_revision === 1) return Promise.resolve({ matchedCount: 1, modifiedCount: 1 });
 		const fields = [...Object.keys(update?.$set || {}), ...Object.keys(update?.$unset || {})];
-		if (fields.length && fields.every((field) => field.startsWith('active_work.'))) return Promise.resolve({ matchedCount: 1, modifiedCount: 1 });
+		if (fields.length && fields.every((field) => field === 'index_revision' || field.startsWith('active_work.'))) return Promise.resolve({ matchedCount: 1, modifiedCount: 1 });
 		return updateOne.call(this, filter, update, options);
 	};
 	return () => { mongoose.connection.transaction = transaction; User.updateOne = userUpdateOne; Tenant.updateOne = updateOne; Tenant.findOne = findOne; Tenant.findOneAndUpdate = findOneAndUpdate; User.findOneAndUpdate = userFindOneAndUpdate; accountWork.acquire = acquire; accountWork.assertAvailable = available; };

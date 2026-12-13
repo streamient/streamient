@@ -1,6 +1,8 @@
 import test, { mock, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import matter from 'gray-matter';
+import { parseFrontmatter } from '../modules/markdown.js';
+import { removeLinksForItem } from '../services/graph_service.js';
 import mongoose from '../model/mongoose.js';
 import { ObsidianConnection } from '../model/obsidian_connection.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
@@ -35,6 +37,7 @@ test('repeated folder A-B-A-B moves have unique revision IDs and roll back if ch
 	mock.method(coordinator, 'acquireLock', async () => ({}));
 	mock.method(coordinator, 'releaseLock', async () => {});
 	mock.method(Project, 'findOneAndUpdate', () => ({ select() { return this; }, lean: async () => ({ _id: 'project' }) }));
+	mock.method(Project, 'updateOne', async () => ({ matchedCount: 1 }));
 	mock.method(ObsidianConnection, 'findOne', async () => connection);
 	mock.method(ObsidianConnection, 'exists', async () => false);
 	mock.method(ObsidianFile, 'exists', async () => false);
@@ -73,14 +76,26 @@ test('sync frontmatter parsing preserves content without growing the gray-matter
 	assert.deepEqual(Object.keys(matter.cache), before);
 });
 
-test('mobile lists and changes project only summary fields', async () => {
-	for (const Model of [Note, Memory, Url, Email]) mock.method(Model, 'find', () => ({
-		select(fields) { assert.ok(fields.includes('updatedAt')); assert.ok(!fields.includes('html_content')); assert.ok(!fields.includes('attachments')); return this; },
-		sort() { return this; }, limit() { return this; }, lean: async () => [],
-	}));
-	assert.deepEqual((await listRecords('tenant')).records, []);
+test('mobile lists and changes project bounded body previews in MongoDB', async () => {
+	const previewFields = [[Note, ['text_content', 'content']], [Memory, ['content']], [Url, ['description', 'text_content']], [Email, ['text_content', 'attachment_text_content']]];
+	const reads = [];
+	for (const [Model, fields] of previewFields) mock.method(Model.collection, 'find', (filter, options) => {
+		const { projection, sort, limit } = options;
+		assert.equal(projection.updatedAt, 1);
+		assert.equal(projection.in_trash, 1);
+		assert.equal(projection.html_content, undefined);
+		assert.equal(projection.attachments, undefined);
+		for (const field of fields) assert.deepEqual(projection[field], { $substrCP: [{ $ifNull: [`$${field}`, ''] }, 0, 4096] });
+		reads.push({ filter, sort, limit });
+		return { toArray: async () => [] };
+	});
+	assert.deepEqual((await listRecords('tenant', { limit: 2 })).records, []);
 	const cursor = Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), id: '000000000000000000000000' })).toString('base64url');
-	await getChanges('tenant', { cursor });
+	assert.deepEqual((await getChanges('tenant', { cursor, limit: 2 })).changes, []);
+	assert.equal(reads.length, 10);
+	assert.ok(reads.slice(0, 4).every(({ filter, sort, limit }) => filter.in_trash.$ne === true && sort.updatedAt === -1 && limit === 3));
+	assert.ok(reads.slice(4).every(({ filter, sort, limit }) => filter.in_trash === undefined && (sort.updatedAt === 1 || sort.git_imported_at === 1) && limit === 3));
+	assert.equal(reads.filter(({ sort }) => sort.git_imported_at === 1).length, 2);
 });
 
 test('account export excludes trash for all four record models and scopes all archive queries', async (t) => {
@@ -97,4 +112,18 @@ test('account export excludes trash for all four record models and scopes all ar
 		assert.equal(filter.host_id, 'tenant');
 		if (Model !== GraphLink) assert.equal(filter.in_trash, false);
 	}
+});
+
+test('sync parsers accept data only and reject executable frontmatter', () => {
+	assert.equal(parseFrontmatter('---yaml\ntitle: Note\n---\nBody').data.title, 'Note');
+	for (const language of ['js', 'javascript', 'JavaScript']) {
+		assert.throws(() => parseFrontmatter('---' + language + '\n{}\n---\nBody'), /Unsupported Markdown frontmatter language/);
+	}
+});
+
+test('sync trash removes links from both directions inside the caller transaction', async () => {
+	const session = {};
+	const remove = mock.method(GraphLink, 'deleteMany', async () => ({ deletedCount: 1 }));
+	await removeLinksForItem('tenant', 'source', session);
+	assert.deepEqual(remove.mock.calls[0].arguments, [{ host_id: 'tenant', $or: [{ source_id: { $in: ['source'] } }, { target_id: { $in: ['source'] } }] }, { session }]);
 });

@@ -17,7 +17,7 @@ function extractFunction(name) {
 }
 
 function loadStats() {
-	const code = [extractFunction('getActiveStats'), extractFunction('handleStats'), extractFunction('handleStatsStream')].join('\n\n');
+	const code = [extractFunction('getStatsContext'), extractFunction('handleStats'), extractFunction('handleStatsStream')].join('\n\n');
 	const prompts = [];
 	const context = vm.createContext({
 		SearchFilters,
@@ -51,7 +51,8 @@ test('AI stats preserve email gating and stream the same scoped counts', async (
 	await context.handleStats({ hostId: 'host', projectId: p1, includeEmails: false, query: 'How many emails?' });
 	assert.ok(prompts[0].includes('0 emails'), prompts[0]);
 	await context.handleStatsStream({ hostId: 'host', projectId: p1, query: 'How many notes?' });
-	assert.ok(prompts[1].includes('2 notes'), prompts[1]);
+	assert.match(prompts[1], /2 notes, 3 memories, 4 URLs, 5 emails, 7 vault files\. Total items: 21\./);
+	assert.match(prompts[0], /7 vault files\. Total items: 16\./);
 	assert.ok(!prompts[1].includes('12 notes'), prompts[1]);
 });
 

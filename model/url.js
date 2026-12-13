@@ -11,8 +11,12 @@ const urlSchema = new mongoose.Schema(
 		og_image: { type: String, default: '' },
 		screenshot: { type: String, default: '' },
 		text_content: { type: String, default: '' },
+		crawl_resync: String,
+		crawl_step: String,
 		crawl_claim: { type: String, default: null },
 		crawl_claim_expires_at: { type: Date, default: null },
+		page_project_pending: String,
+		page_cleanup_pending: String,
 		crawl_enabled: { type: Boolean, default: false },
 		last_crawled: { type: Date },
 		crawl_frontier: { type: [String], default: [] },
@@ -26,9 +30,11 @@ const urlSchema = new mongoose.Schema(
 		host_id: { type: String, required: true, index: true },
 		is_indexed: { type: Boolean, default: false },
 		index_claim: { type: String, default: null },
+		index_cleanup_claims: { type: [String], default: undefined, select: false },
 		in_trash: { type: Boolean, default: false },
 		trashed_at: { type: Date, default: null },
 		obsidian_source: {
+			export_pending: { type: String, select: false },
 			connection_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianConnection' },
 			file_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianFile' },
 		},
@@ -37,6 +43,7 @@ const urlSchema = new mongoose.Schema(
 );
 
 urlSchema.index({ host_id: 1, in_trash: 1, project: 1 });
+urlSchema.index({ host_id: 1, updatedAt: 1, _id: 1 });
 urlSchema.index({ host_id: 1, in_trash: 1, project: 1, createdAt: -1, _id: -1 });
 urlSchema.index({ host_id: 1, project: 1, normalized_url: 1, in_trash: 1 });
 urlSchema.index({ is_indexed: 1, in_trash: 1 });

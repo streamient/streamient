@@ -10,6 +10,7 @@ import { requireActiveProject } from './project_service.js';
 import { Note } from '../model/note.js';
 import { MongoQueue, MongoWorker } from '../modules/mongo_queue.js';
 import { detectFileType } from '../modules/file_detect.js';
+import { withUploadCapacity } from '../modules/upload_capacity.js';
 import { emitToTenant } from '../modules/socket.js';
 import { extractText } from './import_service.js';
 import * as noteService from './note_service.js';
@@ -106,11 +107,11 @@ function ownershipFilter(id, userId, host_id) {
 	return { _id: id, user: userId, host_id };
 }
 
-export async function ensureStorageAvailable(targetPath, requestedBytes) {
+export async function ensureStorageAvailable(targetPath, requestedBytes, description = 'this chunk') {
 	await mkdir(targetPath, { recursive: true });
 	const storage = await statfs(targetPath, { bigint: true });
 	const available = storage.bavail * storage.bsize;
-	if (available < BigInt(requestedBytes) + STORAGE_RESERVE_BYTES) throw new NoteImportError('Insufficient storage for this chunk', 507, 'insufficient_storage');
+	if (available < BigInt(requestedBytes) + STORAGE_RESERVE_BYTES) throw new NoteImportError(`Insufficient storage for ${description}`, 507, 'insufficient_storage');
 }
 
 async function hashAndStoreRequest(req, temporaryPath, maximumBytes) {
@@ -168,30 +169,29 @@ async function verifyCompleteUpload(upload) {
 	if (expectedOffset !== upload.total_bytes) throw new NoteImportError(`Upload incomplete at offset ${expectedOffset}`, 409, 'upload_incomplete');
 }
 
+function admitUpload(userId, hostId, write, session) {
+	const error = new NoteImportError(`At most ${NOTE_IMPORT_ACTIVE_LIMIT} imports may be active`, 429, 'active_upload_limit');
+	return withUploadCapacity(NoteImportUpload, { userId, hostId, states: ACTIVE_STATES, limit: NOTE_IMPORT_ACTIVE_LIMIT, error }, write, session);
+}
+
 export async function createUpload(userId, host_id, data = {}) {
 	const projectId = cleanString(data.project_id || data.project, 64);
 	const originalName = path.basename(cleanString(data.file_name || data.original_name, 255));
 	const totalBytes = parseSafeLength(data.upload_length ?? data.total_bytes, 'upload_length');
 	if (!projectId) throw new NoteImportError('project_id is required');
 	if (!originalName) throw new NoteImportError('file_name is required');
-	const [project, activeCount] = await Promise.all([
-		requireActiveProject(host_id, projectId),
-		NoteImportUpload.countDocuments({ user: userId, host_id, state: { $in: ACTIVE_STATES } }),
-	]);
-	if (!project) throw new NoteImportError('Project not found', 404, 'project_not_found');
-	if (activeCount >= NOTE_IMPORT_ACTIVE_LIMIT) throw new NoteImportError(`At most ${NOTE_IMPORT_ACTIVE_LIMIT} imports may be active`, 429, 'active_upload_limit');
-	const upload = await NoteImportUpload.create({
+	const project = await requireActiveProject(host_id, projectId);
+	const upload = await admitUpload(userId, host_id, async (session) => (await NoteImportUpload.create([{
 		host_id,
 		user: userId,
-		project: project._id,
+		project,
 		original_name: originalName,
 		title: cleanString(data.title, 240),
 		tags: normalizeTags(data.tags),
 		mime_type: cleanString(data.mime_type, 160),
 		total_bytes: totalBytes,
 		expires_at: expiryDate(),
-	});
-	await mkdir(chunkDir(upload._id), { recursive: true });
+	}], { session }))[0]);
 	return publicUpload(upload);
 }
 
@@ -292,11 +292,12 @@ export async function completeUpload(userId, host_id, id) {
 	if (!['uploading', 'failed'].includes(upload.state)) throw new NoteImportError(`Import is ${upload.state}`, 409, 'invalid_state');
 	if (upload.received_bytes !== upload.total_bytes) throw new NoteImportError(`Upload incomplete at offset ${upload.received_bytes}`, 409, 'upload_incomplete');
 	await verifyCompleteUpload(upload);
-	const updated = await NoteImportUpload.findOneAndUpdate(
+	const transition = (session) => NoteImportUpload.findOneAndUpdate(
 		{ ...ownershipFilter(id, userId, host_id), state: upload.state, received_bytes: upload.total_bytes, queue_attempt: upload.queue_attempt || { $in: [null, 0] } },
 		{ $set: { state: 'processing', error: '', last_activity_at: new Date(), expires_at: expiryDate() }, ...(upload.state === 'failed' ? { $inc: { queue_attempt: 1 } } : {}) },
-		{ returnDocument: 'after' },
+		{ returnDocument: 'after', session },
 	).lean();
+	const updated = upload.state === 'failed' ? await admitUpload(userId, host_id, transition) : await transition();
 	if (!updated) return getUpload(userId, host_id, id);
 	await enqueueImport(updated);
 	emitToTenant(host_id, 'note-import:processing', publicUpload(updated));
@@ -331,57 +332,87 @@ async function assembleUpload(upload, signal) {
 	if (expectedOffset !== upload.total_bytes) throw new Error(`Assembled length ${expectedOffset} does not match ${upload.total_bytes}`);
 	const destinationPath = sourcePath(upload);
 	await rm(destinationPath, { force: true });
+	await ensureStorageAvailable(path.dirname(destinationPath), upload.total_bytes, 'the assembled upload');
 	async function* parts() {
 		for (const chunk of chunks) {
 			signal?.throwIfAborted();
 			yield* createReadStream(chunkPath(upload._id, chunk.offset), { signal });
 		}
 	}
-	try { await pipeline(parts(), createWriteStream(destinationPath, { flags: 'wx' }), { signal }); }
-	catch (err) { await rm(destinationPath, { force: true }); throw err; }
-	if ((await stat(destinationPath)).size !== upload.total_bytes) throw new Error('Assembled file size mismatch');
+	try {
+		await pipeline(parts(), createWriteStream(destinationPath, { flags: 'wx' }), { signal });
+		if ((await stat(destinationPath)).size !== upload.total_bytes) throw new Error('Assembled file size mismatch');
+	} catch (err) {
+		await rm(destinationPath, { force: true }).catch((cleanupError) => log.warn({ err: cleanupError, upload_id: upload._id }, 'Could not remove partial import file'));
+		throw err;
+	}
 	return destinationPath;
 }
 
-export async function processUpload(uploadId, { signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
+async function removeCompletedFiles(uploadId) {
+	try {
+		await rm(uploadDir(uploadId), { recursive: true, force: true });
+		return true;
+	} catch (err) {
+		log.warn({ err, upload_id: uploadId }, 'Could not remove completed import files');
+		return false;
+	}
+}
+
+export async function processUpload(uploadId, { id, attempts, maxAttempts, signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
 	signal?.throwIfAborted();
-	const upload = await NoteImportUpload.findOneAndUpdate({ _id: uploadId, state: { $in: ['processing', 'failed'] } }, { $set: { state: 'processing' } }, { returnDocument: 'after' }).lean();
+	const queueAttempt = id ? Number(String(id).match(/:retry:(\d+)$/)?.[1] || 0) : undefined;
+	const filter = { _id: uploadId, ...(queueAttempt === undefined ? {} : { queue_attempt: queueAttempt || { $in: [null, 0] } }) };
+	const upload = await withOwnership(async (session) => {
+		const update = { $set: { state: 'processing', error: '', last_activity_at: new Date(), expires_at: expiryDate() } };
+		const current = await NoteImportUpload.findOneAndUpdate({ ...filter, state: 'processing' }, update, { returnDocument: 'after', session }).lean();
+		if (current || !(attempts > 1)) return current;
+		// A queued retry from before admissions were fenced may still be marked failed.
+		const legacy = await NoteImportUpload.findOneAndUpdate({ ...filter, state: 'failed' }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session }).lean();
+		if (!legacy) return;
+		return admitUpload(legacy.user, legacy.host_id, (session) => NoteImportUpload.findOneAndUpdate({ ...filter, state: 'failed' }, update, { returnDocument: 'after', session }).lean(), session);
+	});
 	if (!upload) return;
 	const releaseAccountWork = await acquireTenantWork(upload.host_id);
 	try {
-	await withOwnership((session) => NoteImportUpload.updateOne({ _id: upload._id }, { $set: { state: 'processing', error: '', last_activity_at: new Date(), expires_at: expiryDate() } }, { session }));
-	try {
-		const existing = await Note.findOne({ _id: upload._id, host_id: upload.host_id }).lean();
-		if (existing) {
-			await noteService.createNote(upload.user, upload.host_id, existing, { channel: 'mobile', user_id: upload.user, idempotency_id: upload._id, signal, assertOwnership, withOwnership });
-			await assertOwnership?.();
+		let completed;
+		let refreshCounts = false;
+		try {
+			const existing = await Note.findOne({ _id: upload._id, host_id: upload.host_id }).lean();
+			const options = { channel: 'mobile', user_id: upload.user, idempotency_id: upload._id, signal, assertOwnership, withOwnership };
+			let note = existing;
+			let mimeType = upload.mime_type;
+			if (existing) {
+				await noteService.createNote(upload.user, upload.host_id, existing, options);
+			} else {
+				const filePath = await assembleUpload(upload, signal);
+				const detected = await detectFileType(filePath);
+				mimeType = detected.mimeType;
+				const { text, html } = await extractText(filePath, mimeType, upload.original_name, { signal });
+				signal?.throwIfAborted();
+				await assertOwnership?.();
+				if (!text && !html) throw new Error('No text content could be extracted from this file');
+				const extension = path.extname(upload.original_name).toLowerCase();
+				const title = upload.title || path.basename(upload.original_name, extension) || 'Untitled';
+				note = await noteService.createNote(upload.user, upload.host_id, { title, content: html, text_content: text, tags: upload.tags?.length ? upload.tags : ['imported'], project: upload.project }, options);
+				refreshCounts = true;
+			}
 			signal?.throwIfAborted();
-			const completed = await withOwnership((session) => NoteImportUpload.findOneAndUpdate({ _id: upload._id }, { $set: { state: 'complete', note: existing._id, error: '', expires_at: expiryDate() } }, { returnDocument: 'after', session }).lean());
-			emitToTenant(upload.host_id, 'note-import:complete', publicUpload(completed));
-			await rm(uploadDir(upload._id), { recursive: true, force: true });
-			return;
+			await assertOwnership?.();
+			completed = await withOwnership((session) => NoteImportUpload.findOneAndUpdate({ ...filter, state: 'processing' }, { $set: { state: 'complete', note: note._id, mime_type: mimeType, error: '', last_activity_at: new Date(), expires_at: expiryDate() } }, { returnDocument: 'after', session }).lean());
+		} catch (err) {
+			if (isOwner && !await isOwner()) throw err;
+			// Keep the slot while the worker has another automatic attempt.
+			const state = attempts < maxAttempts ? 'processing' : 'failed';
+			const failed = await withOwnership((session) => NoteImportUpload.findOneAndUpdate({ ...filter, state: 'processing' }, { $set: { state, error: cleanString(err?.message || err, 1000), last_activity_at: new Date(), expires_at: expiryDate() } }, { returnDocument: 'after', session }).lean(), { allowAborted: true });
+			if (failed && state === 'failed') emitToTenant(upload.host_id, 'note-import:failed', publicUpload(failed));
+			throw err;
 		}
-		const filePath = await assembleUpload(upload, signal);
-		const detected = await detectFileType(filePath);
-		const { text, html } = await extractText(filePath, detected.mimeType, upload.original_name, { signal });
-		signal?.throwIfAborted();
-		await assertOwnership?.();
-		if (!text && !html) throw new Error('No text content could be extracted from this file');
-		const extension = path.extname(upload.original_name).toLowerCase();
-		const title = upload.title || path.basename(upload.original_name, extension) || 'Untitled';
-		const note = await noteService.createNote(upload.user, upload.host_id, { title, content: html, text_content: text, tags: upload.tags?.length ? upload.tags : ['imported'], project: upload.project }, { channel: 'mobile', user_id: upload.user, idempotency_id: upload._id, signal, assertOwnership, withOwnership });
-		signal?.throwIfAborted();
-		await assertOwnership?.();
-		const completed = await withOwnership((session) => NoteImportUpload.findOneAndUpdate({ _id: upload._id }, { $set: { state: 'complete', note: note._id, mime_type: detected.mimeType, error: '', last_activity_at: new Date(), expires_at: expiryDate() } }, { returnDocument: 'after', session }).lean());
-		emitToTenant(upload.host_id, 'note-import:complete', publicUpload(completed));
-		emitToTenant(upload.host_id, 'counts:refresh', { project: String(upload.project) });
-		await rm(uploadDir(upload._id), { recursive: true, force: true });
-	} catch (err) {
-		if (isOwner && !await isOwner()) throw err;
-		const failed = await withOwnership((session) => NoteImportUpload.findOneAndUpdate({ _id: upload._id }, { $set: { state: 'failed', error: cleanString(err?.message || err, 1000), last_activity_at: new Date(), expires_at: expiryDate() } }, { returnDocument: 'after', session }).lean(), { allowAborted: true });
-		emitToTenant(upload.host_id, 'note-import:failed', publicUpload(failed));
-		throw err;
-	}
+		if (completed) {
+			emitToTenant(upload.host_id, 'note-import:complete', publicUpload(completed));
+			if (refreshCounts) emitToTenant(upload.host_id, 'counts:refresh', { project: String(upload.project) });
+			await removeCompletedFiles(upload._id);
+		}
 	} finally { await releaseAccountWork(); }
 }
 
@@ -396,10 +427,9 @@ export async function cleanupOrphanedImportFiles() {
 	for (const entry of entries) {
 		if (!entry.isDirectory()) continue;
 		if (!/^[a-f0-9]{24}$/i.test(entry.name)) continue;
-		const exists = await NoteImportUpload.findOneAndUpdate({ _id: entry.name }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).select('_id').lean();
-		if (exists) continue;
-		await rm(path.join(IMPORT_ROOT, entry.name), { recursive: true, force: true });
-		removed++;
+		const upload = await NoteImportUpload.findOneAndUpdate({ _id: entry.name }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false }).select('_id state').lean();
+		if (upload && upload.state !== 'complete') continue;
+		if (await removeCompletedFiles(entry.name)) removed++;
 	}
 	return removed;
 }

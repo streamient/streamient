@@ -27,7 +27,17 @@ Friendly flags use kebab case and are translated to MCP field names. Repeat arra
 streamient-cli notes create --title 'Launch decision' --content '<p>Approved</p>' --tags decision --tags release
 ```
 
-IDs and search queries accepted by friendly commands can be positional. Other MCP properties use flags.
+IDs and search queries accepted by friendly commands can be positional. Other MCP properties use flags. Give each text or numeric flag a value. For example, `--title` by itself fails before the CLI sends a request.
+
+To search only by tag, supply an empty query explicitly.
+
+```fish
+streamient-cli tools call search_knowledge --query= --tags release
+```
+
+### Edit a saved URL safely
+
+Use `streamient-cli urls read <id> --full-metadata --limit 1` to get all tags and the current version. When you run `streamient-cli urls update`, pass the returned `updated_at` with `--expected-updated-at`. If the URL has changed, read it again before retrying.
 
 ## JSON, stdin, and files
 
@@ -61,7 +71,12 @@ Successful commands print compact JSON to stdout by default. Diagnostics and str
 streamient-cli notes list --limit 3
 streamient-cli notes list --limit 3 --pretty
 streamient-cli notes list --limit 3 --table
+streamient-cli emails list --limit 5 --table
 ```
+
+Search tables show one row per match. For a search with more results, copy the full `next_cursor` printed below the table. Pass it to `--cursor` and keep the query and filters unchanged.
+
+The email table shows one row per thread. For more results on version 5, pass the displayed `next_cursor` to `--cursor`, or use `--page` with `next_page` when no cursor appears. Keep the same project and limit.
 
 This makes JSON safe to pipe into tools such as `jq`:
 
@@ -129,7 +144,7 @@ set -gx STREAMIENT_CLI_ACCESS_TOKEN "$CI_STREAMIENT_TOKEN"
 streamient-cli knowledge search 'deployment failure' > streamient-results.json
 ```
 
-Use `--timeout` to change the default 60-second MCP request timeout:
+The CLI allows 60 seconds to connect and 60 seconds for each MCP request. Use `--timeout` to change both limits.
 
 ```fish
 streamient-cli knowledge chat 'Summarize the release context' --timeout 120
@@ -168,6 +183,8 @@ For Bash or Zsh, generate the corresponding script and source it from that shell
 | `3` | Missing or rejected access token |
 | `4` | Network or timeout failure |
 | `5` | MCP tool unavailable or tool execution failed |
+
+When an MCP tool fails, the CLI exits with code `5` and writes the error to standard error. Use `error.code` to identify the failure. When the server supplies `error.details.retry_after_seconds`, wait that many seconds before retrying.
 
 ## Search context
 

@@ -27,12 +27,6 @@
 		});
 	}
 
-	function renderMemories(items, append) {
-		if (!listEl) return;
-		items.forEach(itemUpdater.apply);
-		itemUpdater.empty();
-	}
-
 	async function loadMemories() {
 		if (!listEl) return;
 		var seq = ++loadSeq;
@@ -43,7 +37,7 @@
 		if (!listEl || seq !== loadSeq) return;
 		var memories = data.memories || [];
 		hasMore = memories.length === PAGE_SIZE;
-		renderMemories(memories, false);
+		itemUpdater.append(memories);
 		infiniteScroll?.kick();
 	}
 
@@ -57,10 +51,10 @@
 			if (!listEl || seq !== loadSeq) return;
 			var memories = data.memories || [];
 			hasMore = memories.length === PAGE_SIZE;
-			renderMemories(memories, true);
+			itemUpdater.append(memories);
 			appended = memories.length > 0;
 		} catch (err) {
-			showError('Failed to load more memories: ' + (err.message || 'Unknown error'));
+			if (seq === loadSeq) showError('Failed to load more memories: ' + (err.message || 'Unknown error'));
 		} finally {
 			if (seq === loadSeq) {
 				loadingMore = false;

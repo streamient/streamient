@@ -28,6 +28,7 @@ export const COMMAND_GROUPS = [
 		name: 'knowledge',
 		description: 'Search all knowledge or use Streamient chat',
 		commands: [
+			{ name: 'read-vault-file', tool: 'read_vault_file', description: 'Read extracted vault text', positionals: ['id'] },
 			{ name: 'search', tool: 'search_knowledge', description: 'Search across all knowledge', positionals: ['query'] },
 			{ name: 'chat', tool: 'chat', description: 'Chat with Streamient', positionals: ['query'] },
 		],
@@ -39,6 +40,7 @@ export const COMMAND_GROUPS = [
 			{ name: 'save', tool: 'save_url', description: 'Save and extract a URL' },
 			{ name: 'list', tool: 'list_urls', description: 'List saved URLs' },
 			{ name: 'search', tool: 'search_urls', description: 'Search saved URLs', positionals: ['query'] },
+			{ name: 'read-page', tool: 'read_page', description: 'Read a section of an indexed page', positionals: ['parent_url_id', 'id'] },
 			{ name: 'read', tool: 'read_url', description: 'Read one saved URL', positionals: ['id'] },
 			{ name: 'update', tool: 'update_url', description: 'Update a saved URL', positionals: ['id'] },
 			{ name: 'delete', tool: 'delete_url', description: 'Delete a saved URL', positionals: ['id'] },

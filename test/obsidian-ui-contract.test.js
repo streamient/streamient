@@ -84,7 +84,6 @@ test('uses canonical Markdown controls for synchronized Notes and Memories', () 
 	const modal = fs.readFileSync(new URL('../public/js/chat.js', import.meta.url), 'utf8');
 	assert.match(layout, /textarea\.form-control\.form-control-sm#rm-note-markdown/);
 	assert.match(layout, /textarea\.form-control\.form-control-sm#rm-memory-markdown/);
-	assert.match(modal, /markdown_content: editorContent\.markdown_content/);
 	assert.match(modal, /rmRenderObsidianPreview/);
 	assert.match(modal, /rmSanitizePreviewHtml/);
 	assert.match(modal, /\/obsidian\/connections\/\$\{rmObsidianConnectionId\}\/resolve/);

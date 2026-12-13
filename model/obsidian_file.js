@@ -21,12 +21,14 @@ const obsidianFileSchema = new mongoose.Schema({
 	text_content: { type: String, default: '' },
 	is_indexed: { type: Boolean, default: false },
 	index_claim: { type: String, default: null },
+	index_cleanup_claims: { type: [String], default: undefined, select: false },
 	extraction_status: { type: String, enum: ['not_needed', 'pending', 'processing', 'complete', 'failed'], default: 'not_needed' },
 	extraction_error: { type: String, default: '' },
 	in_trash: { type: Boolean, default: false },
 	trashed_at: { type: Date, default: null },
 }, { timestamps: true, read: 'secondaryPreferred' });
 
+obsidianFileSchema.index({ extraction_status: 1, in_trash: 1 });
 obsidianFileSchema.index({ host_id: 1, connection: 1, path: 1 }, { unique: true });
 obsidianFileSchema.index({ host_id: 1, project: 1, in_trash: 1, updatedAt: -1 });
 obsidianFileSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });

@@ -1,23 +1,22 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
+import { MCP_RETRIEVAL_VERSION } from './retrieval.js';
 
 /**
  * MCP tool definitions: Projects
  */
-export function projectTools(api) {
+export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const publicProject = ({ _id, id, name, color, is_default, metadata_truncated }) => ({ _id: _id || id, name, color, is_default, metadata_truncated });
+  const filter = retrievalVersion >= 4 ? '?mcp=true' : '';
   return {
     list_projects: {
-      description: 'List all projects',
+      description: 'List active projects',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {},
       handler: async () => {
-        const { projects } = await api.get('/projects');
-        return mcpJson(projects);
+        const { projects } = await api.get(`/projects${filter}`);
+        return mcpJson(projects.map(publicProject));
       },
     },
 
@@ -26,11 +25,11 @@ export function projectTools(api) {
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
-        const { project } = await api.get(`/projects/${args.id}`);
-        return mcpJson(project);
+        const { project } = await api.get(`/projects/${args.id}${filter}`);
+        return mcpJson(publicProject(project));
       },
     },
 
@@ -39,12 +38,12 @@ export function projectTools(api) {
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        name: z.string().describe('Project name'),
+        name: z.string(),
         color: z.string().optional().describe('Project color (hex code)'),
       },
       handler: async (args) => {
         const { project } = await api.post('/projects', args);
-        return mcpJson(project);
+        return mcpJson(publicProject(project));
       },
     },
 
@@ -53,14 +52,14 @@ export function projectTools(api) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
-        name: z.string().optional().describe('Project name'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        name: z.string().optional(),
         color: z.string().optional().describe('Project color (hex code)'),
       },
       handler: async (args) => {
         const { id, ...data } = args;
         const { project } = await api.put(`/projects/${id}`, data);
-        return mcpJson(project);
+        return mcpJson(publicProject(project));
       },
     },
 
@@ -69,7 +68,7 @@ export function projectTools(api) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Project ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
       },
       handler: async (args) => {
         await api.delete(`/projects/${args.id}`);

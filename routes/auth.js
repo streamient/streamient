@@ -13,7 +13,7 @@ import { applyTenantContextToSession, initializeSessionTenant } from '../modules
 import { ensureCollections } from '../modules/typesense.js';
 import { generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
-import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail } from '../services/email_service.js';
+import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { buildHostedTrialFields } from '../services/billing_service.js';
 import { sendMagicLink, isMagicLinkValid, verifyMagicLink } from '../services/magic_link_service.js';
 import * as passkeyService from '../services/passkey_service.js';
@@ -130,6 +130,15 @@ function getRequestBaseUrl(req) {
 
 // ---- Registration (email confirmation required before account creation) ----
 
+// Every pending link also has a TTL. Cleanup must never undo a successful delivery or sign-in.
+async function cleanupPendingSignups(filter) {
+	try {
+		await PendingSignup.deleteMany(filter);
+	} catch (err) {
+		log.warn({ err }, 'Pending signup cleanup deferred to expiry');
+	}
+}
+
 router.post('/signup', async (req, res) => {
 	try {
 		const email = asString(req.body.email);
@@ -147,11 +156,8 @@ router.post('/signup', async (req, res) => {
 		const password = crypto.randomBytes(24).toString('base64url');
 		const verificationToken = crypto.randomBytes(32).toString('hex');
 
-		// Remove any existing pending signup for this email
-		await PendingSignup.deleteMany({ email });
-
-		// Store pending signup (expires in 24 hours)
-		await PendingSignup.create({
+		// Give each request its own credentials. An older link must still verify its original signup.
+		const pending = await PendingSignup.create({
 			email,
 			name,
 			password,
@@ -159,7 +165,20 @@ router.post('/signup', async (req, res) => {
 			expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
 		});
 
-		await sendVerificationEmail(email, verificationToken, name);
+		try {
+			const delivery = await sendVerificationEmail(email, verificationToken, name);
+			if (!wasEmailAccepted(delivery)) throw new Error('Signup verification was not accepted by SMTP');
+		} catch (err) {
+			await cleanupPendingSignups({ _id: pending._id });
+			log.warn({ err }, 'Signup verification delivery failed');
+			return res.status(503).json({ error: 'We could not send the confirmation email. Please try again.' });
+		}
+
+		// A slow response may arrive after a newer signup. Never retire the newer link.
+		await cleanupPendingSignups({ email: pending.email, $or: [
+			{ createdAt: { $lt: pending.createdAt } },
+			{ createdAt: pending.createdAt, _id: { $lt: pending._id } },
+		] });
 
 		res.status(200).json({
 			message: 'We sent a confirmation link to your email. Please verify to activate your account.',
@@ -187,7 +206,7 @@ router.get('/verify', async (req, res) => {
 		// Check if email was taken in the meantime
 		const existing = await User.findOne({ email: pending.email });
 		if (existing) {
-			await PendingSignup.deleteOne({ _id: pending._id });
+			await cleanupPendingSignups({ _id: pending._id });
 			return res.redirect('/login?already_verified=true');
 		}
 
@@ -209,7 +228,7 @@ router.post('/verify', async (req, res) => {
 		// Check again if email was taken in the meantime
 		const existing = await User.findOne({ email: pending.email });
 		if (existing) {
-			await PendingSignup.deleteOne({ _id: pending._id });
+			await cleanupPendingSignups({ _id: pending._id });
 			return res.redirect('/login?already_verified=true');
 		}
 
@@ -221,8 +240,8 @@ router.post('/verify', async (req, res) => {
 			log.warn({ err: e, host_id: tenant.host_id }, 'Typesense collection setup deferred'),
 		);
 
-		// Clean up pending signup
-		await PendingSignup.deleteOne({ _id: pending._id });
+		// The account now exists, so no outstanding link for this email should remain.
+		await cleanupPendingSignups({ email: pending.email });
 
 		if (req.isHosted) {
 			try {
@@ -335,22 +354,18 @@ router.post('/forgot-password', async (req, res) => {
 		const email = asString(req.body.email);
 		if (!email) return res.status(400).json({ error: 'email is required' });
 
-		const user = await queryForSave(User.findOne({ email, is_active: true }));
-		if (user) {
-			const resetToken = crypto.randomBytes(32).toString('hex');
-			user.password_reset_token = resetToken;
-			user.password_reset_expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-			await user.save();
-			sendPasswordResetEmail(email, resetToken, getRequestBaseUrl(req)).catch((e) =>
-				log.warn({ err: e, email }, 'Password reset email failed'),
-			);
-		}
-
-		// Always return success to prevent email enumeration
+		const user = await User.findOne({ email, is_active: true }).select('_id password_reset_token').lean();
+		// Keep the public response independent of account existence and mail delivery.
 		res.json({ message: 'If an account exists with that email, a password reset link has been sent.' });
+		if (!user) return;
+		const resetToken = crypto.randomBytes(32).toString('hex');
+		const delivery = await sendPasswordResetEmail(email, resetToken, getRequestBaseUrl(req));
+		if (!wasEmailAccepted(delivery)) throw new Error('Password reset email was not accepted');
+		// A concurrent reset may already have consumed or replaced the previous link.
+		await User.updateOne({ _id: user._id, email, is_active: true, password_reset_token: user.password_reset_token ?? null }, { $set: { password_reset_token: resetToken, password_reset_expires: new Date(Date.now() + 60 * 60 * 1000) } });
 	} catch (err) {
 		log.error({ err, email: req.body?.email }, 'Forgot password error');
-		res.status(500).json({ error: 'Failed to send reset email' });
+		if (!res.headersSent) res.status(500).json({ error: 'Failed to send reset email' });
 	}
 });
 

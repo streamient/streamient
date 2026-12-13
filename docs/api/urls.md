@@ -43,6 +43,8 @@ GET /api/v1/urls/:id
 
 The response includes `text_content`, the plain text parsed from the saved page, and `is_indexed`, which reports whether the URL document was indexed successfully.
 
+To read a section, request `GET /api/v1/urls/:id?mcp=true&offset=0&limit=4000`. The offset counts Unicode code points. Set a limit from 1 to 20,000. Use `next_offset` while `has_more` is true. Add `full_metadata=true` to read the complete title, description and tags with that section. With `mcp=true`, save and update requests return compact metadata.
+
 ## Update URL
 
 ```
@@ -57,6 +59,8 @@ PUT /api/v1/urls/:id
 }
 ```
 
+To prevent a stale edit, copy the URL’s `updatedAt` value into `expected_updated_at` in the request body. If the server returns `409 stale_record`, read the URL again and check the changes before retrying.
+
 Set `crawl_enabled: false` to stop URL path crawling and remove crawled pages for this URL from the pages index.
 
 ## Resync Crawled Pages
@@ -65,7 +69,7 @@ Set `crawl_enabled: false` to stop URL path crawling and remove crawled pages fo
 POST /api/v1/urls/:id/resync
 ```
 
-Deletes existing crawled page documents for the URL, then starts URL path crawling in the background.
+Starts a background crawl. Existing pages stay searchable while Streamient fetches and indexes their replacements. The response reports `deleted_pages: 0`.
 
 ## List Crawled Pages
 

@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import config from '../config.js';
+import { MagicLink } from '../model/magic_link.js';
+import { SystemSetting } from '../model/system_setting.js';
 import { initializeAdminProvisionedAccount } from '../routes/admin.js';
 
 describe('admin account post-commit initialization', () => {
@@ -33,11 +36,15 @@ describe('admin account post-commit initialization', () => {
 		]);
 	});
 
-	it('reports a warning when magic-link delivery is explicitly skipped', async () => {
+	it('reports a warning when SMTP is unavailable', async (t) => {
+		const originalSmtp = config.smtp;
+		config.smtp = { servers: [] };
+		t.after(() => { config.smtp = originalSmtp; });
+		t.mock.method(MagicLink, 'generate', async () => ({ token: 'provisioned-link' }));
+		t.mock.method(SystemSetting, 'findOne', async () => null);
 		const result = await initializeAdminProvisionedAccount(user, tenant, {
 			initializeBilling: async () => {},
 			initializeTypesense: async () => {},
-			sendOwnerMagicLink: async () => false,
 			logger,
 		});
 		assert.deepEqual(result, {

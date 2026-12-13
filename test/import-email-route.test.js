@@ -40,7 +40,8 @@ describe('Email forwarding import route', () => {
 	const originalEmailCreate = Email.create;
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
-	const originalGraphLinkUpdateOne = GraphLink.updateOne;
+	const originalEmailUpdateOne = Email.updateOne;
+	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
 	const originalTenantFindOne = Tenant.findOne;
 	const originalAuditLogCreate = AuditLog.create;
 	const originalProjectUpdateOne = Project.updateOne;
@@ -72,7 +73,8 @@ describe('Email forwarding import route', () => {
 				lean: async () => [],
 			}),
 		});
-		GraphLink.updateOne = async () => ({ upsertedCount: 0 });
+		Email.updateOne = async () => ({ matchedCount: 1 });
+		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
 		Tenant.findOne = () => ({
 			select: () => ({
 				read() { return this; },
@@ -91,7 +93,8 @@ describe('Email forwarding import route', () => {
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
 		Email.find = originalEmailFind;
-		GraphLink.updateOne = originalGraphLinkUpdateOne;
+		Email.updateOne = originalEmailUpdateOne;
+		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
 		Tenant.findOne = originalTenantFindOne;
 		AuditLog.create = originalAuditLogCreate;
 	});
@@ -173,6 +176,25 @@ describe('Email forwarding import route', () => {
 			const response = await request(server, JSON.stringify({ message_id: '<duplicate@example.com>', from: 'sender@example.com', to: `${projectId}@email.streamient.com`, subject: 'Duplicate', text: 'Body' }));
 			assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
 			assert.deepEqual(await response.json(), { accepted: false });
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
+	it('acknowledges a saved email with a warning when both thread link attempts fail', async () => {
+		let attempts = 0;
+		Email.find = (query) => ({ select: () => ({ lean: async () => query.message_id ? [{ _id: 'parent' }] : [] }) });
+		GraphLink.bulkWrite = async () => { attempts++; throw new Error('internal error'); };
+		const server = createServer();
+		try {
+			const response = await request(server, JSON.stringify({ message_id: 'reply', references: ['parent'], from: 'sender@example.com', to: `${projectId}@email.streamient.com`, text: 'Body' }));
+			const json = await response.json();
+			assert.equal(response.status, 200);
+			assert.equal(json.accepted, true);
+			assert.equal(json.email_id, '507f1f77bcf86cd799439101');
+			assert.match(json.link_warning, /Email saved/);
+			assert.doesNotMatch(json.link_warning, /internal error/);
+			assert.equal(attempts, 2);
 		} finally {
 			await new Promise((resolve) => server.close(resolve));
 		}

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
-const independentEndpoints = new Set(['/billing/webhook', '/oauth/token', '/oauth/register']);
+const independentEndpoints = new Set(['/oauth/token', '/oauth/register']);
 
 export function browserCsrfProtection(req, res, next) {
 	initializeToken(req, res);

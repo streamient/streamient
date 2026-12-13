@@ -25,6 +25,8 @@ const tenantSchema = new mongoose.Schema(
 		is_active: { type: Boolean, default: true },
 		deletion: { type: mongoose.Schema.Types.Mixed, default: null },
 		active_work: { type: mongoose.Schema.Types.Mixed, default: {} },
+		index_revision: { type: String, select: false },
+		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
 		limit_projects: {
 			type: Number,
@@ -96,6 +98,10 @@ tenantSchema.index(
 
 export const Tenant = mongoose.model('Tenant', tenantSchema);
 
+export async function bumpEmailListRevision(host_id, session) {
+	await Tenant.updateOne({ host_id }, { $inc: { email_list_revision: 1 } }, { session, timestamps: false });
+}
+
 function leanTenantQuery(query) {
 	if (typeof query?.lean === 'function') query = query.lean();
 	return query;
@@ -117,7 +123,12 @@ async function acquireTenantWorkImpl(hostId) {
 	if (!result.matchedCount) throw Object.assign(new Error('Account access is unavailable'), { status: 403, code: 'account_unavailable' });
 	const timer = setInterval(() => { void Tenant.updateOne({ host_id: hostId, [key]: { $exists: true } }, { $set: { [key]: expiry() } }, { timestamps: false }).catch(() => {}); }, 20000);
 	timer.unref();
-	return async () => { clearInterval(timer); await Tenant.updateOne({ host_id: hostId }, { $unset: { [key]: '' } }, { timestamps: false }); };
+	return async ({ indexChanged = false } = {}) => {
+		clearInterval(timer);
+		const update = { $unset: { [key]: '' } };
+		if (indexChanged) update.$set = { index_revision: crypto.randomUUID() };
+		await Tenant.updateOne({ host_id: hostId }, update, { timestamps: false });
+	};
 }
 
 

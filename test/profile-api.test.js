@@ -103,6 +103,18 @@ describe('profile API', () => {
 	});
 
 
+	it('rejects malformed names before initiating email confirmation', async (t) => {
+		const server = await createServer();
+		t.after(() => new Promise((resolve) => server.close(resolve)));
+		const exists = t.mock.method(User, 'exists', async () => null);
+		for (const name of [42, false, null, '   ', '']) {
+			const response = await request(server, 'PUT', '/profile', { name, email: 'other@example.com' });
+			assert.equal(response.status, 400);
+		}
+		assert.equal(exists.mock.callCount(), 0);
+		assert.equal(profileUser.name, 'Test User');
+	});
+
 	it('validates, saves and preserves the viewer avatar preference', async () => {
 		const server = await createServer();
 		try {

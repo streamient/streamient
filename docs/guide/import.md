@@ -14,8 +14,10 @@ You can also import emails by forwarding JSON email payloads to Streamient. This
 | Format | Extensions |
 | ------ | ---------- |
 | PDF | `.pdf` |
-| Microsoft Word | `.doc`, `.docx` |
+| Microsoft Word | `.docx` |
 | Plain text | `.txt`, `.md`, `.rtf`, and other text-based files |
+
+Convert older `.doc` files to DOCX or PDF before importing them. If a PDF contains only scanned images, use optical character recognition (OCR) to add searchable text first. Streamient rejects documents without extractable text.
 
 ## How to Import
 
@@ -25,7 +27,7 @@ You can also import emails by forwarding JSON email payloads to Streamient. This
 4. Each file is uploaded, its text content extracted, and a new note is created automatically
 5. The note title is set to the original filename
 
-You can import multiple files at once. Each file becomes a separate note.
+You can import multiple files at once. Each file becomes a separate note. The browser sends one file per request. If you call `POST /api/v1/notes/import` directly, send one non-empty file in the `file` field and the destination project ID in `project`.
 
 ## What Happens During Import
 
@@ -34,6 +36,8 @@ You can import multiple files at once. Each file becomes a separate note.
 - **Text files** — Read line by line, preserving paragraph structure
 
 The extracted content is stored as both plain text (for search indexing) and HTML (for the note editor). All imported notes are indexed in Typesense for full-text and semantic search.
+
+Plain text and PDF imports preserve text inside angle brackets, including email addresses and code such as `Map<Key, Value>`. If PDF extraction fails partway through, the import reports an error. Check that the PDF opens correctly and retry with a complete copy.
 
 ## Share from iOS and Android
 
@@ -50,11 +54,15 @@ Choose a project and review the item before saving.
 
 Mobile imports send pieces of up to 4 MB to limit memory use. The server also accepts pieces of up to 20 MB from older clients. Each piece must match its SHA-256 checksum and the current upload offset. Interrupted uploads resume from the server's confirmed offset.
 
-After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. Failed jobs keep their three-attempt limit; select retry to start a new attempt.
+You can have up to four active document imports per account user. Streamient checks that the server has enough space to assemble the file. If storage is low, free up space on the server before retrying.
+
+After the upload finishes, Streamient queues extraction. If queue insertion is interrupted, retrying completion or the server's recovery check queues the same attempt once. Recovery runs at startup and every 30 seconds. After processing fails, select **Retry** to start a new attempt. Streamient checks the existing upload first. A complete file can go straight back to processing.
 
 Streamient removes its copied shared file after an import completes or you cancel it. Paused and failed imports keep their copy for retry. Your original file stays in place.
 
 Renewing your sign-in keeps the current feed, connection, pending share, and draft open. Signing out clears the session's cached records.
+
+If a large Word document reaches the extraction limit, the imported note includes a warning. Keep the original document for the complete text.
 
 ## Tips
 
@@ -97,4 +105,4 @@ The route accepts parsed email JSON with normal email fields:
 }
 ```
 
-Streamient stores plain text for search and AI, and stores sanitized HTML separately for display. If a forwarded email has no plain text body, Streamient strips the HTML body and stores the resulting text fallback. Remote image URLs in stored HTML are blocked by default and can be loaded explicitly in the email viewer. Existing stored emails cannot be backfilled unless they are re-ingested because raw HTML was not stored before this feature. Attachments are ignored. Streamient rejects forwarded email unless the recipient domain exactly matches `EMAIL_FORWARD_DOMAIN`.
+Streamient stores plain text for search and AI, and stores sanitized HTML separately for display. If a forwarded email has no plain text body, Streamient strips the HTML body and stores the resulting text fallback. Remote image URLs in stored HTML are blocked by default and can be loaded explicitly in the email viewer. Forwarding the same message again preserves its stored content, including any missing HTML. Attachments are ignored. Streamient rejects forwarded email unless the recipient domain exactly matches `EMAIL_FORWARD_DOMAIN`.

@@ -1,3 +1,4 @@
+import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -31,12 +32,13 @@ function fakeRetentionModel(type, doc, observations) {
 			};
 			return chain;
 		},
-		findOneAndDelete: (query) => ({ lean: async () => { observations.deletes.push({ type, query }); return doc; } }),
+		findOneAndDelete: async (query) => { observations.deletes.push({ type, query }); return doc; },
 	};
 }
 
 describe('trash retention service', () => {
-	it('deletes all four trash models, preserves spam retention, and uses replica candidates and atomic delete results', async () => {
+	it('deletes all four trash models, preserves spam retention, and uses replica candidates and atomic delete results', async (t) => {
+		mockTrashCleanup(t);
 		const now = new Date('2026-02-01T02:30:00.000Z');
 		const observations = { queries: {}, limits: [], reads: [], leans: [], deletes: [] };
 		const models = {};
@@ -73,7 +75,8 @@ describe('trash retention service', () => {
 		assert.equal(summary.errors[0].operation, 'typesense_cleanup');
 	});
 
-	it('removes search documents even when graph cleanup fails', async () => {
+	it('removes search documents even when graph cleanup fails', async (t) => {
+		mockTrashCleanup(t);
 		const observations = { queries: {}, limits: [], reads: [], leans: [], deletes: [] };
 		const models = { notes: { model: fakeRetentionModel('notes', { _id: 'note-1', host_id: 'host-1' }, observations), tsType: 'notes' } };
 		let searchCleanup = 0;
@@ -88,4 +91,46 @@ describe('trash retention service', () => {
 		assert.equal(searchCleanup, 1);
 		assert.equal(summary.errors[0].operation, 'graph_cleanup');
 	});
+});
+
+it('finishes a partial batch and retries failed cleanup on the next run without another source delete', async (t) => {
+	const pending = mockTrashCleanup(t);
+	const docs = ['a', 'b', 'c', 'd'].map((_id) => ({ _id, host_id: 'host' }));
+	let served = false;
+	const deletes = [];
+	const model = {
+		find: () => ({ select() { return this; }, limit() { return this; }, lean: async () => {
+			if (served) return [];
+			served = true;
+			return docs;
+		} }),
+		findOneAndDelete: async (query, { session }) => {
+			assert.equal(session, 'retention-session');
+			const id = query.$and[1]._id;
+			deletes.push(id);
+			if (id === 'c') return null;
+			if (id === 'd') throw new Error('batch interrupted');
+			return docs.find((doc) => doc._id === id);
+		},
+	};
+	const graph = [];
+	const search = [];
+	const options = {
+		models: { notes: { model, tsType: 'notes' } },
+		removeGraphLinks: async (host, ids) => { graph.push([host, ids]); if (graph.length === 1) throw new Error('graph offline'); },
+		removeSearchDocuments: async (host, type, ids) => { search.push([host, type, ids]); if (search.length === 1) throw new Error('search offline'); },
+	};
+	const first = await runTrashRetentionCleanup(options);
+	assert.equal(first.deleted, 2);
+	assert.equal(first.types.notes.batches, 1);
+	assert.deepEqual(first.errors.map((err) => err.operation), ['graph_cleanup', 'typesense_cleanup', 'retention']);
+	assert.equal(pending.size, 2);
+	assert.deepEqual(search, [['host', 'notes', ['a', 'b']]]);
+	const retry = await runTrashRetentionCleanup({ ...options, batchSize: 1 });
+	assert.equal(retry.deleted, 0);
+	assert.deepEqual(retry.errors, []);
+	assert.deepEqual(deletes, ['a', 'b', 'c', 'd']);
+	assert.deepEqual(graph, [['host', ['a', 'b']], ['host', ['a']], ['host', ['b']]]);
+	assert.deepEqual(search.slice(1), [['host', 'notes', ['a']], ['host', 'notes', ['b']]]);
+	assert.equal(pending.size, 0);
 });

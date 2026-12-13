@@ -1,53 +1,17 @@
 /**
  * Helpers for spinning up a test MCP HTTP server and MCP client.
  */
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import express from 'express';
 
-import { createMcpToolCatalog } from '../../../apps/mcp/tools/catalog.js';
+import { buildMcpServer as registerServer } from '../../../apps/mcp/lib/registration.js';
 import { MCP_TOOL_PROFILES } from '../../../apps/mcp/tools/profile.js';
-import { getRequiredScopesForTool } from '../../../modules/oauth.js';
-
 import { FIXTURES } from './fixtures.js';
-import { MCP_SERVER_INSTRUCTIONS } from '../../../apps/mcp/instructions.js';
 
-function buildToolMeta(name, tool) {
-    return {
-        ...(tool._meta || {}),
-        securitySchemes: [
-            { type: 'oauth2', scopes: getRequiredScopesForTool(name) },
-        ],
-    };
-}
-
-/**
- * Create an MCP server instance wired to the given api mock.
- */
-export function buildMcpServer(api, { toolProfile = MCP_TOOL_PROFILES.FULL } = {}) {
-    const defaultProjectId = FIXTURES.project._id;
-    const server = new McpServer({
-        name: 'streamient-test',
-        version: '0.0.1',
-    }, {
-        instructions: MCP_SERVER_INSTRUCTIONS,
-    });
-
-    const allTools = createMcpToolCatalog(api, { defaultProjectId, toolProfile });
-
-    for (const [name, tool] of Object.entries(allTools)) {
-        server.registerTool(name, {
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-            outputSchema: tool.outputSchema,
-            annotations: tool.annotations,
-            _meta: buildToolMeta(name, tool),
-        }, tool.handler);
-    }
-
-    return server;
+export function buildMcpServer(api, options = {}) {
+    return registerServer(api, { serverInfo: { name: 'streamient-test', version: '0.0.1' }, defaultProjectId: FIXTURES.project._id, ...options });
 }
 
 /**
@@ -89,9 +53,9 @@ export async function startTestServer(api, { authorize = null } = {}) {
  * Create an MCP client connected to the given test server URL.
  * Returns the connected Client instance.
  */
-export async function createTestClient(serverUrl) {
+export async function createTestClient(serverUrl, options) {
     const client = new Client({ name: 'test-client', version: '0.0.1' });
-    const transport = new StreamableHTTPClientTransport(new URL(serverUrl));
+    const transport = new StreamableHTTPClientTransport(new URL(serverUrl), options);
     await client.connect(transport);
     return client;
 }

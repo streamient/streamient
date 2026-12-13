@@ -25,6 +25,22 @@ describe('Typesense chunking', () => {
 		assert.equal(docs[2].text_content, text.substring(5600, 8600));
 	});
 
+	it('skips fully overlapped tails for every chunked field', () => {
+		for (const type of ['notes', 'memory', 'urls', 'pages', 'vault_files', 'emails']) {
+			const field = type === 'memory' ? 'content' : 'text_content';
+			for (const size of [5601, 5800, 5801]) {
+				const text = 'x'.repeat(size);
+				const docs = toIndexDocs(type, { id: type, [field]: text });
+				assert.equal(docs.length, size === 5801 ? 3 : 2);
+				assert.ok(docs.at(-1)[field].length > 200);
+				assert.ok(docs.every((doc) => doc.chunk_count === docs.length));
+			}
+		}
+		const email = toIndexDocs('emails', { id: 'mail', text_content: 'b'.repeat(5800), attachment_text_content: 'a'.repeat(5800) });
+		assert.equal(email.length, 4);
+		assert.equal(email[2].attachment_text_content.length, 3000);
+	});
+
 	it('adds trash fields to trashed content documents', () => {
 		const docs = toTypesenseDocs('notes', {
 			_id: 'note-trash-1',

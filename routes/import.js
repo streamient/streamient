@@ -211,7 +211,7 @@ router.post('/email', raw({ type: () => true, limit: '25mb' }), async (req, res)
 			user_agent: req.headers['user-agent'],
 		});
 
-		res.json({ accepted: true, email_id: email._id.toString() });
+		res.json({ accepted: true, email_id: email._id.toString(), link_warning: email.link_warning });
 	} catch (err) {
 		if (err.code === 'email_already_exists') {
 			return res.json({ accepted: false });

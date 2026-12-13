@@ -2,14 +2,14 @@ import { Browser } from "@capacitor/browser";
 import { Network } from "@capacitor/network";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 import Swal from "sweetalert2";
 import { BottomNav } from "./components/BottomNav";
 import { Icon } from "./components/Icon";
 import { LoginScreen } from "./components/LoginScreen";
 import { RichTextEditor } from "./components/RichTextEditor";
 import { Sheet } from "./components/Sheet";
-import { StreamientApi } from "./lib/api";
+import { ApiError, StreamientApi } from "./lib/api";
 import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
 import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
@@ -22,7 +22,7 @@ import type { AppView, BootstrapResponse, ChatConversation, ChatMessage, FeedFil
 type AddMode = "chooser" | "note" | "url" | "file" | "email" | "forward";
 type EmailDraft = { subject: string; body: string; projectId: string; file?: SharedFile };
 type UploadUi = { localId: string; session: UploadSession; source: UploadSource | null; name: string; mimeType: string; paused: boolean; manualPause: boolean };
-type NoteDraft = { id?: string; title: string; content: string; text: string; tags: string; projectId: string };
+type NoteDraft = { id?: string; expectedUpdatedAt?: string; title: string; content: string; text: string; tags: string; projectId: string };
 
 const FILTERS: { value: FeedFilter; label: string; icon: string }[] = [
 	{ value: "all", label: "All", icon: "view_stream" },
@@ -49,10 +49,71 @@ function draftKey(server: ServerOption, userId: string, noteId = "new") {
 	return `${server.baseUrl}:${userId}:note:${noteId}`;
 }
 
-function upsertRecord(items: RecordSummary[], record: RecordSummary, activeProjectId: string, filter: FeedFilter) {
-	const without = items.filter((item) => item.key !== record.key);
-	if (record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) return without;
-	return [record, ...without].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id));
+function plainTextToEditorHtml(value = "") {
+	return value ? `<p>${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>")}</p>` : "";
+}
+
+function formatNoteTags(tags: string[]) {
+	return tags.map((tag) => /[,"\r\n]/.test(tag) ? JSON.stringify(tag) : tag).join(", ");
+}
+
+function readNoteTags(value: string): string[] {
+	return [...value.matchAll(/\s*("(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)/g)].map((match) => {
+		const tag = match[1].trim();
+		if (!tag.startsWith('"') || !tag.endsWith('"')) return tag;
+		try { return JSON.parse(tag) as string; } catch { return tag; }
+	}).filter(Boolean);
+}
+
+function upsertRecord(keys: Set<string>, key: string, record: RecordSummary | null, activeProjectId: string, filter: FeedFilter) {
+	if (!record || record.project_id !== activeProjectId || (filter !== "all" && record.type !== filter)) {
+		keys.delete(key);
+		return null;
+	}
+	keys.add(key);
+	return record;
+}
+
+function mergeFeed(items: RecordSummary[], changes: Map<string, RecordSummary | null>) {
+	if (!changes.size) return items;
+	const additions = [...changes.values()].filter((item): item is RecordSummary => !!item);
+	const retained = items.filter((item) => !changes.has(item.key));
+	if (!additions.length) return retained.length === items.length ? items : retained;
+	// Existing pages are sorted. Only sort this batch before merging the two runs.
+	const compare = (a: RecordSummary, b: RecordSummary) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id);
+	additions.sort(compare);
+	const merged: RecordSummary[] = [];
+	let index = 0;
+	for (const item of retained) {
+		while (index < additions.length && compare(additions[index], item) < 0) merged.push(additions[index++]);
+		merged.push(item);
+	}
+	return merged.concat(additions.slice(index));
+}
+
+async function readFeedRecord(api: StreamientApi, type: string, id: string) {
+	try {
+		const { record } = await api.record(type, id);
+		if (!record.content && !record.text_content) return record;
+		const { content, text_content, ...summary } = record;
+		return summary;
+	} catch (error) {
+		if (error instanceof ApiError && error.status === 404) return null;
+		throw error;
+	}
+}
+
+const legacyDeleteReads = new WeakMap<StreamientApi, Promise<void>>();
+
+async function readLegacyDeletedRecord(api: StreamientApi, type: string, id: string, current: () => boolean) {
+	const read = (legacyDeleteReads.get(api) || Promise.resolve()).then(() => current() ? readFeedRecord(api, type, id) : null);
+	const tail = read.then(() => undefined, () => undefined);
+	legacyDeleteReads.set(api, tail);
+	try {
+		return await read;
+	} finally {
+		if (legacyDeleteReads.get(api) === tail) legacyDeleteReads.delete(api);
+	}
 }
 
 function relativeTime(value: string) {
@@ -92,12 +153,15 @@ export function App() {
 	const [loginLoading, setLoginLoading] = useState(false);
 	const [error, setError] = useState("");
 	const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
+	const [bootstrapError, setBootstrapError] = useState("");
+	const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
 	const [activeProjectId, setActiveProjectId] = useState("");
 	const [view, setView] = useState<AppView>("projects");
 	const [filter, setFilter] = useState<FeedFilter>("all");
 	const [records, setRecords] = useState<RecordSummary[]>([]);
 	const [nextCursor, setNextCursor] = useState<string | null>(null);
 	const [feedLoading, setFeedLoading] = useState(false);
+	const [feedUnavailable, setFeedUnavailable] = useState(false);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [offline, setOffline] = useState(false);
 	const [projectDrawer, setProjectDrawer] = useState(false);
@@ -127,24 +191,43 @@ export function App() {
 	const [conversationId, setConversationId] = useState("");
 	const [conversations, setConversations] = useState<ChatConversation[]>([]);
 	const [historyDrawer, setHistoryDrawer] = useState(false);
+	const [historyLoading, setHistoryLoading] = useState(false);
+	const [historyError, setHistoryError] = useState("");
+	const [historySelection, setHistorySelection] = useState("");
+	const [historySelectionError, setHistorySelectionError] = useState("");
+	const [olderPage, setOlderPage] = useState<number | null>(null);
+	const [olderLoading, setOlderLoading] = useState(false);
+	const [olderError, setOlderError] = useState("");
 	const [appearance, setAppearance] = useState(localStorage.getItem("streamient_appearance") || "system");
 	const sessionApi = useRef<StreamientApi | null>(null);
-	const liveEvents = useRef(new Map<string, object>());
-	const catchupEvents = useRef(new Set<Set<string>>());
-	const feedEvents = useRef(new Map<string, RecordSummary | null | undefined>());
+	const liveEvents = useRef(new Map<string, { version: number }>());
+	const catchupEvents = useRef(new Set<Map<string, number>>());
+	const feedEvents = useRef(new Map<string, RecordSummary | null>());
+	const feedVersions = useRef(new Map<string, number>());
+	const loadedKeys = useRef(new Set<string>());
 	const uploadControllers = useRef(new Map<string, AbortController>());
 	const displayedShare = useRef<SharePayload | null>(null);
 	const closingShare = useRef(false);
 	const changeCursor = useRef("");
+	const catchupRequest = useRef<{ epoch: number; next?: () => Promise<void> } | null>(null);
+	const countRequest = useRef<{ epoch: number; api: StreamientApi } | null>(null);
+	const countRevision = useRef(0);
 	const feedLoad = useRef<Promise<void>>(Promise.resolve());
 	const feedKey = useRef("");
+	const feedPage = useRef<"empty" | "ready" | "unavailable">("empty");
+	const wasOnline = useRef(online);
 	const authHandled = useRef(false);
 	const sessionEpoch = useRef(0);
 	const feedSeq = useRef(0);
 	const detailSeq = useRef(0);
 	const searchSeq = useRef(0);
+	const noteSaving = useRef(false);
 	const chatBusy = useRef(false);
 	const chatSeq = useRef(0);
+	const historySeq = useRef(0);
+	const olderRequest = useRef<object | null>(null);
+	const chatList = useRef<HTMLDivElement>(null);
+	const chatScroll = useRef<"bottom" | { anchor: Element; top: number } | null>(null);
 	const uploadNamespaceRef = useRef("");
 	const realtimeEventHandler = useRef<(event: string, payload: Record<string, unknown>) => void>(() => undefined);
 
@@ -153,16 +236,27 @@ export function App() {
 		feedSeq.current++;
 		detailSeq.current++;
 		searchSeq.current++;
+		noteSaving.current = false;
 		chatBusy.current = false;
 		chatSeq.current++;
+		historySeq.current++;
+		olderRequest.current = null;
+		chatScroll.current = null;
 		setChatting(false);
 		feedEvents.current.clear();
+		feedVersions.current.clear();
+		loadedKeys.current.clear();
+		feedKey.current = "";
+		feedPage.current = "empty";
+		liveEvents.current.clear();
 		for (const controller of uploadControllers.current.values()) controller.abort();
 		uploadControllers.current.clear();
 		sessionApi.current?.clearCache();
+		sessionApi.current = null;
 		await clearAuth();
 		setTokens(null);
 		setBootstrap(null);
+		setBootstrapError("");
 		displayedShare.current = null;
 		setAddDrawer(false);
 		setUploadsRestored(false);
@@ -180,6 +274,13 @@ export function App() {
 		setConversationId("");
 		setConversations([]);
 		setHistoryDrawer(false);
+		setHistoryLoading(false);
+		setHistoryError("");
+		setHistorySelection("");
+		setHistorySelectionError("");
+		setOlderPage(null);
+		setOlderLoading(false);
+		setOlderError("");
 		setSearchQuery("");
 		setSearchResults([]);
 		setSearching(false);
@@ -187,6 +288,7 @@ export function App() {
 		setUploadTray(false);
 		setSaving(false);
 		setFeedLoading(false);
+		setFeedUnavailable(false);
 		setLoadingMore(false);
 		setNoteDraft({ title: "", content: "", text: "", tags: "", projectId: "" });
 		setUrlDraft({ url: "", title: "", projectId: "" });
@@ -206,11 +308,13 @@ export function App() {
 	const api = useMemo(() => {
 		if (!tokens) return null;
 		const epoch = sessionEpoch.current;
-		return sessionApi.current = new StreamientApi(server, tokens, (next) => {
+		return new StreamientApi(server, tokens, (next) => {
 			if (epoch !== sessionEpoch.current) return;
 			handleTokens(next);
 		});
 	}, [server, tokens, handleTokens]);
+	// Strict Mode can discard an API constructed during render. Track only the committed one.
+	useEffect(() => { sessionApi.current = api; }, [api]);
 	const activeProject = bootstrap?.projects.find((project) => project.id === activeProjectId) || bootstrap?.projects[0] || null;
 	const forwardingAddress = activeProject && bootstrap?.features.emails && bootstrap.email_forward_domain ? `${activeProject.id}@${bootstrap.email_forward_domain}` : "";
 	const projects = bootstrap?.projects;
@@ -223,6 +327,7 @@ export function App() {
 	const visibleFilters = FILTERS.filter((item) => item.value !== "emails" || bootstrap?.features.emails);
 
 	const applyBootstrap = useCallback((data: BootstrapResponse) => {
+		countRevision.current++;
 		const storedProject = localStorage.getItem(activeProjectKey(server));
 		const selected = data.projects.find((project) => project.id === storedProject)?.id || data.projects[0]?.id || "";
 		setBootstrap(data);
@@ -309,12 +414,15 @@ export function App() {
 	useEffect(() => {
 		if (!api) { setBootstrap(null); return; }
 		let canceled = false;
+		let initialized = false;
 		const epoch = sessionEpoch.current;
+		setBootstrapError("");
 		setFeedLoading(true);
 		setUploadsRestored(false);
 		api.bootstrap().then(async (result) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
 			applyBootstrap(result.value);
+			initialized = true;
 			setOffline(result.offline);
 			const namespace = uploadNamespace(server, result.value.user._id, result.value.account.host_id);
 			uploadNamespaceRef.current = namespace;
@@ -323,88 +431,283 @@ export function App() {
 			setUploads(restored.map(({ saved, source }) => ({ localId: saved.local_id, session: saved.session, source, name: saved.name, mimeType: saved.mime_type, paused: true, manualPause: false })));
 		}).catch((loadError) => {
 			if (canceled || epoch !== sessionEpoch.current) return;
-			setError(loadError instanceof Error ? loadError.message : "Could not load Streamient");
+			const message = loadError instanceof Error ? loadError.message : "";
+			if (initialized) setError(message || "Could not restore uploads");
+			else setBootstrapError(message || "Could not load Streamient");
 		}).finally(() => { if (!canceled && epoch === sessionEpoch.current) { setFeedLoading(false); setUploadsRestored(true); } });
 		return () => { canceled = true; };
-	}, [api, applyBootstrap]);
+	}, [api, applyBootstrap, bootstrapAttempt]);
+
+	const trimFeedHistory = useCallback(() => {
+		// Keep the loaded feed, pending reads and a short history for late events from other projects.
+		if (Math.max(feedVersions.current.size, feedEvents.current.size) <= loadedKeys.current.size + 512) return;
+		const history = new Set([...feedVersions.current.keys(), ...feedEvents.current.keys()]);
+		for (const key of history) {
+			if (history.size <= loadedKeys.current.size + 256) break;
+			if (loadedKeys.current.has(key) || liveEvents.current.has(key) || [...catchupEvents.current].some((pending) => pending.has(key))) continue;
+			feedVersions.current.delete(key);
+			feedEvents.current.delete(key);
+			history.delete(key);
+		}
+	}, []);
+
+	const applyFeedRecords = useCallback((changes: { key: string; record: RecordSummary | null; version?: number }[], cacheProjectId?: string) => {
+		const scope = feedKey.current;
+		const epoch = sessionEpoch.current;
+		const [projectId, type] = scope.split(":");
+		const accepted = new Map<string, RecordSummary | null>();
+		for (const { key, record, version = Date.parse(record?.updated_at || "") } of changes) {
+			const latest = feedVersions.current.get(key);
+			if (latest !== undefined && (version < latest || (version === latest && record && feedEvents.current.get(key) === null))) continue;
+			if (Number.isFinite(version)) {
+				feedVersions.current.delete(key);
+				feedVersions.current.set(key, version);
+			}
+			for (const pending of catchupEvents.current) pending.set(key, version);
+			feedEvents.current.set(key, record);
+			accepted.set(key, record);
+		}
+		if (!accepted.size) return;
+		api?.updateCachedRecords(accepted, cacheProjectId);
+		const batch = new Map<string, RecordSummary | null>();
+		for (const [key, record] of accepted) batch.set(key, upsertRecord(loadedKeys.current, key, record, projectId, type as FeedFilter));
+		trimFeedHistory();
+		setRecords((items) => epoch === sessionEpoch.current && scope === feedKey.current ? mergeFeed(items, batch) : items);
+	}, [api, trimFeedHistory]);
+
+	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version?: number) => {
+		applyFeedRecords([{ key, record, version }]);
+	}, [applyFeedRecords]);
 
 	const loadFeed = useCallback(async (cursor = "", manual = false, projectId = activeProjectId) => {
 		if (!api || !projectId) return;
+		const epoch = sessionEpoch.current;
 		const requestId = ++feedSeq.current;
-		const intervening = new Set<string>();
+		const currentRequest = () => epoch === sessionEpoch.current && requestId === feedSeq.current;
+		const options = { projectId, type: filter, cursor: cursor || undefined };
+		const intervening = new Map<string, number>();
 		catchupEvents.current.add(intervening);
 		let feedLoaded = () => {};
-		if (!cursor) { feedKey.current = `${projectId}:${filter}`; feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; }); }
+		if (!cursor) {
+			const scope = `${projectId}:${filter}`;
+			if (feedKey.current !== scope) {
+				loadedKeys.current.clear();
+				feedPage.current = "empty";
+				setRecords(() => []);
+				setNextCursor(null);
+				setFeedUnavailable(false);
+			}
+			feedKey.current = scope;
+			feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; });
+		}
 		cursor ? setLoadingMore(true) : setFeedLoading(true);
 		try {
-			const result = await api.records({ projectId, type: filter, cursor: cursor || undefined });
-			if (requestId !== feedSeq.current) return;
+			const result = await api.records(options);
+			if (!currentRequest()) return;
 			if (manual && result.offline) { setOffline(true); throw new Error("You are offline. Connect to refresh data."); }
-			if (!result.offline) for (const record of result.value.records) if (feedEvents.current.has(record.key) && !intervening.has(record.key)) feedEvents.current.set(record.key, record);
-			setRecords((current) => {
-				let items = cursor ? [...current, ...result.value.records.filter((record) => !current.some((item) => item.key === record.key))] : result.value.records;
-				for (const [key, record] of feedEvents.current) {
-					if (!result.offline && !intervening.has(key)) continue;
-					items = record === null ? items.filter((item) => item.key !== key) : record ? upsertRecord(items, record, projectId, filter) : items;
+			const superseded = new Set<string>();
+			if (!result.offline) for (const record of result.value.records) {
+				const version = Date.parse(record.updated_at);
+				const known = feedVersions.current.get(record.key);
+				const seen = intervening.get(record.key);
+				if (known !== undefined && (version < known || (version === known && feedEvents.current.get(record.key) === null))) {
+					superseded.add(record.key);
+					intervening.set(record.key, known);
+				} else if (seen === undefined || (known !== undefined && version > known && version > seen)) {
+					if (Number.isFinite(version)) feedVersions.current.set(record.key, version);
+					if (feedEvents.current.has(record.key)) feedEvents.current.set(record.key, record);
 				}
-				return items;
+			}
+			if (!cursor) loadedKeys.current.clear();
+			for (const record of result.value.records) {
+				if (superseded.has(record.key)) continue;
+				loadedKeys.current.add(record.key);
+				if (result.offline && !feedVersions.current.has(record.key)) feedVersions.current.set(record.key, Date.parse(record.updated_at));
+			}
+			const replay = new Map<string, RecordSummary | null>();
+			for (const [key, record] of feedEvents.current) {
+				if (!result.offline && !intervening.has(key)) continue;
+				replay.set(key, upsertRecord(loadedKeys.current, key, record, projectId, filter));
+			}
+			// Commit the page after applying intervening changes. Keep its original pagination boundaries.
+			if (!result.offline) {
+				const records = result.value.records.flatMap((record) => {
+					const item = replay.has(record.key) ? replay.get(record.key) : superseded.has(record.key) ? null : record;
+					return item ? [item] : [];
+				});
+				api.cacheRecords(options, { ...result.value, records });
+			}
+			setRecords((current) => {
+				if (epoch !== sessionEpoch.current) return current;
+				const known = new Map(current.map((record) => [record.key, record]));
+				const page = new Map(replay);
+				for (const record of result.value.records) {
+					if (page.has(record.key) || (cursor && known.has(record.key))) continue;
+					const item = superseded.has(record.key) ? known.get(record.key) : record;
+					if (item?.project_id === projectId) page.set(record.key, item);
+				}
+				return mergeFeed(cursor ? current : [], page);
 			});
 			setNextCursor(result.value.next_cursor);
+			if (!cursor) {
+				feedPage.current = "ready";
+				setFeedUnavailable(false);
+			}
 			setOffline(result.offline);
 		} catch (loadError) {
-			if (requestId !== feedSeq.current) return;
+			if (!currentRequest()) return;
+			if (!cursor && feedPage.current !== "ready" && (loadError instanceof TypeError || !navigator.onLine)) {
+				feedPage.current = "unavailable";
+				setFeedUnavailable(true);
+				setOffline(true);
+				if (!manual) return;
+			}
 			if (manual) throw loadError;
 			void Swal.fire({ icon: "error", title: "Could not load records", text: loadError instanceof Error ? loadError.message : "Try again." });
 		} finally {
-			if (requestId === feedSeq.current) {
+			if (currentRequest()) {
 				setFeedLoading(false);
 				setLoadingMore(false);
 			}
 			catchupEvents.current.delete(intervening);
+			trimFeedHistory();
 			feedLoaded();
 		}
-	}, [api, activeProjectId, filter]);
+	}, [api, activeProjectId, filter, trimFeedHistory]);
 
 	useEffect(() => { if (view === "projects") void loadFeed(); }, [loadFeed, view]);
 
-	const refreshCounts = useCallback(async () => {
-		if (!api) return;
+	const retryMissingFeed = useCallback(async () => {
 		const epoch = sessionEpoch.current;
-		const result = await api.projectCounts();
-		if (epoch !== sessionEpoch.current) return;
-		setBootstrap((current) => (epoch === sessionEpoch.current && current) ? { ...current, projects: result.projects } : current);
+		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
+		if (epoch === sessionEpoch.current && feedKey.current === `${activeProjectId}:${filter}` && feedPage.current === "unavailable") await loadFeed();
+	}, [activeProjectId, filter, loadFeed]);
+
+	useEffect(() => {
+		const reconnected = online && !wasOnline.current;
+		wasOnline.current = online;
+		if (reconnected && view === "projects") void retryMissingFeed();
+	}, [online, retryMissingFeed, view]);
+
+	const refreshCounts = useCallback(async () => {
+		if (!api || sessionApi.current !== api) return;
+		const epoch = sessionEpoch.current;
+		const current = () => epoch === sessionEpoch.current && sessionApi.current === api;
+		countRevision.current++;
+		if (countRequest.current?.epoch === epoch && countRequest.current.api === api) return;
+		const request = { epoch, api };
+		countRequest.current = request;
+		try {
+			while (current()) {
+				const revision = countRevision.current;
+				const latest = () => current() && revision === countRevision.current;
+				try {
+					const result = await api.projectCounts();
+					if (latest()) setBootstrap((data) => latest() && data ? { ...data, projects: result.projects } : data);
+				} catch (error) {
+					if (latest()) setError(`Could not refresh project counts. ${String(error)}`);
+				}
+				if (revision === countRevision.current) break;
+			}
+		} finally {
+			if (countRequest.current === request) countRequest.current = null;
+		}
 	}, [api]);
 
 	const applyChanges = useCallback(async () => {
-		if (!api || !activeProjectId || !changeCursor.current) return;
+		if (!api || !activeProjectId) return;
 		const epoch = sessionEpoch.current;
-		// Apply changes only after the first-page snapshot lands, or that older snapshot would overwrite them.
-		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-		// A project or filter switch during any await makes this catch-up obsolete; the new feed load covers it.
+		// A project or filter switch makes this catch-up obsolete; the new feed load covers it.
 		const current = () => epoch === sessionEpoch.current && feedKey.current === `${activeProjectId}:${filter}`;
+		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 		if (!current()) return;
-		const intervening = new Set<string>();
-		catchupEvents.current.add(intervening);
-		try {
-			let result = await api.changes(changeCursor.current);
-			while (true) {
+		if (feedPage.current === "unavailable") await retryMissingFeed();
+		if (!current() || !changeCursor.current || feedPage.current === "unavailable") return;
+		while (true) {
+			const cursor = changeCursor.current;
+			const stillCurrent = () => current() && changeCursor.current === cursor;
+			const intervening = new Map<string, number>();
+			catchupEvents.current.add(intervening);
+			let result;
+			const legacyDeletes = new Map<string, { record: RecordSummary | null; version: number | undefined; previous: RecordSummary | null | undefined }>();
+			try {
+				result = await api.changes(cursor);
+				// Old servers omit tombstone versions. Check these one at a time.
+				for (const change of result.changes) {
+					if (!stillCurrent()) return;
+					if (change.action !== "delete" || Number.isFinite(Date.parse(change.updated_at || "")) || intervening.has(change.key)) continue;
+					const [type, id] = change.key.split(":");
+					const version = feedVersions.current.get(change.key);
+					const previous = feedEvents.current.get(change.key);
+					legacyDeletes.set(change.key, { record: await readLegacyDeletedRecord(api, type, id, () => stillCurrent() && !intervening.has(change.key)), version, previous });
+				}
 				for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-				if (!current()) return;
-				const changes = result.changes;
-				for (const change of changes) if (!intervening.has(change.key)) feedEvents.current.set(change.key, change.action === "delete" ? null : change.record);
-				for (const change of changes) for (const pending of catchupEvents.current) if (pending !== intervening) pending.add(change.key);
-				setRecords((current) => changes.reduce((items, change) => intervening.has(change.key) ? items : change.action === "delete" ? items.filter((item) => item.key !== change.key) : upsertRecord(items, change.record, activeProjectId, filter), current));
-				changeCursor.current = result.next_cursor;
-				if (!result.has_more) break;
-				result = await api.changes(changeCursor.current);
+			} finally { catchupEvents.current.delete(intervening); }
+			if (!stillCurrent()) return;
+			const batch = [];
+			for (const change of result.changes) {
+				const version = Date.parse(change.action === "upsert" ? change.record.updated_at : change.updated_at || "");
+				const seen = intervening.get(change.key);
+				if (seen !== undefined && !(version > seen)) continue;
+				if (change.action === "upsert") {
+					batch.push({ key: change.key, record: change.record, version });
+				} else {
+					if (Number.isFinite(version)) {
+						batch.push({ key: change.key, record: null, version });
+						continue;
+					}
+					const found = legacyDeletes.get(change.key);
+					if (found && (found.record || (feedVersions.current.get(change.key) === found.version && feedEvents.current.get(change.key) === found.previous))) batch.push({ key: change.key, record: found.record });
+				}
 			}
-		} finally { catchupEvents.current.delete(intervening); }
-	}, [api, activeProjectId, filter]);
+			applyFeedRecords(batch);
+			changeCursor.current = result.next_cursor;
+			if (result.has_more) continue;
+			if (!result.supports_reconcile) return;
+			break;
+		}
+		// A purge or vault conversion leaves no tombstone in the ordinary changes stream.
+		const keys = [...loadedKeys.current];
+		const snapshot = feedLoad.current;
+		const cursor = changeCursor.current;
+		const valid = () => current() && snapshot === feedLoad.current && cursor === changeCursor.current;
+		for (let offset = 0; offset < keys.length && valid(); offset += 100) {
+			const intervening = new Map<string, number>();
+			catchupEvents.current.add(intervening);
+			try {
+				const { missing } = await api.reconcile(activeProjectId, keys.slice(offset, offset + 100));
+				if (!valid()) return;
+				const removed = missing.filter((key) => loadedKeys.current.has(key) && !intervening.has(key));
+				if (!removed.length) continue;
+				applyFeedRecords(removed.map((key) => ({ key, record: null, version: feedVersions.current.get(key) })), activeProjectId);
+			} finally { catchupEvents.current.delete(intervening); }
+		}
+		if (valid()) setOffline(false);
+	}, [api, activeProjectId, filter, applyFeedRecords, retryMissingFeed]);
 
 	realtimeEventHandler.current = (event, payload) => {
 		if (!api) return;
-		if (event === "counts:refresh") { void refreshCounts().catch((error) => setError(String(error))); return; }
-		if (event === "connection:reconnected") { void applyChanges().catch((error) => setError(String(error))); return; }
+		const epoch = sessionEpoch.current;
+		if (event === "counts:refresh") { void refreshCounts(); return; }
+		if (event === "connection:reconnected" || event === "records:refresh") {
+			if (event === "connection:reconnected") void refreshCounts();
+			if (catchupRequest.current?.epoch === epoch) {
+				catchupRequest.current.next = applyChanges;
+				return;
+			}
+			const request: { epoch: number; next?: typeof applyChanges } = { epoch, next: applyChanges };
+			catchupRequest.current = request;
+			void (async () => {
+				while (request.next && epoch === sessionEpoch.current) {
+					const run = request.next;
+					request.next = undefined;
+					try { await run(); }
+					catch (error) { if (epoch === sessionEpoch.current) setError(String(error)); }
+				}
+				if (catchupRequest.current === request) catchupRequest.current = null;
+			})();
+			return;
+		}
 		if (event.startsWith("note-import:")) {
 			const id = String(payload.id || "");
 			setUploads((current) => current.map((item) => item.session.id === id ? { ...item, session: payload as unknown as UploadSession } : item));
@@ -414,25 +717,31 @@ export function App() {
 		if (!match) return;
 		const type = ({ note: "notes", memory: "memories", url: "urls", email: "emails" } as const)[match[1] as "note" | "memory" | "url" | "email"];
 		const id = String(payload._id || payload.id || "");
-		const epoch = sessionEpoch.current;
+		if (!id) return;
 		const key = `${type}:${id}`;
-			if (!feedEvents.current.has(key)) feedEvents.current.set(key, undefined);
-		const version = {};
-		liveEvents.current.set(key, version);
-		for (const pending of catchupEvents.current) pending.add(key);
+		const deleted = match[2] === "deleted" || payload.in_trash === true;
+		const version = Date.parse(String(payload.updatedAt || payload.updated_at || ""));
+		const pendingVersion = liveEvents.current.get(key)?.version;
+		if (version < (pendingVersion ?? -Infinity) || (deleted && version < (feedVersions.current.get(key) ?? -Infinity))) return;
+		const ticket = { version };
+		liveEvents.current.set(key, ticket);
+		const current = () => epoch === sessionEpoch.current && liveEvents.current.get(key) === ticket;
 		void (async () => {
 			for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-			if (epoch !== sessionEpoch.current || feedKey.current !== `${activeProjectId}:${filter}`) return;
-				if (match[2] === "deleted") { feedEvents.current.set(key, null); setRecords((current) => current.filter((item) => item.key !== key)); }
-			else if (id) {
-				const { record } = await api.record(type, id);
-					for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
-				if (epoch !== sessionEpoch.current || liveEvents.current.get(key) !== version || feedKey.current !== `${activeProjectId}:${filter}`) return;
-					feedEvents.current.set(key, record);
-				setRecords((current) => (epoch === sessionEpoch.current ? upsertRecord(current, record, activeProjectId, filter) : current));
+			if (!current()) return;
+			const latest = feedVersions.current.get(key);
+			if (deleted && latest !== undefined && version < latest) return;
+			if (deleted && Number.isFinite(version)) {
+				applyFeedRecord(key, null, version);
+				return;
 			}
-		})().catch((error) => setError(String(error))).finally(() => { if (liveEvents.current.get(key) === version) liveEvents.current.delete(key); });
-		void refreshCounts().catch((error) => setError(String(error)));
+			const previous = feedEvents.current.get(key);
+			const record = await (deleted ? readLegacyDeletedRecord(api, type, id, current) : readFeedRecord(api, type, id));
+			for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
+			if (!current() || (!record && (feedEvents.current.get(key) !== previous || feedVersions.current.get(key) !== latest))) return;
+			applyFeedRecord(key, record, record ? undefined : version);
+		})().catch((error) => { if (current()) setError(String(error)); }).finally(() => { if (current()) liveEvents.current.delete(key); });
+		void refreshCounts();
 	};
 
 	const realtimeHostId = bootstrap?.account.host_id || "";
@@ -473,7 +782,7 @@ export function App() {
 	}
 
 	function fillSharedNote(title: string, body: string, projectId: string) {
-		setNoteDraft({ title, content: `<p>${body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`, text: body, tags: "", projectId });
+		setNoteDraft({ title, content: plainTextToEditorHtml(body), text: body, tags: "", projectId });
 	}
 
 	function openAdd(mode: AddMode = "chooser") {
@@ -507,24 +816,39 @@ export function App() {
 		}
 	}
 
+	function updateNoteDraft(next: NoteDraft) {
+		if (noteSaving.current) return;
+		setNoteDraft(next);
+		if (!displayedShare.current) saveDraft(draftKey(server, bootstrap?.user._id || "", next.id), next);
+	}
+
 	async function saveNote() {
-		if (!api || !noteDraft.projectId || !online) return;
+		if (!api || !noteDraft.projectId || !online || saving || noteSaving.current) return;
 		const epoch = sessionEpoch.current;
 		const apiRef = api;
+		noteSaving.current = true;
 		setSaving(true);
 		try {
-			const payload = { title: noteDraft.title || "Untitled", content: noteDraft.content, text_content: noteDraft.text, tags: noteDraft.tags.split(",").map((tag) => tag.trim()).filter(Boolean), project_id: noteDraft.projectId };
-			const result = noteDraft.id ? await apiRef.updateNote(noteDraft.id, payload) : await apiRef.createNote(payload);
+			const payload = { title: noteDraft.title || "Untitled", content: noteDraft.content, text_content: noteDraft.text, tags: readNoteTags(noteDraft.tags), project_id: noteDraft.projectId };
+			const expectedUpdatedAt = noteDraft.expectedUpdatedAt;
+			if (noteDraft.id && !expectedUpdatedAt) throw new Error("This draft was created before version checks were available. Copy your changes, then reopen the note to start a fresh edit.");
+			const result = noteDraft.id && expectedUpdatedAt ? await apiRef.updateNote(noteDraft.id, { ...payload, expected_updated_at: expectedUpdatedAt }) : await apiRef.createNote(payload);
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			if (!displayedShare.current) clearDraft(draftKey(server, bootstrap?.user._id || "", noteDraft.id));
 			await closeAdd();
+			if (epoch !== sessionEpoch.current) return;
 			setDetail(null);
-			await refreshCounts();
+			void refreshCounts();
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
 			void Swal.fire({ icon: "error", title: "Note not saved", text: saveError instanceof Error ? saveError.message : "Try again." });
-		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
+		} finally {
+			if (epoch === sessionEpoch.current) {
+				noteSaving.current = false;
+				setSaving(false);
+			}
+		}
 	}
 
 	async function saveEmail() {
@@ -537,25 +861,27 @@ export function App() {
 				? await api.importEmailFile(emailDraft.projectId, emailDraft.file.uri)
 				: await api.importEmailText(emailDraft.projectId, emailDraft.subject, emailDraft.body, shareId);
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			await closeAdd();
-			await refreshCounts();
+			if (epoch !== sessionEpoch.current) return;
+			void refreshCounts();
 		} catch (error) {
 			if (epoch === sessionEpoch.current) void Swal.fire({ icon: "error", title: "Email not imported", text: error instanceof Error ? error.message : "Try again." });
 		} finally { if (epoch === sessionEpoch.current) setSaving(false); }
 	}
 
 	async function saveUrl() {
-		if (!api || !urlDraft.projectId || !online) return;
+		if (!api || !urlDraft.projectId || !online || saving) return;
 		const epoch = sessionEpoch.current;
 		const apiRef = api;
 		setSaving(true);
 		try {
 			const result = await apiRef.createUrl({ url: urlDraft.url, title: urlDraft.title, project_id: urlDraft.projectId });
 			if (epoch !== sessionEpoch.current) return;
-			setRecords((current) => upsertRecord(current, result.record, activeProjectId, filter));
+			applyFeedRecord(result.record.key, result.record);
 			await closeAdd();
-			await refreshCounts();
+			if (epoch !== sessionEpoch.current) return;
+			void refreshCounts();
 			if (result.duplicate) void Swal.fire({ icon: "info", title: "Already saved", text: "That URL is already in this project." });
 		} catch (saveError) {
 			if (epoch !== sessionEpoch.current) return;
@@ -584,7 +910,7 @@ export function App() {
 	}
 
 	async function runUpload(item: UploadUi) {
-		if (!api || !item.source || !online) return;
+		if (!api || !online || uploadControllers.current.has(item.localId)) return;
 		const source = item.source;
 		const epoch = sessionEpoch.current;
 		const namespace = uploadNamespaceRef.current;
@@ -593,9 +919,22 @@ export function App() {
 		setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: false, manualPause: false } : currentItem));
 		try {
 			let session = item.session;
-			if (session.state === "failed") session = await api.uploadStatus(session.id);
-			if (session.state === "uploading") session = await uploadWithResume(api, session, source, (next) => { if (epoch === sessionEpoch.current) updateUpload(item.localId, next); }, controller.signal);
-			if (session.state === "processing") session = await waitForProcessing(api, session, (next) => { if (epoch === sessionEpoch.current) updateUpload(item.localId, next); }, controller.signal);
+			const onUpdate = (next: UploadSession) => { if (epoch === sessionEpoch.current && !controller.signal.aborted) updateUpload(item.localId, next); };
+			if (session.state === "failed") {
+				session = await api.uploadStatus(session.id);
+				controller.signal.throwIfAborted();
+				if (session.state === "failed" && session.upload_offset === session.upload_length) session = (await api.completeUpload(session.id)).upload;
+			}
+			if (session.state === "uploading") {
+				if (source) session = await uploadWithResume(api, session, source, onUpdate, controller.signal);
+				else if (session.upload_offset === session.upload_length) session = (await api.completeUpload(session.id)).upload;
+				else throw new Error("The original file is unavailable.");
+			}
+			if (session.state === "processing") {
+				onUpdate(session);
+				session = await waitForProcessing(api, session, onUpdate, controller.signal);
+			}
+			controller.signal.throwIfAborted();
 			if (epoch !== sessionEpoch.current) return;
 			updateUpload(item.localId, session);
 			if (session.state === "complete") {
@@ -603,20 +942,21 @@ export function App() {
 					await forgetUpload(namespace, item.localId);
 					if (epoch === sessionEpoch.current) setUploads((current) => current.filter((value) => value.localId !== item.localId));
 				} catch (error) { if (epoch === sessionEpoch.current) setError(String(error)); }
-				await refreshCounts().catch((error) => { if (epoch === sessionEpoch.current) setError(String(error)); });
+				void refreshCounts();
 			}
 		} catch (uploadError) {
 			if (epoch !== sessionEpoch.current) return;
 			if ((uploadError as Error).name === "AbortError") setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: true } : currentItem));
 			else if (uploadError instanceof TypeError) setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, paused: true, manualPause: true } : currentItem));
 			else setUploads((current) => current.map((currentItem) => currentItem.localId === item.localId ? { ...currentItem, session: { ...currentItem.session, state: "failed", error: uploadError instanceof Error ? uploadError.message : "Upload failed" }, paused: false } : currentItem));
-		} finally { uploadControllers.current.delete(item.localId); }
+		} finally { if (uploadControllers.current.get(item.localId) === controller) uploadControllers.current.delete(item.localId); }
 	}
 
 	useEffect(() => {
 		if (!api || !online) return;
 		for (const item of uploads) {
-			if (item.source && item.paused && !item.manualPause && ["uploading", "processing"].includes(item.session.state) && !uploadControllers.current.has(item.localId)) void runUpload(item);
+			const resumable = item.session.state === "processing" || (item.session.state === "uploading" && (item.source || item.session.upload_offset === item.session.upload_length));
+			if (resumable && item.paused && !item.manualPause && !uploadControllers.current.has(item.localId)) void runUpload(item);
 		}
 	}, [api, online, uploads]);
 
@@ -668,10 +1008,29 @@ export function App() {
 		setDetailLoading(false);
 	}
 
-	function editDetail() {
-		if (!detail || detail.type !== "notes") return;
-		const next = loadDraft<NoteDraft>(draftKey(server, bootstrap?.user._id || "", detail.id)) || { id: detail.id, title: detail.title, content: detail.content, text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? detail.metadata.tags.join(", ") : "", projectId: detail.project_id };
-		setNoteDraft(next);
+	async function editDetail() {
+		if (!detail || detail.type !== "notes" || detail.metadata.editable !== true) return;
+		const key = draftKey(server, bootstrap?.user._id || "", detail.id);
+		const version = detail.updated_at;
+		let draft = loadDraft<NoteDraft>(key);
+		if (draft && draft.expectedUpdatedAt !== version) {
+			const requestId = detailSeq.current;
+			const choice = await Swal.fire({
+				icon: "warning",
+				title: "Draft based on an earlier version",
+				text: "Open the draft to copy your edits, or discard it to edit the current note.",
+				showDenyButton: true,
+				showCancelButton: true,
+				confirmButtonText: "Open draft",
+				denyButtonText: "Discard draft",
+			});
+			if (requestId !== detailSeq.current || (!choice.isConfirmed && !choice.isDenied)) return;
+			if (choice.isDenied) {
+				clearDraft(key);
+				draft = null;
+			}
+		}
+		setNoteDraft(draft || { id: detail.id, expectedUpdatedAt: version, title: detail.title, content: detail.content || "", text: detail.text_content, tags: Array.isArray(detail.metadata.tags) ? formatNoteTags(detail.metadata.tags) : "", projectId: detail.project_id });
 		setDetail(null);
 		setAddMode("note");
 		setAddDrawer(true);
@@ -706,6 +1065,7 @@ export function App() {
 		const epoch = sessionEpoch.current;
 		chatBusy.current = true;
 		chatSeq.current++;
+		setHistorySelection("");
 		const query = chatQuery.trim();
 		setChatQuery("");
 		setChatMessages((current) => [...current, { role: "user", message: query }, { role: "assistant", message: "" }]);
@@ -718,6 +1078,7 @@ export function App() {
 				setChatMessages((current) => current.map((message, index) => index === current.length - 1 ? { ...message, message: answer } : message));
 			});
 			if (epoch !== sessionEpoch.current) return;
+			if (result.conversation_id && result.conversation_id !== conversationId) resetOlderMessages(null);
 			setConversationId(result.conversation_id || conversationId);
 			setChatMessages((current) => current.map((message, index) => index === current.length - 1 ? { ...message, sources: result.results } : message));
 		} catch (chatError) {
@@ -731,27 +1092,97 @@ export function App() {
 	async function openHistory() {
 		if (!api || chatBusy.current) return;
 		const epoch = sessionEpoch.current;
+		const requestId = ++historySeq.current;
+		const current = () => epoch === sessionEpoch.current && requestId === historySeq.current;
 		setHistoryDrawer(true);
+		setHistoryLoading(true);
+		setHistoryError("");
+		setHistorySelection("");
+		setHistorySelectionError("");
 		try {
 			const result = await api.conversations();
-			if (epoch === sessionEpoch.current) setConversations(result.conversations);
-		} catch {
-			if (epoch === sessionEpoch.current) setConversations([]);
+			if (current()) setConversations(result.conversations);
+		} catch (error) {
+			if (current()) setHistoryError(`Could not load chat history. ${error instanceof Error ? error.message : ""}`.trim());
+		} finally {
+			if (current()) setHistoryLoading(false);
 		}
+	}
+
+	function closeHistory() {
+		historySeq.current++;
+		setHistoryDrawer(false);
+	}
+
+	function resetOlderMessages(page: number | null) {
+		olderRequest.current = null;
+		setOlderLoading(false);
+		setOlderPage(page);
+		setOlderError("");
 	}
 
 	async function selectConversation(conversation: ChatConversation) {
 		if (!api || chatBusy.current) return;
 		const epoch = sessionEpoch.current;
+		const history = historySeq.current;
 		const requestId = ++chatSeq.current;
-		let result;
-		try { result = await api.conversationMessages(conversation.conversation_id); } catch (error) { if (epoch === sessionEpoch.current && requestId === chatSeq.current) setError(String(error)); return; }
-		if (epoch !== sessionEpoch.current) return;
-		if (chatBusy.current || requestId !== chatSeq.current) return;
-		setConversationId(conversation.conversation_id);
-		setChatMessages(result.messages);
-		setHistoryDrawer(false);
+		const current = () => epoch === sessionEpoch.current && history === historySeq.current && requestId === chatSeq.current;
+		setHistorySelection(conversation.conversation_id);
+		setHistorySelectionError("");
+		try {
+			const result = await api.conversationMessages(conversation.conversation_id);
+			if (!current() || chatBusy.current) return;
+			setConversationId(conversation.conversation_id);
+			chatScroll.current = "bottom";
+			setChatMessages(result.messages);
+			resetOlderMessages(result.has_more ? 2 : null);
+			setHistorySelection("");
+			closeHistory();
+		} catch (error) {
+			if (current()) {
+				setHistorySelection("");
+				setHistorySelectionError(`Could not open conversation. ${error instanceof Error ? error.message : ""}`.trim());
+			}
+		}
 	}
+
+	async function loadOlderMessages() {
+		if (!api || !conversationId || !olderPage || chatBusy.current || olderRequest.current) return;
+		const epoch = sessionEpoch.current;
+		const requestId = chatSeq.current;
+		const request = {};
+		const current = () => epoch === sessionEpoch.current && requestId === chatSeq.current;
+		olderRequest.current = request;
+		setOlderLoading(true);
+		setOlderError("");
+		try {
+			const result = await api.conversationMessages(conversationId, olderPage);
+			if (!current()) return;
+			const anchor = chatList.current?.firstElementChild;
+			if (anchor) chatScroll.current = { anchor, top: anchor.getBoundingClientRect().top };
+			setChatMessages((messages) => {
+				const known = new Set(messages.map((message) => message.id));
+				return [...result.messages.filter((message) => !message.id || !known.has(message.id)), ...messages];
+			});
+			setOlderPage(result.has_more ? olderPage + 1 : null);
+		} catch (error) {
+			if (current()) setOlderError(`Could not load older messages. ${error instanceof Error ? error.message : ""}`.trim());
+		} finally {
+			if (olderRequest.current === request) {
+				olderRequest.current = null;
+				setOlderLoading(false);
+			}
+		}
+	}
+
+	useLayoutEffect(() => {
+		const scroll = chatScroll.current;
+		chatScroll.current = null;
+		if (scroll === "bottom") {
+			if (chatList.current) window.scrollTo(0, document.documentElement.scrollHeight);
+		}
+		else if (scroll?.anchor.isConnected) window.scrollBy(0, scroll.anchor.getBoundingClientRect().top - scroll.top);
+	}, [chatMessages]);
 
 	async function signOut() {
 		const confirmed = await Swal.fire({ icon: "question", title: "Sign out?", showCancelButton: true, confirmButtonText: "Sign out" });
@@ -786,10 +1217,19 @@ export function App() {
 
 	if (!authReady) return <div className="app-loading"><span className="brand-mark">S</span><span className="spinner dark" /></div>;
 	if (!tokens) return <LoginScreen initialServer={server} loading={loginLoading} error={error} onLogin={async (selected) => { setLoginLoading(true); setError(""); try { setServer(selected); await beginOAuth(selected); } catch (loginError) { setError(loginError instanceof Error ? loginError.message : "Could not connect"); setLoginLoading(false); } }} />;
-	if (!bootstrap) return <div className="app-loading"><span className="brand-mark">S</span><span className="spinner dark" />{error && <p>{error}</p>}</div>;
+	if (!bootstrap && bootstrapError) return <main className="app-loading startup-failure">
+		<span className="brand-mark" aria-hidden="true">S</span>
+		<h1>Couldn’t load Streamient</h1>
+		<p role="alert">{bootstrapError}</p>
+		<div className="startup-actions">
+			<button className="button subtle" type="button" onClick={() => void signOut().catch(() => Swal.fire({ icon: "error", title: "Couldn’t sign out" }))}>Sign out</button>
+			<button className="button primary" type="button" onClick={() => { setBootstrapError(""); setBootstrapAttempt((attempt) => attempt + 1); }}>Retry</button>
+		</div>
+	</main>;
+	if (!bootstrap) return <div className="app-loading" role="status" aria-label="Loading Streamient"><span className="brand-mark" aria-hidden="true">S</span><span className="spinner dark" /></div>;
 
 	return <div className="mobile-shell">
-		{(!online || offline) && <div className="offline-banner"><Icon name="cloud_off" /> Offline — showing cached records</div>}
+		{(!online || offline) && <div className="offline-banner"><Icon name="cloud_off" /> {feedUnavailable ? "Offline" : "Offline — showing cached records"}</div>}
 		{view === "projects" && <>
 			<header className="top-bar">
 				<BrandHomeButton onClick={showAllRecords} />
@@ -799,12 +1239,12 @@ export function App() {
 				<div className="feed-heading"><div><h1>Records</h1><p><span className="feed-project-dot" style={{ background: activeProject?.color }} />{activeProject?.name || "Project"} · {activeProject ? countTotal(activeProject) : 0} records</p></div>{uploads.length > 0 && <button className="upload-pill" onClick={() => setUploadTray(true)}><Icon name="upload" />{uploads.length}</button>}</div>
 
 				<div className="filter-row" role="tablist">{visibleFilters.map((item) => <button aria-selected={filter === item.value} key={item.value} className={filter === item.value ? "active" : ""} onClick={() => setFilter(item.value)} role="tab" type="button"><Icon name={item.icon} />{item.label}</button>)}</div>
-				{feedLoading ? <RecordSkeleton /> : records.length ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
+				{feedLoading ? <RecordSkeleton /> : records.length || nextCursor ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : feedUnavailable ? <div className="empty-state" role="status"><h2>No cached records for this view</h2><p>Connect to load records.</p></div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
 			</main>
 		</>}
 
 		{view === "search" && <SearchScreen query={searchQuery} setQuery={setSearchQuery} allProjects={searchAllProjects} setAllProjects={setSearchAllProjects} type={searchType} setType={setSearchType} filters={visibleFilters} results={searchResults} searching={searching} onBack={() => setView("projects")} onSearch={() => void runSearch()} onOpen={(record) => void openRecord(record)} />}
-		{view === "ai" && <AiScreen project={activeProject} allProjects={chatAllProjects} setAllProjects={setChatAllProjects} messages={chatMessages} query={chatQuery} setQuery={setChatQuery} chatting={chatting} onHome={showAllRecords} onSend={() => void sendChat()} onHistory={() => void openHistory()} onNew={() => { if (chatBusy.current) return; chatSeq.current++; setChatMessages([]); setConversationId(""); }} onOpen={(record) => void openRecord(record)} />}
+		{view === "ai" && <AiScreen project={activeProject} allProjects={chatAllProjects} setAllProjects={setChatAllProjects} messages={chatMessages} query={chatQuery} setQuery={setChatQuery} chatting={chatting} listRef={chatList} olderPage={olderPage} olderLoading={olderLoading} olderError={olderError} onLoadOlder={() => void loadOlderMessages()} onHome={showAllRecords} onSend={() => void sendChat()} onHistory={() => void openHistory()} onNew={() => { if (chatBusy.current) return; chatSeq.current++; setChatMessages([]); setConversationId(""); resetOlderMessages(null); }} onOpen={(record) => void openRecord(record)} />}
 		{view === "settings" && <SettingsScreen bootstrap={bootstrap} appearance={appearance} setAppearance={setAppearance} onBack={() => setView("projects")} onSave={async (data) => {
 			if (!api) return;
 			const epoch = sessionEpoch.current;
@@ -833,7 +1273,7 @@ export function App() {
 
 		<Sheet open={projectDrawer} title="Switch project" onClose={() => setProjectDrawer(false)}>{bootstrap.projects.map((project) => <button key={project.id} className="project-row" onClick={() => chooseProject(project.id)}><span className="project-icon" style={{ background: `${project.color}20`, color: project.color }}><Icon name="folder" /></span><span className="project-info"><strong>{project.name}</strong><small>{countTotal(project)} records · {project.counts.notes} notes · {project.counts.memories} memories · {project.counts.urls} URLs{project.counts.emails === undefined ? "" : ` · ${project.counts.emails} emails`}</small></span>{project.id === activeProjectId && <Icon name="check_circle" className="check" />}</button>)}</Sheet>
 
-		<Sheet open={addDrawer} popover={addMode === "chooser"} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : addMode === "forward" ? "Forward email" : "Document"} onClose={() => { if (!saving) void closeAdd(); }} wide={addMode === "note"}>
+		<Sheet open={addDrawer} popover={addMode === "chooser"} title={addMode === "chooser" ? "Add to Streamient" : addMode === "note" ? noteDraft.id ? "Edit note" : "New note" : addMode === "url" ? "Save URL" : addMode === "email" ? "Import email" : addMode === "forward" ? "Forward email" : "Document"} onClose={() => { if (!saving && !noteSaving.current) void closeAdd(); }} wide={addMode === "note"}>
 			{addMode === "chooser" && <div className="add-options">
 				<button onClick={() => openAdd("note")}><span className="option-icon note"><Icon name="edit_note" /></span><span><strong>Note</strong></span><Icon name="chevron_right" /></button>
 				<button onClick={() => openAdd("url")}><span className="option-icon url"><Icon name="link" /></span><span><strong>URL</strong></span><Icon name="chevron_right" /></button>
@@ -854,7 +1294,7 @@ export function App() {
 				}}><Icon name="content_copy" />Copy address</button>
 			</div>}
 
-			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={(next) => { setNoteDraft(next); if (!displayedShare.current) saveDraft(draftKey(server, bootstrap.user._id, next.id), next); }} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveNote()} />}
+			{addMode === "note" && <NoteForm draft={noteDraft} projects={bootstrap.projects} saving={saving} onChange={updateNoteDraft} onCancel={() => { if (!saving && !noteSaving.current) void closeAdd(); }} onSave={() => void saveNote()} />}
 			{addMode === "note" && displayedShare.current && bootstrap.features.emails && <button className="button subtle" disabled={saving} type="button" onClick={() => { setEmailDraft({ subject: noteDraft.title, body: noteDraft.text, projectId: noteDraft.projectId }); setAddMode("email"); }}>Import as email</button>}
 			{addMode === "email" && <EmailForm draft={emailDraft} projects={bootstrap.projects} available={bootstrap.features.emails} saving={saving} onChange={setEmailDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveEmail()} onUseNote={() => { fillSharedNote(emailDraft.subject, emailDraft.body, emailDraft.projectId); setAddMode("note"); }} />}
 			{addMode === "url" && <UrlForm draft={urlDraft} projects={bootstrap.projects} saving={saving} onChange={setUrlDraft} onCancel={() => { if (!saving) void closeAdd(); }} onSave={() => void saveUrl()} />}
@@ -863,7 +1303,13 @@ export function App() {
 
 		<Sheet open={!!detail || detailLoading} title={detail?.title || "Record"} onClose={closeDetail} wide>{detailLoading && !detail ? <RecordSkeleton /> : detail && <RecordView record={detail} onEdit={editDetail} />}</Sheet>
 		<UploadTray open={uploadTray} uploads={uploads} onClose={() => setUploadTray(false)} onPause={(item) => { setUploads((current) => current.map((value) => value.localId === item.localId ? { ...value, paused: true, manualPause: true } : value)); uploadControllers.current.get(item.localId)?.abort(); }} onResume={(item) => void runUpload(item)} onCancel={(item) => cancelImport(item)} />
-		<Sheet open={historyDrawer} title="AI history" onClose={() => setHistoryDrawer(false)}>{conversations.length ? conversations.map((conversation) => <button className="history-row" disabled={chatting} key={conversation.conversation_id} onClick={() => void selectConversation(conversation)}><Icon name="chat_bubble" /><span><strong>{conversation.title}</strong><small>{new Date(conversation.timestamp).toLocaleDateString()}</small></span><Icon name="chevron_right" /></button>) : <div className="empty-mini">No previous conversations</div>}</Sheet>
+		<Sheet open={historyDrawer} title="AI history" onClose={closeHistory}>
+			{historyLoading && <div role="status" className="empty-mini">Loading chat history…</div>}
+			{historyError && <div className="empty-mini"><p role="alert">{historyError}</p><button className="button subtle" type="button" onClick={() => void openHistory()}>Retry</button></div>}
+			{historySelectionError && <div className="empty-mini" role="alert">{historySelectionError}</div>}
+			{conversations.map((conversation) => <button className="history-row" disabled={chatting || historySelection === conversation.conversation_id} key={conversation.conversation_id} onClick={() => void selectConversation(conversation)}><Icon name="chat_bubble" /><span><strong>{conversation.title}</strong><small>{new Date(conversation.timestamp).toLocaleDateString()}</small></span>{historySelection === conversation.conversation_id ? <i className="spinner dark" role="status" aria-label="Opening conversation" /> : <Icon name="chevron_right" />}</button>)}
+			{!historyLoading && !historyError && !conversations.length && <div className="empty-mini">No previous conversations</div>}
+		</Sheet>
 	</div>;
 }
 
@@ -888,7 +1334,7 @@ function FormActions({ saving, onCancel, onSave, saveLabel }: { saving: boolean;
 }
 
 function NoteForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: NoteDraft; projects: Project[]; saving: boolean; onChange: (draft: NoteDraft) => void; onCancel: () => void; onSave: () => void }) {
-	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor value={draft.content} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>comma separated</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
+	return <form onSubmit={(event) => { event.preventDefault(); onSave(); }}><fieldset className="note-fields" disabled={saving}><div className="form-group"><label htmlFor="note-title">Title</label><input id="note-title" className="form-control" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></div><ProjectSelect value={draft.projectId} projects={projects} onChange={(projectId) => onChange({ ...draft, projectId })} /><div className="form-group"><label>Content</label><RichTextEditor disabled={saving} value={draft.content?.trim() ? draft.content : plainTextToEditorHtml(draft.text)} onChange={(content, text) => onChange({ ...draft, content, text })} /></div><div className="form-group"><label htmlFor="note-tags">Tags <small>Use commas to separate tags. Put tags that contain commas in double quotes.</small></label><input id="note-tags" className="form-control" value={draft.tags} onChange={(event) => onChange({ ...draft, tags: event.target.value })} /></div></fieldset><FormActions saving={saving} onCancel={onCancel} onSave={onSave} saveLabel={draft.id ? "Save changes" : "Save note"} /></form>;
 }
 
 function UrlForm({ draft, projects, saving, onChange, onCancel, onSave }: { draft: { url: string; title: string; projectId: string }; projects: Project[]; saving: boolean; onChange: (draft: { url: string; title: string; projectId: string }) => void; onCancel: () => void; onSave: () => void }) {
@@ -912,15 +1358,15 @@ function FileForm({ draft, projects, saving, onChange, onCancel, onSave }: { dra
 }
 
 function RecordView({ record, onEdit }: { record: RecordDetail; onEdit: () => void }) {
-	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || `<p>${record.text_content}</p>`) }} /></article>;
+	return <article className="record-view"><div className="record-view-meta"><span className={`record-type ${record.type}`}><Icon name={TYPE_ICONS[record.type]} /></span><span>{TYPE_LABELS[record.type]} · Updated {new Date(record.updated_at).toLocaleString()}</span>{record.type === "notes" && record.metadata.editable === true && <button className="button small" onClick={onEdit}><Icon name="edit" /> Edit</button>}</div>{record.type === "notes" && record.metadata.editable === false && <p>This note syncs with Obsidian. Edit it in Obsidian or in the Streamient web app.</p>}{record.type === "urls" && !!record.metadata.url && <a className="external-url" href={String(record.metadata.url)} target="_blank" rel="noreferrer"><Icon name="open_in_new" />{String(record.metadata.url)}</a>}<div className="rich-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(record.content || plainTextToEditorHtml(record.text_content)) }} /></article>;
 }
 
 function SearchScreen(props: { query: string; setQuery: (value: string) => void; allProjects: boolean; setAllProjects: (value: boolean) => void; type: FeedFilter; setType: (value: FeedFilter) => void; filters: typeof FILTERS; results: RecordSummary[]; searching: boolean; onBack: () => void; onSearch: () => void; onOpen: (record: RecordSummary) => void }) {
 	return <><header className="top-bar search-bar"><button aria-label="Back to records" className="icon-button" onClick={props.onBack} type="button"><Icon name="arrow_back" /></button><form onSubmit={(event) => { event.preventDefault(); props.onSearch(); }}><Icon name="search" /><label className="sr-only" htmlFor="global-search">Search</label><input id="global-search" autoFocus value={props.query} onChange={(event) => props.setQuery(event.target.value)} /><button aria-label="Clear search" type="button" className="clear-search" onClick={() => props.setQuery("")}><Icon name="cancel" /></button></form></header><main className="content search-content"><div className="search-options"><label><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><span>All projects</span></label><select className="form-control" value={props.type} onChange={(event) => props.setType(event.target.value as FeedFilter)}>{props.filters.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select></div>{props.searching ? <RecordSkeleton /> : props.results.length ? <div className="record-list">{props.results.map((record) => <RecordRow key={record.key} record={record} onOpen={() => props.onOpen(record)} />)}</div> : <div className="search-prompt"><Icon name="manage_search" /><h1>Search your knowledge</h1><p>Find notes, memories, URLs, and email across Streamient.</p></div>}</main></>;
 }
 
-function AiScreen(props: { project: Project | null; allProjects: boolean; setAllProjects: (value: boolean) => void; messages: ChatMessage[]; query: string; setQuery: (value: string) => void; chatting: boolean; onHome: () => void; onSend: () => void; onHistory: () => void; onNew: () => void; onOpen: (record: SearchResult) => void }) {
-	return <><header className="top-bar"><div className="ai-title"><BrandHomeButton onClick={props.onHome} /><div><small>Streamient</small><strong>AI Assistant</strong></div></div><div className="top-actions"><button aria-label="Chat history" disabled={props.chatting} className="icon-button" onClick={props.onHistory} type="button"><Icon name="history" /></button><button aria-label="New chat" disabled={props.chatting} className="icon-button" onClick={props.onNew} type="button"><Icon name="add_comment" /></button></div></header><main className="content ai-content"><label className="scope-toggle"><Icon name="folder" /><span>{props.allProjects ? "All projects" : props.project?.name}</span><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><small>All</small></label>{props.messages.length ? <div className="chat-list">{props.messages.map((message, index) => <div className={`chat-message ${message.role}`} key={index}>{message.role === "assistant" && <span className="ai-avatar"><Icon name="auto_awesome" /></span>}<div><div className="chat-bubble" dangerouslySetInnerHTML={message.role === "assistant" ? markdown(message.message || (props.chatting ? "Thinking…" : "")) : { __html: DOMPurify.sanitize(message.message) }} />{!!message.sources?.length && <div className="chat-sources"><strong>Sources</strong>{message.sources.slice(0, 4).map((source) => <button type="button" key={source.key} onClick={() => props.onOpen(source)}><Icon name={TYPE_ICONS[source.type]} />{source.title}</button>)}</div>}</div></div>)}</div> : <div className="ai-welcome"><span><Icon name="auto_awesome" /></span><h1>Ask your knowledge</h1><p>Get answers grounded in everything saved to Streamient.</p><div className="suggestions">{["Summarize what changed recently", "Find decisions about our roadmap", "What should I follow up on?"].map((value) => <button key={value} onClick={() => props.setQuery(value)}>{value}<Icon name="north_east" /></button>)}</div></div>}</main><form className="chat-composer" onSubmit={(event) => { event.preventDefault(); props.onSend(); }}><label className="sr-only" htmlFor="chat-query">Ask Streamient</label><textarea id="chat-query" rows={1} value={props.query} onChange={(event) => props.setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); props.onSend(); } }} /><button aria-label="Send message" disabled={!props.query.trim() || props.chatting}><Icon name="arrow_upward" /></button></form></>;
+function AiScreen(props: { project: Project | null; allProjects: boolean; setAllProjects: (value: boolean) => void; messages: ChatMessage[]; query: string; setQuery: (value: string) => void; chatting: boolean; listRef: Ref<HTMLDivElement>; olderPage: number | null; olderLoading: boolean; olderError: string; onLoadOlder: () => void; onHome: () => void; onSend: () => void; onHistory: () => void; onNew: () => void; onOpen: (record: SearchResult) => void }) {
+	return <><header className="top-bar"><div className="ai-title"><BrandHomeButton onClick={props.onHome} /><div><small>Streamient</small><strong>AI Assistant</strong></div></div><div className="top-actions"><button aria-label="Chat history" disabled={props.chatting} className="icon-button" onClick={props.onHistory} type="button"><Icon name="history" /></button><button aria-label="New chat" disabled={props.chatting} className="icon-button" onClick={props.onNew} type="button"><Icon name="add_comment" /></button></div></header><main className="content ai-content"><label className="scope-toggle"><Icon name="folder" /><span>{props.allProjects ? "All projects" : props.project?.name}</span><input type="checkbox" checked={props.allProjects} onChange={(event) => props.setAllProjects(event.target.checked)} /><small>All</small></label>{props.olderPage !== null && <div className="empty-mini">{props.olderError && <p role="alert">{props.olderError}</p>}<button className="button subtle" type="button" onClick={props.onLoadOlder} disabled={props.olderLoading || props.chatting}>{props.olderLoading ? "Loading older messages…" : "Load older messages"}</button></div>}{props.messages.length ? <div className="chat-list" ref={props.listRef}>{props.messages.map((message, index) => <div className={`chat-message ${message.role}`} key={message.id ?? index}>{message.role === "assistant" && <span className="ai-avatar"><Icon name="auto_awesome" /></span>}<div><div className="chat-bubble" dangerouslySetInnerHTML={message.role === "assistant" ? markdown(message.message || (props.chatting ? "Thinking…" : "")) : { __html: DOMPurify.sanitize(message.message) }} />{!!message.sources?.length && <div className="chat-sources"><strong>Sources</strong>{message.sources.slice(0, 4).map((source) => <button type="button" key={source.key} onClick={() => props.onOpen(source)}><Icon name={TYPE_ICONS[source.type]} />{source.title}</button>)}</div>}</div></div>)}</div> : <div className="ai-welcome"><span><Icon name="auto_awesome" /></span><h1>Ask your knowledge</h1><p>Get answers grounded in everything saved to Streamient.</p><div className="suggestions">{["Summarize what changed recently", "Find decisions about our roadmap", "What should I follow up on?"].map((value) => <button key={value} onClick={() => props.setQuery(value)}>{value}<Icon name="north_east" /></button>)}</div></div>}</main><form className="chat-composer" onSubmit={(event) => { event.preventDefault(); props.onSend(); }}><label className="sr-only" htmlFor="chat-query">Ask Streamient</label><textarea id="chat-query" rows={1} value={props.query} onChange={(event) => props.setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); props.onSend(); } }} /><button aria-label="Send message" disabled={!props.query.trim() || props.chatting}><Icon name="arrow_upward" /></button></form></>;
 }
 
 function SettingsScreen({ bootstrap, appearance, setAppearance, onBack, onSave, onRefresh, onSignOut }: { bootstrap: BootstrapResponse; appearance: string; setAppearance: (value: string) => void; onBack: () => void; onSave: (data: { name: string; timezone: string; time_format: string }) => Promise<void>; onRefresh: () => Promise<void>; onSignOut: () => void }) {
@@ -934,5 +1380,5 @@ function SettingsScreen({ bootstrap, appearance, setAppearance, onBack, onSave, 
 }
 
 function UploadTray({ open, uploads, onClose, onPause, onResume, onCancel }: { open: boolean; uploads: UploadUi[]; onClose: () => void; onPause: (item: UploadUi) => void; onResume: (item: UploadUi) => void; onCancel: (item: UploadUi) => void }) {
-	return <Sheet open={open} title="Imports" onClose={onClose}>{uploads.length ? uploads.map((item) => { const progress = item.session.upload_length ? Math.round(item.session.upload_offset / item.session.upload_length * 100) : 0; return <div className="upload-row" key={item.localId}><span className="upload-file-icon"><Icon name="description" /></span><div className="upload-info"><strong>{item.name}</strong><small>{item.session.state === "processing" ? "Processing content…" : item.session.state === "complete" ? "Import complete · cleanup pending" : item.session.state === "canceled" ? "Canceled · cleanup pending" : item.session.state === "failed" ? item.session.error || "Import failed" : item.paused ? `Paused at ${progress}%` : `Uploading · ${progress}%`}</small><div className="progress"><span style={{ width: `${item.session.state === "processing" || item.session.state === "complete" ? 100 : progress}%` }} /></div></div><div className="upload-actions">{item.session.state === "uploading" && !item.paused && <button className="icon-button" onClick={() => onPause(item)}><Icon name="pause" /></button>}{((item.session.state === "uploading" && item.paused) || item.session.state === "failed") && <button className="icon-button" onClick={() => onResume(item)}><Icon name="play_arrow" /></button>}{["uploading", "failed", "canceled", "complete"].includes(item.session.state) && <button aria-label={["complete", "canceled"].includes(item.session.state) ? "Retry file cleanup" : "Cancel import"} className="icon-button" onClick={() => onCancel(item)}><Icon name="close" /></button>}</div></div>; }) : <div className="empty-mini">No document imports</div>}</Sheet>;
+	return <Sheet open={open} title="Imports" onClose={onClose}>{uploads.length ? uploads.map((item) => { const progress = item.session.upload_length ? Math.round(item.session.upload_offset / item.session.upload_length * 100) : 0; return <div className="upload-row" key={item.localId}><span className="upload-file-icon"><Icon name="description" /></span><div className="upload-info"><strong>{item.name}</strong><small>{item.session.state === "processing" ? (item.paused ? "Status check paused" : "Processing content…") : item.session.state === "complete" ? "Import complete · cleanup pending" : item.session.state === "canceled" ? "Canceled · cleanup pending" : item.session.state === "failed" ? item.session.error || "Import failed" : item.paused ? `Paused at ${progress}%` : `Uploading · ${progress}%`}</small><div className="progress"><span style={{ width: `${item.session.state === "processing" || item.session.state === "complete" ? 100 : progress}%` }} /></div></div><div className="upload-actions">{item.session.state === "uploading" && !item.paused && <button className="icon-button" onClick={() => onPause(item)}><Icon name="pause" /></button>}{((["uploading", "processing"].includes(item.session.state) && item.paused) || item.session.state === "failed") && <button aria-label={item.session.state === "failed" ? "Retry import" : "Resume import"} className="icon-button" onClick={() => onResume(item)}><Icon name="play_arrow" /></button>}{["uploading", "failed", "canceled", "complete"].includes(item.session.state) && <button aria-label={["complete", "canceled"].includes(item.session.state) ? "Retry file cleanup" : "Cancel import"} className="icon-button" onClick={() => onCancel(item)}><Icon name="close" /></button>}</div></div>; }) : <div className="empty-mini">No document imports</div>}</Sheet>;
 }

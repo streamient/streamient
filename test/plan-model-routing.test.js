@@ -59,8 +59,8 @@ describe('per-plan managed model routing', () => {
 			return {
 				ok: true,
 				json: async () => ({
-					choices: [{ message: { content: 'ok' } }],
-					candidates: [{ content: { parts: [{ text: 'ok' }] } }],
+					choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+					candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }],
 				}),
 			};
 		};

@@ -25,23 +25,45 @@ Git Sync requires the **Pro** plan or a **self-hosted** (open-source) installati
 Each repo has a **sync mode**:
 
 - **Read-only** (default) — Streamient only *imports* from the repo. It never commits or pushes, so adding a repo can never modify it. This is the safe default.
-- **Read/write** — Streamient also *exports* notes and memories back to the repo as commits. The export is non-destructive: the repo's existing content is always imported first, and a new item never overwrites an existing file — if a generated filename is already taken, Streamient writes to a free `name-2.md` instead.
+- **Read/write** imports the repository first, then exports notes and memories as commits. If a new filename is taken, Streamient picks a free name such as `name-2.md`. Plain-text notes keep their text. A leading dot in a generated filename becomes an underscore.
+
+Streamient imports tracked Markdown files from the branch you selected. It keeps leading indentation, including a code block on the first line. If Git cannot fetch or switch to that branch, the sync stops. Files left over from an interrupted export stay out of the next import.
+
+Choose visible directories for sync. Hidden directories are excluded. If Git ignores a new export, check the conflict summary and update the ignore rule before syncing again.
 
 You can change the mode any time from the repo's settings or via the API/MCP `sync_mode` field. Existing repos created before sync modes were introduced keep read/write behavior.
 
+### Changing a connected repository
+
+Wait for an active sync to finish before you change settings or disconnect the repository. If Streamient returns HTTP 409, check the sync status before retrying.
+
+Once the repository has linked records, keep its URL, branch and sync folder unchanged. Create a separate connection for a different source. Otherwise a missing path could look like a deleted file.
+
 ### Conflict Resolution
+
+If a Markdown file has invalid metadata at the top of the file (frontmatter), Git Sync lists the file as a conflict and continues with the other files. Correct the metadata in Git and sync again. Streamient keeps the linked record and skips exports to the affected path until the conflict is resolved.
 
 Git Sync uses guarded conflict handling. If the same item changed in both Streamient and Git since the last sync, Streamient skips the overwrite and records a conflict in the sync summary.
 
-An edit saved while an import is running also triggers conflict handling. Edits saved while a push is running remain pending for the next export; completing that push does not mark newer content as synchronized.
+If a Git edit or deletion affects a record linked to Obsidian, Streamient keeps the vault copy and reports a conflict. Check the differences before applying the change in Obsidian.
+
+Streamient checks the exact version it exported. An edit saved during a push stays pending for the next sync, even if you made it within the same second. An edit during an import can cause a conflict. Changing a linked file from a note to a memory or vice versa also raises a conflict. Keep the original type to continue syncing that file.
+
+When you edit only the title or tags, Streamient keeps the original Markdown body, including tables, and preserves other frontmatter fields. Use YAML for frontmatter. Streamient rejects JavaScript headers. If converting HTML to Markdown would lose formatting or updating a YAML field could remove a comment, sync reports a conflict. Check the conflict summary before editing the file in Git or simplifying the note in Streamient.
+
+If a push stops before Streamient saves the result, run sync again. Streamient checks the intended path and content before creating another file.
+
+New imports use dates from Git history. If a commit is dated in the future, Streamient uses the import time for the record and keeps the original date in Git metadata. A later import that changes the content advances the Streamient edit timestamp even if the Git commit has an earlier date. For guarded edits, use the latest `updated_at` returned by the read tool.
 
 ### Deleted Files
 
 When a previously synced Markdown file is deleted from Git, Streamient moves the linked Note or Memory to trash by default. If the Streamient item has newer local edits, the item is kept and a conflict is recorded.
 
+If the file returns while its linked record is still in Trash, Streamient reports a conflict. Restore the record in Streamient and check its contents before syncing again. Moving a record to Trash removes its manual knowledge links.
+
 ### Commit Memories
 
-Git Sync can import commit history as Memories. New repo connections import commits from the last 90 days by default, then continue importing new commits on later syncs.
+Git Sync can import commit history as Memories. New repo connections import commits from the last 90 days by default, then follow the commit history from the last synced commit. This includes new commits with older dates. If a history rewrite removes the last synced commit, Streamient checks the configured history window again.
 
 Each commit Memory includes:
 
@@ -148,7 +170,7 @@ auth_token: ghp_xxxx
 | `sync_path`     | `/`        | Subfolder within the repo to sync (for monorepos)        |
 | `trash_on_delete`| `true`    | Move items to trash when their `.md` file is deleted     |
 | `commit_sync_enabled`| `true` | Import Git commits as searchable Memories                |
-| `commit_history_days`| `90`   | Days of commit history to backfill on first sync         |
+| `commit_history_days`| `90`   | Whole days to backfill on first sync (minimum 1)         |
 | `enabled`       | `true`     | Enable/disable automatic sync                            |
 
 ## Manual Sync
@@ -157,7 +179,7 @@ Trigger a sync at any time:
 
 - **UI**: Click the sync button (↻) next to a repo
 - **API**: `POST /api/v1/git-repos/{id}/sync`
-- **MCP**: Use the `trigger_git_sync` tool
+- **MCP** starts a background sync with `trigger_git_sync`. Pass the returned `repo_id` as `id` to `git_sync_status` to check progress. Review the summary for conflicts after the run finishes.
 
 ## Environment Variables
 

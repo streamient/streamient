@@ -17,9 +17,13 @@ Ask questions in plain English. The AI searches across all your notes, memories,
 
 > "Find notes related to project planning"
 
+To match tags exactly, ask `Show me the notes with tag qa` or `List records with tags "New York" and travel`. Put quotes around tags with spaces. The word `notes` in `List records with tag "notes"` is a tag. You can also use `type:notes tag:qa`.
+
+An exact search uses the selected project, even during a conversation. To move matches, select the records on the Search page and choose **Move**. You can review records across several pages before you move them.
+
 ### Get Stats
 
-Ask about your data and the AI returns counts of active records. Trashed records and search-index chunks do not increase these totals. The selected project also applies to statistics; select "All" for account-wide totals.
+Ask about your data and the AI returns counts of active records. Trashed records and search-index chunks do not increase these totals. The breakdown includes vault files. Select a project for its counts or choose "All" for account totals.
 
 > "How many notes do I have?"
 
@@ -27,7 +31,7 @@ Ask about your data and the AI returns counts of active records. Trashed records
 
 ### Create Items via Chat
 
-Create notes, store memories, or save URLs directly from the chat.
+Start with a direct command such as `Create a note`, `Remember that` or `Save this URL`. A question about a record or a link alone does not ask chat to save it. Chat saves new items in the selected project. If you name a different project in the command, select it first and try again. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
 
 > "Remember that the deploy key expires on June 15"
 
@@ -37,7 +41,7 @@ Create notes, store memories, or save URLs directly from the chat.
 
 ### Analyze & Summarize
 
-Request summaries, comparisons, or deeper analysis across your stored knowledge. The AI retrieves relevant context and generates an answer.
+Ask for a summary or comparison. Specify the project, record types or tags to narrow the sources. Notes, memories and URLs support tags. Analysis uses one matching passage per source so a long document leaves room for other records. Email results can include text from a matching attachment. Open **History** to read the original question and completed answer.
 
 > "Summarize everything I have about our API design"
 
@@ -45,20 +49,19 @@ Request summaries, comparisons, or deeper analysis across your stored knowledge.
 
 ### Manage Items
 
-Move items between projects or delete them. Destructive actions (like delete) require confirmation before executing.
+Use **Search** to review records across several pages. Select the records and choose **Move** or **Delete**. Confirming **Delete** moves supported records to **Trash**, where you can restore them.
 
-> "Move that note to the Work project"
+To move records through chat, ask for a preview. For example, type `Move notes about onboarding to project Work`. Check the cards, then use the exact name of the destination.
 
-> "Delete the memory about the old server"
+> "Move these results to the Work project"
+
+If the name matches more than one project or none at all, chat asks for clarification. Chat skips records that changed after the preview. Review those records again in Search before retrying. A search limited to Work cannot bring records from other projects into Work.
+
+A new preview replaces the previous selection, even if it finds no matches. The move command applies only to the records shown. If a card came from an analysis or conversation, chat can refresh the records first. Review the new preview before repeating the move command. If no records remain, check **Search**.
 
 ## How It Works
 
-The chat uses a two-tier LLM architecture:
-
-1. **Intent classification** — A lightweight model (`NL_SEARCH_MODEL`) classifies your message as search, stats, action, analysis, or conversation
-2. **Execution** — Based on the intent, the system either searches Typesense, calls service functions, or routes to a heavier model (`CHAT_AI_MODEL`) for analysis
-
-Search results are powered by Typesense vector embeddings across all your data types.
+Streamient handles exact filters directly. For other messages, a model identifies whether you want to search, check counts, take an action, analyze records or continue a conversation. Streamient retrieves records and uses the chat model for analysis.
 
 ## Using the Chat
 
@@ -75,10 +78,10 @@ Use the project dropdown above the chat input to scope searches to a specific pr
 
 ### Conversation History
 
-- Click the history icon to browse your last 10 conversations
-- Click any previous conversation to resume it
-- Click the new conversation button to start fresh
+Open history to see your recent conversations. Each title comes from the first question. Select a conversation to resume it, or start a new chat to clear the current thread.
+
+Web and mobile show the latest 200 messages in reading order. Select **Load older messages** to see the previous page. If history fails to load, try again. If a reply stops early, treat the text as incomplete.
 
 ## Configuration
 
-AI Chat requires at least one LLM provider configured. See [Configuration](/selfhosted/configuration) for the relevant environment variables (`CHAT_AI_MODEL`, `NL_SEARCH_MODEL`, `GOOGLE_API_KEY`, etc.).
+Exact tag and type filters work without an AI key. For questions that need a model, see [Configuration](/selfhosted/configuration) for provider and model settings.

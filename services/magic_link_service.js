@@ -1,6 +1,9 @@
 import { MagicLink } from '../model/magic_link.js';
-import { sendMagicLinkEmail } from './email_service.js';
+import { sendMagicLinkEmail, wasEmailAccepted } from './email_service.js';
 import { User } from '../model/user.js';
+import { createLogger } from '../modules/logger.js';
+
+const log = createLogger('magic-link');
 
 export async function sendMagicLink(email, baseUrl = null, options = {}) {
 	let userId = options.userId || null;
@@ -13,8 +16,12 @@ export async function sendMagicLink(email, baseUrl = null, options = {}) {
 	const generateLink = options.generateLink || ((id) => MagicLink.generate(id));
 	const sendEmail = options.sendEmail || sendMagicLinkEmail;
 	const link = await generateLink(userId);
-	const delivery = await sendEmail(email, link.token, baseUrl);
-	return Boolean(delivery);
+	try {
+		return wasEmailAccepted(await sendEmail(email, link.token, baseUrl));
+	} catch (err) {
+		log.warn({ err }, 'Magic-link email delivery failed');
+		return false;
+	}
 }
 
 export async function isMagicLinkValid(token) {

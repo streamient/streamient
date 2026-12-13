@@ -1,19 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
+import { mockTenantWork } from './helpers/tenant-work.js';
 
 describe('Typesense trash filters', () => {
-	it('filters active content by default and preserves explicit trash filters', async () => {
+	it('filters active content by default and preserves explicit trash filters', async (t) => {
+		t.after(mockTenantWork());
 		const originalClient = Typesense.Client;
 		const collectionSearchCalls = [];
 		const multiSearchCalls = [];
+		let searchFailure;
 
 		Typesense.Client = class FakeTypesenseClient {
 			collections(name) {
 				return {
+					retrieve: async () => ({ fields: [] }),
+					update: async () => {},
 					documents: () => ({
 						search: async (params) => {
 							collectionSearchCalls.push({ collection: name, params });
+							if (searchFailure) throw searchFailure;
 							return { found: 0, hits: [] };
 						},
 					}),
@@ -54,6 +60,10 @@ describe('Typesense trash filters', () => {
 				assert.match(filtersByCollection.get(collection), /in_trash:=false/);
 			}
 			assert.equal(filtersByCollection.get('st_pages_host-1'), 'project_id:=`project-1`');
+
+			searchFailure = Object.assign(new Error('listing denied'), { httpStatus: 400 });
+			assert.deepEqual(await typesense.listDocuments('host-1', 'notes', { perPage: 10 }), { found: 0, hits: [] });
+			for (const perPage of [10, 500]) await assert.rejects(typesense.listDocuments('host-1', 'notes', { perPage, strict: true }), /listing denied/);
 		} finally {
 			Typesense.Client = originalClient;
 		}

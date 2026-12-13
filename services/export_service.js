@@ -15,13 +15,14 @@ import { GraphLink } from '../model/graph_link.js';
 import { User } from '../model/user.js';
 import { MongoQueue, MongoWorker } from '../modules/mongo_queue.js';
 import { EXPORT_ADMISSION_OPTIONS } from './export_ttl_migration_service.js';
-import { sendExportReadyEmail } from './email_service.js';
+import { sendExportReadyEmail, wasEmailAccepted } from './email_service.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('export');
 export const EXPORT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'export');
 export const EXPORT_QUEUE = 'account-export';
 const EXPIRY_MS = 24 * 60 * 60 * 1000;
+const MAX_EMAIL_ATTEMPTS = 8;
 const ACTIVE_STATUSES = ['pending', 'processing'];
 
 async function enqueueExport(doc, { recover = false } = {}) {
@@ -42,7 +43,9 @@ export async function startExport(userId, hostId, userEmail, userName) {
 }
 
 export async function recoverExports() {
-	for await (const doc of Export.find({ $or: [{ status: { $in: ACTIVE_STATUSES } }, { status: 'ready', email_sent_at: null }] }).lean().cursor()) {
+	const now = new Date();
+	const due = { status: 'ready', email_sent_at: null, expires_at: { $gt: now }, $or: [{ email_retry_at: null }, { email_retry_at: { $lte: now } }], $nor: [{ email_attempts: { $gte: MAX_EMAIL_ATTEMPTS } }] };
+	for await (const doc of Export.find({ $or: [{ status: { $in: ACTIVE_STATUSES } }, due] }).lean().cursor()) {
 		try {
 			// A ready-but-unsent export must resurrect a completed or failed job so its notification is attempted.
 			await enqueueExport(doc, { recover: doc.status === 'ready' });
@@ -87,18 +90,24 @@ export async function writeExportArchive(filePath, hostId, signal) {
 	finally { signal?.removeEventListener('abort', abort); }
 }
 
+async function hasExportArchive(filePath) {
+	if (!filePath) return false;
+	try { return (await fs.promises.stat(filePath)).isFile(); }
+	catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false; throw err; }
+}
+
 export async function processExport(exportId, hostId, { signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined), attempts = 1, maxAttempts = 3 } = {}) {
 	signal?.throwIfAborted();
 	const doc = await Export.findOneAndUpdate({ _id: exportId, host_id: hostId }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
 	if (!doc || (!ACTIVE_STATUSES.includes(doc.status) && doc.status !== 'ready')) return;
-	const filePath = doc.file_path || path.join(EXPORT_DIR, `export-${hostId}-${doc.token}.${crypto.randomUUID()}.zip`);
+	const filePath = doc.status === 'ready' ? doc.file_path : doc.file_path || path.join(EXPORT_DIR, `export-${hostId}-${doc.token}.${crypto.randomUUID()}.zip`);
 	const temporaryPath = `${filePath}.part`;
 	let published = doc.status === 'ready';
 	let created = false;
 	try {
 		if (doc.status !== 'ready') {
 			await assertOwnership?.();
-			await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: 'processing', error: '' } }, { session }));
+			await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: 'processing', attempt_path: filePath, error: '' } }, { session }));
 			// Each attempt owns an immutable file; only its fenced metadata transaction can publish it.
 			if (!await fs.promises.stat(filePath).then(() => true, (err) => { if (err.code === 'ENOENT') return false; throw err; })) {
 				await writeExportArchive(temporaryPath, hostId, signal);
@@ -109,22 +118,38 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			}
 			signal?.throwIfAborted();
 			await assertOwnership?.();
-			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: new Date(Date.now() + EXPIRY_MS), error: '' } }, { session }));
+			doc.expires_at = new Date(Date.now() + EXPIRY_MS);
+			const result = await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { file_path: filePath, status: 'ready', expires_at: doc.expires_at, error: '' }, $unset: { attempt_path: '' } }, { session }));
 			if (!result.matchedCount) throw new Error('Export publication changed');
 			published = true;
 		}
-		if (!doc.email_sent_at) {
-			const user = doc.user_email ? null : await User.findById(doc.owner).select('email name').lean();
+		const checkTime = new Date();
+		if (!doc.email_sent_at && (doc.email_attempts || 0) < MAX_EMAIL_ATTEMPTS && !(doc.email_retry_at > checkTime) && doc.expires_at > checkTime) {
+			const archiveExists = await hasExportArchive(filePath);
+			const user = archiveExists && !doc.user_email ? await User.findById(doc.owner).select('email name').lean() : null;
 			signal?.throwIfAborted();
 			await assertOwnership?.();
-			await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			const now = new Date();
+			if (doc.expires_at <= now) return;
+			const due = { _id: doc._id, host_id: hostId, status: 'ready', file_path: filePath ?? null, email_sent_at: null, expires_at: { $gt: now }, email_retry_at: doc.email_retry_at ?? null, email_attempts: doc.email_attempts ?? null };
+			if (!archiveExists) {
+				await withOwnership((session) => Export.updateOne(due, { $set: { status: 'failed', error: 'Export archive is unavailable. Start a new export.' }, $unset: { file_path: '' } }, { session }));
+				return;
+			}
+			// Reserve before SMTP so a lost acknowledgement still consumes this attempt.
+			const retryAt = new Date(now.getTime() + 60_000 * 2 ** (doc.email_attempts || 0));
+			const reserved = await withOwnership((session) => Export.updateOne(due, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
+			if (!reserved.matchedCount || doc.expires_at <= new Date()) return;
+			signal?.throwIfAborted();
+			const delivery = await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			if (!wasEmailAccepted(delivery)) throw new Error('Export email was not accepted by SMTP');
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));
 		}
 	} catch (err) {
-		if (!isOwner || await isOwner()) await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: attempts < maxAttempts ? 'pending' : 'failed', error: String(err.message || err).slice(0, 1000) } }, { session }), { allowAborted: true });
+		if (!published && (!isOwner || await isOwner())) await withOwnership((session) => Export.updateOne({ _id: doc._id, status: { $in: ACTIVE_STATUSES } }, { $set: { status: attempts < maxAttempts ? 'pending' : 'failed', error: String(err.message || err).slice(0, 1000) }, $unset: { attempt_path: '' } }, { session }), { allowAborted: true });
 		throw err;
 	} finally {
-		await fs.promises.rm(temporaryPath, { force: true });
+		if (doc.status !== 'ready') await fs.promises.rm(temporaryPath, { force: true });
 		// Preserve files when commit acknowledgement is uncertain; orphan cleanup can retry later.
 		if (created && !published && !await Export.findOneAndUpdate({ file_path: filePath }, { $inc: { __v: 0 } }, { timestamps: false }).catch(() => true)) await fs.promises.rm(filePath, { force: true });
 	}
@@ -138,7 +163,7 @@ export async function getExportStatus(hostId) { return Export.findOne({ host_id:
 
 export async function getExportFile(token, hostId) {
 	const doc = await Export.findOneAndUpdate({ token, host_id: hostId, status: 'ready' }, { $inc: { __v: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
-	if (!doc || !doc.expires_at || doc.expires_at < new Date() || !fs.existsSync(doc.file_path)) return null;
+	if (!doc || !doc.expires_at || doc.expires_at <= new Date() || !fs.existsSync(doc.file_path)) return null;
 	return doc.file_path;
 }
 
@@ -163,8 +188,13 @@ export async function cleanupExpiredExports() {
 		if (!entry.isFile() || !/^export-.+-(?:[a-f0-9]{64}(?:\.[a-f0-9-]{36})?|[0-9]{13})\.zip(?:\.[a-f0-9-]{36})?(?:\.part)?$/.test(entry.name)) continue;
 		const filePath = path.join(EXPORT_DIR, entry.name);
 		const hostId = entry.name.replace(/^export-/, '').replace(/-(?:[a-f0-9]{64}(?:\.[a-f0-9-]{36})?|[0-9]{13})\.zip.*$/, '');
-		if (await Export.findOneAndUpdate({ $or: [{ file_path: filePath }, { host_id: hostId, status: { $in: ACTIVE_STATUSES } }, { host_id: hostId, expires_at: { $gte: now } }] }, { $inc: { __v: 0 } }, { timestamps: false })) continue;
-		try { if ((await fs.promises.stat(filePath)).mtimeMs < now.getTime() - EXPIRY_MS) await fs.promises.unlink(filePath); }
+		try {
+			if ((await fs.promises.stat(filePath)).mtimeMs >= now.getTime() - EXPIRY_MS) continue;
+			const archivePath = filePath.replace(/\.part$/, '');
+			const owner = { host_id: hostId, $or: [{ file_path: filePath }, { status: 'processing', attempt_path: archivePath }] };
+			if (await Export.findOneAndUpdate(owner, { $inc: { __v: 0 } }, { timestamps: false })) continue;
+			await fs.promises.unlink(filePath);
+		}
 		catch (err) { if (err.code !== 'ENOENT') log.warn({ err, file_path: filePath }, 'Orphan export cleanup failed'); }
 	}
 	return cleaned;

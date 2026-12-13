@@ -39,19 +39,19 @@ describe('record infinite scroll wiring', () => {
 				source: read('public/js/notes.js'),
 				sentinel: 'notes-scroll-sentinel',
 				loadMore: 'loadMoreNotes',
-				appendCall: 'renderNotes(notes, true)',
+				appendCall: 'itemUpdater.append(notes)',
 			},
 			{
 				source: read('public/js/memories.js'),
 				sentinel: 'memories-scroll-sentinel',
 				loadMore: 'loadMoreMemories',
-				appendCall: 'renderMemories(memories, true)',
+				appendCall: 'itemUpdater.append(memories)',
 			},
 			{
 				source: read('public/js/urls.js'),
 				sentinel: 'urls-scroll-sentinel',
 				loadMore: 'loadMoreUrls',
-				appendCall: 'urls.forEach(applyUrlItem)',
+				appendCall: 'itemUpdater.append(urls)',
 			},
 		];
 

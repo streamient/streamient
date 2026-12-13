@@ -10,6 +10,13 @@ test('Message-ID uniqueness uses a supported nonempty tenant index', () => {
 	assert.deepEqual(options.partialFilterExpression, { message_id: { $type: 'string', $gt: '' } });
 });
 
+test('only new hash-only deliveries participate in tenant hash uniqueness', () => {
+	const [key, options] = Email.schema.indexes().find(([, entry]) => entry.name === 'host_raw_hash_unique');
+	assert.deepEqual(key, { host_id: 1, raw_hash: 1 });
+	assert.equal(options.unique, true);
+	assert.deepEqual(options.partialFilterExpression, { raw_hash_guard: true });
+});
+
 test('index migration is dry by default and builds before dropping only global uniqueness', async () => {
 	const calls = [];
 	const collection = {

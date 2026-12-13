@@ -15,6 +15,7 @@ const SEARCH_READ_API_PATHS = new Set([
 	'/urls/search',
 	'/emails/search',
 	'/search/knowledge',
+	'/search/mcp',
 	'/search/all',
 	'/search/quick',
 	'/chat/search',

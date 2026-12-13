@@ -6,7 +6,7 @@ import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import { applySubscriptionPlanEvent, applySubscriptionToUser } from '../services/billing_service.js';
+import { applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
 
 async function runTransaction(callback) {
 	const session = await mongoose.connection.startSession();
@@ -64,6 +64,38 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	assert.equal(afterRollback.stripe_subscription_event_at, 100);
 });
 
+test('concurrent free subscriptions share one persisted creation key', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_tracking_test_' + crypto.randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	assert.equal(mongoose.connection.db.databaseName, dbName);
+	const { secretKey, freePriceId } = config.stripe;
+	t.after(async () => {
+		Object.assign(config.stripe, { secretKey, freePriceId });
+		await mongoose.connection.dropDatabase();
+		await mongoose.disconnect();
+	});
+	Object.assign(config.stripe, { secretKey: 'test', freePriceId: 'price_free' });
+	const user = await User.create({ email: 'tracking@example.invalid', name: 'Owner', password: 'integration-only', host_id: 'tracking', stripe_customer_id: 'cus_tracking' });
+	const tenant = await Tenant.create({ owner: user._id, host_id: 'tracking', name: 'Tracking' });
+	const keys = new Set();
+	const stripe = { subscriptions: {
+		list: async () => ({ data: [] }),
+		create: async (params, options) => {
+			assert.equal(params.customer, 'cus_tracking');
+			assert.ok(options.idempotencyKey);
+			keys.add(options.idempotencyKey);
+			return { id: 'sub_tracking' };
+		},
+	} };
+	const results = await Promise.all(Array.from({ length: 6 }, () => ensureFreeSubscriptionForAccountHolder({ _id: user._id, stripe_customer_id: 'cus_tracking' }, tenant, { stripe })));
+	assert.equal(keys.size, 1);
+	assert.deepEqual(results, Array(6).fill('sub_tracking'));
+	const stored = await User.findById(user._id).select('+stripe_free_subscription_id +stripe_free_subscription_attempt').lean();
+	assert.equal(stored.stripe_free_subscription_id, 'sub_tracking');
+	assert.equal(stored.stripe_free_subscription_attempt, undefined);
+});
+
 test('checkout apply cannot reactivate a canceled same subscription but applies a new one', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);
 	const dbName = `streamient_billing_test_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -114,7 +146,7 @@ test('concurrent project creates cannot exceed the stored limit', { skip: proces
 	const owner = new mongoose.Types.ObjectId();
 	await Tenant.create({ owner, host_id: 'quota-host', name: 'Quota', limit_projects: 2 });
 	const existing = await Project.create({ owner, host_id: 'quota-host', name: 'Existing' });
-	const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createProject(owner, 'quota-host', { name: `Concurrent ${i}` }, {}, { isHosted: true })));
+	const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createProject(owner, 'quota-host', { name: `Concurrent ${i}` }, { channel: 'api' }, { isHosted: true })));
 	assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
 	for (const result of results.filter((r) => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
 	assert.equal(await Project.countDocuments({ host_id: 'quota-host' }), 2);
@@ -131,7 +163,7 @@ test('concurrent team creates enforce quota and roll back new users', { skip: pr
  await Promise.all([User.init(), Tenant.init(), TenantMember.init()]);
  const owner = await User.create({ email: 'owner@example.test', name: 'Owner', password: 'password123', is_active: true });
  await Tenant.create({ owner: owner._id, host_id: 'team-quota', name: 'Quota', limit_users: 2 });
- const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createTeamMember(owner._id, 'team-quota', { email: `member${i}@example.test`, name: `Member ${i}`, password: 'password123' }, {}, { isHosted: true })));
+ const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createTeamMember(owner._id, 'team-quota', { email: `member${i}@example.test`, name: `Member ${i}`, password: 'password123' }, { channel: 'api' }, { isHosted: true })));
  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
  for (const result of results.filter(r => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
  assert.equal(await TenantMember.countDocuments({ host_id: 'team-quota' }), 1);

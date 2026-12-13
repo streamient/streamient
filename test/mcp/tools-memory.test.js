@@ -33,7 +33,7 @@ describe('MCP Tools — Memory', () => {
             project_id: FIXTURES.project._id,
         });
         assert.equal(api.lastCall.method, 'POST');
-        assert.equal(api.lastCall.path, '/memories');
+        assert.equal(api.lastCall.path, '/memories?mcp=compact');
         assert.equal(api.lastCall.body.title, 'Remember this');
         const parsed = result.structuredContent.data;
         assert.ok(parsed.title);
@@ -61,39 +61,37 @@ describe('MCP Tools — Memory', () => {
         assert.equal(api.lastCall.method, 'POST');
         assert.equal(api.lastCall.path, '/memories/search');
         assert.equal(api.lastCall.body.query, 'important');
-        assert.equal(api.lastCall.body.options.perPage, 5);
+        assert.equal(api.lastCall.body.per_page, 5);
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed));
     });
 
-    it('recall_memory — passes optional per_page as options.perPage', async () => {
+    it('recall_memory — passes optional per_page in the search body', async () => {
         await tools.recall_memory.handler({ query: 'important', per_page: 3 });
-        assert.equal(api.lastCall.body.options.perPage, 3);
+        assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('recall_memory — requests lean searchable body fields for excerpts', async () => {
+    it('recall_memory — requests server-projected MCP results', async () => {
         await tools.recall_memory.handler({ query: 'important' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id,created_at,updated_at');
-        assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('search_memory — same behaviour as recall_memory', async () => {
         const result = await tools.search_memory.handler({ query: 'facts' });
         assert.equal(api.lastCall.path, '/memories/search');
-        assert.equal(api.lastCall.body.options.perPage, 5);
+        assert.equal(api.lastCall.body.per_page, 5);
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed));
     });
 
-    it('search_memory — passes optional per_page as options.perPage', async () => {
+    it('search_memory — passes optional per_page in the search body', async () => {
         await tools.search_memory.handler({ query: 'facts', per_page: 3 });
-        assert.equal(api.lastCall.body.options.perPage, 3);
+        assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('search_memory — requests lean searchable body fields for excerpts', async () => {
+    it('search_memory — requests server-projected MCP results', async () => {
         await tools.search_memory.handler({ query: 'facts' });
-        assert.equal(api.lastCall.body.options.include_fields, 'id,source_id,title,content,source,tags,project_id,created_at,updated_at');
-        assert.equal(api.lastCall.body.options.exclude_fields, 'embedding');
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('read_memory — calls GET /memories/:id', async () => {
@@ -161,22 +159,9 @@ describe('MCP Tools — Memory', () => {
         assert.equal(api.lastCall.body.per_page, 3);
     });
 
-    it('search_knowledge — requests lean searchable body fields for excerpts', async () => {
+    it('search_knowledge — requests server-projected MCP results', async () => {
         await tools.search_knowledge.handler({ query: 'test' });
-        assert.deepEqual(api.lastCall.body.options.include_fields, {
-            notes: 'id,source_id,title,text_content,tags,project_id,created_at,updated_at',
-            memory: 'id,source_id,title,content,source,tags,project_id,created_at,updated_at',
-            urls: 'id,source_id,title,url,description,text_content,project_id,created_at,updated_at',
-            emails: 'id,source_id,subject,from,to,cc,bcc,from_emails,to_emails,cc_emails,bcc_emails,participant_emails,mailbox,labels,text_content,attachment_text_content,project_id,created_at,updated_at',
-            pages: 'id,source_id,title,url,parent_url_id,text_content,project_id,crawled_at',
-        });
-        assert.deepEqual(api.lastCall.body.options.exclude_fields, {
-            notes: 'embedding',
-            memory: 'embedding',
-            urls: 'embedding',
-            emails: 'embedding',
-            pages: 'embedding',
-        });
+        assert.deepEqual(api.lastCall.body.options, { mcp: true });
     });
 
     it('chat — calls POST /chat', async () => {

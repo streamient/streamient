@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import mongoose from '../model/mongoose.js';
+import { User } from '../model/user.js';
 import { NoteImportUpload } from '../model/note_import_upload.js';
 import { MongoQueue } from '../modules/mongo_queue.js';
 import { completeUpload, recoverNoteImports } from '../services/note_import_service.js';
 
 function fixture(t, initial = {}) {
-	const row = { _id: 'upload', host_id: 'host', user: 'user', project: 'project', state: 'uploading', total_bytes: 0, received_bytes: 0, chunks: [], ...initial };
+	const row = { _id: 'upload', host_id: 'host', user: '507f1f77bcf86cd799439011', project: 'project', state: 'uploading', total_bytes: 0, received_bytes: 0, chunks: [], ...initial };
 	const jobs = new Map();
 	const calls = [];
+	t.mock.method(mongoose.connection, 'transaction', (callback) => callback({}));
+	t.mock.method(User, 'updateOne', async () => ({ matchedCount: 1 }));
+	t.mock.method(NoteImportUpload.collection, 'countDocuments', async () => 1);
 	let failEnqueue = false;
 	const query = (value) => ({ lean: async () => structuredClone(value) });
 	t.mock.method(NoteImportUpload, 'findOne', () => query(row));
@@ -41,17 +46,17 @@ function fixture(t, initial = {}) {
 test('completion retry queues the same attempt after insertion failed after state commit', async (t) => {
 	const f = fixture(t);
 	f.fail(true);
-	await assert.rejects(completeUpload('user', 'host', 'upload'), /Queue unavailable/);
+	await assert.rejects(completeUpload(f.row.user, 'host', 'upload'), /Queue unavailable/);
 	assert.equal(f.row.state, 'processing');
 	f.fail(false);
-	assert.equal((await completeUpload('user', 'host', 'upload')).state, 'processing');
+	assert.equal((await completeUpload(f.row.user, 'host', 'upload')).state, 'processing');
 	assert.equal(f.jobs.size, 1);
 	assert.equal(f.calls[0].dedupKey, f.calls[1].dedupKey);
 });
 
 test('startup/periodic reconciliation recovers a crash before insertion and concurrent retries deduplicate', async (t) => {
 	const f = fixture(t, { state: 'processing' });
-	await Promise.all([recoverNoteImports(), recoverNoteImports(), completeUpload('user', 'host', 'upload')]);
+	await Promise.all([recoverNoteImports(), recoverNoteImports(), completeUpload(f.row.user, 'host', 'upload')]);
 	assert.equal(f.jobs.size, 1);
 	assert.equal(f.jobs.get('upload').attempts, 0);
 });
@@ -73,10 +78,10 @@ test('recovery preserves an exhausted job and explicit retry persists one new id
 	assert.equal(f.row.state, 'failed');
 	assert.equal(f.jobs.get('upload').attempts, 3);
 	f.fail(true);
-	await assert.rejects(completeUpload('user', 'host', 'upload'), /Queue unavailable/);
+	await assert.rejects(completeUpload(f.row.user, 'host', 'upload'), /Queue unavailable/);
 	assert.equal(f.row.queue_attempt, 1);
 	f.fail(false);
-	await Promise.all([completeUpload('user', 'host', 'upload'), recoverNoteImports()]);
+	await Promise.all([completeUpload(f.row.user, 'host', 'upload'), recoverNoteImports()]);
 	assert.equal(f.jobs.size, 2);
 	assert.equal(f.jobs.has('upload:retry:1'), true);
 	assert.equal(f.jobs.get('upload').attempts, 3);
@@ -85,7 +90,7 @@ test('recovery preserves an exhausted job and explicit retry persists one new id
 
 test('concurrent explicit retries claim only one generation', async (t) => {
 	const f = fixture(t, { state: 'failed', queue_attempt: 3 });
-	await Promise.all([completeUpload('user', 'host', 'upload'), completeUpload('user', 'host', 'upload')]);
+	await Promise.all([completeUpload(f.row.user, 'host', 'upload'), completeUpload(f.row.user, 'host', 'upload')]);
 	assert.equal(f.row.queue_attempt, 4);
 	assert.equal(f.jobs.size, 1);
 	assert.equal(f.jobs.has('upload:retry:4'), true);
@@ -93,7 +98,7 @@ test('concurrent explicit retries claim only one generation', async (t) => {
 
 test('completed imports do not enqueue again', async (t) => {
 	const f = fixture(t, { state: 'complete' });
-	await completeUpload('user', 'host', 'upload');
+	await completeUpload(f.row.user, 'host', 'upload');
 	await recoverNoteImports();
 	assert.equal(f.calls.length, 0);
 });

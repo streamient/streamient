@@ -39,7 +39,7 @@ describe('MCP Tools — Graph', () => {
             post: async (_path, body) => ({ link: { ...LINK_FIXTURE, ...body } }),
             delete: async () => ({}),
         });
-        tools = graphTools(api);
+        tools = graphTools(api, 3);
     });
 
     // ── create_link ─────────────────────────────────────────────
@@ -87,7 +87,7 @@ describe('MCP Tools — Graph', () => {
     it('get_graph — calls GET /graph', async () => {
         const result = await tools.get_graph.handler({});
         assert.equal(api.lastCall.method, 'GET');
-        assert.ok(api.lastCall.path.startsWith('/graph'));
+        assert.equal(api.lastCall.path, '/graph?mcp=true&node_limit=100&edge_limit=200');
         const parsed = result.structuredContent.data;
         assert.ok(Array.isArray(parsed.nodes));
         assert.ok(Array.isArray(parsed.edges));
@@ -99,11 +99,16 @@ describe('MCP Tools — Graph', () => {
             include_tags: false,
             include_semantic: true,
             semantic_threshold: 0.8,
+            node_limit: 10,
+            edge_limit: 15,
         });
         assert.ok(api.lastCall.path.includes('project_id='));
         assert.ok(api.lastCall.path.includes('include_tags=false'));
         assert.ok(api.lastCall.path.includes('include_semantic=true'));
         assert.ok(api.lastCall.path.includes('semantic_threshold=0.8'));
+        assert.ok(api.lastCall.path.includes('node_limit=10&edge_limit=15'));
+        assert.equal(tools.get_graph.inputSchema.node_limit.safeParse(101).success, false);
+        assert.equal(tools.get_graph.inputSchema.edge_limit.safeParse(201).success, false);
     });
 
     // ── traverse_graph ────────────────────────────────────────
@@ -114,6 +119,32 @@ describe('MCP Tools — Graph', () => {
         assert.equal(parsed.item_id, FIXTURES.note._id);
         assert.ok(Array.isArray(parsed.links));
         assert.ok(Array.isArray(parsed.connected_item_ids));
+    });
+
+    it('v4 pages both link tools and includes connected IDs only on request', async () => {
+        const result = { links: [LINK_FIXTURE], page: 2, limit: 1, has_more: true };
+        const { _id, ...link } = LINK_FIXTURE;
+        const expected = { ...result, links: [{ id: _id, ...link }] };
+        const api = createMockApi({
+            get: async (path) => {
+                const params = new URLSearchParams(path.split('?')[1]);
+                return { ...result, page: Number(params.get('page')), limit: Number(params.get('limit')) };
+            },
+        });
+        const v4 = graphTools(api, 4);
+        const args = { item_id: FIXTURES.note._id, page: 2, limit: 1 };
+        const links = await v4.get_links.handler(args);
+        assert.equal(api.lastCall.path, `/links/${args.item_id}?mcp=true&page=2&limit=1`);
+        assert.deepEqual(links.structuredContent.data, expected);
+        const traversed = await v4.traverse_graph.handler({ ...args, include_connected_ids: true });
+        assert.deepEqual(traversed.structuredContent.data, { item_id: args.item_id, ...expected, connected_item_ids: [FIXTURES.memory._id] });
+        const defaults = await v4.traverse_graph.handler({ item_id: args.item_id });
+        assert.deepEqual(defaults.structuredContent.data, { item_id: args.item_id, ...expected, page: 1, limit: 50 });
+        assert.equal(v4.get_links.inputSchema.limit.safeParse(101).success, false);
+        assert.equal(v4.traverse_graph.inputSchema.page.safeParse(0).success, false);
+        assert.equal(v4.traverse_graph.inputSchema.include_connected_ids.parse(undefined), false);
+        assert.equal(tools.get_links.inputSchema.page, undefined);
+        assert.equal(tools.traverse_graph.inputSchema.include_connected_ids, undefined);
     });
 
     // ── delete_link ───────────────────────────────────────────

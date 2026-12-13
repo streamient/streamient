@@ -1,67 +1,77 @@
 import { z } from 'zod';
-import { MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
-import { MCP_PER_PAGE_SCHEMA, MCP_SEARCH_FILTER_SCHEMA, mcpPerPage } from './retrieval.js';
-import { slimSearchResults } from './search-results.js';
+import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
+import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpListTool, mcpSearchTool } from './retrieval.js';
 
-const MCP_NOTES_SEARCH_EXCLUDE_FIELDS = 'embedding';
-const MCP_NOTES_SEARCH_INCLUDE_FIELDS = 'id,source_id,title,text_content,tags,project_id,created_at,updated_at';
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_INTERNAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const OVERWRITE_INTERNAL = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
+function preferredNote(note) {
+  const { content, text_content, markdown_content, ...metadata } = note;
+  if (typeof markdown_content === 'string') return { ...metadata, markdown_content };
+  if (!content && text_content) return { ...metadata, text_content };
+  return content === undefined ? metadata : { ...metadata, content };
+}
 
 /**
  * MCP tool definitions: Notes
  */
-export function noteTools(api, defaultProjectId) {
+export function noteTools(api, defaultProjectId, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+  const compact = retrievalVersion >= 4;
   return {
     create_note: {
       description: 'Create a new note in a project',
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        title: z.string().describe('Note title'),
+        ...(compact ? writeResponseSchema : {}),
+        ...(retrievalVersion >= 5 ? { idempotency_key: MCP_CREATE_KEY } : {}),
+        title: z.string(),
         content: z.string().optional().describe('Note content (HTML)'),
-        text_content: z.string().optional().describe('Plain text content for search'),
-        tags: z.array(z.string()).optional().describe('Tags'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID (defaults to the default project)'),
+        text_content: z.string().optional().describe('Plain text for notes without HTML. HTML supplies its own search text.'),
+        tags: z.array(z.string()).optional(),
+        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Omit for default project'),
       },
       handler: async (args) => {
-        const { project_id, ...rest } = args;
-        const { note } = await api.post('/notes', { ...rest, project: project_id || defaultProjectId });
-        return mcpJson(note);
+        const { project_id, return_full, ...rest } = args;
+        const receipt = compact && !return_full;
+        const { note } = await api.post(`/notes${rest.idempotency_key ? '/idempotent' : ''}${receipt ? '?mcp=compact' : ''}`, { ...rest, project: project_id || defaultProjectId });
+        return mcpIndexedWrite(receipt ? compactWrite(note) : preferredNote(note), { versioned: true });
       },
     },
 
     read_note: {
-      description: 'Read a note by ID, including original Markdown for Obsidian-synced notes by default. Preserve that Markdown and its frontmatter when editing.',
+      description: 'Read a note. Preserve linked Markdown and frontmatter on edit. If sync_warning appears, read again after export before editing Markdown.',
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        ...(retrievalVersion >= 5 ? MCP_OPTIONAL_WINDOW : {}),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
         include_markdown: z.boolean().default(true).describe('Include original Markdown for an Obsidian-synced note'),
       },
       handler: async (args) => {
-        const { note } = await api.get(`/notes/${args.id}${args.include_markdown === false ? '' : '?include_markdown=true'}`);
-        return mcpJson(note);
+        const window = textWindow(args);
+        const { note } = await api.get(`/notes/${args.id}?mcp=true${window || (args.include_markdown === false ? '' : '&include_markdown=true')}`);
+        return mcpJson(window ? note : preferredNote(note), { versioned: true });
       },
     },
 
     update_note: {
-      description: 'Update a note. For Obsidian-synced content, read_note first and send the full markdown_content, preserving frontmatter; HTML content alone is rejected. Metadata-only updates remain supported.',
+      description: 'Change at least one field. Change HTML-backed notes with content. Use text_content alone for text-only notes. For linked notes, read_note first and send full markdown_content with frontmatter, or edit metadata alone. When sending markdown_content, omit the other update fields. expected_updated_at and return_full are allowed.',
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        ...(compact ? writeResponseSchema : {}),
         title: z.string().optional(),
         content: z.string().optional().describe('HTML content for notes not synced with Obsidian'),
-        markdown_content: z.string().optional().describe('Full Markdown for an Obsidian-synced note, including preserved frontmatter. Put title/tag changes in frontmatter when editing Markdown.'),
+        markdown_content: z.string().optional().describe('Full linked Markdown. Edit title and tags in frontmatter.'),
         text_content: z.string().optional(),
+        ...(retrievalVersion >= 1 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
         tags: z.array(z.string()).optional(),
       },
       handler: async (args) => {
-        const { id, ...data } = args;
-        const { note } = await api.put(`/notes/${id}`, data);
-        return mcpJson(note);
+        const { id, return_full, ...data } = args;
+        const receipt = compact && !return_full;
+        const { note } = await api.put(`/notes/${id}${receipt ? '?mcp=compact' : ''}`, data);
+        return mcpIndexedWrite(receipt ? compactWrite(note) : preferredNote(note), { versioned: true });
       },
     },
 
@@ -70,57 +80,14 @@ export function noteTools(api, defaultProjectId) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').describe('Note ID'),
+        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        ...(retrievalVersion >= 5 ? { expected_updated_at: MCP_EXPECTED_UPDATED_AT } : {}),
       },
-      handler: async (args) => {
-        await api.delete(`/notes/${args.id}`);
-        return mcpJson({ message: 'Note deleted' });
-      },
+      handler: (args) => deleteRecord(api, 'notes', args, 'Note deleted'),
     },
 
-    list_notes: {
-      description: 'List notes, optionally filtered by project',
-      annotations: READ_ONLY,
-      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
-      inputSchema: {
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Project ID filter'),
-        page: z.number().optional(),
-        limit: z.number().optional(),
-      },
-      handler: async (args) => {
-        const params = new URLSearchParams();
-        if (args.project_id) params.set('project', args.project_id);
-        if (args.page) params.set('page', args.page);
-        if (args.limit) params.set('limit', args.limit);
-        const { notes } = await api.get(`/notes?${params}`);
-        return mcpJson(notes);
-      },
-    },
+    list_notes: mcpListTool(api, 'notes', 'List notes, optionally filtered by project', (notes) => mcpJson(notes.map(preferredNote), { versioned: true })),
 
-    search_notes: {
-      description: 'Search notes using semantic/text search. Use only for specs, docs, ADRs, structured write-ups, or when search_knowledge results point to notes. per_page defaults to 5; read relevant records and refine weak results. Omit project_id to search across all projects.',
-      annotations: READ_ONLY,
-      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
-      inputSchema: {
-        ...MCP_SEARCH_FILTER_SCHEMA,
-        query: z.string().describe('Search query'),
-        project_id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID').optional().describe('Filter results to a specific project (optional; omit to search all projects)'),
-        per_page: MCP_PER_PAGE_SCHEMA,
-      },
-      handler: async (args) => {
-        const { results } = await api.post('/notes/search', {
-          query: args.query,
-          tags: args.tags,
-          page: args.page,
-          project_id: args.project_id,
-          options: {
-            perPage: mcpPerPage(args),
-            include_fields: MCP_NOTES_SEARCH_INCLUDE_FIELDS,
-            exclude_fields: MCP_NOTES_SEARCH_EXCLUDE_FIELDS,
-          },
-        });
-        return mcpJson(slimSearchResults(results, { type: 'notes' }));
-      },
-    },
+    search_notes: mcpSearchTool(api, '/notes/search', 'Search notes for specs and documentation. per_page defaults to 5.', 'notes', retrievalVersion),
   };
 }

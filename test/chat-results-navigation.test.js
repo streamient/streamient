@@ -18,6 +18,16 @@ function classList(initial) {
 }
 
 describe('chat result navigation', () => {
+	it('preserves the reviewed version and source without using an index timestamp or chunk ID', () => {
+		const context = vm.createContext({ window: {} });
+		vm.runInContext(read('public/js/chat.js'), context);
+		const version = '2026-12-10T13:45:56.123Z';
+		const [row, chunk] = context.compactChatResults([{ id: 'a', type: 'notes', project_id: 'p', version }, { id: 'a_0', source_id: 'a', _type: 'notes', updated_at: 1765429200 }]);
+		assert.deepEqual({ ...row }, { id: 'a', type: 'notes', project_id: 'p', version });
+		assert.equal(chunk.id, 'a');
+		assert.equal(chunk.version, '');
+	});
+
 	it('dismisses results and restores the current page through one shared path', () => {
 		const panel = { classList: classList([]) };
 		const page = { classList: classList(['d-none']) };
@@ -32,6 +42,32 @@ describe('chat result navigation', () => {
 		assert.equal(panel.classList.contains('d-none'), true);
 		assert.equal(page.classList.contains('d-none'), false);
 		assert.equal(typeof context.window.dismissChatResults, 'function');
+	});
+
+	it('drops old actionable cards when a new move preview is empty', async () => {
+		const node = () => ({
+			style: {}, classList: classList([]), listeners: {}, appendChild() {}, remove() {}, focus() {},
+			addEventListener(event, listener) { this.listeners[event] = listener; },
+		});
+		const elements = Object.fromEntries(['chat-input', 'chat-send', 'chat-messages', 'chat-results-panel', 'page-content'].map(id => [id, node()]));
+		elements['chat-assistant-avatar-template'] = { content: { cloneNode: node } };
+		const sent = [];
+		const context = vm.createContext({
+			window: { addEventListener() {} }, document: { getElementById: id => elements[id], createElement: node },
+			makeAvatar: () => '', __user_name: 'Test', AbortController, TextDecoder,
+			fetch: async (_, options) => {
+				sent.push(JSON.parse(options.body).context_results);
+				return new Response('event: done\ndata: {"display_in":"panel","results":[]}\n\n');
+			},
+		});
+		vm.runInContext(read('public/js/chat.js'), context);
+		vm.runInContext("initChat(); currentChatResults = [{ id: 'old' }];", context);
+		for (const query of ['Move missing notes to project Archive', 'Move these results to project Archive']) {
+			elements['chat-input'].value = query;
+			await elements['chat-send'].listeners.click();
+		}
+		assert.deepEqual(sent, [[{ id: 'old' }], []]);
+		assert.equal(elements['chat-results-panel'].classList.contains('d-none'), true);
 	});
 
 	it('dismisses chat results before loading a selected sidebar section', async () => {

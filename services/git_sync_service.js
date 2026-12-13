@@ -1,4 +1,7 @@
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
+import { isDeepStrictEqual } from 'node:util';
+import { execFile } from 'node:child_process';
+import { removeLinksForItem } from './graph_service.js';
 import { acquireTenantWork } from '../modules/tenancy.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +17,7 @@ import mongoose, { queryForSave } from '../model/mongoose.js';
 import { simpleGit } from 'simple-git';
 import matter from 'gray-matter';
 import { marked } from 'marked';
-import TurndownService from 'turndown';
+import { noteMarkdownBody, parseFrontmatter } from '../modules/markdown.js';
 import striptags from 'striptags';
 
 import { GitRepo } from '../model/git_repo.js';
@@ -33,9 +36,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GIT_REPOS_DIR = path.join(__dirname, '..', 'assets', 'git-repos');
 fs.mkdirSync(GIT_REPOS_DIR, { recursive: true });
 
-const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
-const LOCAL_CHANGE_GRACE_MS = 1000;
 const MAX_SYNC_RUNS = 10;
+const GIT_IGNORE_BATCH_SIZE = 128;
 const syncLease = new AsyncLocalStorage();
 const SYNC_LOG_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -54,7 +56,7 @@ export async function deleteGitRepoHostDirectory(hostId) {
 // Git/libcurl does its own DNS. Proxy every HTTP connection through the checked socket lookup,
 // including redirects and dumb-HTTP alternates; Node-only preflight checks cannot constrain Git.
 export async function createGitTransport(repoUrl, signal, { lookup = publicLookup } = {}) {
-	if (!config.isHosted) return { git: (baseDir) => simpleGit({ baseDir, abort: signal }), close: async () => {} };
+	if (!config.isHosted) return { git: (baseDir) => simpleGit({ baseDir, abort: signal }), checkIgnored: (dir, paths) => checkIgnored(dir, paths, { signal }), close: async () => {} };
 	validatePublicUrl(repoUrl);
 	const sockets = new Set();
 	const track = (socket) => {
@@ -112,6 +114,7 @@ export async function createGitTransport(repoUrl, signal, { lookup = publicLooku
 	const gitConfig = { 'http.proxy': proxy, 'remote.origin.proxy': proxy, 'core.hooksPath': '/dev/null', 'submodule.recurse': 'false', 'fetch.recurseSubmodules': 'false', 'http.followRedirects': 'initial' };
 	return {
 		git: (baseDir) => simpleGit({ baseDir, abort: signal, allowEnvironment: Object.keys(gitEnv), allowConfig: Object.keys(gitConfig), unsafe: { allowUnsafeHooksPath: true, allowUnsafeConfigPaths: true }, config: Object.entries(gitConfig).map(([key, value]) => `${key}=${value}`) }).env(env),
+		checkIgnored: (dir, paths) => checkIgnored(dir, paths, { env, signal }),
 		close: async () => { signal?.removeEventListener('abort', stop); stop(); },
 	};
 }
@@ -133,8 +136,8 @@ function repoAuthUrl(gitRepo, token) {
 }
 
 function resolveType(filePath, gitRepo) {
-	const notesDir = (gitRepo.notes_path || 'notes').replace(/^\/|\/$/g, '');
-	const memoriesDir = (gitRepo.memories_path || 'memories').replace(/^\/|\/$/g, '');
+	const notesDir = cleanRepoPath(gitRepo.notes_path, 'notes');
+	const memoriesDir = cleanRepoPath(gitRepo.memories_path, 'memories');
 	const relative = filePath.replace(/\\/g, '/');
 	if (relative.startsWith(`${memoriesDir}/`)) return 'memory';
 	if (relative.startsWith(`${notesDir}/`)) return 'note';
@@ -142,28 +145,77 @@ function resolveType(filePath, gitRepo) {
 }
 
 function parseMarkdownFile(content) {
-	const { data: frontmatter, content: body } = matter(content, {});
+	const { data: frontmatter, content: body, matter: header } = parseFrontmatter(content);
+	if ((header?.trim() && !/\n---[ \t]*(?:\r?\n|$)/.test(content)) || !frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) throw new Error('Invalid Markdown frontmatter');
+	if (frontmatter.title != null && typeof frontmatter.title !== 'string') throw new Error('Invalid Markdown title');
+	if (frontmatter.tags != null && (!Array.isArray(frontmatter.tags) || frontmatter.tags.some(tag => typeof tag !== 'string'))) throw new Error('Invalid Markdown tags');
+	if (frontmatter.type != null && typeof frontmatter.type !== 'string') throw new Error('Invalid Markdown type');
 	return {
-		title: frontmatter.title || '',
-		tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
+		title: frontmatter.title?.trim() || '',
+		tags: frontmatter.tags || [],
 		type: frontmatter.type || '', // 'note' | 'memory' — overrides directory mapping
-		body: body.trim(),
+		body: body.replace(/\r?\n$/, ''),
 	};
 }
 
-function noteToMarkdown(note) {
-	const fm = { title: note.title };
-	if (note.tags?.length) fm.tags = note.tags;
-	fm.type = 'note';
-	const md = turndown.turndown(note.content || '');
-	return matter.stringify(md, fm);
+function gitNoteBody(item, previous = '') {
+	const body = noteMarkdownBody(item);
+	const rendered = marked.parse(body).trim();
+	// Marked inserts a newline between paragraphs. TipTap serializes adjacent paragraphs directly.
+	if (item.content && rendered !== item.content.trim() && rendered.replaceAll('</p>\n<p>', '</p><p>') !== item.content.trim()) return null;
+	if ((previous.match(/<table\b/gi) || []).length > (rendered.match(/<table\b/gi) || []).length) return null;
+	return body;
 }
 
-function memoryToMarkdown(mem) {
-	const fm = { title: mem.title };
-	if (mem.tags?.length) fm.tags = mem.tags;
-	fm.type = 'memory';
-	return matter.stringify(mem.content || '', fm);
+function itemToMarkdown(type, item) {
+	const fm = { title: item.title };
+	if (item.tags?.length) fm.tags = item.tags;
+	fm.type = type;
+	const content = type === 'note' ? gitNoteBody(item) : item.content || '';
+	if (content === null) return null;
+	return matter.stringify({ content, data: {} }, fm);
+}
+
+// Patch only owned fields. Verify the result so unusual YAML cannot silently change other keys.
+function linkedMarkdown(type, item, raw) {
+	const { data, content } = parseFrontmatter(raw);
+	const original = content.replace(/\r?\n$/, '');
+	const note = type === 'note';
+	const existingBody = note ? marked.parse(original).trim() : original;
+	const localBody = note ? item.content || item.text_content || '' : item.content || '';
+	const unchanged = note && item.content ? existingBody === localBody.trim() : original === localBody || content === localBody;
+	let body = content;
+	if (!unchanged) {
+		const edited = note ? gitNoteBody(item, existingBody) : item.content || '';
+		if (edited === null) return null;
+		body = edited.endsWith('\n') ? edited : edited + '\n';
+	}
+
+	let header = raw.slice(0, raw.length - content.length);
+	const changes = {};
+	if ((data.title || path.basename(item.git_source.file_path, '.md')) !== item.title) changes.title = item.title;
+	if (!sameStringList(importedTags(data), item.tags || [])) changes.tags = item.tags || [];
+	const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+	for (const [key, value] of Object.entries(changes)) {
+		if (!header) header = '---' + newline + '---' + newline;
+		const field = key + ': ' + JSON.stringify(value);
+		const pattern = new RegExp('^' + key + '[ \\t]*:[^\\n]*(?:\\n(?:[ \\t]+|-[ \\t]+)[^\\n]*)*', 'm');
+		const current = header.match(pattern);
+		if (current && /\s#/.test(current[0])) {
+			const scalar = current[0].slice(current[0].indexOf(':') + 1).trim();
+			if (!/^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')$/.test(scalar) && scalar !== JSON.stringify(data[key])) return null;
+		}
+		if (current) header = header.replace(pattern, (line) => field + (line.endsWith('\r') ? '\r' : ''));
+		else header = header.replace(/\n---[ \t]*(?:\r?\n)?$/, (end) => '\n' + field + newline + end.slice(1));
+	}
+	const result = header + body;
+	try {
+		const parsed = parseFrontmatter(result);
+		if (parsed.content !== body || !isDeepStrictEqual(parsed.data, { ...data, ...changes })) return null;
+	} catch {
+		return null;
+	}
+	return result;
 }
 
 function fileSha(content) {
@@ -217,7 +269,8 @@ function recordConflict(summary, type, filePath, reason) {
 function isLocalChangeNewer(doc) {
 	const lastSyncedAt = doc.git_source?.last_synced_at ? new Date(doc.git_source.last_synced_at).getTime() : 0;
 	const updatedAt = doc.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
-	return updatedAt > lastSyncedAt + LOCAL_CHANGE_GRACE_MS;
+	const version = doc.git_source?.synced_version;
+	return version ? updatedAt !== new Date(version).getTime() : updatedAt > lastSyncedAt;
 }
 
 // The version guard for a conditional import write: the record must still be exactly the
@@ -231,17 +284,26 @@ function importVersionGuard(existing, hostId) {
 function cleanRepoPath(value, fallback = '') {
 	const candidate = value || fallback;
 	if (typeof candidate !== 'string' || candidate.includes('\\') || candidate.includes('\0') || path.posix.isAbsolute(candidate) || /^[a-z]:/i.test(candidate) || candidate.split('/').some((part) => part === '..' || part === '.')) throw new Error('Unsafe Git repository path');
-	return candidate.replace(/\/$/, '');
+	return candidate.split('/').filter(Boolean).join('/');
 }
 
 function cleanSyncBase(value) {
 	return value === '/' || !value ? '' : cleanRepoPath(value);
 }
 
+function validateRepoSettings(data) {
+	validateRepoPaths(data);
+	for (const field of ['branch', 'sync_path', 'repo_url']) {
+		if (data[field] !== undefined && typeof data[field] !== 'string') throw Object.assign(new Error(`${field} must be a string`), { status: 400 });
+	}
+	for (const [field, minimum] of [['sync_interval', 5], ['commit_history_days', 1]]) {
+		if (data[field] !== undefined && (!Number.isSafeInteger(data[field]) || data[field] < minimum)) throw Object.assign(new Error(`${field} must be an integer of at least ${minimum}`), { status: 400 });
+	}
+}
+
 function validateRepoPaths(data) {
-	if (data.sync_path !== undefined) cleanSyncBase(data.sync_path);
-	if (data.notes_path !== undefined) cleanRepoPath(data.notes_path, 'notes');
-	if (data.memories_path !== undefined) cleanRepoPath(data.memories_path, 'memories');
+	const dirs = [cleanSyncBase(data.sync_path), cleanRepoPath(data.notes_path, 'notes'), cleanRepoPath(data.memories_path, 'memories')];
+	if (dirs.some((dir) => dir.split('/').some((name) => name.startsWith('.')))) throw new Error('Unsafe Git repository path: hidden directories are not synchronized');
 }
 
 // Reject symlinks, including dangling links and directory components, before any I/O.
@@ -261,7 +323,7 @@ function containedRepoPath(dir, ...parts) {
 }
 
 function safeFileName(value) {
-	return (value || 'Untitled').replace(/[<>:"/\\|?*]/g, '_').slice(0, 100);
+	return (value || 'Untitled').replace(/^\.+/, '_').replace(/[<>:"/\\|?*]/g, '_').slice(0, 100);
 }
 
 function slugTag(value) {
@@ -342,13 +404,6 @@ function validDateOrNull(value) {
 	return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function timestampsDiffer(left, right) {
-	const leftDate = validDateOrNull(left);
-	const rightDate = validDateOrNull(right);
-	if (!leftDate || !rightDate) return true;
-	return Math.abs(leftDate.getTime() - rightDate.getTime()) > 1000;
-}
-
 function gitRelativePath(syncBase, relPath) {
 	const normalizedBase = cleanSyncBase(syncBase);
 	return normalizedBase ? path.posix.join(normalizedBase, relPath) : relPath;
@@ -389,30 +444,13 @@ async function getFileGitDates(git, syncBase, mdFiles) {
 	return datesByPath;
 }
 
-async function normalizeImportedTimestamps(Model, doc, dates, { includeCreatedAt = false, guard } = {}) {
-	const createdAt = validDateOrNull(dates?.createdAt);
-	const updatedAt = validDateOrNull(dates?.updatedAt);
-	const $set = {};
-	if (updatedAt && timestampsDiffer(doc.updatedAt, updatedAt)) $set.updatedAt = updatedAt;
-	if (includeCreatedAt && createdAt && timestampsDiffer(doc.createdAt, createdAt)) $set.createdAt = createdAt;
-	if (Object.keys($set).length === 0) return true;
-
-	const filter = guard ? { ...guard, _id: doc._id } : { _id: doc._id };
-	const result = await syncMutation((session) => Model.findOneAndUpdate(filter, { $set }, { timestamps: false, overwriteImmutable: includeCreatedAt, session }));
-	return Boolean(result);
-}
-
-function commitDates(commitDate) {
-	return { createdAt: commitDate, updatedAt: commitDate };
-}
-
 function sameStringList(left = [], right = []) {
 	if (left.length !== right.length) return false;
 	return left.every((value, index) => value === right[index]);
 }
 
 function importedTags(parsed) {
-	return parsed.tags?.length ? parsed.tags : ['git-sync'];
+	return Array.isArray(parsed.tags) && parsed.tags.length ? parsed.tags : ['git-sync'];
 }
 
 function importedContentMatchesGit(doc, type, parsed, title) {
@@ -487,8 +525,13 @@ export async function backfillGitSyncMode() {
 	return { sync_mode: result?.modifiedCount || 0 };
 }
 
+function publicGitRepo(repo) {
+	if (!repo) return null;
+	return { ...(repo.toObject?.({ virtuals: true }) ?? repo), auth_token: repo.auth_token ? '••••••••' : '' };
+}
+
 export async function createGitRepo(userId, hostId, data, ctx = {}) {
-	validateRepoPaths(data);
+	validateRepoSettings(data);
 	if (config.isHosted && data.repo_url !== undefined) validatePublicUrl(data.repo_url);
 	const tokenEncrypted = data.auth_token ? encrypt(data.auth_token) : '';
 	const { projectId: project, release, publish } = await acquireProjectWrite(hostId, data.project, ctx);
@@ -503,7 +546,7 @@ export async function createGitRepo(userId, hostId, data, ctx = {}) {
 				repo_url: data.repo_url,
 				branch: data.branch || 'main',
 				auth_token: tokenEncrypted,
-				sync_interval: data.sync_interval || 10,
+				sync_interval: data.sync_interval ?? 10,
 				enabled: data.enabled !== false,
 				sync_mode: data.sync_mode === 'read_write' ? 'read_write' : 'read_only',
 				notes_path: data.notes_path || 'notes',
@@ -511,7 +554,7 @@ export async function createGitRepo(userId, hostId, data, ctx = {}) {
 				sync_path: data.sync_path || '/',
 				trash_on_delete: data.trash_on_delete !== false,
 				commit_sync_enabled: data.commit_sync_enabled !== false,
-				commit_history_days: data.commit_history_days || 90,
+				commit_history_days: data.commit_history_days ?? 90,
 			};
 			if (session) return (await GitRepo.create([payload], { session }))[0];
 			return GitRepo.create(payload);
@@ -520,20 +563,19 @@ export async function createGitRepo(userId, hostId, data, ctx = {}) {
 		await release();
 	}
 	audit.log({ action: 'create', resource: 'git_repo', resource_id: repo._id.toString(), user_id: userId, host_id: hostId, ...ctx });
-	return repo;
+	return publicGitRepo(repo);
 }
 
 export async function listGitRepos(hostId, projectId) {
 	const query = { host_id: hostId };
 	if (projectId) query.project = projectId;
 	const repos = await GitRepo.find(query).sort({ createdAt: -1 }).lean();
-	return repos.map((r) => ({ ...r, auth_token: r.auth_token ? '••••••••' : '' }));
+	return repos.map(publicGitRepo);
 }
 
 export async function getGitRepo(hostId, repoId) {
 	const repo = await GitRepo.findOne({ _id: repoId, host_id: hostId }).lean();
-	if (repo) repo.auth_token = repo.auth_token ? '••••••••' : '';
-	return repo;
+	return publicGitRepo(repo);
 }
 
 export async function listSyncLogs(hostId, repoId, limit = 200) {
@@ -551,71 +593,74 @@ export async function listSyncLogs(hostId, repoId, limit = 200) {
 		.lean();
 }
 
-export async function updateGitRepo(hostId, repoId, data, ctx = {}) {
-	validateRepoPaths(data);
-	if (config.isHosted && data.repo_url !== undefined) validatePublicUrl(data.repo_url);
-	if (['sync_path', 'notes_path', 'memories_path'].some((field) => data[field] !== undefined)) {
-		const existing = await GitRepo.findOne({ _id: repoId, host_id: hostId }).lean();
-		if (!existing) return null;
-		const config = { ...existing, ...data };
-		const dir = repoDir(hostId, repoId);
-		const base = cleanSyncBase(config.sync_path);
-		containedRepoPath(dir, base);
-		containedRepoPath(dir, base, cleanRepoPath(config.notes_path, 'notes'));
-		containedRepoPath(dir, base, cleanRepoPath(config.memories_path, 'memories'));
-	}
-	const update = {};
-	if (data.name !== undefined) update.name = data.name;
-	if (data.repo_url !== undefined) update.repo_url = data.repo_url;
-	if (data.branch !== undefined) update.branch = data.branch;
-	if (data.auth_token !== undefined) update.auth_token = data.auth_token ? encrypt(data.auth_token) : '';
-	if (data.sync_interval !== undefined) update.sync_interval = data.sync_interval;
-	if (data.enabled !== undefined) update.enabled = data.enabled;
-	if (data.sync_mode !== undefined) update.sync_mode = data.sync_mode;
-	if (data.notes_path !== undefined) update.notes_path = data.notes_path;
-	if (data.memories_path !== undefined) update.memories_path = data.memories_path;
-	if (data.sync_path !== undefined) update.sync_path = data.sync_path;
-	if (data.trash_on_delete !== undefined) update.trash_on_delete = data.trash_on_delete;
-	if (data.commit_sync_enabled !== undefined) update.commit_sync_enabled = data.commit_sync_enabled;
-	if (data.commit_history_days !== undefined) update.commit_history_days = data.commit_history_days;
+async function acquireSyncLease(repoId) {
+	const lock = await getMongoCoordinator().acquireLock(`git-sync:${repoId.toString().toLowerCase()}`, { ttlMs: 600000 });
+	if (!lock) throw Object.assign(new Error('Git sync or settings update already in progress'), { code: 'git_sync_busy', status: 409 });
+	return maintainGitSyncLock(lock);
+}
 
-	const repo = await GitRepo.findOneAndUpdate(
-		{ _id: repoId, host_id: hostId },
-		{ $set: update },
-		{ returnDocument: 'after' },
-	);
-	if (repo) {
-		audit.log({ action: 'update', resource: 'git_repo', resource_id: repoId, host_id: hostId, ...ctx });
+async function checkRepoUpdate(hostId, repoId, update) {
+	const existing = await GitRepo.findOne({ _id: repoId, host_id: hostId }).lean();
+	if (!existing) return false;
+	const next = { ...existing, ...update };
+	const dir = repoDir(hostId, repoId);
+	const base = cleanSyncBase(next.sync_path);
+	containedRepoPath(dir, base, cleanRepoPath(next.notes_path, 'notes'));
+	containedRepoPath(dir, base, cleanRepoPath(next.memories_path, 'memories'));
+	if (next.repo_url === existing.repo_url && (next.branch || 'main') === (existing.branch || 'main') && base === cleanSyncBase(existing.sync_path)) return true;
+	const linked = { host_id: hostId, 'git_source.repo_id': repoId };
+	if (await Note.exists(linked) || await Memory.exists({ host_id: hostId, $or: [{ 'git_source.repo_id': repoId }, { 'git_commit.repo_id': repoId }] })) {
+		throw Object.assign(new Error('This repository has linked records. Add a separate repository to change the URL, branch, or sync folder.'), { status: 409, code: 'git_source_linked' });
 	}
-	return repo ? { ...repo, auth_token: repo.auth_token ? '••••••••' : '' } : null;
+	return true;
+}
+
+export async function updateGitRepo(hostId, repoId, data, ctx = {}) {
+	validateRepoSettings(data);
+	if (config.isHosted && data.repo_url !== undefined) validatePublicUrl(data.repo_url);
+	const update = {};
+	for (const field of ['name', 'repo_url', 'branch', 'sync_interval', 'enabled', 'sync_mode', 'notes_path', 'memories_path', 'sync_path', 'trash_on_delete', 'commit_sync_enabled', 'commit_history_days']) {
+		if (data[field] !== undefined) update[field] = data[field];
+	}
+	if (data.auth_token !== undefined) update.auth_token = data.auth_token ? encrypt(data.auth_token) : '';
+	const lease = await acquireSyncLease(repoId);
+	try {
+		const checkPaths = ['repo_url', 'branch', 'sync_path', 'notes_path', 'memories_path'].some((field) => update[field] !== undefined);
+		if (checkPaths && !await checkRepoUpdate(hostId, repoId, update)) return null;
+		const repo = await lease.write((session) => GitRepo.findOneAndUpdate({ _id: repoId, host_id: hostId }, { $set: update }, { returnDocument: 'after', runValidators: true, session }));
+		if (repo) audit.log({ action: 'update', resource: 'git_repo', resource_id: repoId, host_id: hostId, ...ctx });
+		return publicGitRepo(repo);
+	} finally {
+		await lease.close();
+	}
 }
 
 export async function deleteGitRepo(hostId, repoId, ctx = {}) {
-	const repo = await GitRepo.findOneAndDelete({ _id: repoId, host_id: hostId });
-	if (repo) {
-		// Cleanup working directory
-		const dir = repoDir(hostId, repoId);
-		fs.rm(dir, { recursive: true, force: true }, () => {});
-		if (mongoose.connection.readyState === 1) await GitSyncLog.deleteMany({ host_id: hostId, repo: repo._id });
-		audit.log({ action: 'delete', resource: 'git_repo', resource_id: repoId, host_id: hostId, ...ctx });
+	const lease = await acquireSyncLease(repoId);
+	try {
+		const repo = await lease.write((session) => GitRepo.findOneAndDelete({ _id: repoId, host_id: hostId }, { session }));
+		if (repo) {
+			await fs.promises.rm(repoDir(hostId, repoId), { recursive: true, force: true });
+			if (mongoose.connection.readyState === 1) await GitSyncLog.deleteMany({ host_id: hostId, repo: repo._id });
+			audit.log({ action: 'delete', resource: 'git_repo', resource_id: repoId, host_id: hostId, ...ctx });
+		}
+		return publicGitRepo(repo);
+	} finally {
+		await lease.close();
 	}
-	return repo;
 }
 
 // ── Sync ──
 
 async function prepareSyncRepo(repoId, userId, hostId, ctx = { channel: 'api' }) {
-	const gitRepoDoc = await queryForSave(GitRepo.findOne({ _id: repoId, host_id: hostId }));
-	if (!gitRepoDoc) throw new Error('Git repo not found');
-	if (!gitRepoDoc.enabled) throw new Error('Git sync is disabled for this repo');
-	validateRepoPaths(gitRepoDoc);
-	await requireActiveProject(hostId, gitRepoDoc.project);
-
-	const lock = ctx.skip_lock ? null : await getMongoCoordinator().acquireLock(`git-sync:${repoId}`, { ttlMs: 600000 });
-	if (!ctx.skip_lock && !lock) throw Object.assign(new Error('Sync already in progress'), { code: 'git_sync_busy' });
-	const lease = lock ? maintainGitSyncLock(lock) : null;
-
+	const lease = ctx.skip_lock ? null : await acquireSyncLease(repoId);
 	try {
+		const gitRepoDoc = await queryForSave(GitRepo.findOne({ _id: repoId, host_id: hostId }));
+		if (!gitRepoDoc) throw new Error('Git repo not found');
+		if (!gitRepoDoc.enabled) throw new Error('Git sync is disabled for this repo');
+		validateRepoPaths(gitRepoDoc);
+		await requireActiveProject(hostId, gitRepoDoc.project);
+
 		const summary = createSyncSummary();
 		gitRepoDoc.last_sync_status = 'in_progress';
 		gitRepoDoc.last_sync_error = '';
@@ -668,23 +713,19 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		const branch = gitRepoDoc.branch || 'main';
 
 		transport = await createGitTransport(gitRepoDoc.repo_url, lease?.signal);
-		const git = transport.git();
-		if (!fs.existsSync(path.join(dir, '.git'))) {
-			await logSyncEvent(gitRepoDoc, 'info', 'Cloning repository', { branch });
-			fs.mkdirSync(dir, { recursive: true });
-			await git.clone(repoAuthUrl(gitRepoDoc, token), dir, ['--branch', branch]);
-			const localGit = transport.git(dir);
-			await localGit.remote(['set-url', 'origin', gitRepoDoc.repo_url]);
-		} else {
-			await logSyncEvent(gitRepoDoc, 'info', 'Fetching repository updates', { branch });
-			const localGit = transport.git(dir);
-			await localGit.remote(['set-url', 'origin', gitRepoDoc.repo_url]);
-			await localGit.fetch(repoAuthUrl(gitRepoDoc, token), branch);
-			await localGit.reset(['--hard', 'FETCH_HEAD']);
-		}
-
+		fs.mkdirSync(dir, { recursive: true });
 		const localGit = transport.git(dir);
-		await localGit.checkout(branch).catch(() => {});
+		const branchRef = `refs/heads/${branch}`;
+		await localGit.raw(['check-ref-format', branchRef]);
+		if (!fs.existsSync(path.join(dir, '.git'))) {
+			await localGit.init();
+			await localGit.addRemote('origin', gitRepoDoc.repo_url);
+		} else {
+			await localGit.remote(['set-url', 'origin', gitRepoDoc.repo_url]);
+		}
+		await logSyncEvent(gitRepoDoc, 'info', 'Fetching repository updates', { branch });
+		await localGit.fetch(repoAuthUrl(gitRepoDoc, token), branchRef);
+		await localGit.checkout(['--force', '-B', branch, 'FETCH_HEAD']);
 
 		const syncBase = cleanSyncBase(gitRepoDoc.sync_path);
 
@@ -711,7 +752,7 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		if (gitRepoDoc.sync_mode === 'read_write') {
 			await logSyncEvent(gitRepoDoc, 'info', 'Exporting local changes to Git');
 			const beforePush = syncLogDetails(summary);
-			await pushToGit(localGit, dir, syncBase, gitRepoDoc, userId, hostId, token, summary);
+			await pushToGit(localGit, dir, syncBase, gitRepoDoc, hostId, token, summary, (paths) => transport.checkIgnored(dir, paths));
 			await logSyncEvent(gitRepoDoc, 'info', 'Git export complete', {
 				exported_files: summary.exported_files - beforePush.exported_files,
 				skipped: summary.skipped - beforePush.skipped,
@@ -729,7 +770,6 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		await syncMutation((session) => gitRepoDoc.save({ session }));
 		await logSyncEvent(gitRepoDoc, summary.conflicts ? 'warning' : 'success', run.message, syncLogDetails(summary));
 
-		emitToTenant(hostId, 'counts:refresh');
 		if (!ctx.skip_audit) audit.log({ action: 'import', resource: 'git_repo', resource_id: repoId, user_id: userId, host_id: hostId, ...ctx });
 		return { ...syncSummaryForStorage(summary), conflict_details: summary.conflict_details };
 	} catch (err) {
@@ -742,27 +782,24 @@ async function executeSyncRepo(repoId, userId, hostId, ctx, gitRepoDoc, summary,
 		await syncMutation((session) => gitRepoDoc.save({ session }));
 		await logSyncEvent(gitRepoDoc, 'error', `Sync failed: ${err.message}`, syncLogDetails(summary));
 		throw err;
+	} finally {
+		// Imports commit per record, even if a later file or push fails.
+		const changed = summary.imported_files || summary.imported_commits || summary.trashed_items || summary.exported_files;
+		if (changed || gitRepoDoc.last_sync_status === 'success') emitToTenant(hostId, 'counts:refresh');
+		if (changed) emitToTenant(hostId, 'records:refresh', { project: String(gitRepoDoc.project) });
 	}
 	} finally { await transport?.close(); if (lease) await fs.promises.rm(dir, { recursive: true, force: true }); await releaseAccountWork(); }
 }
 
 async function pullFromGit(git, dir, syncBase, gitRepo, userId, hostId, ctx, summary) {
-	const mdFiles = findMarkdownFiles(dir, syncBase);
+	const mdFiles = await findMarkdownFiles(git, dir, syncBase);
 	const query = { host_id: hostId, 'git_source.repo_id': gitRepo._id };
-	const [notes, memories] = await Promise.all([Note.find(query).lean(), Memory.find(query).lean()]);
+	const [notes, memories] = await Promise.all([Note.find(query).select('+obsidian_source.export_pending').lean(), Memory.find(query).select('+obsidian_source.export_pending').lean()]);
 	for (const item of [...notes, ...memories]) if (item.git_source?.file_path) containedRepoPath(dir, syncBase, item.git_source.file_path);
-	// Only items the trash pass would touch count; already-trashed or commit-linked items never trigger the guard.
-	const liveNotes = notes.filter((item) => !item.in_trash);
-	const liveMemories = memories.filter((item) => !item.in_trash && item.git_commit?.repo_id == null);
-	if (!mdFiles.length && (liveNotes.length || liveMemories.length)) {
-		for (const item of liveNotes) recordConflict(summary, 'note', item.git_source?.file_path, 'Git tree contains no Markdown files; deletion skipped to protect linked items');
-		for (const item of liveMemories) recordConflict(summary, 'memory', item.git_source?.file_path, 'Git tree contains no Markdown files; deletion skipped to protect linked items');
-		return;
-	}
 	const notesByPath = new Map(notes.map((item) => [item.git_source?.file_path, item]));
 	const memoriesByPath = new Map(memories.map((item) => [item.git_source?.file_path, item]));
+	summary.linked_paths = new Set([...notesByPath.keys(), ...memoriesByPath.keys()]);
 	const datesByPath = mdFiles.length ? await getFileGitDates(git, syncBase, mdFiles) : new Map();
-	const activeFilePaths = new Set(mdFiles);
 
 	for (const relPath of mdFiles) {
 		const absPath = containedRepoPath(dir, syncBase, relPath);
@@ -770,314 +807,288 @@ async function pullFromGit(git, dir, syncBase, gitRepo, userId, hostId, ctx, sum
 		let raw;
 		try { raw = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
 		const sha = fileSha(raw);
-		const parsed = parseMarkdownFile(raw);
-		const tags = importedTags(parsed);
-
-		const type = parsed.type || resolveType(relPath, gitRepo);
-
-		const title = parsed.title || path.basename(relPath, '.md');
-
 		const existingNote = notesByPath.get(relPath);
 		const existingMemory = memoriesByPath.get(relPath);
-		const existing = existingNote || existingMemory;
-		const fileDates = datesByPath.get(relPath);
-
-		if (existing && existing.git_source?.last_sha === sha) {
-			if (!isLocalChangeNewer(existing) || importedContentMatchesGit(existing, existingNote ? 'note' : 'memory', parsed, title)) {
-				const applied = await normalizeImportedTimestamps(existingNote ? Note : Memory, existing, fileDates, { includeCreatedAt: existing.git_source?.origin === 'import', guard: importVersionGuard(existing, hostId) });
-				if (!applied) recordConflict(summary, existingNote ? 'note' : 'memory', relPath, 'Changed locally while syncing');
-			}
-			continue; // No change
+		let parsed;
+		try {
+			parsed = parseMarkdownFile(raw);
+		} catch {
+			const type = existingNote ? 'note' : existingMemory ? 'memory' : resolveType(relPath, gitRepo);
+			recordConflict(summary, type, relPath, 'Invalid or unsupported Markdown frontmatter');
+			continue;
+		}
+		const tags = importedTags(parsed);
+		const type = (parsed.type || resolveType(relPath, gitRepo)) === 'memory' ? 'memory' : 'note';
+		const title = parsed.title || path.basename(relPath, '.md');
+		if ((existingNote && type !== 'note') || (existingMemory && type !== 'memory')) {
+			recordConflict(summary, existingNote ? 'note' : 'memory', relPath, 'Git file type conflicts with its linked record');
+			continue;
 		}
 
-		if (existing) {
-			if (isLocalChangeNewer(existing)) {
-				recordConflict(summary, existingNote ? 'note' : 'memory', relPath, 'Both Git and Streamient changed since the last sync');
-				continue;
+		const existing = existingNote || existingMemory;
+		const Model = type === 'note' ? Note : Memory;
+		const fileDates = datesByPath.get(relPath);
+		if (existing?.in_trash) {
+			recordConflict(summary, type, relPath, 'The linked record is in trash. Restore it before syncing.');
+			continue;
+		}
+		if (existing?.git_source.pending_sha) {
+			const source = existing.git_source;
+			if (source.pending_sha === sha) {
+				await finishGitExport(Model, existing._id, hostId, source);
+			} else if (source.last_sha !== sha || await wasPushed(git, source, summary)) {
+				recordConflict(summary, type, relPath, 'Git changed during an interrupted export');
 			}
+			continue;
+		}
+		if (existing && existing.git_source.last_sha === sha) {
+			// A history date is metadata. Never roll an edit version back, even after a local push.
+			if (existing.git_source.origin !== 'import') continue;
+			const dirty = isLocalChangeNewer(existing);
+			if (dirty && !importedContentMatchesGit(existing, type, parsed, title)) continue;
+			if (!dirty && existing.git_source.updated_at?.getTime() === fileDates.updatedAt.getTime()) continue;
+			const $set = { 'git_source.updated_at': fileDates.updatedAt, 'git_source.synced_version': existing.updatedAt };
+			const applied = await syncMutation((session) => Model.findOneAndUpdate(importVersionGuard(existing, hostId), { $set }, { timestamps: false, session }));
+			if (!applied) recordConflict(summary, type, relPath, 'Changed locally while syncing');
+			continue;
+		}
+		if (existing && hasObsidianSource(existing)) {
+			recordConflict(summary, type, relPath, 'Git changed an Obsidian-linked record');
+			continue;
+		}
+		if (existing && isLocalChangeNewer(existing)) {
+			recordConflict(summary, type, relPath, 'Both Git and Streamient changed since the last sync');
+			continue;
 		}
 
 		const now = new Date();
-
-		if (type === 'memory') {
-			if (existingMemory) {
-				const update = {
-					title,
-					content: parsed.body,
-					tags,
-					'git_source.last_sha': sha,
-					'git_source.last_synced_at': now,
-					'git_source.origin': 'import',
-					updatedAt: fileDates.updatedAt,
-					is_indexed: false,
-				};
-				const overwriteImmutable = existingMemory.git_source?.origin === 'import';
-				if (overwriteImmutable) update.createdAt = fileDates.createdAt;
-				const applied = await syncMutation((session) => Memory.findOneAndUpdate(importVersionGuard(existingMemory, hostId), {
-					$set: update,
-				}, { timestamps: false, overwriteImmutable, session }));
-				if (!applied) { recordConflict(summary, 'memory', relPath, 'Changed locally while syncing'); continue; }
-				summary.imported_files++;
-			} else {
-				const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
-				try {
-					await gate.publish((session) => Memory.create([{
-						title,
-						content: parsed.body,
-						tags,
-						project: gitRepo.project,
-						owner: userId,
-						host_id: hostId,
-						git_source: { repo_id: gitRepo._id, file_path: relPath, last_sha: sha, last_synced_at: now, origin: 'import' },
-						createdAt: fileDates.createdAt,
-						updatedAt: fileDates.updatedAt,
-					}], { session }));
-					summary.imported_files++;
-				} finally {
-					await gate.release();
-				}
-			}
+		const content = type === 'note' ? marked.parse(parsed.body) : parsed.body;
+		const fields = { title, content, tags };
+		if (type === 'note') fields.text_content = striptags(content);
+		const updatedAt = existing ? new Date(Math.max(now.getTime(), existing.updatedAt.getTime() + 1)) : fileDates.updatedAt > now ? now : fileDates.updatedAt;
+		const git_source = { repo_id: gitRepo._id, file_path: relPath, last_sha: sha, last_synced_at: now, synced_version: updatedAt, updated_at: fileDates.updatedAt, origin: 'import' };
+		if (existing) {
+			const $set = { ...fields, git_source, updatedAt, is_indexed: false };
+			const applied = await syncMutation((session) => Model.findOneAndUpdate({ ...importVersionGuard(existing, hostId), ...withoutObsidianSource() }, { $set }, { timestamps: false, session }));
+			if (!applied) { recordConflict(summary, type, relPath, 'Changed locally while syncing'); continue; }
 		} else {
-			const html = marked.parse(parsed.body);
-			const text = striptags(html);
-			if (existingNote) {
-				const update = {
-					title,
-					content: html,
-					text_content: text,
-					tags,
-					'git_source.last_sha': sha,
-					'git_source.last_synced_at': now,
-					'git_source.origin': 'import',
-					updatedAt: fileDates.updatedAt,
-					is_indexed: false,
-				};
-				const overwriteImmutable = existingNote.git_source?.origin === 'import';
-				if (overwriteImmutable) update.createdAt = fileDates.createdAt;
-				const applied = await syncMutation((session) => Note.findOneAndUpdate(importVersionGuard(existingNote, hostId), {
-					$set: update,
-				}, { timestamps: false, overwriteImmutable, session }));
-				if (!applied) { recordConflict(summary, 'note', relPath, 'Changed locally while syncing'); continue; }
-				summary.imported_files++;
-			} else {
-				const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
-				try {
-					await gate.publish((session) => Note.create([{
-						title,
-						content: html,
-						text_content: text,
-						tags,
-						project: gitRepo.project,
-						owner: userId,
-						host_id: hostId,
-						git_source: { repo_id: gitRepo._id, file_path: relPath, last_sha: sha, last_synced_at: now, origin: 'import' },
-						createdAt: fileDates.createdAt,
-						updatedAt: fileDates.updatedAt,
-					}], { session }));
-					summary.imported_files++;
-				} finally {
-					await gate.release();
-				}
+			const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
+			try {
+				await gate.publish((session) => Model.create([{ ...fields, project: gitRepo.project, owner: userId, host_id: hostId, git_source, git_imported_at: now, createdAt: fileDates.createdAt > now ? now : fileDates.createdAt, updatedAt }], { timestamps: false, session }));
+			} finally {
+				await gate.release();
 			}
 		}
+		summary.imported_files++;
 	}
 
-	await trashDeletedGitItems(gitRepo, hostId, activeFilePaths, summary, notes, memories);
+	await trashDeletedGitItems(gitRepo, hostId, new Set(mdFiles), summary, notes, memories, git, syncBase);
 }
 
-async function trashDeletedGitItems(gitRepo, hostId, activeFilePaths, summary, notes, memories) {
-	for (const note of notes) {
-		const filePath = note.git_source?.file_path;
-		if (note.in_trash || !filePath || activeFilePaths.has(filePath)) continue;
-		if (isLocalChangeNewer(note)) {
-			recordConflict(summary, 'note', filePath, 'Git deleted the file but Streamient has newer local edits');
-			continue;
-		}
-		if (!gitRepo.trash_on_delete) {
-			summary.skipped++;
-			continue;
-		}
-		const trashed = await syncMutation((session) => Note.findOneAndUpdate({ _id: note._id, host_id: hostId, in_trash: { $ne: true }, updatedAt: note.updatedAt }, {
-			$set: { in_trash: true, trashed_at: new Date(), is_indexed: false },
-		}, { session }));
-		if (!trashed) { recordConflict(summary, 'note', filePath, 'Changed locally while syncing'); continue; }
-		summary.trashed_items++;
-	}
+function hasObsidianSource(item) {
+	const source = item.obsidian_source;
+	return source?.file_id != null || source?.connection_id != null || source?.export_pending !== undefined;
+}
 
-	for (const memory of memories) {
-		const filePath = memory.git_source?.file_path;
-		if (memory.in_trash || memory.git_commit?.repo_id != null || !filePath || activeFilePaths.has(filePath)) continue;
-		if (isLocalChangeNewer(memory)) {
-			recordConflict(summary, 'memory', filePath, 'Git deleted the file but Streamient has newer local edits');
-			continue;
+// Linking can leave updatedAt unchanged. Fence Git mutations against a new vault link.
+function withoutObsidianSource() {
+	return { 'obsidian_source.file_id': null, 'obsidian_source.connection_id': null, 'obsidian_source.export_pending': { $exists: false } };
+}
+
+async function trashDeletedGitItems(gitRepo, hostId, activeFilePaths, summary, notes, memories, git, syncBase) {
+	for (const [Model, type, items] of [[Note, 'note', notes], [Memory, 'memory', memories]]) {
+		for (const item of items) {
+			const source = item.git_source;
+			const filePath = source?.file_path;
+			if (item.in_trash || (type === 'memory' && item.git_commit?.repo_id != null) || !filePath || activeFilePaths.has(filePath)) continue;
+			if (source.pending_sha) {
+				if (source.last_sha || await wasPushed(git, source, summary)) recordConflict(summary, type, filePath, 'Git deleted the file during an interrupted export');
+				continue;
+			}
+			if (hasObsidianSource(item)) {
+				recordConflict(summary, type, filePath, 'Git deleted the file for an Obsidian-linked record');
+				continue;
+			}
+			if (!activeFilePaths.size) {
+				recordConflict(summary, type, filePath, 'Git tree contains no Markdown files; deletion skipped to protect linked items');
+				continue;
+			}
+			const hidden = filePath.split('/').some((name) => name.startsWith('.'));
+			const unverified = source.origin === 'push' && !source.synced_version;
+			if (hidden || (unverified && (await git.checkIgnore(['--', './' + gitRelativePath(syncBase, filePath)])).length)) {
+				recordConflict(summary, type, filePath, 'Hidden or ignored Git file, deletion skipped');
+				continue;
+			}
+			if (isLocalChangeNewer(item)) {
+				recordConflict(summary, type, filePath, 'Git deleted the file but Streamient has newer local edits');
+				continue;
+			}
+			if (!gitRepo.trash_on_delete) {
+				summary.skipped++;
+				continue;
+			}
+			const trashed = await syncMutation(async (session) => {
+				const result = await Model.findOneAndUpdate({ ...importVersionGuard(item, hostId), ...withoutObsidianSource(), in_trash: { $ne: true } }, {
+					$set: { in_trash: true, trashed_at: new Date(), is_indexed: false },
+				}, { session });
+				if (result) await removeLinksForItem(hostId, item._id, session);
+				return result;
+			});
+			if (!trashed) { recordConflict(summary, type, filePath, 'Changed locally while syncing'); continue; }
+			summary.trashed_items++;
 		}
-		if (!gitRepo.trash_on_delete) {
-			summary.skipped++;
-			continue;
-		}
-		const trashed = await syncMutation((session) => Memory.findOneAndUpdate({ _id: memory._id, host_id: hostId, in_trash: { $ne: true }, updatedAt: memory.updatedAt }, {
-			$set: { in_trash: true, trashed_at: new Date(), is_indexed: false },
-		}, { session }));
-		if (!trashed) { recordConflict(summary, 'memory', filePath, 'Changed locally while syncing'); continue; }
-		summary.trashed_items++;
 	}
 }
 
 // Ensure a brand-new item never clobbers an existing repo file: if the target path is
 // already taken (by a pre-existing repo file or another item written this run), pick the
 // next free `name-N.md`. Import runs before push, so the clone reflects the remote here.
-function resolveNonCollidingPath(dir, syncBase, relPath) {
-	if (!fs.existsSync(containedRepoPath(dir, syncBase, relPath))) return relPath;
+function resolveNonCollidingPath(dir, syncBase, relPath, linkedPaths) {
+	if (!linkedPaths.has(relPath) && !fs.existsSync(containedRepoPath(dir, syncBase, relPath))) return relPath;
 	const dirName = path.dirname(relPath);
 	const ext = path.extname(relPath);
 	const base = path.basename(relPath, ext);
 	const join = (name) => path.join(dirName, name).split(path.sep).join('/');
 	for (let i = 2; i < 1000; i++) {
 		const candidate = join(`${base}-${i}${ext}`);
-		if (!fs.existsSync(containedRepoPath(dir, syncBase, candidate))) return candidate;
+		if (!linkedPaths.has(candidate) && !fs.existsSync(containedRepoPath(dir, syncBase, candidate))) return candidate;
 	}
 	return join(`${base}-${crypto.randomBytes(4).toString('hex')}${ext}`);
 }
 
-async function pushToGit(git, dir, syncBase, gitRepo, userId, hostId, token, summary) {
-	const notesDir = cleanRepoPath(gitRepo.notes_path, 'notes');
-	const memoriesDir = cleanRepoPath(gitRepo.memories_path, 'memories');
-	let hasChanges = false;
-	const pendingUpdates = [];
+async function checkIgnored(dir, paths, options) {
+	// Git echoes matching inputs verbatim with NUL separators in stdin mode.
+	const input = paths.map((gitPath) => './' + gitPath + '\0').join('');
+	return new Promise((resolve, reject) => {
+		let stdinError;
+		const child = execFile('git', ['check-ignore', '--stdin', '-z'], { ...options, cwd: dir, killSignal: 'SIGKILL' }, (error, stdout) => {
+			if (error && error.code !== 1) return reject(error);
+			if (stdinError) return reject(stdinError);
+			resolve(new Set(stdout.split('\0').filter(Boolean).map((name) => name.slice(2))));
+		});
+		child.stdin.on('error', (error) => { stdinError = error; });
+		child.stdin.end(input);
+	});
+}
+
+async function pushToGit(git, dir, syncBase, gitRepo, hostId, token, summary, checkIgnoredPaths) {
+	const pending = [];
+	const batch = new Map();
+	const writeBatch = async () => {
+		if (!batch.size) return;
+		const entries = [...batch.values()];
+		const ignored = await checkIgnoredPaths(entries.map(({ gitPath }) => gitPath));
+		for (const { Model, type, item, source, relPath, gitPath } of entries) {
+			if (ignored.has(gitPath)) {
+				recordConflict(summary, type, relPath, 'Git ignored the export path');
+				continue;
+			}
+			const absPath = containedRepoPath(dir, syncBase, relPath);
+			const raw = fs.existsSync(absPath) ? fs.readFileSync(absPath, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }) : null;
+			if ((raw === null ? null : fileSha(raw)) !== (source?.last_sha ?? null)) {
+				recordConflict(summary, type, relPath, 'Git file no longer matches the linked record');
+				continue;
+			}
+			const md = raw === null ? itemToMarkdown(type, item) : linkedMarkdown(type, item, raw);
+			if (md === null) {
+				recordConflict(summary, type, relPath, 'Cannot export this edit without losing Markdown formatting or frontmatter');
+				continue;
+			}
+			const sha = fileSha(md);
+			if (source?.last_sha !== sha) {
+				syncLease.getStore()?.assert();
+				fs.mkdirSync(path.dirname(absPath), { recursive: true });
+				const fd = fs.openSync(containedRepoPath(dir, syncBase, relPath), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW);
+				try { fs.writeFileSync(fd, md, 'utf8'); } finally { fs.closeSync(fd); }
+			}
+			pending.push({ Model, item, relPath, gitPath, sha });
+		}
+		batch.clear();
+	};
 	const enabledRepoCount = await GitRepo.countDocuments({ host_id: hostId, project: gitRepo.project, enabled: true });
 	const allowLocalOnlyPush = enabledRepoCount <= 1;
-
-	const notesToPush = await findPushCandidates(Note, gitRepo, hostId, allowLocalOnlyPush);
-	const skippedLocalNotes = allowLocalOnlyPush ? 0 : await countLocalOnlyItems(Note, gitRepo, hostId);
-	summary.skipped += skippedLocalNotes;
-
-	for (const note of notesToPush) {
-		const repoLinked = !!note.git_source?.repo_id;
-		if (repoLinked && !isLocalChangeNewer(note)) {
-			summary.skipped++;
-			continue;
+	const sources = [
+		[Note, 'note', cleanRepoPath(gitRepo.notes_path, 'notes'), {}],
+		[Memory, 'memory', cleanRepoPath(gitRepo.memories_path, 'memories'), { 'git_commit.repo_id': { $exists: false } }],
+	];
+	for (const [Model, type, folder, filter] of sources) {
+		const items = await findPushCandidates(Model, gitRepo, hostId, allowLocalOnlyPush, filter);
+		if (!allowLocalOnlyPush) summary.skipped += await countLocalOnlyItems(Model, gitRepo, hostId, filter);
+		for (const item of items) {
+			const source = item.git_source;
+			if (source?.repo_id && !source.pending_sha && !isLocalChangeNewer(item)) {
+				summary.skipped++;
+				continue;
+			}
+			const selectPath = () => source?.file_path || resolveNonCollidingPath(dir, syncBase, folder + '/' + safeFileName(item.title) + '.md', summary.linked_paths);
+			let relPath = selectPath();
+			// Let the filesystem settle naming collisions, including on case-insensitive volumes.
+			if (batch.has(relPath.normalize('NFC').toLowerCase())) {
+				await writeBatch();
+				relPath = selectPath();
+			}
+			if (summary.conflict_paths.has(relPath)) {
+				summary.skipped++;
+				continue;
+			}
+			cleanRepoPath(relPath);
+			const gitPath = gitRelativePath(syncBase, relPath);
+			batch.set(relPath.normalize('NFC').toLowerCase(), { Model, type, item, source, relPath, gitPath });
+			if (batch.size === GIT_IGNORE_BATCH_SIZE) await writeBatch();
 		}
-		const md = noteToMarkdown(note);
-		const sha = fileSha(md);
-
-		let relPath = note.git_source?.file_path;
-		const isNewPath = !relPath;
-		if (!relPath) {
-			relPath = `${notesDir}/${safeFileName(note.title)}.md`;
-		}
-		if (summary.conflict_paths.has(relPath)) {
-			summary.skipped++;
-			continue;
-		}
-
-		let absPath = containedRepoPath(dir, syncBase, relPath);
-
-		if (note.git_source?.last_sha === sha && fs.existsSync(absPath)) {
-			summary.skipped++;
-			continue;
-		}
-
-		if (isNewPath) {
-			relPath = resolveNonCollidingPath(dir, syncBase, relPath);
-			absPath = containedRepoPath(dir, syncBase, relPath);
-		}
-
-		syncLease.getStore()?.assert();
-		fs.mkdirSync(path.dirname(absPath), { recursive: true });
-		const fd = fs.openSync(containedRepoPath(dir, syncBase, relPath), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW);
-		try { fs.writeFileSync(fd, md, 'utf8'); } finally { fs.closeSync(fd); }
-
-		pendingUpdates.push({ model: 'Note', id: note._id, relPath, sha, updatedAt: note.updatedAt });
-		hasChanges = true;
 	}
+	await writeBatch();
 
-	const memoriesToPush = await findPushCandidates(Memory, gitRepo, hostId, allowLocalOnlyPush, {
-		'git_commit.repo_id': { $exists: false },
-	});
-	const skippedLocalMemories = allowLocalOnlyPush ? 0 : await countLocalOnlyItems(Memory, gitRepo, hostId, {
-		'git_commit.repo_id': { $exists: false },
-	});
-	summary.skipped += skippedLocalMemories;
+	if (!pending.length) return;
+	await git.addConfig('user.email', 'sync@streamient.com');
+	await git.addConfig('user.name', 'Streamient Sync');
+	const pathspecFile = path.join(dir, '.git', 'streamient-' + crypto.randomUUID());
+	try {
+		fs.writeFileSync(pathspecFile, pending.map(({ gitPath }) => gitPath + '\0').join(''), { flag: 'wx' });
+		const pathspec = [`--pathspec-from-file=${pathspecFile}`, '--pathspec-file-nul'];
+		await git.raw(['--literal-pathspecs', 'add', ...pathspec]);
+		const staged = await git.raw(['diff', '--cached', '--name-only', '-z']);
+		if (staged) await git.raw(['--literal-pathspecs', 'commit', '--only', '-m', `Streamient sync ${new Date().toISOString()}`, ...pathspec]);
 
-	for (const mem of memoriesToPush) {
-		const repoLinked = !!mem.git_source?.repo_id;
-		if (repoLinked && !isLocalChangeNewer(mem)) {
-			summary.skipped++;
-			continue;
+		// Publish each intent before Git can receive the commit. A failed reservation stops the whole push.
+		const commit = (await git.raw(['rev-parse', 'HEAD'])).trim();
+		for (const entry of pending) {
+			const { Model, item, relPath, sha } = entry;
+			const prior = item.git_source;
+			const guard = { ...importVersionGuard(item, hostId), project: gitRepo.project, in_trash: { $ne: true }, 'git_source.repo_id': prior?.repo_id ?? null, 'git_source.file_path': prior?.file_path ?? null };
+			entry.intent = { ...prior, repo_id: gitRepo._id, file_path: relPath, pending_sha: sha, pending_version: item.updatedAt, pending_commit: commit };
+			const reserved = await syncMutation((session) => Model.updateOne(guard, { $set: { git_source: entry.intent } }, { timestamps: false, session }));
+			if (reserved.matchedCount !== 1) throw new Error('Record changed before Git export. Retry sync.');
 		}
-		const md = memoryToMarkdown(mem);
-		const sha = fileSha(md);
-
-		let relPath = mem.git_source?.file_path;
-		const isNewPath = !relPath;
-		if (!relPath) {
-			relPath = `${memoriesDir}/${safeFileName(mem.title)}.md`;
-		}
-		if (summary.conflict_paths.has(relPath)) {
-			summary.skipped++;
-			continue;
-		}
-
-		let absPath = containedRepoPath(dir, syncBase, relPath);
-
-		if (mem.git_source?.last_sha === sha && fs.existsSync(absPath)) {
-			summary.skipped++;
-			continue;
-		}
-
-		if (isNewPath) {
-			relPath = resolveNonCollidingPath(dir, syncBase, relPath);
-			absPath = containedRepoPath(dir, syncBase, relPath);
-		}
-
-		syncLease.getStore()?.assert();
-		fs.mkdirSync(path.dirname(absPath), { recursive: true });
-		const fd = fs.openSync(containedRepoPath(dir, syncBase, relPath), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW);
-		try { fs.writeFileSync(fd, md, 'utf8'); } finally { fs.closeSync(fd); }
-
-		pendingUpdates.push({ model: 'Memory', id: mem._id, relPath, sha, updatedAt: mem.updatedAt });
-		hasChanges = true;
-	}
-
-	if (hasChanges) {
-		const localGit = git;
-		await localGit.addConfig('user.email', 'sync@streamient.com');
-		await localGit.addConfig('user.name', 'Streamient Sync');
-		await localGit.add('.');
-		const status = await localGit.status();
-		if (status.files.length > 0) {
-			await localGit.commit(`Streamient sync ${new Date().toISOString()}`);
+		if (staged) {
 			syncLease.getStore()?.assert();
-			await localGit.push(repoAuthUrl(gitRepo, token), gitRepo.branch || 'main');
+			await git.push(repoAuthUrl(gitRepo, token), `HEAD:refs/heads/${gitRepo.branch || 'main'}`);
 		}
+	} finally {
+		fs.rmSync(pathspecFile, { force: true });
+	}
+	for (const { Model, item, intent } of pending) await finishGitExport(Model, item._id, hostId, intent, summary);
+}
 
-		const now = new Date();
-		for (const upd of pendingUpdates) {
-			const Model = upd.model === 'Note' ? Note : Memory;
-			// Acknowledge only the version captured before the network push; a concurrent edit keeps the item pending.
-			const applied = await syncMutation((session) => Model.findOneAndUpdate(
-				{ _id: upd.id, host_id: hostId, updatedAt: upd.updatedAt },
-				{
-					$set: {
-						'git_source.repo_id': gitRepo._id,
-						'git_source.file_path': upd.relPath,
-						'git_source.last_sha': upd.sha,
-						'git_source.last_synced_at': now,
-						'git_source.origin': 'push',
-					},
-				},
-				{ timestamps: false, session },
-			));
-			if (applied) { summary.exported_files++; continue; }
-			// A concurrent edit changed the captured version. Retain the repo/path claim without
-			// the content acknowledgement so the next sync imports the same file instead of
-			// duplicating it, but never clobber a concurrent project move, relink, or trash/delete.
-			await syncMutation((session) => Model.findOneAndUpdate(
-				{ _id: upd.id, host_id: hostId, project: gitRepo.project, in_trash: { $ne: true }, $or: [{ 'git_source.repo_id': { $exists: false } }, { 'git_source.repo_id': null }, { 'git_source.repo_id': gitRepo._id }] },
-				{ $set: { 'git_source.repo_id': gitRepo._id, 'git_source.file_path': upd.relPath } },
-				{ timestamps: false, session },
-			));
-		}
+// An interrupted first push may still be absent, or it may have landed and then been deleted.
+async function wasPushed(git, source, summary) {
+	summary.commits ??= new Set((await git.raw(['rev-list', 'HEAD'])).trim().split('\n'));
+	return summary.commits.has(source.pending_commit);
+}
+
+async function finishGitExport(Model, id, hostId, source, summary) {
+	const { pending_sha: sha, pending_version: updatedAt, pending_commit: commit, ...baseline } = source;
+	const guard = { _id: id, host_id: hostId, in_trash: { $ne: true }, 'git_source.repo_id': source.repo_id, 'git_source.file_path': source.file_path, 'git_source.pending_commit': commit, 'git_source.pending_sha': sha };
+	baseline.last_sha = sha;
+	baseline.synced_version = updatedAt;
+	const git_source = { ...baseline, last_synced_at: new Date(), origin: 'push' };
+	const applied = await syncMutation((session) => Model.findOneAndUpdate({ ...guard, updatedAt }, { $set: { git_source } }, { timestamps: false, session }));
+	if (applied) {
+		if (summary) summary.exported_files++;
+	} else {
+		// Keep edits made while pushing dirty, using exactly the version represented in Git.
+		const linked = await syncMutation((session) => Model.findOneAndUpdate(guard, { $set: { git_source: baseline } }, { timestamps: false, session }));
+		if (!linked) throw new Error('Git export mapping changed. Retry sync.');
 	}
 }
 
@@ -1096,7 +1107,7 @@ async function findPushCandidates(Model, gitRepo, hostId, allowLocalOnlyPush, ex
 		in_trash: { $ne: true },
 		...extraQuery,
 		$or: linkFilters,
-	});
+	}).lean();
 }
 
 async function countLocalOnlyItems(Model, gitRepo, hostId, extraQuery = {}) {
@@ -1113,17 +1124,19 @@ async function countLocalOnlyItems(Model, gitRepo, hostId, extraQuery = {}) {
 }
 
 async function importCommits(git, gitRepo, userId, hostId, summary) {
-	const since = gitRepo.last_commit_synced_at
-		? new Date(gitRepo.last_commit_synced_at)
-		: new Date(Date.now() - (gitRepo.commit_history_days || 90) * 24 * 60 * 60 * 1000);
-	const raw = await git.raw([
-		'log',
-		`--since=${since.toISOString()}`,
-		'--reverse',
-		'--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s',
-	]);
+	const [head, headDate] = (await git.raw(['show', '-s', '--format=%H%x1f%cI', 'HEAD'])).trim().split('\x1f');
+	const previous = gitRepo.last_commit_sha;
+	if (previous === head) return;
+	let hasAncestor = false;
+	if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(previous || '')) {
+		try { hasAncestor = (await git.raw(['merge-base', previous, head])).trim() === previous; }
+		catch { syncLease.getStore()?.assert(); }
+	}
+	// A rewrite can invalidate the cursor. Reuse the history window and deduplicate by SHA.
+	const since = new Date(Math.max(0, Date.now() - (gitRepo.commit_history_days || 90) * 86400000));
+	const revisions = hasAncestor ? [`${previous}..${head}`] : [`--since-as-filter=${since.toISOString()}`, head];
+	const raw = await git.raw(['log', '--reverse', '--topo-order', '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s', ...revisions]);
 	const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
-	let latestCommit = null;
 
 	for (const line of lines) {
 		const parts = line.split('\x1f');
@@ -1148,11 +1161,8 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 			host_id: hostId,
 			'git_commit.repo_id': gitRepo._id,
 			'git_commit.sha': commit.sha,
-			in_trash: { $ne: true },
-		});
+		}).lean();
 		if (existing) {
-			await normalizeImportedTimestamps(Memory, existing, commitDates(commit.committed_at), { includeCreatedAt: true });
-			latestCommit = commit;
 			summary.skipped++;
 			continue;
 		}
@@ -1170,6 +1180,8 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 
 		const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
 		try {
+			const imported = new Date();
+			const version = commit.committed_at > imported ? imported : commit.committed_at;
 			await gate.publish((session) => Memory.create([{
 				title: `Commit ${commit.short_sha}: ${commit.subject || '(no subject)'}`,
 				content: commitMemoryContent(commit, message, changedFiles, gitRepo),
@@ -1178,8 +1190,9 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 				project: gitRepo.project,
 				owner: userId,
 				host_id: hostId,
-				createdAt: commit.committed_at,
-				updatedAt: commit.committed_at,
+				git_imported_at: imported,
+				createdAt: version,
+				updatedAt: version,
 				git_commit: {
 					repo_id: gitRepo._id,
 					sha: commit.sha,
@@ -1198,13 +1211,10 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 		} finally {
 			await gate.release();
 		}
-		latestCommit = commit;
 	}
 
-	if (latestCommit) {
-		gitRepo.last_commit_synced_at = latestCommit.committed_at;
-		gitRepo.last_commit_sha = latestCommit.sha;
-	}
+	gitRepo.last_commit_synced_at = new Date(headDate);
+	gitRepo.last_commit_sha = head;
 }
 
 function parseNameStatus(value) {
@@ -1240,28 +1250,23 @@ function commitMemoryContent(commit, message, files, gitRepo) {
 	].join('\n');
 }
 
-function findMarkdownFiles(baseDir, syncBase) {
-	const results = [];
-	const root = containedRepoPath(baseDir, syncBase);
-	if (!fs.existsSync(root)) return results;
-
-	function walk(dir, prefix) {
-		const entries = fs.readdirSync(dir, { withFileTypes: true });
-		for (const entry of entries) {
-			if (entry.isSymbolicLink()) throw new Error('Unsafe Git repository symlink');
-			if (entry.name.startsWith('.')) continue;
-			const fullPath = containedRepoPath(baseDir, path.relative(baseDir, path.join(dir, entry.name)));
-			const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-			if (entry.isDirectory()) {
-				walk(fullPath, relPath);
-			} else if (entry.name.endsWith('.md')) {
-				results.push(relPath);
-			}
-		}
+async function findMarkdownFiles(git, dir, syncBase) {
+	containedRepoPath(dir, syncBase);
+	const prefix = syncBase ? syncBase + '/' : '';
+	const output = await git.raw(['--literal-pathspecs', 'ls-tree', '-rz', '--full-tree', 'HEAD', '--', ...(syncBase ? [syncBase] : [])]);
+	const paths = [];
+	for (const entry of output.split('\0')) {
+		if (!entry) continue;
+		const [mode, objectType] = entry.split(' ', 2);
+		const filePath = entry.slice(entry.indexOf('\t') + 1);
+		if (!filePath.startsWith(prefix)) continue;
+		const relPath = filePath.slice(prefix.length);
+		const components = relPath.split('/');
+		if (components.slice(0, -1).some((part) => part.startsWith('.'))) continue;
+		if (mode === '120000') throw new Error('Unsafe Git repository symlink');
+		if (objectType === 'blob' && relPath.endsWith('.md') && !components.at(-1).startsWith('.')) paths.push(relPath);
 	}
-
-	walk(root, '');
-	return results;
+	return paths;
 }
 
 // ── Scheduled sync runner ──

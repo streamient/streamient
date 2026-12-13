@@ -12,11 +12,13 @@ Create your Streamient Cloud account at [app.streamient.com](https://app.streami
 - **Email & Password** — Standard registration
 - **Magic Link** — Passwordless login via email
 
-After signup, you land in your first account and can create projects, store knowledge, and connect AI tools.
+Open the confirmation link in your email and confirm your account. If a new signup attempt fails to send the email, you can still use your previous link until it expires. After confirmation, you can create projects, store knowledge, and connect AI tools.
 
 On Streamient Cloud, new accounts start with a 7-day free trial after email confirmation. No credit card is required to start the trial.
 
 Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
+
+If the mail server rejects a replacement password reset or email confirmation message, your previous link stays valid until you use it or it expires.
 
 ## Multiple accounts
 

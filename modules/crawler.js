@@ -175,6 +175,7 @@ export function buildCrawlStateBulkOps(urlDoc, { queued = [], visited = [], fail
 	const queuedEntries = normalizeUrlEntries(queued);
 	const failedEntries = normalizeUrlEntries(failed.map((entry) => entry.url || entry), { skipNonCrawlable: false });
 	const visitedSet = new Set(visitedEntries.map((entry) => entry.normalized_url));
+	const failedSet = new Set(failedEntries.map((entry) => entry.normalized_url));
 
 	for (const entry of visitedEntries) {
 		ops.push({
@@ -199,7 +200,7 @@ export function buildCrawlStateBulkOps(urlDoc, { queued = [], visited = [], fail
 	}
 
 	for (const entry of queuedEntries) {
-		if (visitedSet.has(entry.normalized_url)) continue;
+		if (visitedSet.has(entry.normalized_url) || failedSet.has(entry.normalized_url)) continue;
 		ops.push({
 			updateOne: {
 				filter: { host_id: base.host_id, parent_url_id: base.parent_url_id, normalized_url: entry.normalized_url },
@@ -221,6 +222,7 @@ export function buildCrawlStateBulkOps(urlDoc, { queued = [], visited = [], fail
 	}
 
 	for (const entry of failedEntries) {
+		if (visitedSet.has(entry.normalized_url)) continue;
 		const original = failed.find((item) => normalizeCrawlUrl(item.url || item) === entry.normalized_url) || {};
 		ops.push({
 			updateOne: {
@@ -274,6 +276,10 @@ async function updateUrlCrawlSummary(urlModel, crawlStateModel, urlDoc, session)
 		crawl_partial: partial,
 	};
 	if (!partial) update.last_crawled = new Date();
+	// Rotate the step token in the same transaction. A worker which fetched
+	// the same frontier before us must not publish those pages a second time.
+	update.crawl_step = randomUUID();
+	if (urlDoc.crawl_resync && !partial) update.crawl_resync = null;
 	await urlModel.updateOne({ _id: urlDoc._id, host_id: urlDoc.host_id }, { $set: update }, { timestamps: false, ...(session ? { session } : {}) });
 	return { ...counts, partial };
 }
@@ -298,8 +304,8 @@ async function seedInitialCrawlState(urlDoc, crawlStateModel, { reset = false, r
 		if (existing > 0) return;
 	}
 
-	const legacyVisited = Array.isArray(urlDoc.crawl_visited) ? urlDoc.crawl_visited : [];
-	const legacyFrontier = Array.isArray(urlDoc.crawl_frontier) && urlDoc.crawl_frontier.length ? urlDoc.crawl_frontier : [urlDoc.url];
+	const legacyVisited = !resetFailed && Array.isArray(urlDoc.crawl_visited) ? urlDoc.crawl_visited : [];
+	const legacyFrontier = !resetFailed && Array.isArray(urlDoc.crawl_frontier) && urlDoc.crawl_frontier.length ? urlDoc.crawl_frontier : [urlDoc.url];
 	const ops = buildCrawlStateBulkOps(urlDoc, { visited: legacyVisited, queued: legacyFrontier });
 	await bulkWriteCrawlState(crawlStateModel, ops, session);
 }
@@ -364,11 +370,11 @@ export function buildCrawledPageIndexDocs(input, deps = {}) {
 }
 
 export async function bulkIndexCrawledPages(hostId, input, deps = {}) {
-	const removeFn = deps.removeDocumentsByIds || removeDocumentsByIds;
 	const captureFn = deps.captureCrawledPageIds || captureCrawledPageIds;
 	const importFn = deps.importDocuments || importDocuments;
 	const toIndexDocsFn = deps.toIndexDocs || toIndexDocs;
 	const batchSize = deps.batchSize || getCrawlIndexBatchSize();
+	const claim = input.claim || randomUUID();
 	const pageDocs = buildUniquePageSourceDocs(input);
 	let indexedCount = 0;
 	let chunkCount = 0;
@@ -376,14 +382,13 @@ export async function bulkIndexCrawledPages(hostId, input, deps = {}) {
 	for (let i = 0; i < pageDocs.length; i += batchSize) {
 		const batch = pageDocs.slice(i, i + batchSize);
 		const sourceIds = batch.map((doc) => doc.id);
-		const displaced = await captureFn(hostId, input.urlId, sourceIds);
+		const displaced = input.resync ? [] : await captureFn(hostId, input.urlId, sourceIds);
 		if (input.beforeImport) await input.beforeImport(displaced);
-		await removeFn(hostId, 'pages', displaced);
 
 		const entries = [];
 		const expectedChunks = new Map();
 		for (const doc of batch) {
-			const chunks = toIndexDocsFn('pages', doc, input.claim);
+			const chunks = toIndexDocsFn('pages', doc, claim);
 			expectedChunks.set(doc.id, chunks.length);
 			for (const chunk of chunks) entries.push({ sourceId: doc.id, doc: chunk });
 		}
@@ -425,8 +430,11 @@ function skippedCrawlEntry(rawUrl, scope) {
 	return failureEntry(rawUrl, message, { failureType: 'skipped' });
 }
 
-async function claimActiveUrl(urlDoc, urlModel, session) {
-	return urlModel.findOneAndUpdate({ _id: urlDoc._id, host_id: urlDoc.host_id, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) }, { $inc: { __v: 1 } }, { timestamps: false, returnDocument: 'after', ...(session ? { session } : {}) }).lean();
+async function claimActiveUrl(urlDoc, urlModel, session, resync) {
+	const filter = { _id: urlDoc._id, host_id: urlDoc.host_id, crawl_resync: urlDoc.crawl_resync || null, crawl_step: urlDoc.crawl_step || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
+	const update = { $inc: { __v: 1 } };
+	if (resync) update.$set = { crawl_resync: resync, crawl_partial: true, crawl_frontier_count: 1 };
+	return urlModel.findOneAndUpdate(filter, update, { timestamps: false, returnDocument: 'after', session }).lean();
 }
 
 /**
@@ -434,13 +442,16 @@ async function claimActiveUrl(urlDoc, urlModel, session) {
  * project write lease. Network work completes before the lease is acquired, and
  * the lease is held only across the destination-record writes.
  */
-async function publishCrawlStep(urlDoc, urlModel, crawlStateModel, stateOps, deps = {}) {
+async function publishCrawlStep(urlDoc, urlModel, crawlStateModel, stateOps, deps, publication) {
 	const { release, publish } = await acquireProjectWrite(urlDoc.host_id, urlDoc.project, deps);
 	try {
 		return await publish(async (session) => {
-			if (!await claimActiveUrl(urlDoc, urlModel, session)) return null;
+			if (publication) await publication.verify(session);
+			else if (!await claimActiveUrl(urlDoc, urlModel, session)) return null;
 			if (stateOps?.length) await bulkWriteCrawlState(crawlStateModel, stateOps, session);
-			return updateUrlCrawlSummary(urlModel, crawlStateModel, urlDoc, session);
+			const summary = await updateUrlCrawlSummary(urlModel, crawlStateModel, urlDoc, session);
+			if (publication) return { summary, jobs: await publication.commit(session, summary) };
+			return summary;
 		});
 	} finally {
 		await release();
@@ -464,8 +475,8 @@ export async function crawlSite(urlDoc, deps = {}) {
 	const urlModel = deps.Url || Url;
 	const crawlStateModel = deps.CrawlState || CrawlState;
 	const ensureCollectionsFn = deps.ensureCollections || ensureCollections;
-	const bulkIndexPagesFn = deps.bulkIndexCrawledPages || bulkIndexCrawledPages;
 	const resetFailed = deps.resetFailed === true;
+	const resync = resetFailed ? randomUUID() : urlDoc.crawl_resync;
 	const pages = [];
 	const failedInRun = new Map();
 
@@ -474,12 +485,13 @@ export async function crawlSite(urlDoc, deps = {}) {
 	let active;
 	try {
 		active = await publish(async (session) => {
-			if (!await claimActiveUrl(urlDoc, urlModel, session)) return false;
+			if (!await claimActiveUrl(urlDoc, urlModel, session, resetFailed ? resync : null)) return false;
 			await seedInitialCrawlState(urlDoc, crawlStateModel, { reset: resetFailed || urlDoc.crawl_partial !== true, resetFailed, session });
 			return true;
 		});
 	} finally { await release(); }
 	if (!active) return 0;
+	if (resetFailed) urlDoc = { ...(urlDoc.toObject?.() || urlDoc), crawl_resync: resync };
 
 	const failed = await getFailedUrlSet(urlDoc, crawlStateModel);
 	let queuedStates = await getQueuedCrawlStates(urlDoc, crawlStateModel, stepLimit);
@@ -513,6 +525,16 @@ export async function crawlSite(urlDoc, deps = {}) {
 		return 0;
 	}
 
+	// Resolve the queued request as well as its redirect target. Never insert
+	// off-site targets, and let a successful visit win over a parallel failure.
+	function failRequest(request, failure) {
+		for (const url of [request.url, request.loadedUrl]) {
+			if (!isUrlInCrawlScope(url, crawlScope)) continue;
+			const key = normalizeCrawlUrl(url);
+			if (!visitedInRun.has(key)) failedInRun.set(key, { ...failure, url });
+		}
+	}
+
 	const crawler = new crawlerClass({
 		maxRequestsPerCrawl: stepLimit,
 		maxRequestRetries: 0,
@@ -529,23 +551,21 @@ export async function crawlSite(urlDoc, deps = {}) {
 
 		async requestHandler({ request, $, enqueueLinks, response }) {
 			const currentUrl = request.loadedUrl || request.url;
-			const normalizedCurrent = normalizeCrawlUrl(currentUrl);
 			if (!isUrlInCrawlScope(currentUrl, crawlScope)) {
-				const normalizedRequest = normalizeCrawlUrl(request.url);
-				failedInRun.set(normalizedRequest, failureEntry(request.url, 'Skipped outside crawl scope', { failureType: 'skipped' }));
+				failRequest(request, failureEntry(request.url, 'Skipped outside crawl scope', { failureType: 'skipped' }));
 				return;
 			}
 			const statusCode = normalizeHttpStatus(response?.statusCode);
 			if (statusCode && statusCode >= 400) {
-				failedInRun.set(normalizedCurrent, failureEntryForStatus(currentUrl, statusCode));
+				failRequest(request, failureEntryForStatus(currentUrl, statusCode));
 				return;
 			}
 			if (!isHtmlResponse(response) || typeof $ !== 'function') {
-				failedInRun.set(normalizedCurrent, failureEntry(currentUrl, 'Non-HTML response', { failureType: 'non_html' }));
+				failRequest(request, failureEntry(currentUrl, 'Non-HTML response', { failureType: 'non_html' }));
 				return;
 			}
 			if (shouldSkipCrawledUrl(currentUrl)) {
-				failedInRun.set(normalizedCurrent, failureEntry(currentUrl, 'Skipped non-crawlable URL', { failureType: 'skipped' }));
+				failRequest(request, failureEntry(currentUrl, 'Skipped non-crawlable URL', { failureType: 'skipped' }));
 				return;
 			}
 
@@ -553,11 +573,14 @@ export async function crawlSite(urlDoc, deps = {}) {
 			$('script, style, noscript, template, iframe').remove();
 			const textContent = $('main, article, [role="main"], .content, #content, body').first().text().replace(/\s+/g, ' ').trim();
 
-			visitedInRun.set(normalizedCurrent, {
-				url: currentUrl,
-				title,
-				text_content: textContent,
-			});
+			const target = normalizeCrawlUrl(currentUrl);
+			const duplicate = visited.has(target) || visitedInRun.has(target);
+			for (const url of [request.url, currentUrl]) {
+				const key = normalizeCrawlUrl(url);
+				visitedInRun.set(key, url);
+				failedInRun.delete(key);
+			}
+			if (duplicate) return;
 			pages.push({
 				url: currentUrl,
 				title,
@@ -581,8 +604,7 @@ export async function crawlSite(urlDoc, deps = {}) {
 		},
 
 		failedRequestHandler({ request, error }) {
-			const normalized = normalizeCrawlUrl(request.url);
-			failedInRun.set(normalized, failureEntryForError(request.url, error));
+			failRequest(request, failureEntryForError(request.url, error));
 			log.warn({ url: request.url }, 'Crawl failed');
 		},
 	}, new Configuration({
@@ -594,34 +616,48 @@ export async function crawlSite(urlDoc, deps = {}) {
 	await crawler.run(batch);
 
 	const stateOps = buildCrawlStateBulkOps(urlDoc, {
-		visited: [...visitedInRun.values()].map((entry) => entry.url),
+		visited: [...visitedInRun.values()],
 		queued: [...discoveredInRun.values()],
 		failed: [...failedInRun.values()],
 	});
-	const indexResult = await publishCrawledPages(urlDoc, { urlId, projectId, pages, crawledAt: Math.floor(Date.now() / 1000) }, { ...deps, bulkIndexCrawledPages: bulkIndexPagesFn });
+	const mayFinish = resync && visitedInRun.size && !failedInRun.size && [...discoveredInRun.keys()].every((key) => visitedInRun.has(key));
+	const indexResult = await publishCrawledPages(urlDoc, { urlId, projectId, pages, resync, mayFinish, stateOps, crawledAt: Math.floor(Date.now() / 1000) }, deps);
 	if (!indexResult) return 0;
-	const summary = await publishCrawlStep(urlDoc, urlModel, crawlStateModel, stateOps, deps);
-	if (!summary) return 0;
-
-	if (indexResult.attemptedCount > indexResult.indexedCount) {
-		log.error({ attempted: indexResult.attemptedCount, indexed: indexResult.indexedCount, url: urlDoc.url }, 'Page index error');
-	}
+	const { summary } = indexResult;
 
 	log.info({ requests: pages.length, url: urlDoc.url, indexed: indexResult.indexedCount, partial: summary.partial, frontierRemaining: summary.queued }, 'Crawl step complete');
 	return indexResult.indexedCount;
 	} finally { await releaseAccountWork(); }
 }
 
+const cleanupRetry = () => new Date(Date.now() + 10 * 60 * 1000);
+
+async function cleanPublication(row, deps) {
+	const model = deps.CrawlPublication || CrawlPublication;
+	if (row.cleanup) {
+		// Displaced IDs belong to the previous publication. Abandoned imports
+		// may arrive late, so keep only their claim and revisit it less often.
+		await (deps.removeCrawledPages || removeCrawledPages)(row.host_id, [String(row.parent_url_id)], { claim: row._id });
+		if (!row.finished) {
+			await model.updateOne({ _id: row._id, finished: false }, { $set: { displaced_ids: [], retry_at: new Date(Date.now() + 60 * 60 * 1000) } });
+			return;
+		}
+	} else if (row.finished && row.displaced_ids.length) {
+		await (deps.removeDocumentsByIds || removeDocumentsByIds)(row.host_id, 'pages', row.displaced_ids);
+	}
+	await model.deleteOne({ _id: row._id });
+}
+
 export async function cleanupCrawlPublications(deps = {}) {
 	const model = deps.CrawlPublication || CrawlPublication;
-	const rows = await model.find({ expires_at: { $lte: new Date() } }).lean();
+	const now = new Date();
+	const due = { expires_at: { $lte: now }, $or: [{ retry_at: null }, { retry_at: { $lte: now } }] };
+	const rows = await model.find(due, { _id: 1 }).lean();
 	for (const candidate of rows) {
 		try {
-			const row = await model.findOneAndUpdate({ _id: candidate._id, expires_at: { $lte: new Date() } }, { $set: { expires_at: new Date(0) } }, { returnDocument: 'after' }).lean();
-			if (!row) continue;
-			await (deps.removeDocumentsByIds || removeDocumentsByIds)(row.host_id, 'pages', row.displaced_ids);
-			if (row.cleanup) await (deps.removeCrawledPages || removeCrawledPages)(row.host_id, [String(row.parent_url_id)], { claim: row._id });
-			if (row.finished) await model.deleteOne({ _id: row._id });
+			// A cleanup reservation must never extend the publisher's lease.
+			const row = await model.findOneAndUpdate({ _id: candidate._id, ...due }, { $set: { retry_at: cleanupRetry() } }, { returnDocument: 'after' }).lean();
+			if (row) await cleanPublication(row, deps);
 		} catch (err) { log.error({ err, claim: candidate._id }, 'Crawl cleanup retained for retry'); }
 	}
 }
@@ -629,38 +665,68 @@ export async function cleanupCrawlPublications(deps = {}) {
 export async function publishCrawledPages(urlDoc, input, deps = {}) {
 	const model = deps.CrawlPublication || CrawlPublication;
 	const urlModel = deps.Url || Url;
-	const claim = randomUUID();
+	const prefix = input.resync ? input.resync + '_' : '';
+	const claim = prefix + randomUUID();
 	const hostId = urlDoc.host_id;
 	const expires = new Date(Date.now() + 10 * 60 * 1000);
-	const version = urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {};
+	const parentFilter = { _id: urlDoc._id, host_id: hostId, crawl_resync: input.resync || null, crawl_step: urlDoc.crawl_step || null, in_trash: { $ne: true }, ...(urlDoc.updatedAt ? { updatedAt: urlDoc.updatedAt } : {}) };
 	await model.create({ _id: claim, host_id: hostId, parent_url_id: urlDoc._id, expires_at: expires });
-	const ownership = { _id: urlDoc._id, host_id: hostId, ...version, in_trash: { $ne: true }, crawl_claim: claim, crawl_claim_expires_at: { $gt: new Date() } };
-	let completed = false;
+	let committed;
 	let importStarted = false;
 	try {
-		const parent = await urlModel.findOneAndUpdate({ _id: urlDoc._id, host_id: hostId, ...version, in_trash: { $ne: true }, $or: [{ crawl_claim: null }, { crawl_claim_expires_at: { $lte: new Date() } }] }, { $set: { crawl_claim: claim, crawl_claim_expires_at: expires } }, { timestamps: false, returnDocument: 'after' }).lean();
+		const parent = await urlModel.findOneAndUpdate({ ...parentFilter, $or: [{ crawl_claim: null }, { crawl_claim_expires_at: { $lte: new Date() } }] }, { $set: { crawl_claim: claim, crawl_claim_expires_at: expires } }, { timestamps: false, returnDocument: 'after' }).lean();
 		if (!parent) return null;
+		const displaced = new Set();
+		const verify = async (session) => {
+			const ownership = { ...parentFilter, crawl_claim: claim, crawl_claim_expires_at: { $gt: new Date() } };
+			if (!await urlModel.findOneAndUpdate(ownership, { $inc: { __v: 1 } }, { timestamps: false, returnDocument: 'after', session }).lean()) throw new Error('Crawl publication lost ownership');
+		};
 		const beforeImport = async (ids) => {
-			ownership.crawl_claim_expires_at.$gt = new Date();
-			if (!await urlModel.findOneAndUpdate(ownership, { $inc: { __v: 1 } }, { timestamps: false, returnDocument: 'after' }).lean()) throw new Error('Crawl publication lost ownership');
-			await model.updateOne({ _id: claim }, { $addToSet: { displaced_ids: { $each: ids } } });
+			await verify();
+			for (const id of ids) displaced.add(id);
 		};
 		importStarted = true;
-		const result = await (deps.bulkIndexCrawledPages || bulkIndexCrawledPages)(hostId, { ...input, claim, beforeImport });
-		if (result.attemptedCount > result.indexedCount) throw new Error('Crawl import incomplete');
-		await beforeImport([]);
-		const committed = await model.findOneAndUpdate({ _id: claim, expires_at: { $gt: new Date() } }, { $set: { finished: true, cleanup: false } }, { returnDocument: 'after' }).lean();
-		if (!committed) throw new Error('Crawl publication expired');
-		completed = true;
+		const result = await (deps.bulkIndexCrawledPages || bulkIndexCrawledPages)(hostId, { ...input, claim, beforeImport }, deps);
+		if (result.attemptedCount !== undefined && result.attemptedCount !== result.indexedCount) throw new Error('Crawl import incomplete');
+		// A resync spans multiple crawl steps. Only retire older generations
+		// when the state transaction confirms the whole frontier succeeded.
+		if (input.mayFinish && (parent.crawl_frontier_count || 0) <= input.stateOps.length) {
+			const ids = await (deps.captureCrawledPageIds || captureCrawledPageIds)(hostId, input.urlId, undefined, { excludeClaimPrefix: prefix });
+			for (const id of ids) displaced.add(id);
+		}
+		const commit = async (session, summary) => {
+			const retire = !input.resync || (summary && !summary.partial && !summary.failed && summary.visited);
+			const ids = retire ? [...displaced] : [];
+			// A complete site can exceed a single Mongo document. Record bounded
+			// cleanup jobs in the same transaction as the final page states.
+			const update = { finished: true, cleanup: false, retry_at: cleanupRetry(), expires_at: new Date(0) };
+			const row = await model.findOneAndUpdate({ _id: claim, finished: false, expires_at: { $gt: new Date() } }, { $set: { ...update, displaced_ids: ids.slice(0, BULK_WRITE_BATCH_SIZE) } }, { returnDocument: 'after', session }).lean();
+			if (!row) throw new Error('Crawl publication expired');
+			const jobs = [row];
+			for (let i = BULK_WRITE_BATCH_SIZE; i < ids.length; i += BULK_WRITE_BATCH_SIZE) {
+				jobs.push({ _id: randomUUID(), host_id: hostId, parent_url_id: urlDoc._id, ...update, displaced_ids: ids.slice(i, i + BULK_WRITE_BATCH_SIZE) });
+			}
+			if (jobs.length > 1) await model.insertMany(jobs.slice(1), { session });
+			return jobs;
+		};
+		if (input.stateOps) {
+			const outcome = await publishCrawlStep(urlDoc, urlModel, deps.CrawlState || CrawlState, input.stateOps, deps, { verify, commit });
+			committed = outcome.jobs;
+			return { ...result, summary: outcome.summary };
+		}
+		await verify();
+		committed = await commit();
 		return result;
 	} finally {
-		// Persist cleanup before attempting external deletion, including thrown imports and parent checks.
-		const cleanup = await model.findOneAndUpdate({ _id: claim }, { $set: { cleanup: !completed, finished: completed || !importStarted, expires_at: new Date() } }, { returnDocument: 'after' }).lean();
 		try {
-			await (deps.removeDocumentsByIds || removeDocumentsByIds)(hostId, 'pages', cleanup?.displaced_ids || []);
-			if (!completed) await (deps.removeCrawledPages || removeCrawledPages)(hostId, [String(urlDoc._id)], { claim });
-			// A timed-out import can still land after deletion; retain its cleanup tombstone.
-			if (completed || !importStarted) await model.deleteOne({ _id: claim });
+			// Never overwrite a successful commit if its acknowledgement was lost.
+			if (!importStarted) await model.deleteOne({ _id: claim });
+			else if (committed) {
+				for (const job of committed) await cleanPublication(job, deps);
+			} else {
+				const row = await model.findOneAndUpdate({ _id: claim, finished: false }, { $set: { expires_at: new Date(0), retry_at: cleanupRetry(), displaced_ids: [] } }, { returnDocument: 'after' }).lean();
+				if (row) await cleanPublication(row, deps);
+			}
 		} catch (err) { log.error({ err, claim }, 'Crawl cleanup retained for retry'); }
 		await urlModel.updateOne({ _id: urlDoc._id, host_id: hostId, crawl_claim: claim }, { $set: { crawl_claim: null, crawl_claim_expires_at: null } }, { timestamps: false });
 	}

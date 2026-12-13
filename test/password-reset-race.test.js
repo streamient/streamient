@@ -50,3 +50,28 @@ for (const state of ['expired', 'missing-expiry', 'used', 'wrong-user']) test(`r
  assert.equal(res.error, 'Reset link has expired.');
  assert.equal(record.password, 'unchanged');
 });
+
+test('forgot-password only activates accepted mail and guards against a concurrent token change', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { runInNewContext } = await import('node:vm');
+	const { wasEmailAccepted } = await import('../services/email_service.js');
+	const source = readFileSync(new URL('../routes/auth.js', import.meta.url), 'utf8');
+	let handler, accepted, response, delivery;
+	const writes = [];
+	const account = { _id: 'owner', password_reset_token: 'old' };
+	runInNewContext(source.slice(source.indexOf("router.post('/forgot-password'"), source.indexOf("router.get('/reset-password'")), {
+		router: { post(_path, fn) { handler = fn; } }, asString: String, getRequestBaseUrl: () => '', wasEmailAccepted,
+		crypto: { randomBytes: () => 'new' }, log: { error() {} },
+		User: { findOne: () => ({ select: () => ({ lean: async () => account }) }), updateOne: async (...args) => writes.push(args) },
+		sendPasswordResetEmail: async () => { accepted = response; if (delivery instanceof Error) throw delivery; return delivery; },
+	});
+	for (delivery of [{ rejected: ['a@example.com'] }, new Error('offline'), { accepted: [] }, { accepted: ['a@example.com'] }]) {
+		response = null;
+		await handler({ body: { email: 'a@example.com' } }, { json(body) { this.headersSent = true; response = body.message; } });
+		assert.match(accepted, /If an account exists/);
+	}
+	assert.equal(writes.length, 1);
+	assert.equal(writes[0][0].password_reset_token, 'old');
+	assert.equal(writes[0][1].$set.password_reset_token, 'new');
+	assert.ok(writes[0][1].$set.password_reset_expires > Date.now());
+});

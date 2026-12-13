@@ -33,7 +33,7 @@ Streamient gives you a shared, searchable, editable memory layer that sits betwe
 - **URLs** — saved pages with extracted content and optional full-site crawling
 - **Knowledge Graph** — manual, tag-based, and semantic links between items
 - **AI Chat** — search and manage knowledge with natural language
-- **MCP Server** — 44 tools for notes, memories, URLs, projects, graph, and search
+- **MCP Server** — 46 tools for notes, memories, URLs, projects, graph, and search
 - **CLI** — composable terminal access to the complete MCP tool catalog
 - **Browser Extension** — save notes and URLs from anywhere
 - **Obsidian Sync** — scoped two-way sync for multiple projects and accounts in one vault
@@ -188,7 +188,7 @@ Useful scripts:
 
 Streamient includes a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server with:
 
-- **44 tools** across notes, memories, URLs, projects, graph, search, and AI chat
+- **46 tools** across notes, memories, URLs, projects, graph, search, and AI chat
 - **Shared memory across tools** so Claude Desktop, Cursor, and others pull from the same context
 - **Three transports** — stdio, SSE, and Streamable HTTP
 - **Token-based auth** via `Authorization: Bearer`, `access-token`, or stdio env vars

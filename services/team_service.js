@@ -96,15 +96,11 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 		// Conflict with orphan cleanup before linking an existing user to another account.
 		const current = await User.updateOne({ _id: user._id, is_active: true }, { $inc: { __v: 1 } }, { session });
 		if (!current.matchedCount) throw new Error('User is no longer available');
-		return (await TenantMember.create([{
+		const [member] = await TenantMember.create([{
 			tenant: tenant._id, user: user._id, host_id, role: 'member', invited_by: userId, joined_at: new Date(),
-		}], { session }))[0];
-	});
-
-	await TeamInvite.deleteMany({
-		tenant: tenant._id,
-		email,
-		accepted_at: null,
+		}], { session });
+		await TeamInvite.deleteMany({ tenant: tenant._id, email, accepted_at: null }, { session });
+		return member;
 	});
 
 	if (data.send_welcome_email === true) {
@@ -125,7 +121,7 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 		resource_id: membership._id.toString(),
 		user_id: userId,
 		host_id,
-		details: { member_email: email, role: membership.role, created_directly: !existingUser, existing_user_linked: Boolean(existingUser), welcome_email_sent: data.send_welcome_email === true },
+		details: { member_email: email, role: membership.role, created_directly: !existingUser, existing_user_linked: Boolean(existingUser), welcome_email_requested: data.send_welcome_email === true },
 		...ctx,
 	});
 
@@ -184,10 +180,6 @@ export async function removeTeamMember(host_id, membershipId, actor, ctx = {}) {
 	});
 
 	return membership;
-}
-
-export async function getMembershipByUserAndHost(userId, host_id) {
-	return TenantMember.findOne({ user: userId, host_id }).populate('tenant', 'name host_id');
 }
 
 export function sortTeamMembers(a, b) {

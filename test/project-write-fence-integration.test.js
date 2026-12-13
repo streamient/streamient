@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import * as cheerio from 'cheerio';
 import mongoose from '../model/mongoose.js';
 import config from '../config.js';
+import { acquireProjectWrite, deleteProject } from '../services/project_service.js';
 import { Project } from '../model/project.js';
 import { Email } from '../model/email.js';
 import { Url } from '../model/url.js';
@@ -28,6 +29,20 @@ test('project write fence integration covers ingest, crawl, and import transacti
 	const owner = new mongoose.Types.ObjectId();
 	await Tenant.create({ host_id: 'fence-host', name: 'Fence', owner });
 	const project = await Project.create({ name: 'Active', host_id: 'fence-host', owner });
+
+	const gated = await Project.create({ name: 'Abandoned deletion', host_id: 'fence-host', owner, deletion: { requested_at: new Date() } });
+	await assert.rejects(acquireProjectWrite('fence-host', gated._id), { code: 'project_not_found' });
+	await assert.rejects(deleteProject('fence-host', gated._id), /already in progress/);
+	const abandoned = { requested_at: new Date(Date.now() - 120000) };
+	await Project.updateOne({ _id: gated._id }, { $set: { deletion: abandoned } });
+	const lease = await acquireProjectWrite('fence-host', gated._id);
+	try {
+		await lease.publish(async () => {});
+	} finally {
+		await lease.release();
+	}
+	await Project.updateOne({ _id: gated._id }, { $set: { deletion: abandoned } });
+	assert.equal((await deleteProject('fence-host', gated._id)).is_active, false);
 
 	// Email ingest: the Message-ID upsert shares the fence transaction and is
 	// idempotent across concurrent tenants.

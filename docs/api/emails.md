@@ -21,6 +21,10 @@ POST   /api/v1/emails/search
 POST   /import/email
 ```
 
+## Read a thread
+
+Use `GET /api/v1/emails/:id/thread?mcp=true&page=1&limit=20` to get summaries in `thread.emails`. Request up to 50 messages per page. Check `thread.has_more` before requesting the next page. Fetch a message by ID to read its body. Without `mcp=true`, the endpoint returns the full thread as an array.
+
 ## Ingest
 
 `POST /api/v1/emails` accepts:

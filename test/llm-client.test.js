@@ -2,7 +2,23 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import config from '../config.js';
-import { chatCompletion } from '../modules/llm_client.js';
+import { chatCompletion, parseStreamChunks } from '../modules/llm_client.js';
+
+const parts = [{ text: 'left' }, { thought: true, text: 'private' }, { text: ' right' }];
+const candidate = { content: { parts }, finishReason: 'STOP' };
+
+it('reads all visible Gemini parts and handles split SSE frames', async () => {
+	const frame = 'data:' + JSON.stringify({ candidates: [candidate] }) + '\r\n\r\n';
+	assert.deepEqual(await Array.fromAsync(parseStreamChunks([Buffer.from(frame.slice(0, 9)), Buffer.from(frame.slice(9))])), ['left right']);
+	assert.deepEqual(await Array.fromAsync(parseStreamChunks([Buffer.from('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')])), ['ok']);
+});
+
+it('fails on provider errors, missing completion and truncated responses', async () => {
+	await assert.rejects(Array.fromAsync(parseStreamChunks([Buffer.from('data: [DONE]\n\n')])), /stopped before completion/);
+	for (const payload of [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'hidden' }] } }] }, { error: { message: 'unavailable' } }, { choices: [{ delta: { content: 'partial' } }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]) {
+		await assert.rejects(Array.fromAsync(parseStreamChunks([Buffer.from('data: ' + JSON.stringify(payload) + '\n\n')])), /unavailable|stopped before completion/);
+	}
+});
 
 describe('LLM client model routing', () => {
 	const originalFetch = globalThis.fetch;
@@ -21,9 +37,39 @@ describe('LLM client model routing', () => {
 			requests.push({ url, options, body: JSON.parse(options.body) });
 			return {
 				ok: true,
-				json: async () => ({ choices: [{ message: { content: 'ok' } }], candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
+				json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }], candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }] }),
 			};
 		};
+	});
+
+	it('cancels stalled OpenAI and Google requests when the caller disconnects', async () => {
+		config.llm.googleApiKey = 'test';
+		for (const provider of ['openai', 'google']) {
+			const controller = new AbortController();
+			globalThis.fetch = async (_, { signal }) => {
+				assert.equal(signal.aborted, false);
+				controller.abort();
+				signal.throwIfAborted();
+			};
+			await assert.rejects(chatCompletion({ provider, messages: [], signal: controller.signal }), { name: 'AbortError' });
+		}
+	});
+
+	it('joins visible parts in a nonstreaming Gemini response', async () => {
+		config.llm.googleApiKey = 'test';
+		globalThis.fetch = async () => ({ ok: true, json: async () => ({ candidates: [candidate] }) });
+		assert.equal(await chatCompletion({ provider: 'google', messages: [{ role: 'user', content: 'hi' }] }), 'left right');
+	});
+
+	it('rejects nonstreaming responses without a successful finish and visible text', async () => {
+		config.llm.googleApiKey = 'test';
+		for (const provider of ['openai', 'google']) {
+			for (const [reason, text] of [[undefined, 'partial'], ['length', 'partial'], ['max_tokens', 'partial'], ['content_filter', 'blocked'], ['stop', ' '], ['stop', null]]) {
+				const response = provider === 'google' ? { candidates: [{ finishReason: reason?.toUpperCase(), content: { parts: [{ text }, { thought: true, text: 'private' }] } }] } : { choices: [{ finish_reason: reason, message: { content: text } }] };
+				globalThis.fetch = async () => Response.json(response);
+				await assert.rejects(chatCompletion({ provider, messages: [{ role: 'user', content: 'hi' }] }), /stopped before completion/);
+			}
+		}
 	});
 
 	afterEach(() => {

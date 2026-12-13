@@ -59,6 +59,14 @@ Signing out revokes the current browser session. Revoking a session signs that b
 
 ### Mobile sessions and uploads
 
+If the mobile app cannot load your account, select **Retry** to reconnect with the same session. Choose **Sign out** to switch accounts. Once the list loads, open a record to read the full text behind its preview.
+
+The app checks for new records when Git sync finishes and again when it reconnects. On reconnect, it also checks loaded records for permanent deletions. Imported records keep their original Git dates, so an older file can appear farther down the list.
+
+While offline, you can open a project or filter you loaded earlier. If the app has no cached records for that view, it waits for a connection and retries when you reconnect.
+
+If you delete or move the last visible record, choose **Load more** to see the next page when one is available.
+
 In the mobile app, choose **Settings > Refresh data** to reload your projects and the records in the selected project.
 
 Open **Settings** to sign out. Signing out clears the current account's records, chat, search results, and upload tray from the app. Saved upload progress belongs to the account and server that started it.
@@ -112,15 +120,13 @@ Members can still create and manage projects, notes, memories, URLs, and MCP/API
 
 Owners and admins can rebuild the search index from this section.
 
-Rebuild your search indexes. Click **Reindex All Data** to rebuild all search collections (notes, memories, URLs) from the database.
-
-Use this if search results seem incomplete or out of sync. Requires confirmation before executing.
+If results look incomplete, click **Reindex All My Data** and confirm. You can keep searching while Streamient updates the index. Results may be incomplete until the update finishes. Previously crawled pages stay available.
 
 ## Export
 
 Owners and admins can start account exports from **Settings > Export**. Exports include active notes, memories, URLs, and emails; records in trash are excluded.
 
-Ready exports remain available to download from Settings while valid. If the notification email cannot be delivered, Streamient retries delivery; an email failure does not remove the downloadable export.
+Download your export from Settings within 24 hours of completion. Cleanup removes expired archives and abandoned files independently of newer exports. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first. If the archive goes missing before a retry, the export fails. Start a new export from **Settings > Export**.
 
 ## Usage
 

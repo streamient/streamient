@@ -22,21 +22,23 @@ function fixture() {
 
 for (const failure of ['later batch', 'final parent check']) test(`partial import cleanup survives ${failure} and failed deletion`, async () => {
 	const { model, parent, chunks, deps } = fixture();
+	chunks.set('old', 'previous');
 	const remove = deps.removeCrawledPages;
 	deps.removeCrawledPages = async () => { throw new Error('search offline'); };
 	deps.bulkIndexCrawledPages = async (_host, input) => {
-		await input.beforeImport([]);
+		await input.beforeImport(['old']);
 		chunks.set(input.claim, input.claim);
 		if (failure === 'later batch') throw new Error('batch failed');
 		parent.in_trash = true;
 		return { indexedCount: 1, attemptedCount: 1 };
 	};
 	await assert.rejects(publishCrawledPages(parent, {}, deps), /batch failed|lost ownership/);
-	assert.equal(chunks.size, 1);
+	assert.equal(chunks.size, 2);
 	assert.equal(model.rows.size, 1);
 	deps.removeCrawledPages = remove;
+	for (const row of model.rows.values()) row.retry_at = new Date(0);
 	await cleanupCrawlPublications(deps);
-	assert.equal(chunks.size, 0);
+	assert.deepEqual([...chunks.keys()], ['old']);
 	assert.equal(model.rows.size, 1);
 });
 
@@ -47,7 +49,6 @@ test('parent ownership excludes an overlapping publisher; replacement preserves 
 	const ready = new Promise((resolve) => { entered = resolve; });
 	deps.bulkIndexCrawledPages = async (_host, input) => {
 		await input.beforeImport([...chunks.keys()]);
-		await deps.removeDocumentsByIds('host', 'pages', [...chunks.keys()]);
 		chunks.set(input.claim, input.claim);
 		entered();
 		await new Promise((resolve) => { unblock = resolve; });
@@ -91,9 +92,10 @@ test('expired publisher cannot delete a newer claim; crash tombstone catches lat
 test('real batch loop removes an earlier successful import when a later batch throws', async () => {
 	const { parent, chunks, deps } = fixture();
 	let batches = 0;
+	chunks.set('old', 'previous');
 	deps.bulkIndexCrawledPages = (host, input) => bulkIndexCrawledPages(host, input, {
 		batchSize: 1,
-		captureCrawledPageIds: async () => [],
+		captureCrawledPageIds: async () => ['old'],
 		removeDocumentsByIds: deps.removeDocumentsByIds,
 		importDocuments: async (_host, _type, docs) => {
 			if (++batches === 2) throw new Error('second batch failed');
@@ -103,20 +105,82 @@ test('real batch loop removes an earlier successful import when a later batch th
 	});
 	await assert.rejects(publishCrawledPages(parent, { urlId: 'url', projectId: 'project', crawledAt: 1, pages: ['a', 'b'].map((path) => ({ url: `https://example.com/${path}`, title: path, text_content: path })) }, deps), /second batch failed/);
 	assert.equal(batches, 2);
-	assert.equal(chunks.size, 0);
+	assert.deepEqual([...chunks.keys()], ['old']);
 });
 
-test('timed-out imports keep recovery tombstones for writes landing after first cleanup', async () => {
- const { model, parent, chunks, deps } = fixture();
- let claim;
- deps.bulkIndexCrawledPages = async (_host, input) => { claim = input.claim; throw new Error('request timed out'); };
- await assert.rejects(publishCrawledPages(parent, {}, deps), /timed out/);
- assert.equal(model.rows.size, 1);
- chunks.set('late', claim);
- await cleanupCrawlPublications(deps);
- assert.equal(chunks.size, 0);
- assert.equal(model.rows.size, 1);
- chunks.set('later', claim);
- await cleanupCrawlPublications(deps);
- assert.equal(chunks.size, 0);
+test('timed-out imports back off but still catch late writes without retiring displaced pages', async () => {
+	const { model, parent, chunks, deps } = fixture();
+	let claim;
+	chunks.set('old', 'previous');
+	deps.bulkIndexCrawledPages = async (_host, input) => {
+		claim = input.claim;
+		await input.beforeImport(['old']);
+		throw new Error('request timed out');
+	};
+	await assert.rejects(publishCrawledPages(parent, {}, deps), /timed out/);
+	const row = model.rows.get(claim);
+	assert.deepEqual(row.displaced_ids, []);
+	for (const id of ['late', 'later']) {
+		chunks.set(id, claim);
+		assert.ok(row.retry_at > new Date());
+		await cleanupCrawlPublications(deps);
+		assert.equal(chunks.get(id), claim);
+		row.retry_at = new Date(0);
+		await cleanupCrawlPublications(deps);
+		assert.deepEqual([...chunks.keys()], ['old']);
+		assert.equal(model.rows.size, 1);
+	}
+});
+
+test('a failed chunk preserves the previous publication through recovery', async () => {
+	const { model, parent, chunks, deps } = fixture();
+	chunks.set('old', 'previous');
+	deps.captureCrawledPageIds = async () => ['old'];
+	deps.importDocuments = async (_host, _type, docs) => {
+		assert.equal(chunks.get('old'), 'previous');
+		chunks.set(docs[0].id, docs[0].claim);
+		return [{ success: true }, { success: false }];
+	};
+	const pages = [{ url: 'https://example.com/a', title: 'A', text_content: 'a'.repeat(4000) }];
+	await assert.rejects(publishCrawledPages(parent, { urlId: 'url', projectId: 'project', crawledAt: 1, pages }, deps), /import incomplete/);
+	assert.deepEqual([...chunks.keys()], ['old']);
+	const [row] = model.rows.values();
+	row.retry_at = new Date(0);
+	// Abandoned jobs saved by earlier releases may still carry displaced IDs.
+	row.displaced_ids = ['old'];
+	await cleanupCrawlPublications(deps);
+	assert.deepEqual(row.displaced_ids, []);
+	assert.deepEqual([...chunks.keys()], ['old']);
+});
+
+test('only committed publications retire exact IDs and completed cleanup jobs do not repeat', async () => {
+	const { model, parent, chunks, deps } = fixture();
+	const old = Array.from({ length: 501 }, (_, i) => 'previous-' + i);
+	for (const id of old) chunks.set(id, 'old');
+	deps.bulkIndexCrawledPages = async (_host, input) => {
+		await input.beforeImport(old);
+		assert.equal(chunks.size, old.length);
+		chunks.set('new', input.claim);
+		return { indexedCount: 1, attemptedCount: 1 };
+	};
+	const remove = deps.removeDocumentsByIds;
+	const calls = [];
+	deps.removeDocumentsByIds = async (host, type, ids) => {
+		assert.ok([...model.rows.values()].every((row) => row.finished && !row.cleanup));
+		calls.push(ids.length);
+		if (calls.length === 2) throw new Error('offline');
+		await remove(host, type, ids);
+	};
+	await publishCrawledPages(parent, {}, deps);
+	assert.deepEqual(calls, [500, 1]);
+	assert.equal(model.rows.size, 1);
+	chunks.set('newer', 'another-claim');
+	await cleanupCrawlPublications(deps);
+	assert.deepEqual(calls, [500, 1]);
+	for (const row of model.rows.values()) row.retry_at = new Date(0);
+	await cleanupCrawlPublications(deps);
+	await cleanupCrawlPublications(deps);
+	assert.deepEqual(calls, [500, 1, 1]);
+	assert.equal(model.rows.size, 0);
+	assert.deepEqual([...chunks.keys()], ['new', 'newer']);
 });

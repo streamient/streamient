@@ -11,11 +11,11 @@ describe('MCP Tools — Projects', () => {
     beforeEach(() => {
         api = createMockApi({
             get: async (path) => {
-                if (path === '/projects') return { projects: [FIXTURES.project] };
+                if (path === '/projects' || path === '/projects?mcp=true') return { projects: [FIXTURES.project] };
                 return { project: FIXTURES.project };
             },
         });
-        tools = projectTools(api);
+        tools = projectTools(api, 3);
     });
 
     it('list_projects — calls GET /projects', async () => {
@@ -34,6 +34,26 @@ describe('MCP Tools — Projects', () => {
         const parsed = result.structuredContent.data;
         assert.equal(parsed.id, FIXTURES.project._id);
         assert.equal(parsed.host_id, undefined);
+    });
+
+    it('v4 requests the active, public project view', async () => {
+        const v4 = projectTools(api, 4);
+        const listed = await v4.list_projects.handler({});
+        assert.equal(api.lastCall.path, '/projects?mcp=true');
+        const { _id, name, color, is_default } = FIXTURES.project;
+        assert.deepEqual(listed.structuredContent.data, [{ id: _id, name, color, is_default }]);
+        await v4.get_project.handler({ id: FIXTURES.project._id });
+        assert.equal(api.lastCall.path, `/projects/${FIXTURES.project._id}?mcp=true`);
+    });
+
+    it('project writes return only public fields', async () => {
+        const save = async () => ({ project: { ...FIXTURES.project, active_work: { lease: true }, deletion: { token: 'private' } } });
+        const v4 = projectTools({ post: save, put: save }, 4);
+        const { _id, name, color, is_default } = FIXTURES.project;
+        for (const tool of [v4.create_project, v4.update_project]) {
+            const result = await tool.handler({ id: _id, name });
+            assert.deepEqual(result.structuredContent.data, { id: _id, name, color, is_default });
+        }
     });
 
     it('delete_project — calls DELETE /projects/:id', async () => {

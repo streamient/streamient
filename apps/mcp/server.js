@@ -1,31 +1,31 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import express from 'express';
 
 import mcpConfig from './config.js';
 import { ApiClient } from './lib/api-client.js';
 import { authenticateHttpRequest, checkRequestScopes, isAppRestrictedToken, sessionBindingKeyForContext } from './lib/http-auth.js';
-import { createMcpToolCatalog } from './tools/catalog.js';
+import { createBootstrap, sendRequestError } from './lib/bootstrap.js';
+import { buildMcpServer, directToolOptions, needsDefaultProject } from './lib/registration.js';
+import { createStdioLimiter } from './lib/tool-limits.js';
+import { clientInfo } from './lib/client-info.js';
 import { MCP_TOOL_PROFILES } from './tools/profile.js';
-import { MCP_SERVER_INSTRUCTIONS } from './instructions.js';
-import { buildProtectedResourceMetadata, getRequestExternalBaseUrl, getRequiredScopesForTool } from '../../modules/oauth.js';
-import McpRateLimit from '../../modules/mcp_rate_limit.js';
-import { recordException, setupExpressErrorHandler as setupOtelExpressErrorHandler } from './tracing.js';
-import { createLogger } from '../../modules/logger.js';
-import { connectDB } from '../../db.js';
+import { buildProtectedResourceMetadata, getRequestExternalBaseUrl } from '../../modules/oauth.js';
+
+const stdio = !process.argv[2] || process.argv[2] === '--stdio';
+if (stdio) process.env.LOG_STDERR = 'true';
+const { createLogger } = await import('../../modules/logger.js');
+const McpRateLimit = stdio ? { runToolWithLimits: createStdioLimiter() } : (await import('../../modules/mcp_rate_limit.js')).default;
 
 const PORT = mcpConfig.port;
 const API_BASE_URL = mcpConfig.apiBaseUrl;
 const MCP_PRODUCT = 'streamient';
 const log = createLogger('mcp');
-// Default project id + feature flags change rarely, so cache them long enough
-// to stay warm across a user's session and normal gaps between calls. 60s was
-// short enough that spaced-out calls always missed and re-paid the two upstream
-// API lookups every time.
-const BOOTSTRAP_TTL_MS = Number(process.env.MCP_BOOTSTRAP_TTL_MS) || 600_000;
-const bootstrapCache = new Map();
+const resolveBootstrap = createBootstrap();
+// This process has one upstream API. Only remember the protocol, never a grant.
+let knownRetrievalVersion;
 
 function estimateTokens(value) {
   return Math.ceil(String(value || '').length / 4);
@@ -66,128 +66,58 @@ function sendAuthResponse(res, response) {
   return res.status(response?.status || 401).json(response?.body || { error: 'Authentication required' });
 }
 
-async function resolveDefaultProjectId(api, projectIdOverride) {
-  if (projectIdOverride) return projectIdOverride;
-  const { projects } = await api.get('/projects');
-  const def = projects?.find((p) => p.is_default);
-  if (!def) throw new Error('No default project found — pass X-Project-Id header or create a default project');
-  return def._id;
-}
-
-async function resolveBootstrap(api, { projectId, cacheKey }) {
-  // Validate credentials on every request, including cached bootstrap and project overrides.
-  const { features } = await api.get('/features');
-  const emailFeatureEnabled = features?.email_ingest !== false;
-  const gitSyncFeatureEnabled = features?.git_sync !== false;
-  const now = Date.now();
-  if (cacheKey) {
-    const cached = bootstrapCache.get(cacheKey);
-    if (cached && cached.expires > now) return { ...cached.value, emailFeatureEnabled, gitSyncFeatureEnabled, cacheHit: true };
-  }
-  const defaultProjectId = await resolveDefaultProjectId(api, projectId);
-  const value = { defaultProjectId, emailFeatureEnabled, gitSyncFeatureEnabled };
-  if (cacheKey) {
-    bootstrapCache.set(cacheKey, { value, expires: now + BOOTSTRAP_TTL_MS });
-  }
-  return { ...value, cacheHit: false };
-}
-
-function sendRequestError(res, err) {
-  if (err.status === 401) return res.status(401).json({ error: 'Invalid access token' });
-  if (err.status !== 429) return res.status(500).json({ error: 'Internal server error' });
-  if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
-  return res.status(429).json({ error: 'Rate limit exceeded. Please slow down and try again later.' });
-}
-
 function logMcpRequest(event) {
   const level = event?.success === false ? 'error' : 'info';
   log[level]({ event: 'mcp_request', ...event }, `mcp ${event?.transport || 'http'} ${event?.method || ''}`.trim());
 }
 
-function buildToolMeta(name, tool) {
-  return {
-    ...(tool._meta || {}),
-    securitySchemes: [
-      { type: 'oauth2', scopes: getRequiredScopesForTool(name) },
-    ],
-  };
-}
+async function createServer(apiAuth, { projectId, claims, userAgent, transport, cacheKey, needsProject, direct, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey, clientIp, requestSignal } = {}) {
+  const api = new ApiClient(API_BASE_URL, apiAuth, clientIp, requestSignal);
+  const bootstrapStart = performance.now();
+  const bootstrap = direct || await resolveBootstrap(api, { projectId, cacheKey, needsProject });
+  if (!direct) knownRetrievalVersion = bootstrap.retrievalVersion;
+  api.requireV5Reads = bootstrap.retrievalVersion >= 5;
+  api.directSearch = bootstrap.retrievalVersion >= 4;
+  const bootstrapMs = performance.now() - bootstrapStart;
+  const registrationStart = performance.now();
 
-async function createServer(apiAuth, { projectId, oauthClientId, cacheKey, toolProfile = MCP_TOOL_PROFILES.FULL, rateLimitKey = null, clientIp = null } = {}) {
-  const api = new ApiClient(API_BASE_URL, apiAuth, clientIp);
-  const toolRateLimitKey = rateLimitKey || McpRateLimit.getApiClientRateLimitKey(MCP_PRODUCT, api);
-  const bootstrapStart = Date.now();
-  const { defaultProjectId, emailFeatureEnabled, gitSyncFeatureEnabled, cacheHit } =
-    await resolveBootstrap(api, { projectId, cacheKey });
-  const bootstrapMs = Date.now() - bootstrapStart;
-
-  const server = new McpServer({
-    name: 'streamient',
-    version: '0.1.0',
-  }, {
-    instructions: MCP_SERVER_INSTRUCTIONS,
-  });
-
-  // Register all tools, wrapping handlers to inject MCP client identity
-  const allTools = createMcpToolCatalog(api, { defaultProjectId, emailFeatureEnabled, gitSyncFeatureEnabled, toolProfile });
-
-  for (const [name, tool] of Object.entries(allTools)) {
-    const originalHandler = tool.handler;
-    const wrappedHandler = async (params, extra) => {
-      const started = Date.now();
-      const cv = server.server.getClientVersion();
-      const client = cv ? `${cv.name || 'unknown'}/${cv.version || '?'}` : (oauthClientId || 'unknown');
-      api.setMcpClient(client);
+  function wrapHandler(name, run, server) {
+    return async (params, extra) => {
+      const started = performance.now();
+      const identity = clientInfo({ claims, version: server.server.getClientVersion(), userAgent });
+      api.setMcpClient(identity.client);
+      const args = JSON.stringify(params || {});
+      const metrics = {
+        tool: name,
+        transport,
+        tool_profile: toolProfile,
+        ...identity,
+        args_chars: args.length,
+        args_estimated_tokens: estimateTokens(args),
+        requested_per_page: params?.per_page ?? params?.limit ?? null,
+      };
       try {
-        const result = await McpRateLimit.runToolWithLimits({
-          product: MCP_PRODUCT,
-          rateLimitKey: toolRateLimitKey,
-          toolName: name,
-          run: () => originalHandler(params, extra),
-        });
+        const result = await McpRateLimit.runToolWithLimits({ product: MCP_PRODUCT, rateLimitKey, toolName: name, run: () => run(params, extra) });
         logToolTelemetry({
-          tool: name,
-          client,
-          duration_ms: Date.now() - started,
-          args_chars: JSON.stringify(params || {}).length,
-          args_estimated_tokens: estimateTokens(JSON.stringify(params || {})),
-          requested_per_page: params?.per_page ?? params?.limit ?? null,
+          ...metrics,
+          duration_ms: performance.now() - started,
           success: !result?.isError,
           result: summarizeToolResult(result),
           error: result?.isError ? 'tool_error_envelope' : undefined,
         });
         return result;
       } catch (err) {
-        recordException(err);
-        logToolTelemetry({
-          tool: name,
-          client,
-          duration_ms: Date.now() - started,
-          args_chars: JSON.stringify(params || {}).length,
-          args_estimated_tokens: estimateTokens(JSON.stringify(params || {})),
-          requested_per_page: params?.per_page ?? params?.limit ?? null,
-          success: false,
-          error: err?.message || 'unknown',
-        });
+        logToolTelemetry({ ...metrics, duration_ms: performance.now() - started, success: false, error: 'tool_failed', status: err.status });
         throw err;
       }
     };
-    server.registerTool(name, {
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      outputSchema: tool.outputSchema,
-      annotations: tool.annotations,
-      _meta: buildToolMeta(name, tool),
-    }, wrappedHandler);
   }
 
-  return { server, api, bootstrapMs, bootstrapCacheHit: cacheHit };
+  const server = buildMcpServer(api, { ...bootstrap, toolProfile, wrapHandler });
+  return { server, api, bootstrap, bootstrapMs, bootstrapCacheHit: bootstrap.cacheHit, registrationMs: performance.now() - registrationStart };
 }
 
-// Determine transport mode
-const transportArg = process.argv[2];
-
-if (transportArg === '--stdio' || !transportArg) {
+if (stdio) {
   // stdio transport (default for Claude Desktop etc.)
   const token = process.env['ACCESS-TOKEN'];
   if (!token) {
@@ -197,16 +127,17 @@ if (transportArg === '--stdio' || !transportArg) {
 
   const projectId = process.env['PROJECT-ID'] || null;
   try {
-    const { server } = await createServer(token, { projectId });
+    const { server } = await createServer(token, { projectId, transport: 'stdio' });
     const transport = new StdioServerTransport();
     await server.connect(transport);
   } catch (err) {
-    recordException(err);
-    log.error({ err }, 'Fatal error starting Streamient MCP stdio server');
+    log.error({ status: err.status }, 'Fatal error starting Streamient MCP stdio server');
     process.exit(1);
   }
 } else {
-  // HTTP/SSE transport
+  // Only hosted transports use MongoDB, Memcached, and HTTP tracing.
+  const { setupExpressErrorHandler: setupOtelExpressErrorHandler } = await import('./tracing.js');
+  const { connectDB } = await import('../../db.js');
   await connectDB();
   const app = express();
 
@@ -238,7 +169,11 @@ if (transportArg === '--stdio' || !transportArg) {
   app.use(McpRateLimit.createUnauthLimiter(MCP_PRODUCT));
   app.use(McpRateLimit.createSseOpenLimiter(MCP_PRODUCT));
   const authenticatedRequestLimiter = McpRateLimit.createAuthenticatedRequestLimiter(MCP_PRODUCT);
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
+  app.use((err, _req, res, next) => {
+    if (err.type !== 'entity.too.large') return next(err);
+    res.status(413).json({ code: 'payload_too_large', error: 'MCP JSON requests are limited to 2 MiB. Reduce the request size or edit the original file.' });
+  });
 
   // SSE endpoint
   const sseTransports = new Map();
@@ -249,15 +184,16 @@ if (transportArg === '--stdio' || !transportArg) {
       if (!authContext.ok) return sendAuthResponse(res, authContext.response);
 
       const projectId = req.headers['x-project-id'] || null;
-      const oauthClientId = authContext.tokenClaims?.client_name || authContext.tokenClaims?.client_id || null;
+      const scopeResponse = checkRequestScopes(authContext, null);
+      if (scopeResponse) return sendAuthResponse(res, scopeResponse);
       const authKey = sessionBindingKeyForContext(authContext);
       const rateLimitKey = McpRateLimit.getAuthContextRateLimitKey(MCP_PRODUCT, req, authContext);
-      const cacheKey = `${authKey}:${projectId || ''}`;
-      const { server, api } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, oauthClientId, cacheKey, rateLimitKey, toolProfile: resolveToolProfile(authContext) });
+      const { server, api, bootstrap } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, transport: 'sse', claims: authContext.tokenClaims, cacheKey: authKey, rateLimitKey, toolProfile: resolveToolProfile(authContext) });
       const transport = new SSEServerTransport('/messages', res);
       sseTransports.set(transport.sessionId, {
 		server,
 		api,
+		bootstrap,
 		transport,
 		authKey,
 		mode: authContext.mode,
@@ -270,8 +206,7 @@ if (transportArg === '--stdio' || !transportArg) {
 
       await server.connect(transport);
     } catch (err) {
-      recordException(err);
-      log.error({ err }, 'Error starting Streamient MCP SSE connection');
+      log.error({ status: err.status }, 'Error starting Streamient MCP SSE connection');
       if (!res.headersSent) {
         sendRequestError(res, err);
       }
@@ -296,13 +231,17 @@ if (transportArg === '--stdio' || !transportArg) {
       // outer OAuth token. Refresh it from this request's freshly validated
       // identity so long-lived SSE sessions never reuse a stale credential.
       if (authContext.mode === 'oauth') session.api.setAuth(authContext.apiAuth);
+      // Recheck membership and token revocation even for tools/list and ping.
+      const current = await resolveBootstrap(session.api, { needsProject: false });
+      if (['retrievalVersion', 'emailFeatureEnabled', 'gitSyncFeatureEnabled'].some(key => current[key] !== session.bootstrap[key])) {
+        return res.status(409).json({ error: 'Streamient capabilities changed. Reconnect before continuing.' });
+      }
       // express.json() has already consumed the request stream, so the parsed
       // body must be handed to the transport explicitly; otherwise it falls back
       // to getRawBody and fails with "stream is not readable".
       await session.transport.handlePostMessage(req, res, req.body);
     } catch (err) {
-      recordException(err);
-      log.error({ err }, 'Error handling Streamient MCP SSE message');
+      log.error({ status: err.status }, 'Error handling Streamient MCP SSE message');
       if (!res.headersSent) {
         sendRequestError(res, err);
       }
@@ -312,8 +251,15 @@ if (transportArg === '--stdio' || !transportArg) {
   // Streamable HTTP endpoint — stateless (no sessions)
   // Shared handler for all methods on /mcp and /mcp/app
   const handleMcp = (toolProfile = MCP_TOOL_PROFILES.FULL) => async (req, res) => {
-    const requestStart = Date.now();
-    const mcpMethod = req.body?.method || req.method;
+    const requestStart = performance.now();
+    // Stateless HTTP has no shared transport to receive a later cancellation notification.
+    const disconnect = new AbortController();
+    res.once('close', () => {
+      if (!res.writableFinished) disconnect.abort();
+    });
+    const method = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping'].includes(req.body?.method) ? req.body.method : req.method;
+    const metrics = { method, transport: 'streamable-http', tool_profile: toolProfile };
+    res.once('finish', () => logMcpRequest({ ...metrics, duration_ms: performance.now() - requestStart, status: res.statusCode, success: res.statusCode < 400 }));
     try {
       const authContext = authenticateHttpRequest(req);
       if (!authContext.ok) return sendAuthResponse(res, authContext.response);
@@ -323,36 +269,38 @@ if (transportArg === '--stdio' || !transportArg) {
 	if (scopeResponse) return sendAuthResponse(res, scopeResponse);
 
       const projectId = req.headers['x-project-id'] || null;
-      const oauthClientId = authContext.tokenClaims?.client_name || authContext.tokenClaims?.client_id || null;
       const effectiveProfile = resolveToolProfile(authContext, toolProfile);
-      const cacheKey = `${sessionBindingKeyForContext(authContext)}:${projectId || ''}`;
-      const { server, bootstrapMs, bootstrapCacheHit } = await createServer(authContext.apiAuth, { clientIp: McpRateLimit.getClientIp(req), projectId, oauthClientId, cacheKey, toolProfile: effectiveProfile, rateLimitKey });
+      const cacheKey = sessionBindingKeyForContext(authContext);
+      const claims = authContext.tokenClaims;
+      const userAgent = req.headers['user-agent'];
+      metrics.tool_profile = effectiveProfile;
+      const direct = req.method === 'POST' && directToolOptions(req.body, effectiveProfile, knownRetrievalVersion);
+      const { server, api, bootstrapMs, bootstrapCacheHit, registrationMs } = await createServer(authContext.apiAuth, {
+        clientIp: McpRateLimit.getClientIp(req), projectId, claims, userAgent, cacheKey, toolProfile: effectiveProfile, rateLimitKey,
+        direct, needsProject: needsDefaultProject(req.body), transport: metrics.transport, requestSignal: disconnect.signal,
+      });
+      const version = method === 'initialize' ? req.body.params?.clientInfo : null;
+      Object.assign(metrics, clientInfo({ claims, userAgent, version }), { bootstrap_ms: bootstrapMs, bootstrap_cache_hit: bootstrapCacheHit, registration_ms: registrationMs });
+      if (direct) {
+        // Defer committing HTTP headers until the authenticated endpoint replies.
+        // Local rejections (including SDK validation and limits) still need auth.
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+        await server.connect(transport);
+        const webRequest = new Request(new URL(req.path, 'http://localhost'), { method: 'POST', headers: req.headers });
+        const response = await transport.handleRequest(webRequest, { parsedBody: req.body });
+        if ((direct.directSearch && api.lastStatus === 404) || api.retrievalChanged) knownRetrievalVersion = undefined;
+        if (disconnect.signal.aborted) return;
+        if (!api.lastStatus) await api.get('/features');
+        if ([401, 403].includes(api.lastStatus)) return sendRequestError(res, { status: api.lastStatus });
+        return res.status(response.status).set(Object.fromEntries(response.headers)).send(Buffer.from(await response.arrayBuffer()));
+      }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
-      logMcpRequest({
-        method: mcpMethod,
-        transport: 'streamable-http',
-        duration_ms: Date.now() - requestStart,
-        bootstrap_ms: bootstrapMs,
-        bootstrap_cache_hit: bootstrapCacheHit,
-        tool_profile: effectiveProfile,
-        success: true,
-      });
     } catch (err) {
-      recordException(err);
-      log.error({ err }, 'Error handling Streamient MCP HTTP request');
-      logMcpRequest({
-        method: mcpMethod,
-        transport: 'streamable-http',
-        duration_ms: Date.now() - requestStart,
-        tool_profile: toolProfile,
-        success: false,
-        error: err?.message || 'unknown',
-      });
-      if (!res.headersSent) {
-        sendRequestError(res, err);
-      }
+      if (disconnect.signal.aborted) return;
+      if (!res.headersSent) sendRequestError(res, err);
+      else log.error({ status: err.status }, 'Error handling Streamient MCP response');
     }
   };
 

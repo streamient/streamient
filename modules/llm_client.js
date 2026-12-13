@@ -114,7 +114,8 @@ export async function hasLlmApiKey({ hostId = null, provider, scope = 'global', 
  *   purpose   - Managed model matrix slot: 'chat' | 'nlSearch' (default 'chat')
  *   thinkingLevel - Gemini thinking level override (minimal, low, medium, high)
  */
-export async function chatCompletion({ messages, stream = false, provider: providerOverride, model: modelOverride, maxTokens = 4096, hostId = null, scope = 'global', purpose = 'chat', thinkingLevel: thinkingLevelOverride }) {
+export async function chatCompletion({ messages, stream = false, provider: providerOverride, model: modelOverride, maxTokens = 4096, hostId = null, scope = 'global', purpose = 'chat', thinkingLevel: thinkingLevelOverride, signal }) {
+	signal?.throwIfAborted();
 	const { name, provider, apiKey, ctx, switched } = await resolveProvider(providerOverride, { hostId, scope, purpose });
 	// When we fell back to a different provider than requested, the configured
 	// model override was for the original provider — use the resolved provider's
@@ -141,8 +142,10 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		span.setAttribute('gen_ai.input.estimated_tokens', estimateMessageTokens(messages));
 		if (googleThinkingLevel) span.setAttribute('gen_ai.request.thinking_level', googleThinkingLevel);
 
+		const deadline = AbortSignal.timeout(120_000);
+		const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
 		if (name === 'google') {
-			const result = await googleChat({ messages, model, stream, apiKey, maxTokens, thinkingLevel: googleThinkingLevel });
+			const result = await googleChat({ signal: requestSignal, messages, model, stream, apiKey, maxTokens, thinkingLevel: googleThinkingLevel });
 			if (!stream) span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(result));
 			return result;
 		}
@@ -157,6 +160,7 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		if (reasoningEffort) body.reasoning_effort = reasoningEffort;
 		const response = await fetch(`${provider.baseUrl}/chat/completions`, {
 			method: 'POST',
+			signal: requestSignal,
 			headers: {
 				'Content-Type': 'application/json',
 				Authorization: `Bearer ${apiKey}`,
@@ -174,7 +178,9 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		if (stream) return response.body;
 
 		const data = await response.json();
-		const content = data.choices[0].message.content;
+		const choice = data?.choices?.[0];
+		const content = choice?.message?.content;
+		if (data?.error || choice?.finish_reason !== 'stop' || typeof content !== 'string' || !content.trim()) throw new Error('AI response stopped before completion');
 		span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(content));
 		if (data.usage) {
 			span.setAttribute('gen_ai.usage.input_tokens', data.usage.prompt_tokens || 0);
@@ -192,7 +198,7 @@ function estimateMessageTokens(messages = []) {
 	return messages.reduce((sum, message) => sum + estimateTextTokens(message.content), 0);
 }
 
-async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
+async function googleChat({ signal, messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
 	// Convert OpenAI format to Gemini format
 	const contents = messages
 		.filter((m) => m.role !== 'system')
@@ -213,6 +219,7 @@ async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, t
 	}
 
 	const response = await fetch(url, {
+		signal,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
@@ -226,14 +233,24 @@ async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, t
 	if (stream) return response.body;
 
 	const data = await response.json();
-	return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+	const candidate = data?.candidates?.[0];
+	const content = geminiText(candidate);
+	if (data?.error || candidate?.finishReason !== 'STOP' || !content.trim()) throw new Error('AI response stopped before completion');
+	return content;
+}
+
+function geminiText(candidate) {
+	const parts = candidate?.content?.parts;
+	if (!Array.isArray(parts)) return '';
+	return parts.filter((part) => part && !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
 }
 
 /**
  * Convenience: chat completion using the NL search model (lightweight, fast).
  */
-export async function nlSearchCompletion({ messages, maxTokens = 1024, hostId = null, scope = 'global' }) {
+export async function nlSearchCompletion({ signal, messages, maxTokens = 1024, hostId = null, scope = 'global' }) {
 	return chatCompletion({
+		signal,
 		messages,
 		provider: config.llm.nlSearchProvider,
 		model: config.llm.nlSearchModel,
@@ -247,8 +264,9 @@ export async function nlSearchCompletion({ messages, maxTokens = 1024, hostId = 
 /**
  * Convenience: chat completion using the main chat model (richer).
  */
-export async function chatModelCompletion({ messages, stream = false, maxTokens = 4096, hostId = null, scope = 'global' }) {
+export async function chatModelCompletion({ signal, messages, stream = false, maxTokens = 4096, hostId = null, scope = 'global' }) {
 	return chatCompletion({
+		signal,
 		messages,
 		stream,
 		provider: config.llm.chatProvider,
@@ -264,35 +282,38 @@ export async function chatModelCompletion({ messages, stream = false, maxTokens 
  * Parse an LLM streaming response body into an async iterator of text chunks.
  * Handles both OpenAI-compatible SSE and Google Gemini SSE formats.
  */
-export async function* parseStreamChunks(body, providerName) {
+export async function* parseStreamChunks(body) {
 	const decoder = new TextDecoder();
 	let buffer = '';
-	const isGoogle = providerName === 'google';
+	let finished = false;
+	let visible = false;
 
 	for await (const chunk of body) {
 		buffer += decoder.decode(chunk, { stream: true });
 		const lines = buffer.split('\n');
 		buffer = lines.pop() || '';
-
 		for (const line of lines) {
-			if (!line.startsWith('data: ')) continue;
-			const payload = line.slice(6).trim();
-			if (payload === '[DONE]') return;
-
-			try {
-				const json = JSON.parse(payload);
-				let text;
-				if (isGoogle) {
-					text = json.candidates?.[0]?.content?.parts?.[0]?.text || json.choices?.[0]?.delta?.content;
-				} else {
-					text = json.choices?.[0]?.delta?.content || json.candidates?.[0]?.content?.parts?.[0]?.text;
-				}
-				if (text) yield text;
-			} catch {
-				// skip malformed chunks
+			if (!line.startsWith('data:')) continue;
+			const payload = line.slice(5).trim();
+			if (payload === '[DONE]') {
+				if (!visible) throw new Error('AI response stopped before completion');
+				return;
 			}
+			if (!payload) continue;
+			const json = JSON.parse(payload);
+			if (json.error) throw new Error(json.error.message || 'AI provider stream failed');
+			const candidate = json.candidates?.[0];
+			const choice = json.choices?.[0];
+			const reason = candidate?.finishReason || choice?.finish_reason;
+			if (reason && reason.toLowerCase() !== 'stop') throw new Error('AI response stopped before completion');
+			if (reason) finished = true;
+			const text = choice?.delta?.content || geminiText(candidate);
+			if (text.trim()) visible = true;
+			if (text) yield text;
 		}
 	}
+	// Gemini closes after a finishReason. Compatible providers may send [DONE].
+	if (!finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
 }
 
 /**

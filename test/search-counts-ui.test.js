@@ -11,16 +11,23 @@ class CountsHarness {
 		this.cells = Array.from({ length: 4 }, () => ({ textContent: '9' }));
 		this.errors = [];
 		this.requests = [];
+		this.now = 0;
+		this.badge = { textContent: '3', classList: { toggle: (_, hidden) => { this.hidden = hidden; } } };
 		this.context = vm.createContext({
-			clearTimeout: () => {}, setTimeout: (callback) => { this.timer = callback; },
+			Date: { now: () => this.now, parse: Date.parse },
+			clearTimeout: () => {}, setTimeout: (callback, delay) => {
+				this.delay = delay;
+				this.timer = () => { this.timer = null; this.now += delay; return callback(); };
+			},
 			api: () => new Promise((resolve, reject) => this.requests.push({ resolve, reject })),
-			document: { querySelectorAll: () => [{ dataset: { id: 'source' }, querySelectorAll: () => this.cells }], getElementById: () => null },
+			document: { querySelectorAll: () => [{ dataset: { id: 'source' }, querySelectorAll: () => this.cells }], getElementById: id => id === 'trash-count-badge' ? this.badge : null },
 			showError: (message) => this.errors.push(message), console: { error: () => {} },
 		});
-		vm.runInContext(app.slice(app.indexOf('let countDebounce ='), app.indexOf('let trashDebounce =')), this.context);
+		vm.runInContext(app.slice(app.indexOf('const [refreshCounts, loadTrashCount]'), app.indexOf('// ---- Git Sync ----')), this.context);
 	}
 	refresh() { vm.runInContext('refreshCounts()', this.context); }
 	start() { this.refresh(); return this.timer(); }
+	trash() { vm.runInContext('loadTrashCount()', this.context); }
 }
 
 describe('incremental sidebar counts', () => {
@@ -57,17 +64,63 @@ describe('incremental sidebar counts', () => {
 	it('does not apply an out-of-order success or report an obsolete failure', async () => {
 		const ui = new CountsHarness();
 		const older = ui.start();
-		const newer = ui.start();
-		ui.requests[1].resolve({ source: { notes: 2, memory: 3, urls: 4, emails: 5 } });
-		await newer;
+		for (let i = 0; i < 10; i++) ui.refresh();
+		assert.equal(ui.timer, null);
 		ui.requests[0].resolve({});
 		await older;
+		const newer = ui.timer();
+		ui.requests[1].resolve({ source: { notes: 2, memory: 3, urls: 4, emails: 5 } });
+		await newer;
 		assert.deepEqual(ui.cells.map((cell) => cell.textContent), [2, 3, 4, 5]);
 		const stale = ui.start();
 		ui.refresh();
 		ui.requests[2].reject(new Error('Old request failed'));
 		await stale;
 		assert.equal(ui.errors.length, 0);
+	});
+	it('discards an obsolete Trash count and runs only one queued read', async () => {
+		const ui = new CountsHarness();
+		ui.trash();
+		const first = ui.timer();
+		for (let i = 0; i < 10; i++) ui.trash();
+		ui.requests[0].resolve({ count: 1 });
+		await first;
+		assert.equal(ui.badge.textContent, '3');
+		const last = ui.timer();
+		ui.requests[1].resolve({ count: 0 });
+		await last;
+		assert.equal(ui.timer, null);
+		assert.equal(ui.badge.textContent, '');
+		assert.equal(ui.hidden, true);
+	});
+	it('honors Retry-After across both counters and recovers without a new event', async () => {
+		const ui = new CountsHarness();
+		const first = ui.start();
+		ui.requests[0].reject({ status: 429, retryAfter: '4' });
+		await first;
+		assert.equal(ui.delay, 4000);
+		const retry = ui.timer;
+		ui.now += 500;
+		ui.trash();
+		assert.equal(ui.delay, 3500);
+		assert.equal(ui.cells[0].textContent, '9');
+		const next = retry();
+		ui.requests[1].resolve({ source: { notes: 5 } });
+		await next;
+		assert.equal(ui.cells[0].textContent, 5);
+		assert.deepEqual(ui.errors, []);
+	});
+	it('backs off twice on persistent rate limits and keeps the last good count', async () => {
+		const ui = new CountsHarness();
+		ui.trash();
+		for (const delay of [300, 1000, 2000]) {
+			assert.equal(ui.delay, delay);
+			const pending = ui.timer();
+			ui.requests.at(-1).reject({ status: 429 });
+			await pending;
+		}
+		assert.equal(ui.timer, null);
+		assert.equal(ui.badge.textContent, '3');
 	});
 	it('refreshes each successful search batch, including partial success, without a socket or reload', async () => {
 		const events = [];

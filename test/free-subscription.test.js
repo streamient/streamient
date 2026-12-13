@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import config from '../config.js';
+import { User } from '../model/user.js';
 import {
 	buildFreeSubscriptionParams,
 	cancelFreeSubscriptionForUser,
@@ -71,27 +72,135 @@ describe('buildFreeSubscriptionParams', () => {
 });
 
 describe('ensureFreeSubscriptionForAccountHolder', () => {
+	const owner = { _id: 'user-1', stripe_customer_id: 'host-1', host_id: 'host-1' };
+
 	function makeStripe({ existing = [] } = {}) {
-		const calls = { list: [], create: [] };
+		const calls = { list: [], create: [], cancel: [] };
+		const remote = new Map();
 		return {
-			calls,
+			calls, remote,
 			subscriptions: {
 				list: async (params) => {
 					calls.list.push(params);
 					return { data: existing };
 				},
-				create: async (params) => {
-					calls.create.push(params);
-					return { id: 'sub_free_new' };
+				create: async (params, { idempotencyKey } = {}) => {
+					calls.create.push({ params, idempotencyKey });
+					const key = idempotencyKey || calls.create.length;
+					if (!remote.has(key)) remote.set(key, { id: 'sub_free_' + (remote.size + 1) });
+					return remote.get(key);
 				},
+				cancel: async (id) => calls.cancel.push(id),
 			},
 		};
 	}
 
 	function makeUserModel() {
+		const state = { ...owner };
 		const updates = [];
-		return { updates, findByIdAndUpdate: async (id, update) => updates.push({ id, update }) };
+		return {
+			state, updates,
+			findOneAndUpdate(filter, update) {
+				assert.equal(filter._id, state._id);
+				assert.equal(filter.stripe_customer_id, state.stripe_customer_id);
+				updates.push(update);
+				let matched;
+				if (Array.isArray(update)) {
+					matched = !state.stripe_subscription_id || !filter.$or[1].subscription_status.$nin.includes(state.subscription_status);
+					if (matched && !state.stripe_free_subscription_id) state.stripe_free_subscription_attempt ??= update[0].$set.stripe_free_subscription_attempt.$cond[2].$ifNull[1].$literal;
+				} else {
+					matched = filter.$or[0]['stripe_free_subscription_attempt.key'] === state.stripe_free_subscription_attempt?.key || filter.$or[1].stripe_free_subscription_id === state.stripe_free_subscription_id;
+					if (matched) {
+						Object.assign(state, update.$set);
+						for (const field in update.$unset) delete state[field];
+					}
+				}
+				const value = matched ? { ...state } : null;
+				return { select() { return this; }, lean: async () => value };
+			},
+			findById: () => ({ select() { return this; }, lean: async () => ({ ...state }) }),
+			updateOne(filter, update) {
+				if (filter.stripe_free_subscription_id === state.stripe_free_subscription_id) {
+					for (const field in update.$unset) delete state[field];
+				}
+			},
+		};
 	}
+
+	it('shares one creation across requests that all see an empty Stripe list', async () => {
+		const stripe = makeStripe();
+		const userModel = makeUserModel();
+		const ids = await Promise.all(Array.from({ length: 8 }, () => ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel })));
+
+		assert.equal(stripe.calls.list.length, 8);
+		assert.equal(stripe.remote.size, 1);
+		assert.ok(stripe.calls.create[0].idempotencyKey);
+		assert.deepEqual([...new Set(ids)], ['sub_free_1']);
+		assert.equal(await ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel }), 'sub_free_1');
+		assert.equal(stripe.calls.list.length, 8);
+	});
+
+	it('retries a lost response using the same key and original parameters', async () => {
+		const stripe = makeStripe();
+		const userModel = makeUserModel();
+		const create = stripe.subscriptions.create;
+		stripe.subscriptions.create = async (...args) => {
+			await create(...args);
+			throw new Error('response lost');
+		};
+		await assert.rejects(ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel }), /response lost/);
+		assert.ok(userModel.state.stripe_free_subscription_attempt.key);
+		const user = new User({ stripe_free_subscription_attempt: userModel.state.stripe_free_subscription_attempt });
+		assert.ok(user.stripe_free_subscription_attempt.key);
+		assert.equal(user.toSafe().stripe_free_subscription_attempt, undefined);
+		stripe.subscriptions.create = create;
+		await ensureFreeSubscriptionForAccountHolder({ ...owner }, { host_id: 'changed' }, { stripe, userModel });
+		assert.deepEqual(stripe.calls.create[1], stripe.calls.create[0]);
+		assert.equal(stripe.remote.size, 1);
+		assert.equal(userModel.state.stripe_free_subscription_attempt, undefined);
+	});
+
+	it('rotates after cancellation and ignores a delayed result from the previous attempt', async () => {
+		const stripe = makeStripe();
+		const userModel = makeUserModel();
+		const ensure = () => ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel });
+		const create = stripe.subscriptions.create;
+		const pause = Promise.withResolvers();
+		const started = Promise.withResolvers();
+		stripe.subscriptions.create = async (...args) => {
+			const subscription = await create(...args);
+			started.resolve();
+			await pause.promise;
+			return subscription;
+		};
+		const delayed = ensure();
+		await started.promise;
+		stripe.subscriptions.create = create;
+		assert.equal(await ensure(), 'sub_free_1');
+		await cancelFreeSubscriptionForUser(owner._id, { stripe, userModel });
+		assert.equal(await ensure(), 'sub_free_2');
+		assert.notEqual(stripe.calls.create.at(-1).idempotencyKey, stripe.calls.create[0].idempotencyKey);
+		pause.resolve();
+		assert.equal(await delayed, null);
+		assert.equal(userModel.state.stripe_free_subscription_id, 'sub_free_2');
+		assert.deepEqual(stripe.calls.cancel, ['sub_free_1']);
+	});
+
+	it('skips a stale free request after upgrade and cancels an in-flight creation if the upgrade wins', async () => {
+		const stripe = makeStripe();
+		const userModel = makeUserModel();
+		const ensure = () => ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel });
+		const create = stripe.subscriptions.create;
+		stripe.subscriptions.create = async (...args) => {
+			Object.assign(userModel.state, { stripe_subscription_id: 'sub_paid', subscription_status: 'active' });
+			return create(...args);
+		};
+		assert.equal(await ensure(), null);
+		assert.deepEqual(stripe.calls.cancel, ['sub_free_1']);
+		assert.equal(userModel.state.stripe_free_subscription_id, undefined);
+		assert.equal(await ensure(), null);
+		assert.equal(stripe.calls.create.length, 1);
+	});
 
 	it('creates the free subscription and stores only its id on the user', async () => {
 		const user = { _id: 'user-1', host_id: 'host-1', stripe_customer_id: 'host-1', subscription_status: 'incomplete' };
@@ -100,12 +209,12 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 
 		const id = await ensureFreeSubscriptionForAccountHolder(user, { host_id: 'host-1' }, { stripe, userModel });
 
-		assert.equal(id, 'sub_free_new');
-		assert.equal(user.stripe_free_subscription_id, 'sub_free_new');
+		assert.equal(id, 'sub_free_1');
+		assert.equal(user.stripe_free_subscription_id, 'sub_free_1');
 		assert.deepEqual(stripe.calls.list[0], { customer: 'host-1', price: 'price_free', status: 'active', limit: 1 });
 		assert.equal(stripe.calls.create.length, 1);
 		// Never touches subscription_status / stripe_subscription_id.
-		assert.deepEqual(userModel.updates, [{ id: 'user-1', update: { stripe_free_subscription_id: 'sub_free_new' } }]);
+		assert.deepEqual(userModel.state, { ...owner, stripe_free_subscription_id: 'sub_free_1' });
 	});
 
 	it('reuses an existing active free subscription instead of creating one', async () => {
@@ -148,7 +257,7 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 		}
 		// A canceled paid subscription no longer blocks tracking.
 		const canceled = { _id: 'user-1', stripe_customer_id: 'host-1', stripe_subscription_id: 'sub_paid', subscription_status: 'canceled' };
-		assert.equal(await ensureFreeSubscriptionForAccountHolder(canceled, null, { stripe: makeStripe(), userModel: makeUserModel() }), 'sub_free_new');
+		assert.equal(await ensureFreeSubscriptionForAccountHolder(canceled, null, { stripe: makeStripe(), userModel: makeUserModel() }), 'sub_free_1');
 	});
 
 	it('returns null when the user has no Stripe customer', async () => {
@@ -163,8 +272,8 @@ describe('cancelFreeSubscriptionForUser', () => {
 		const updates = [];
 		return {
 			updates,
-			findById: () => ({ select: async () => user }),
-			findByIdAndUpdate: async (id, update) => updates.push({ id, update }),
+			findById: () => ({ select() { return this; }, lean: async () => user }),
+			updateOne: async (filter, update) => updates.push({ filter, update }),
 		};
 	}
 
@@ -175,7 +284,7 @@ describe('cancelFreeSubscriptionForUser', () => {
 
 		assert.equal(await cancelFreeSubscriptionForUser('user-1', { stripe, userModel }), true);
 		assert.deepEqual(canceled, ['sub_free_1']);
-		assert.deepEqual(userModel.updates, [{ id: 'user-1', update: { $unset: { stripe_free_subscription_id: '' } } }]);
+		assert.deepEqual(userModel.updates, [{ filter: { _id: 'user-1', stripe_free_subscription_id: 'sub_free_1' }, update: { $unset: { stripe_free_subscription_id: '' } } }]);
 	});
 
 	it('tolerates already-canceled or missing subscriptions', async () => {

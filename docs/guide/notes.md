@@ -13,13 +13,29 @@ Notes are rich-text documents for capturing ideas, meeting notes, research, or a
 
 Click **New Note** to open the editor. Notes support rich-text formatting — headings, lists, bold, italic, code blocks, and more. Give each note a title and start writing.
 
+When you edit a plain-text note created by an assistant, the editor opens with its saved text. Wait for the note to load before saving or deleting it.
+
+If someone or an assistant changes the note while you edit, Streamient keeps your draft open. Copy your changes, reopen the latest version and apply the edits you still need.
+
+### Editing on mobile
+
+On mobile, editing a note preserves images and checklist items. Separate tags with commas and put double quotes around a tag that contains a comma, such as `"Paris, France"`. The editor locks the fields while it saves. If the save fails, you can edit your draft and try again.
+
+You can edit plain-text notes created by an assistant on mobile. The editor opens with the saved text and line breaks. After you reconnect, the app removes deleted notes from your list in batches.
+
+If another person saves or deletes the note while you edit, Streamient keeps your draft on the device. Copy your changes before reopening the latest version. Update the mobile app if it asks for a note version when you save.
+
+Notes linked to Obsidian are read-only on mobile. Edit the original Markdown in Obsidian to preserve its formatting and metadata.
+
 ### Tags
 
-Add tags to organize and group your notes. Tags are also used by the [Knowledge Graph](/guide/graph) to automatically discover connections between items that share the same tags.
+Separate tags with commas. Use double quotes to keep a comma inside a tag. For example, `travel, "Paris, France"` creates two tags. Tags are also used by the [Knowledge Graph](/guide/graph) to automatically discover connections between items that share the same tags.
 
 ### Project Assignment
 
-Every note belongs to a project. Switch projects in the sidebar to filter your view, or reassign a note to a different project from the editor.
+Every note belongs to a project. Opening a related note from another project and editing it keeps it in its original project. To move a note, select it in the list and choose **Move**.
+
+When you select all notes, check the project and the total before you move, copy or delete them. New notes stay outside the selection. If someone changes a selected note, review its latest version and select it again before retrying.
 
 ### Search
 
@@ -27,17 +43,21 @@ Notes are indexed in Typesense for both full-text and semantic search. Search by
 
 ### Import Files
 
-Drag and drop PDFs, Word documents, or plain text files onto the Notes page to create notes from existing documents. See the [Import guide](/guide/import) for supported formats.
+Drag and drop PDFs, DOCX documents, or plain text files onto the Notes page to create notes from existing documents. See the [Import guide](/guide/import) for supported formats.
 
 ### Links
 
-Connect a note to other items — memories, URLs, or other notes. Open a note, scroll to the **Links** section, and search for the item you want to connect. Links appear as badges that you can click to navigate between connected items.
+Connect a note to other items — memories, URLs, or other notes. Open **Related**, search for an item, select it and click **Save**. If a link fails to save, click **Save** again to retry the failed changes. The note you already saved stays in place.
 
 These manual links show up in the [Knowledge Graph](/guide/graph) alongside tag-based and semantic connections.
 
 ### Batch Operations
 
 Select multiple notes using the checkboxes to move them between projects or send them to trash in bulk.
+
+The sidebar updates the Trash count after you move or restore items. If you reach the request limit, Streamient keeps the last counts and retries automatically.
+
+**Empty Trash** permanently removes items that were in the trash when you started. Items trashed during cleanup stay in the trash, including items you restored and trashed again. If search, graph or vault cleanup stops midway, Streamient retries the remaining work automatically.
 
 ### Browser Extension
 

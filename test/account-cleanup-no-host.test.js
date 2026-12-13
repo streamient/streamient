@@ -9,6 +9,7 @@ const HOST_SCOPED_MODELS = [
 	'Url',
 	'CrawlState',
 	'CrawlPublication',
+	'TrashCleanup',
 	'Email',
 	'Project',
 	'GraphLink',

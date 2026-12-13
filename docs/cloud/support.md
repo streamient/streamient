@@ -19,9 +19,6 @@ Streamient Cloud targets 99.9% uptime for all paid plans. See your plan details 
 
 ## Data Export
 
-Account owners and admins can export data at any time from **Settings > Export**. Exports include:
+Account owners and admins can request a ZIP file in **Settings > Export**. It contains JSON files for notes, memories, URLs, emails and knowledge graph links.
 
-- Notes (Markdown)
-- Memories (JSON)
-- URLs and metadata (JSON)
-- Knowledge Graph links (JSON)
+Download the file as soon as it is ready. The link expires after 24 hours. You can download it from Settings even if the notification email has not been sent. If the link expires, request a new export.

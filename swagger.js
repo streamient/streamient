@@ -1,4 +1,40 @@
 import { avatarStyleValues } from './modules/avatar.js';
+const conversationPage = { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, description: 'Page 1 contains the latest 200 messages. Increase page to load older messages.' };
+function conversationPageResponse(timestamp) {
+	return { description: 'Messages in chronological order within the page', content: { 'application/json': { schema: { type: 'object', properties: { messages: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, role: { type: 'string' }, message: { type: 'string' }, timestamp } } }, has_more: { type: 'boolean' } } } } } };
+}
+const recordVersion = { type: 'string', format: 'date-time', description: 'Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits.' };
+const textRangeParameters = [
+    { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Unicode code point offset.' },
+    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 } },
+];
+const compactWrite = { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return saved URL metadata without extracted text or rendered HTML.' };
+const publicProjects = { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Return only active project IDs, names, colors and default status.' };
+const writeReceipt = { name: 'mcp', in: 'query', schema: { type: 'string', enum: ['compact'] }, description: 'Use compact to get a write receipt without the record body.' };
+const batchSelection = {
+    count: { type: 'integer', minimum: 0 },
+    selected_at: { type: 'string', format: 'date-time' },
+    selection_token: { type: 'string', description: 'Copy this value and the matching count and timestamp from GET /batch/count.' },
+};
+
+function batchRequest(action) {
+    const properties = {
+        type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] },
+        ids: { type: 'array', items: { type: 'string' }, description: 'Explicit selection. Omit for select-all.' },
+        expected_updated_at: { type: 'object', additionalProperties: recordVersion, description: 'Map each selected ID to the edit timestamp you reviewed. Required for explicit moves and deletions.' },
+        visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Return outcomes for these IDs. Pass an empty array for counts only.' },
+        all: { type: 'boolean', description: 'Set true only for a reviewed selection from GET /batch/count.' },
+        filterProject: { type: 'string', description: 'Pass the same source project used to count items.' },
+        ...batchSelection,
+    };
+    if (action !== 'delete') properties.project = { type: 'string', description: 'Destination project ID' };
+    const oneOf = [
+        { required: action === 'copy' ? ['ids'] : ['ids', 'expected_updated_at'], properties: { all: { type: 'boolean', enum: [false] } } },
+        { required: ['all', ...Object.keys(batchSelection)], properties: { all: { type: 'boolean', enum: [true] } }, not: { required: ['ids'] } },
+    ];
+    return { required: true, content: { 'application/json': { schema: { type: 'object', properties, required: action === 'delete' ? ['type'] : ['type', 'project'], oneOf } } } };
+}
+
 const swaggerSpec = {
     openapi: '3.0.3',
     info: {
@@ -293,6 +329,7 @@ const swaggerSpec = {
                     _id: { type: 'string' },
                     title: { type: 'string' },
                     content: { type: 'string' },
+                    sync_warning: { type: 'string', readOnly: true, description: 'MCP reads return the current note without Markdown during a pending vault export. Read again after sync before editing Markdown.' },
                     markdown_content: { type: 'string', readOnly: true, description: 'Original Markdown, including frontmatter, when include_markdown=true for an Obsidian-synced note.' },
                     project: { type: 'string' },
                     host_id: { type: 'string' },
@@ -362,6 +399,7 @@ const swaggerSpec = {
                     html_content: { type: 'string', description: 'Sanitized HTML email body. Remote image URLs are stored on data-st-remote-src until explicitly loaded by a client.' },
                     html_content_has_remote_images: { type: 'boolean' },
                     attachment_text_content: { type: 'string' },
+                    attachment_text: { type: 'object', properties: { text: { type: 'string' }, offset: { type: 'integer' }, total_chars: { type: 'integer' }, has_more: { type: 'boolean' }, next_offset: { type: 'integer', nullable: true } } },
                     excerpt: { type: 'string', description: 'Compact list excerpt. Typesense-backed list rows return this without Mongo hydration.' },
                     display_date: { type: 'string', format: 'date-time', nullable: true, description: 'Message display date using createdAt before updatedAt fallback.' },
                     thread_latest: { type: 'object', nullable: true, additionalProperties: true, description: 'Newest non-trash email in this connected thread when included by list responses for display sender/date/excerpt.' },
@@ -443,7 +481,7 @@ const swaggerSpec = {
                     repo_url: { type: 'string' },
                     branch: { type: 'string' },
                     auth_token: { type: 'string', description: 'Masked — never returned in full' },
-                    sync_interval: { type: 'integer' },
+                    sync_interval: { type: 'integer', minimum: 5 },
                     enabled: { type: 'boolean' },
                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], description: 'read_only imports only; read_write also exports back to git' },
                     notes_path: { type: 'string' },
@@ -451,7 +489,7 @@ const swaggerSpec = {
                     sync_path: { type: 'string' },
                     trash_on_delete: { type: 'boolean' },
                     commit_sync_enabled: { type: 'boolean' },
-                    commit_history_days: { type: 'integer' },
+                    commit_history_days: { type: 'integer', minimum: 1 },
                     last_commit_synced_at: { type: 'string', format: 'date-time', nullable: true },
                     last_commit_sha: { type: 'string' },
                     last_sync_status: { type: 'string', enum: ['success', 'failed', 'in_progress'], nullable: true },
@@ -801,6 +839,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Projects'],
                 summary: 'List projects',
+                parameters: [publicProjects],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { projects: { type: 'array', items: { $ref: '#/components/schemas/Project' } } } } } } },
                 },
@@ -822,7 +861,7 @@ const swaggerSpec = {
 	            get: {
                 tags: ['Projects'],
                 summary: 'Get a project',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, publicProjects],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { project: { $ref: '#/components/schemas/Project' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1243,6 +1282,7 @@ const swaggerSpec = {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } }, required: ['title'] } } },
                 },
+                parameters: [writeReceipt],
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
                 },
@@ -1261,14 +1301,14 @@ const swaggerSpec = {
             put: {
                 tags: ['Notes'],
                 summary: 'Update a note',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Title and tags come from this frontmatter when supplied.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
-                    409: { description: 'Obsidian-synced content requires markdown_content; returns code markdown_required.', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, code: { type: 'string' } } } } } },
+                    409: { description: 'The record changed (stale_record) or synced content requires Markdown (markdown_required).', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, code: { type: 'string' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1318,6 +1358,7 @@ const swaggerSpec = {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } }, required: ['title'] } } },
                 },
+                parameters: [writeReceipt],
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { memory: { $ref: '#/components/schemas/Memory' } } } } } },
                 },
@@ -1336,13 +1377,14 @@ const swaggerSpec = {
             put: {
                 tags: ['Memories'],
                 summary: 'Update a memory',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { memory: { $ref: '#/components/schemas/Memory' } } } } } },
+                    409: { description: 'The record changed. Read it again before editing.' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1391,7 +1433,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Emails'],
                 summary: 'List emails',
-                description: 'Typesense-backed mailbox results grouped by thread_key and ordered by email created date descending. Mongo is used for detail, thread, and write paths only.',
+                description: 'Returns one message per thread, newest first. With mcp=true and continuation=true, follow next_cursor or next_page while has_more is true. Keep the same limit and filters.',
                 parameters: [
                     { $ref: '#/components/parameters/page' },
                     { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0 }, description: 'Explicit number of current matching records to skip; overrides page and keeps incremental lists aligned after insertions/removals' },
@@ -1407,6 +1449,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Emails'],
                 summary: 'Ingest an email (raw or parsed)',
+                description: 'Repeat deliveries preserve the saved message and mailbox. A link_warning means the email was saved but some thread links failed after retry.',
                 requestBody: {
                     required: true,
                     content: {
@@ -1426,6 +1469,7 @@ const swaggerSpec = {
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
                     400: { description: 'Invalid payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'The message already exists in another project or a concurrent import saved it. MCP retries return email_in_trash for a matching message in Trash.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -1448,9 +1492,17 @@ const swaggerSpec = {
 	            get: {
 	                tags: ['Emails'],
                 summary: 'Get an email',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Omit raw attachment text.' },
+                    { name: 'include_attachment_text', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return a window of extracted attachment text.' },
+                    { name: 'attachment_offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Requires include_attachment_text. Counts Unicode code points.' },
+                    { name: 'attachment_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 }, description: 'Requires include_attachment_text.' },
+                    { name: 'attachment_only', in: 'query', schema: { type: 'boolean' }, description: 'Requires include_attachment_text. Returns only IDs and the attachment section.' },
+                ],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { email: { $ref: '#/components/schemas/Email' } } } } } },
+                    400: { description: 'Invalid attachment window' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -1483,15 +1535,23 @@ const swaggerSpec = {
             get: {
                 tags: ['Emails'],
                 summary: 'Get thread by message references',
-	                parameters: [
-	                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
-	                    { name: 'order', in: 'query', required: false, schema: { type: 'string', enum: ['asc', 'desc'], default: 'asc' } },
-	                ],
-	                responses: {
-	                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { thread: { type: 'array', items: { $ref: '#/components/schemas/Email' } } } } } } },
-	                },
-	            },
-	        },
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'order', in: 'query', schema: { type: 'string', enum: ['asc', 'desc'], default: 'asc' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Return one page of message summaries.' },
+                    { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
+                    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+                    { name: 'thread_snapshot', in: 'query', schema: { type: 'boolean' }, description: 'With mcp=true, reuse a validated thread order when available.' },
+                ],
+                responses: {
+                    200: { description: 'Full conversation or a page of summaries with mcp=true', content: { 'application/json': { schema: { type: 'object', properties: { thread: { oneOf: [
+                        { type: 'array', items: { $ref: '#/components/schemas/Email' } },
+                        { type: 'object', properties: { emails: { type: 'array', items: { type: 'object' } }, page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer' }, has_more: { type: 'boolean' } } },
+                    ] } } } } } },
+                    400: { description: 'Invalid page or limit' },
+                },
+            },
+        },
         '/emails/search': {
             post: {
                 tags: ['Emails'],
@@ -1524,12 +1584,13 @@ const swaggerSpec = {
             post: {
                 tags: ['URLs'],
                 summary: 'Save a URL',
+                parameters: [compactWrite],
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' }, screenshot_data_url: { type: 'string', description: 'Optional browser-captured screenshot data URL for authenticated or paywalled pages.' } }, required: ['url'] } } },
                 },
                 responses: {
-                    201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' } } } } } },
+                    201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { duplicate: { type: 'boolean' }, url: { $ref: '#/components/schemas/Url' } } } } } },
                     200: { description: 'URL already saved', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, duplicate: { type: 'boolean' } } } } } },
                 },
             },
@@ -1538,7 +1599,7 @@ const swaggerSpec = {
             get: {
                 tags: ['URLs'],
                 summary: 'Get a URL',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                parameters: [{ name: 'full_metadata', in: 'query', schema: { type: 'boolean', default: false }, description: 'Include complete editable metadata in a windowed MCP read.' }, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Supply offset or limit for a section of text with has_more, total_chars and next_offset.' }, ...textRangeParameters],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1547,15 +1608,16 @@ const swaggerSpec = {
             put: {
                 tags: ['URLs'],
                 summary: 'Update a URL',
-                description: 'Set crawl_enabled to false to stop URL path crawling and remove crawled page documents for this URL from the pages index.',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                description: 'Save a new URL to change the address. Set crawl_enabled to false to stop crawling and remove crawled pages. When cleanup_pending is true, the edit succeeded and the indexer will retry cleanup.',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed when crawling was disabled.' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'The record changed since the last read, or the edit changes its address. Save a different address as a new URL.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
@@ -1588,12 +1650,27 @@ const swaggerSpec = {
                 },
             },
         },
+        '/vault-files/{id}': {
+            get: {
+                tags: ['Obsidian Sync'],
+                summary: 'Read extracted text from a vault file',
+                description: 'Use the ID from a vault_files search hit. Follow next_offset while has_more is true. Markdown sources use their own record endpoints.',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, ...textRangeParameters],
+                responses: {
+                    200: { description: 'File metadata, text_content, offset, total_chars, next_offset and has_more.' },
+                    400: { description: 'Invalid ID or text range.' },
+                    404: { description: 'Vault file not found.' },
+                },
+            },
+        },
         '/urls/{id}/pages/{pageId}': {
             get: {
                 tags: ['URLs'],
                 summary: 'Get indexed crawled-page text',
                 description: 'Returns one crawled page with its full indexed text reconstructed from ordered, overlapping Typesense chunks.',
                 parameters: [
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Use offset and limit to return a section with next_offset and has_more.' },
+                    ...textRangeParameters,
                     { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
                     { name: 'pageId', in: 'path', required: true, schema: { type: 'string' } },
                 ],
@@ -1608,10 +1685,10 @@ const swaggerSpec = {
             post: {
                 tags: ['URLs'],
                 summary: 'Resync crawled URL pages',
-                description: 'Deletes existing crawled page documents for this URL, then starts URL path crawling in the background.',
+                description: 'Starts a background crawl. Existing pages remain searchable until their replacements are ready.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 responses: {
-                    200: { description: 'Resync started', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed before resync.' } } } } } },
+                    200: { description: 'Resync started', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted_pages: { type: 'integer', description: 'Always zero. Starting a resync preserves the existing pages.' } } } } } },
                     400: { description: 'Crawling disabled', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
@@ -1656,13 +1733,13 @@ const swaggerSpec = {
             get: {
                 tags: ['Batch'],
                 summary: 'Get total item count for select-all',
-                description: 'Returns the total number of items of a given type, optionally filtered by project. Uses Typesense for performance.',
+                description: 'Review active records of one type, optionally within a project. Use the database count, timestamp and selection token together for a select-all action.',
                 parameters: [
                     { name: 'type', in: 'query', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { name: 'project', in: 'query', schema: { type: 'string' }, description: 'Filter by project ID' },
                 ],
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { count: { type: 'integer' } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: batchSelection, required: Object.keys(batchSelection) } } } },
                 },
             },
         },
@@ -1671,11 +1748,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch delete items',
                 description: 'Moves items to trash. Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, but outcomes/success_ids/deleted_ids include only requested visible IDs. failed_count is exact; failed details are capped at 1000 and failures_truncated identifies omitted failures. Saved items with deferred Obsidian synchronization are counted as successes and reported in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, delete all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by project ID when all=true' } }, required: ['type'] } } },
-                },
+                requestBody: batchRequest('delete'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, deleted_ids: { type: 'array', items: { type: 'string' }, description: 'Successfully deleted URL IDs, when type is urls.' } } } } } },
                 },
             },
@@ -1685,11 +1761,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch move items to a project',
                 description: 'Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, while outcomes/success_ids/urls include only requested visible IDs. failed_count is exact; failed details are capped at 1000 with failures_truncated. Saved items with deferred Obsidian synchronization remain successes and appear in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, move all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by source project ID when all=true' }, project: { type: 'string' } }, required: ['type', 'project'] } } },
-                },
+                requestBody: batchRequest('move'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, moved: { type: 'integer' }, urls: { type: 'array', items: { $ref: '#/components/schemas/Url' }, description: 'Successfully moved URLs, when type is urls.' } } } } } },
                 },
             },
@@ -1699,11 +1774,10 @@ const swaggerSpec = {
                 tags: ['Batch'],
                 summary: 'Batch copy items to a project',
                 description: 'Legacy responses are limited to 1000 items before any mutation. Supply visible_ids (at most 1000 unique IDs, including an empty array) for larger selections: exact counts cover all items, while outcomes/success_ids/urls include only requested visible IDs. failed_count is exact; failed details are capped at 1000 with failures_truncated. Saved items with deferred Obsidian synchronization remain successes and appear in warning_count/warnings.',
-                requestBody: {
-                    required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] }, ids: { type: 'array', items: { type: 'string' } }, visible_ids: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string' }, description: 'Opt into bounded response payloads for large batches; include IDs currently displayed, or an empty array for counts only' }, all: { type: 'boolean', description: 'When true, copy all items of the given type (ids is ignored)' }, filterProject: { type: 'string', description: 'Filter by source project ID when all=true' }, project: { type: 'string' } }, required: ['type', 'project'] } } },
-                },
+                requestBody: batchRequest('copy'),
                 responses: {
+                    400: { description: 'Invalid selection or missing record versions' },
+                    409: { description: 'Refresh the selection and review it again before retrying.' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, copied: { type: 'integer' }, urls: { type: 'array', items: { $ref: '#/components/schemas/Url' }, description: 'Newly copied URLs, when type is urls.' } } } } } },
                 },
             },
@@ -1755,13 +1829,15 @@ const swaggerSpec = {
         '/search/knowledge': {
             post: {
                 tags: ['Search'],
-                summary: 'Search knowledge (notes + memories + URLs + emails + pages)',
+                summary: 'Search notes, memories, URLs, emails, pages and vault files',
+                description: 'Set options.mcp to true for compact results, mode, max_results and cursor. Inline types cannot expand explicit MCP types. For capped searches across collections, send next_cursor as cursor with the same filters and limits instead of page. Restart after five minutes.',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, project_id: { type: 'string', description: 'Filter by project (optional)' }, per_page: { type: 'integer', description: 'Results per collection (default 5)' }, options: { type: 'object' } }, required: ['query'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, project_id: { type: 'string', description: 'Filter by project (optional)' }, per_page: { type: 'integer', description: 'Results per collection (default 5)' }, mode: { type: 'string', enum: ['keyword', 'semantic'] }, max_results: { type: 'integer', minimum: 1, maximum: 100 }, cursor: { type: 'string', maxLength: 1024 }, options: { type: 'object', properties: { mcp: { type: 'boolean' } } } }, required: ['query'] } } },
                 },
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { results: { type: 'object' } } } } } },
+                    409: { description: 'Search changed or returned an incomplete page. Restart at page 1.' },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { results: { type: 'object' }, next_cursor: { type: 'string' } } } } } },
                 },
             },
         },
@@ -2248,10 +2324,10 @@ const swaggerSpec = {
             post: {
                 tags: ['AI Chat'],
                 summary: 'AI-powered chat with streaming SSE response',
-                description: 'Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. A final "done" event contains metadata (conversation_id, results, action, display_in).',
+                description: 'Same intent classification as POST /chat, but streams the answer as Server-Sent Events. For stats and analysis intents, LLM tokens are streamed incrementally. For search/conversation/action intents, the answer is sent as a single token event. Only a "done" event confirms completion. It contains metadata (conversation_id, results, action, display_in).',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string', description: 'User message or query' }, conversation_id: { type: 'string', description: 'Continue an existing conversation (optional)' }, project_id: { type: 'string', description: 'Scope search/actions to a project (optional)' } }, required: ['query'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { web_search: { type: 'boolean', default: false, description: 'Return search_filters and let the web panel fetch matches once. Only applies to searches.' }, query: { type: 'string', description: 'User message or query' }, conversation_id: { type: 'string', description: 'Continue an existing conversation (optional)' }, project_id: { type: 'string', description: 'Scope search/actions to a project (optional)' } }, required: ['query'] } } },
                 },
                 responses: {
                     200: {
@@ -2266,9 +2342,22 @@ const swaggerSpec = {
             get: {
                 tags: ['AI Chat'],
                 summary: 'List recent conversations',
-                parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', default: 10 } }],
+                parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 10 } }],
                 responses: {
+                    503: { description: 'Conversation history unavailable' },
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { conversations: { type: 'array', items: { type: 'object', properties: { conversation_id: { type: 'string' }, title: { type: 'string' }, timestamp: { type: 'integer' } } } } } } } } },
+                },
+            },
+        },
+        '/chat/conversations/{id}/messages': {
+            get: {
+                tags: ['AI Chat'],
+                summary: 'Read a page of conversation messages',
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, conversationPage],
+                responses: {
+                    200: conversationPageResponse({ type: 'integer' }),
+                    400: { description: 'Invalid conversation ID or page' },
+                    503: { description: 'Conversation unavailable' },
                 },
             },
         },
@@ -2278,6 +2367,8 @@ const swaggerSpec = {
                 summary: 'Delete a conversation',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 responses: {
+                    400: { description: 'Invalid conversation ID' },
+                    500: { description: 'Deletion failed or could not be confirmed' },
                     200: { description: 'Deleted', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } } },
                 },
             },
@@ -2287,7 +2378,7 @@ const swaggerSpec = {
                 tags: ['AI Chat'],
                 summary: 'AI-powered chat search (legacy)',
                 deprecated: true,
-                description: 'Deprecated. Use POST /chat instead.',
+                description: 'Use POST /chat or /chat/stream. Legacy streams send JSON text events, then [DONE] on success or an error event on failure.',
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, stream: { type: 'boolean', description: 'Enable SSE streaming' } }, required: ['query'] } } },
@@ -2304,7 +2395,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Trash'],
                 summary: 'List trashed items',
-                description: 'Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending.',
+                description: 'Typesense-backed mixed trash listing for notes, memories, URLs, and emails. Exact totals count only chunk_index 0 anchor documents from one tenant-scoped multi-search. Items are sorted by trashed_at descending. Keep the exact trashed_at and updatedAt timestamps, including milliseconds, for permanent deletion.',
                 parameters: [
                     { name: 'type', in: 'query', schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { $ref: '#/components/parameters/page' },
@@ -2356,12 +2447,16 @@ const swaggerSpec = {
             delete: {
                 tags: ['Trash'],
                 summary: 'Permanently delete a trashed item',
-                description: 'Idempotent. Always removes the requested Typesense source ID and returns success when Mongo already removed the record.',
+                description: 'Idempotent. Copy both timestamps from the selected GET /trash item. If the item changed, refresh Trash and ask the user to confirm again.',
                 parameters: [
                     { name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } },
                     { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'trashed_at', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
+                    { name: 'updatedAt', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
                 ],
                 responses: {
+                    400: { description: 'Invalid ID or missing or invalid timestamps' },
+                    409: { description: 'The item changed. Nothing was deleted.' },
                     200: { description: 'Deleted or already absent', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'boolean' }, already_missing: { type: 'boolean' } } } } } },
                 },
             },
@@ -2383,12 +2478,23 @@ const swaggerSpec = {
             post: {
                 tags: ['Trash'],
                 summary: 'Batch permanently delete trashed items',
+                description: 'Copy each ID, type (_type), trashed_at and updatedAt from GET /trash. All deletions commit together. Already absent items count separately. If an item changed, refresh Trash and confirm the selection again.',
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, id: { type: 'string' } } } } }, required: ['items'] } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { items: { type: 'array', minItems: 1, items: {
+                        type: 'object', required: ['type', 'id', 'trashed_at', 'updatedAt'],
+                        properties: {
+                            type: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] },
+                            id: { type: 'string' },
+                            trashed_at: { type: 'string', format: 'date-time' },
+                            updatedAt: { type: 'string', format: 'date-time' },
+                        },
+                    } } }, required: ['items'] } } },
                 },
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' } } } } } },
+                    400: { description: 'Invalid or duplicate selection. Nothing was deleted.' },
+                    409: { description: 'An item changed. Nothing was deleted.' },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, already_missing: { type: 'integer' } } } } } },
                 },
             },
         },
@@ -2420,8 +2526,13 @@ const swaggerSpec = {
         '/links/{itemId}': {
             get: {
                 tags: ['Graph'],
-                summary: 'Get all links for an item',
-                parameters: [{ name: 'itemId', in: 'path', required: true, schema: { type: 'string' } }],
+                summary: 'Get direct links for an item',
+                parameters: [
+                    { name: 'itemId', in: 'path', required: true, schema: { type: 'string' } },
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Return one page of links, newest first.' },
+                    { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, description: 'Page number when mcp=true.' },
+                    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 }, description: 'Page size when mcp=true.' },
+                ],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { links: { type: 'array', items: { $ref: '#/components/schemas/GraphLink' } } } } } } },
                 },
@@ -2432,13 +2543,16 @@ const swaggerSpec = {
                 tags: ['Graph'],
                 summary: 'Get the knowledge graph data (nodes and edges)',
                 parameters: [
+                    { name: 'mcp', in: 'query', schema: { type: 'boolean', default: false }, description: 'Apply node and edge limits.' },
+                    { name: 'node_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 100 } },
+                    { name: 'edge_limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 200 } },
                     { name: 'project_id', in: 'query', schema: { type: 'string' }, description: 'Filter by project' },
                     { name: 'include_tags', in: 'query', schema: { type: 'string', default: 'true' }, description: 'Include tag-based edges' },
                     { name: 'include_semantic', in: 'query', schema: { type: 'string', default: 'false' }, description: 'Include semantic similarity edges' },
                     { name: 'semantic_threshold', in: 'query', schema: { type: 'number', default: 0.7 }, description: 'Semantic similarity threshold' },
                 ],
                 responses: {
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'object' } }, edges: { type: 'array', items: { type: 'object' } }, metadata: { type: 'object', properties: { partial: { type: 'boolean' }, failed_sources: { type: 'array', items: { type: 'string' } }, truncated: { type: 'boolean' }, node_limit: { type: 'integer' }, total_nodes: { type: 'integer', nullable: true }, nodes_truncated: { type: 'boolean' }, edge_limit: { type: 'integer' }, edges_truncated: { type: 'boolean' }, tags_truncated: { type: 'boolean' }, semantic_truncated: { type: 'boolean' } } } } } } } },
                 },
             },
         },
@@ -2579,7 +2693,8 @@ const swaggerSpec = {
                                 schema: {
                                     type: 'object',
                                     properties: {
-                                        status: { type: 'string', nullable: true },
+                                        status: { type: 'string', nullable: true, description: 'Only ready includes a download token. Request a new export if expired.' },
+                                        email_sent: { type: 'boolean', description: 'A notification send was recorded.' },
                                         error: { type: 'string' },
                                         expires_at: { type: 'string', format: 'date-time' },
                                         token: { type: 'string' },
@@ -2635,13 +2750,13 @@ const swaggerSpec = {
                                     branch: { type: 'string', default: 'main' },
                                     auth_token: { type: 'string', description: 'Personal access token (stored encrypted)' },
                                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], default: 'read_only', description: 'read_only (default) imports only; read_write also exports notes/memories back to git' },
-                                    sync_interval: { type: 'integer', default: 10, description: 'Sync interval in minutes (min 5)' },
+                                    sync_interval: { type: 'integer', minimum: 5, default: 10, description: 'Sync interval in minutes (min 5)' },
                                     notes_path: { type: 'string', default: 'notes', description: 'Directory mapped to notes' },
                                     memories_path: { type: 'string', default: 'memories', description: 'Directory mapped to memories' },
                                     sync_path: { type: 'string', default: '/', description: 'Subfolder within repo to sync' },
                                     trash_on_delete: { type: 'boolean', default: true },
                                     commit_sync_enabled: { type: 'boolean', default: true, description: 'Import git commits as memories' },
-                                    commit_history_days: { type: 'integer', default: 90, description: 'Days of commit history to backfill on first sync' },
+                                    commit_history_days: { type: 'integer', minimum: 1, default: 90, description: 'Days of commit history to backfill on first sync' },
                                 },
                                 required: ['repo_url'],
                             },
@@ -2680,7 +2795,7 @@ const swaggerSpec = {
                                     repo_url: { type: 'string' },
                                     branch: { type: 'string' },
                                     auth_token: { type: 'string' },
-                                    sync_interval: { type: 'integer' },
+                                    sync_interval: { type: 'integer', minimum: 5 },
                                     enabled: { type: 'boolean' },
                                     sync_mode: { type: 'string', enum: ['read_only', 'read_write'], description: 'read_only imports only; read_write also exports back to git' },
                                     notes_path: { type: 'string' },
@@ -2688,7 +2803,7 @@ const swaggerSpec = {
                                     sync_path: { type: 'string' },
                                     trash_on_delete: { type: 'boolean' },
                                     commit_sync_enabled: { type: 'boolean' },
-                                    commit_history_days: { type: 'integer' },
+                                    commit_history_days: { type: 'integer', minimum: 1 },
                                 },
                             },
                         },
@@ -2696,7 +2811,9 @@ const swaggerSpec = {
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repo: { $ref: '#/components/schemas/GitRepo' } } } } } },
+                    400: { description: 'Invalid repository settings' },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'Repository is syncing or linked records prevent a source change' },
                 },
             },
             delete: {
@@ -2706,6 +2823,7 @@ const swaggerSpec = {
                 responses: {
                     200: { description: 'Deleted', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } } },
                     404: { description: 'Not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    409: { description: 'Repository is syncing' },
                 },
             },
         },
@@ -2713,7 +2831,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Git Sync'],
                 summary: 'Trigger manual sync',
-                description: 'Immediately syncs the git repo (pull + push). Returns when complete unless background is true.',
+                description: 'Pulls changes and can move imported records to Trash. Only read_write repositories push commits. Set background to true to start the sync and check the status endpoint for the outcome.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
                 requestBody: {
                     required: false,
@@ -2843,6 +2961,10 @@ const mobileErrorResponses = {
 	403: { description: 'Insufficient OAuth scope or tenant access' },
 };
 
+const mobileTypeFilter = { name: 'type', in: 'query', description: 'Use all or a comma-separated list of notes, memories, urls and emails. Repeated types count once. Unknown types return 400.', schema: { type: 'string' } };
+const mobilePageLimit = { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } };
+const mobileRecordKeys = { type: 'array', maxItems: 100, items: { type: 'string', example: 'notes:507f1f77bcf86cd799439011' } };
+
 Object.assign(swaggerSpec.paths, {
 	'/mobile/bootstrap': {
 		get: { tags: ['Mobile'], summary: 'Bootstrap the saved mobile account', security: mobileReadSecurity, responses: { ...mobileErrorResponses, 200: { description: 'User, projects, feature flags, and changes cursor' } } },
@@ -2856,18 +2978,29 @@ Object.assign(swaggerSpec.paths, {
 	'/mobile/records': {
 		get: {
 			tags: ['Mobile'], summary: 'List the stable-cursor unified record feed', security: mobileReadSecurity,
-			parameters: [{ name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }, { name: 'type', in: 'query', schema: { type: 'string', enum: ['all', 'notes', 'memories', 'urls', 'emails'] } }, { name: 'cursor', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } }],
+			parameters: [{ name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }, mobileTypeFilter, { name: 'cursor', in: 'query', schema: { type: 'string' } }, mobilePageLimit],
 			responses: { ...mobileErrorResponses, 200: { description: 'Newest-updated records', content: { 'application/json': { schema: { type: 'object', properties: { records: { type: 'array', items: { $ref: '#/components/schemas/MobileRecordSummary' } }, next_cursor: { type: 'string', nullable: true } } } } } } },
 		},
 	},
 	'/mobile/records/changes': {
-		get: { tags: ['Mobile'], summary: 'Fetch incremental record changes after reconnect', security: mobileReadSecurity, parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Idempotent upsert/delete change list and next cursor' } } },
+		get: {
+			tags: ['Mobile'], summary: 'Fetch record changes after reconnect', security: mobileReadSecurity,
+			parameters: [{ name: 'cursor', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', schema: { type: 'string' } }, mobileTypeFilter, mobilePageLimit],
+			responses: { ...mobileErrorResponses, 200: { description: 'Apply each change by key. Ignore deletes older than the local record. Follow next_cursor while has_more is true. Git imports retain their historical dates. When supports_reconcile is true, check loaded keys for permanent deletions.' } },
+		},
+	},
+	'/mobile/records/reconcile': {
+		post: {
+			tags: ['Mobile'], summary: 'Check loaded records for removals from a project', security: mobileReadSecurity,
+			requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['project_id', 'keys'], properties: { project_id: { type: 'string' }, keys: { ...mobileRecordKeys, minItems: 1 } } } } } },
+			responses: { ...mobileErrorResponses, 200: { description: 'Keys no longer visible in this project', content: { 'application/json': { schema: { type: 'object', required: ['missing'], properties: { missing: mobileRecordKeys } } } } } },
+		},
 	},
 	'/mobile/records/{type}/{id}': {
 		get: { tags: ['Mobile'], summary: 'Get a mobile record detail', security: mobileReadSecurity, parameters: [{ name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['notes', 'memories', 'urls', 'emails'] } }, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Record detail' }, 404: { description: 'Record not found' } } },
 	},
 	'/mobile/search': {
-		get: { tags: ['Mobile'], summary: 'Search active or all projects', security: mobileReadSecurity, parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', schema: { type: 'string' } }, { name: 'all_projects', in: 'query', schema: { type: 'boolean' } }, { name: 'type', in: 'query', schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Normalized search results' } } },
+		get: { tags: ['Mobile'], summary: 'Search active or all projects', security: mobileReadSecurity, parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string' } }, { name: 'project_id', in: 'query', schema: { type: 'string' } }, { name: 'all_projects', in: 'query', schema: { type: 'boolean' } }, { name: 'type', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 50 } }], responses: { ...mobileErrorResponses, 200: { description: 'Normalized search results' } } },
 	},
 	'/mobile/notes': {
 		post: { tags: ['Mobile'], summary: 'Create a note', security: mobileWriteSecurity, requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['project_id'], properties: { project_id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } } } } }, responses: { ...mobileErrorResponses, 201: { description: 'Note created' } } },
@@ -2876,7 +3009,7 @@ Object.assign(swaggerSpec.paths, {
 		get: { tags: ['Mobile'], summary: 'List available note and memory tags', security: mobileReadSecurity, parameters: [{ name: 'project_id', in: 'query', schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Sorted unique tags' } } },
 	},
 	'/mobile/notes/{id}': {
-		put: { tags: ['Mobile'], summary: 'Update an editable note', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } }, responses: { ...mobileErrorResponses, 200: { description: 'Note updated' }, 404: { description: 'Note not found' } } },
+		put: { tags: ['Mobile'], summary: 'Update an editable note', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['expected_updated_at'], properties: { expected_updated_at: recordVersion, project_id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } } } } }, responses: { ...mobileErrorResponses, 200: { description: 'Note updated' }, 409: { description: 'Note changed, was deleted, or requires Markdown editing' } } },
 	},
 	'/mobile/urls': {
 		post: { tags: ['Mobile'], summary: 'Save an HTTP(S) URL', security: mobileWriteSecurity, requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['url', 'project_id'], properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, project_id: { type: 'string' } } } } } }, responses: { ...mobileErrorResponses, 201: { description: 'URL saved' } } },
@@ -2904,7 +3037,7 @@ Object.assign(swaggerSpec.paths, {
 		get: { tags: ['Mobile AI'], summary: 'List the signed-in user’s AI conversation history', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50 } }], responses: { ...mobileErrorResponses, 200: { description: 'Newest conversations first' } } },
 	},
 	'/mobile/chat/conversations/{id}/messages': {
-		get: { tags: ['Mobile AI'], summary: 'Read one scoped AI conversation', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Oldest-to-newest conversation messages' } } },
+		get: { tags: ['Mobile AI'], summary: 'Read one scoped AI conversation', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, conversationPage], responses: { ...mobileErrorResponses, 200: conversationPageResponse({ type: 'string', format: 'date-time' }) } },
 	},
 	'/mobile/profile': {
 		get: { tags: ['Mobile'], summary: 'Get the mobile profile', security: mobileReadSecurity, responses: { ...mobileErrorResponses, 200: { description: 'Profile' } } },
@@ -3050,7 +3183,7 @@ swaggerSpec.components.schemas.SearchSelectionItem = {
 	properties: { id: { type: 'string' }, type: { type: 'string' }, version: { type: 'string' }, ticket: { type: 'string', description: 'Server-issued selection signature bound to tenant, record version and filters.' } },
 };
 for (const [path, summary, schema] of [
-	['/search/results', 'Paginated selectable search results', { $ref: '#/components/schemas/SearchFilters' }],
+	['/search/results', 'Paginated selectable search results', { allOf: [{ $ref: '#/components/schemas/SearchFilters' }, { type: 'object', properties: { compact: { type: 'boolean', default: false, description: 'Keep items and HTML but omit the duplicate grouped results.' } } }] }],
 	['/search/selection', 'Resolve every matching record into a fixed selection', { $ref: '#/components/schemas/SearchFilters' }],
 	['/search/actions', 'Apply an action to selected records', { type: 'object', required: ['filters', 'items', 'action'], properties: { filters: { $ref: '#/components/schemas/SearchFilters' }, items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/SearchSelectionItem' } }, action: { type: 'string', enum: ['move', 'add_tags', 'remove_tags', 'trash'] }, project_id: { type: 'string', description: 'Destination for move; must belong to the current tenant.' }, tags: { type: 'array', items: { type: 'string' }, description: 'Tags to add or remove.' } } }],
 	['/search/item', 'Reconcile one search result after an item event', { type: 'object', required: ['type', 'id', 'filters'], properties: { type: { type: 'string' }, id: { type: 'string' }, filters: { $ref: '#/components/schemas/SearchFilters' } } }],
@@ -3079,4 +3212,44 @@ for (const path of ['/chat', '/chat/stream']) {
 }
 swaggerSpec.paths['/chat'].post.responses[400] = { description: 'Invalid search filters or missing query' };
 swaggerSpec.paths['/counts'].get.responses[500] = { description: 'Counts unavailable; retain previously displayed counts. Successful responses contain MongoDB record totals per project and are not cached.' };
+const mcpQuery = { name: 'mcp', in: 'query', schema: { type: 'boolean' }, description: 'Use the MCP projection.' };
+const mcpWindow = swaggerSpec.paths['/urls/{id}'].get.parameters.filter(({ name }) => ['offset', 'limit'].includes(name));
+for (const collection of ['notes', 'memories', 'emails', 'urls']) {
+	const path = '/' + collection;
+	const detail = swaggerSpec.paths[path + '/{id}'];
+	const remove = detail.delete;
+	swaggerSpec.paths[path + '/{id}/guarded'] = {
+		delete: {
+			tags: remove.tags,
+			summary: remove.summary + ' if unchanged',
+			parameters: [...remove.parameters, { name: 'expected_updated_at', in: 'query', required: true, schema: recordVersion, description: recordVersion.description }],
+			responses: { ...remove.responses, 400: { description: 'Missing or invalid timestamp' }, 409: { description: 'stale_record. Read the record again before deleting.' } },
+		},
+	};
+	if (collection === 'urls') continue;
+	if (collection !== 'emails') detail.get.parameters.push(mcpQuery);
+	detail.get.parameters.push(...mcpWindow);
+	detail.get.description = (detail.get.description || '') + ' With mcp=true, pass offset or limit for a Unicode text window. Follow next_offset while has_more is true.' + (collection === 'emails' ? ' Body pagination is inside body_text. Omit body parameters for attachment_only.' : ' Omit both for a full read.');
+	if (collection === 'emails') continue;
+	const create = swaggerSpec.paths[path].post;
+	const body = create.requestBody.content['application/json'].schema;
+	const properties = { ...body.properties, tags: { type: 'array', items: { type: 'string', maxLength: 200 } }, idempotency_key: { type: 'string', minLength: 1, maxLength: 128 } };
+	if (collection === 'notes') properties.text_content = { type: 'string' };
+	else properties.source = { type: 'string' };
+	swaggerSpec.paths[path + '/idempotent'] = {
+		post: {
+			tags: create.tags,
+			summary: create.summary + ' with a retry key',
+			parameters: [{ name: 'X-MCP-Client', in: 'header', required: true, schema: { type: 'string' } }, { name: 'mcp', in: 'query', schema: { type: 'string', enum: ['compact'] } }],
+			requestBody: { required: true, content: { 'application/json': { schema: { ...body, properties, required: [...body.required, 'idempotency_key'] } } } },
+			responses: { ...create.responses, 200: { description: 'Replay of the same input. Returns the existing item with duplicate set to true.' }, 409: { description: 'Key reused with different input or original record unavailable.' } },
+		},
+	};
+}
+const emailList = swaggerSpec.paths['/emails'].get;
+emailList.parameters.push(mcpQuery, { name: 'continuation', in: 'query', schema: { type: 'boolean' } }, { name: 'cursor', in: 'query', schema: { type: 'string', format: 'uuid' }, description: 'Use instead of page or offset. Expires after two minutes.' });
+emailList.responses[409] = { description: 'invalid_email_cursor. Restart at page 1.' };
+Object.assign(emailList.responses[200].content['application/json'].schema.properties, { has_more: { type: 'boolean' }, next_cursor: { type: 'string', nullable: true }, next_page: { type: 'integer', nullable: true } });
+swaggerSpec.paths['/emails'].post.parameters = [mcpQuery, { name: 'return_full', in: 'query', schema: { type: 'boolean' }, description: 'Use false with mcp=true to request a compact receipt.' }];
+
 export default swaggerSpec;

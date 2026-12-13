@@ -25,4 +25,18 @@ describe('trash API contract', () => {
 		assert.match(swaggerSpec.paths['/trash/{type}/{id}'].delete.description, /Idempotent/);
 		assert.equal(swaggerSpec.paths['/trash/{type}/{id}'].delete.responses[404], undefined);
 	});
+
+	it('requires both exact timestamps for each permanent deletion', () => {
+		const single = swaggerSpec.paths['/trash/{type}/{id}'].delete;
+		const batch = swaggerSpec.paths['/trash/batch/delete'].post;
+		const item = batch.requestBody.content['application/json'].schema.properties.items.items;
+		for (const key of ['trashed_at', 'updatedAt']) {
+			assert.ok(single.parameters.some(field => field.name === key && field.required));
+			assert.ok(item.required.includes(key));
+		}
+		for (const operation of [single, batch]) {
+			assert.ok(operation.responses[400]);
+			assert.ok(operation.responses[409]);
+		}
+	});
 });

@@ -36,9 +36,23 @@ export class StreamientMcpClient {
 		// into URLs, command output, cached metadata, or MCP arguments.
 		const headers = { Authorization: `Token ${this.token}` };
 		if (this.projectId) headers['X-Project-Id'] = this.projectId;
-		const transport = new StreamableHTTPClientTransport(this.server, { requestInit: { headers } });
-		await this.client.connect(transport);
-		this.connected = true;
+		const initialization = new AbortController();
+		// The SDK's initialize request timeout does not cover the initialized notification.
+		const timer = setTimeout(() => initialization.abort(), this.timeoutMs);
+		const transport = new StreamableHTTPClientTransport(this.server, {
+			requestInit: { headers },
+			fetch: (url, options) => {
+				if (this.connected) return fetch(url, options);
+				const signal = AbortSignal.any([initialization.signal, options.signal].filter(Boolean));
+				return fetch(url, { ...options, signal });
+			},
+		});
+		try {
+			await this.client.connect(transport, { timeout: this.timeoutMs });
+			this.connected = true;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	async listTools() {

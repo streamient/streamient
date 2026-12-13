@@ -12,6 +12,12 @@ Most MCP clients can be connected in about a minute. Use Cloud for the fastest p
 - A running Streamient instance
 - For stdio only: a personal access token (generate in **Settings → Access Tokens**)
 
+## Check the connected tools
+
+In Codex or Claude, reconnect after upgrading Streamient. Check `tools/list` for the parameters available on the selected endpoint. Use the exact field names, such as `project_id` and `expected_updated_at`. The server rejects unknown fields.
+
+The initialization response includes `capabilities.experimental["streamient/retrieval"].version`. Version 1 supports scoped search options, page and vault reads, and guarded edits. Version 2 adds search cursors and email attachment windows. Version 3 adds limits for URL text, threads and graphs. Version 4 supports attachment-only reads, paginated links and compact write receipts. Version 5 adds plain text windows for notes, memories and email, retry keys for creates, guarded deletes and email list cursors. Reconnect Codex or Claude after an upgrade. Check for `limit` on `read_note` and `idempotency_key` on `create_note`. On an older connection, use only the fields it advertises and supports. Upgrade the API and MCP server together if you see `unsupported_retrieval_version`.
+
 ## Authentication
 
 Streamient supports two ways to authenticate. **OAuth 2.1 is recommended** — use a personal access token only for stdio setups, scripts, or clients that don't support OAuth.
@@ -78,9 +84,11 @@ The client discovers Streamient's OAuth endpoints from this URL automatically, o
 > If a client ever asks for the authorization server manually, it's `https://app.streamient.com/oauth` — but you normally never need to enter it. See [ChatGPT field mapping](#chatgpt-field-mapping) for the full list of manual values.
 
 == Self-Hosted
+Run this command in the configured server environment with MongoDB and rate limiting available.
+
 ```bash
-env 'ACCESS-TOKEN'=your-access-token API_BASE_URL=https://your-instance.com MCP_BASE_URL=https://mcp.your-instance.com \
-node apps/mcp/server.js --transport http --port 3002
+PORT=3002 API_BASE_URL=https://your-instance.com MCP_BASE_URL=https://mcp.your-instance.com \
+node apps/mcp/server.js --http
 ```
 
 The server will listen at `http://localhost:3002/mcp` for Streamable HTTP connections and `http://localhost:3002/sse` for SSE connections.
@@ -207,9 +215,15 @@ When using the HTTP or SSE transport, pass your credentials as headers instead o
 - `X-Project-Id: <project-id>` — optional, overrides the default project
 :::
 
+## API compatibility
+
+Upgrade the API and MCP server together. Reconnect Codex or Claude to reload the available tools. Older APIs can still supply a default project through `GET /projects`. The adapter rejects version checks, advanced search options and bounded reads when the API cannot honor them.
+
+Local stdio uses process-local limits. The defaults allow three regular calls and one heavy call at a time, with up to 30 heavy calls per minute. The existing `MCP_RATE_LIMIT_ENABLED`, `MCP_RATE_LIMIT_WINDOW_MS`, `MCP_TOOL_CONCURRENCY`, `MCP_HEAVY_TOOL_CONCURRENCY` and `MCP_HEAVY_TOOL_PER_MINUTE` settings override these defaults.
+
 ## Default Project
 
-On startup, the MCP server calls `GET /projects` and picks the project with `is_default: true`. Create tools fall back to this project when `project_id` is omitted.
+When you omit `project_id` on a create call, the tool uses your default project. Stdio and SSE resolve it during startup through `GET /features?default_project=1`. HTTP requests skip project lookup when the tool does not need a default.
 
 Set `PROJECT-ID` (passed via `env` for stdio) or the `X-Project-Id` header (HTTP/SSE) to override this behavior.
 

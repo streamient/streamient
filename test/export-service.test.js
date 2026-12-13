@@ -54,3 +54,27 @@ test('export migration is explicit, repairs duplicate admissions, and can repeat
 	assert.deepEqual(calls, [['drop', 'expires_at_1'], ['fail', ['old']], ['admission']]);
 	assert.deepEqual((await migrateExportIndexes({ db, apply: true })).ttl_indexes, []);
 });
+
+test('orphan cleanup protects only the exact published archive or current attempt', async (t) => {
+	cleanupMocks(t, []);
+	const base = 'export-tenant-a-' + '1'.repeat(64);
+	const names = ['a', 'b', 'c', 'd', 'e'].map((id) => base + '.' + id.repeat(36) + '.zip');
+	const [ready, active, orphan, abandoned, fresh] = names.map((name) => path.join(EXPORT_DIR, name));
+	const files = [ready, active, active + '.part', orphan, abandoned + '.part', fresh];
+	const removed = [];
+	const checked = [];
+	t.mock.method(fs, 'readdir', async () => files.map((file) => ({ isFile: () => true, name: path.basename(file) })));
+	t.mock.method(fs, 'stat', async (file) => ({ mtimeMs: file === fresh ? Date.now() : 0 }));
+	t.mock.method(fs, 'unlink', async (file) => removed.push(file));
+	Export.findOneAndUpdate = async ({ host_id, $or }) => {
+		assert.equal(host_id, 'tenant-a');
+		const [{ file_path }, { attempt_path, status }] = $or;
+		assert.equal(status, 'processing');
+		assert.equal(attempt_path, file_path.replace(/\.part$/, ''));
+		checked.push(file_path);
+		return file_path === ready || attempt_path === active;
+	};
+	await cleanupExpiredExports();
+	assert.deepEqual(removed, [orphan, abandoned + '.part']);
+	assert.deepEqual(checked, files.slice(0, -1));
+});

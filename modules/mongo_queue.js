@@ -254,7 +254,7 @@ export class MongoWorker {
 				const release = hostId ? await acquireTenantWork(hostId) : null;
 				try {
 					// Cancellation must settle the handler before capacity, tenant protection, or retries are released.
-					await this.handler({ id: claimed._id, data: claimed.data, attempts: claimed.attempts, maxAttempts: claimed.max_attempts, signal: controller.signal, assertOwnership, isOwner, withOwnership });
+					await this.handler({ id: claimed._id, dedupKey: claimed.dedup_key, data: claimed.data, attempts: claimed.attempts, maxAttempts: claimed.max_attempts, signal: controller.signal, assertOwnership, isOwner, withOwnership });
 					controller.signal.throwIfAborted();
 				} finally { if (release) await release(); }
 				const completion = await col.updateOne(claimFilter, { $set: { status: STATUS.COMPLETED, updated_at: new Date(), completed_at: new Date() }, $unset: { claim_owner: '', lease_expires_at: '' } });

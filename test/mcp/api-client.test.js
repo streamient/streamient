@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { ApiClient } from '../../apps/mcp/lib/api-client.js';
 
@@ -80,6 +81,21 @@ describe('ApiClient', () => {
         assert.equal(req.headers.authorization, 'Bearer fresh-bridge-token');
     });
 
+    it('keeps the upstream deadline when a caller supplies a signal', async (t) => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        const deadline = t.mock.method(AbortSignal, 'timeout', () => timeout(5));
+        t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+            await delay(1000, null, { signal });
+            assert.fail('The upstream request should have timed out');
+        });
+
+        const caller = new AbortController();
+        const api = new ApiClient(backendUrl, 'token');
+        await assert.rejects(api.get('/test', caller.signal), (error) => error.cause?.name === 'TimeoutError');
+        assert.deepEqual(deadline.mock.calls[0].arguments, [30000]);
+        assert.equal(caller.signal.aborted, false);
+    });
+
     it('strips trailing slash from baseUrl', () => {
         const api = new ApiClient('http://localhost:3000/', 'tok');
         assert.equal(api.baseUrl, 'http://localhost:3000');
@@ -124,13 +140,13 @@ describe('ApiClient', () => {
         );
     });
 
-    it('includes response body in error message', async () => {
+    it('omits response bodies and paths from errors', async () => {
         const api = new ApiClient(backendUrl, 'tok');
         await assert.rejects(
             () => api.get('/fail-500'),
             (err) => {
                 assert.ok(err.message.includes('500'));
-                assert.ok(err.message.includes('Internal error'));
+                assert.doesNotMatch(err.message, /Internal error|fail-500/);
                 return true;
             },
         );

@@ -5,7 +5,9 @@ import { memoryTools } from './memory.js';
 import { noteTools } from './notes.js';
 import { applyToolProfile, MCP_TOOL_PROFILES } from './profile.js';
 import { projectTools } from './projects.js';
+import { MCP_RETRIEVAL_VERSION } from './retrieval.js';
 import { urlTools } from './urls.js';
+import { vaultFileTools } from './vault-files.js';
 
 /**
  * Build the single Streamient MCP tool catalog used by every transport profile.
@@ -17,14 +19,16 @@ export function createMcpToolCatalog(api, {
 	emailFeatureEnabled = true,
 	gitSyncFeatureEnabled = true,
 	toolProfile = MCP_TOOL_PROFILES.FULL,
+	retrievalVersion = MCP_RETRIEVAL_VERSION,
 } = {}) {
 	const tools = {
-		...noteTools(api, defaultProjectId),
-		...memoryTools(api, defaultProjectId),
-		...urlTools(api, defaultProjectId),
-		...(emailFeatureEnabled ? emailTools(api, defaultProjectId) : {}),
-		...projectTools(api),
-		...graphTools(api),
+		...noteTools(api, defaultProjectId, retrievalVersion),
+		...memoryTools(api, defaultProjectId, retrievalVersion),
+		...urlTools(api, defaultProjectId, retrievalVersion),
+		...(retrievalVersion >= 1 ? vaultFileTools(api) : {}),
+		...(emailFeatureEnabled ? emailTools(api, defaultProjectId, retrievalVersion) : {}),
+		...projectTools(api, retrievalVersion),
+		...graphTools(api, retrievalVersion),
 		...(gitSyncFeatureEnabled ? gitSyncTools(api, defaultProjectId) : {}),
 	};
 	return applyToolProfile(tools, toolProfile);

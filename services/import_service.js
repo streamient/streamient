@@ -6,10 +6,10 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('import');
 const MAX_EXTRACTED_CHARACTERS = 1_500_000;
+const TRUNCATION_WARNING = '[Imported content truncated after bounded extraction.]';
 
 const PDF_TYPES = ['application/pdf'];
 const WORD_TYPES = [
-    'application/msword',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ];
 
@@ -28,10 +28,13 @@ const BINARY_TYPES = new Set([
 
 /**
  * Dispatch to the right extractor based on detected mime type.
- * Returns { text, html } — html may be same as text for plain files.
+ * Returns { text, html, truncated }.
  */
 export async function extractText(filePath, mimeType, originalName, { signal } = {}) {
     signal?.throwIfAborted();
+    if (mimeType === 'application/x-cfb' || mimeType === 'application/msword') {
+        throw new Error('Legacy Office files are unsupported. Convert Word documents to DOCX or PDF before importing.');
+    }
     // Reject known binary types early with a clear message
     if (BINARY_PREFIXES.some((p) => mimeType.startsWith(p)) || BINARY_TYPES.has(mimeType)) {
         throw new Error('File is binary and cannot be imported as a note');
@@ -53,27 +56,29 @@ export async function extractText(filePath, mimeType, originalName, { signal } =
  */
 async function extractPdfContent(filePath, signal) {
 	return new Promise((resolve, reject) => {
-		const process = spawn('pdftotext', ['-layout', filePath, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
-		const abort = () => process.kill('SIGKILL');
+		const child = spawn('pdftotext', ['-layout', filePath, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
+		const abort = () => child.kill('SIGKILL');
 		signal?.addEventListener('abort', abort, { once: true });
 		if (signal?.aborted) abort();
 		let text = '';
 		let stderr = '';
 		let truncated = false;
-		process.stdout.setEncoding('utf8');
-		process.stdout.on('data', (chunk) => {
-			if (text.length >= MAX_EXTRACTED_CHARACTERS) return;
+		child.stdout.setEncoding('utf8');
+		child.stdout.on('data', (chunk) => {
 			const remaining = MAX_EXTRACTED_CHARACTERS - text.length;
 			text += chunk.slice(0, remaining);
 			if (chunk.length > remaining) truncated = true;
 		});
-		process.stderr.setEncoding('utf8');
-		process.stderr.on('data', (chunk) => { if (stderr.length < 4000) stderr += chunk.slice(0, 4000 - stderr.length); });
-		process.on('error', reject);
-		process.on('close', (code) => {
+		child.stderr.setEncoding('utf8');
+		child.stderr.on('data', (chunk) => { if (stderr.length < 4000) stderr += chunk.slice(0, 4000 - stderr.length); });
+		let spawnError;
+		child.on('error', (error) => { spawnError = error; });
+		child.on('close', (code, exitSignal) => {
 			signal?.removeEventListener('abort', abort);
 			if (signal?.aborted) return reject(signal.reason);
-			if (code && !text) return reject(new Error(stderr.trim() || `PDF extraction failed with exit code ${code}`));
+			if (spawnError) return reject(spawnError);
+			if (exitSignal) return reject(new Error(stderr.trim() || `PDF extraction terminated by ${exitSignal}`));
+			if (code !== 0) return reject(new Error(stderr.trim() || `PDF extraction failed with exit code ${code}`));
 			resolve(extractedResult(text, truncated));
 		});
 	});
@@ -97,7 +102,10 @@ async function extractWordContent(filePath, signal) {
 	});
 	const html = result.html.trim();
 	const text = collapseWhitespace(striptags(html, [], ' '));
-	return { text, html: html || `<p>${escapeHtml(text)}</p>` };
+	if (!text) return { text: '', html: '', truncated: result.truncated };
+	const warningText = result.truncated ? [text, TRUNCATION_WARNING].filter(Boolean).join('\n\n') : text;
+	const warningHtml = result.truncated ? `<p>${TRUNCATION_WARNING}</p>` : '';
+	return { text: warningText, html: (html || `<p>${escapeHtml(text)}</p>`) + warningHtml, truncated: result.truncated };
 }
 
 /**
@@ -124,10 +132,10 @@ async function extractTextContent(filePath, signal) {
 }
 
 function extractedResult(value, truncated = false) {
-	const suffix = truncated ? '\n\n[Imported content truncated after bounded extraction.]' : '';
+	if (!value?.trim()) return { text: '', html: '', truncated };
+	const suffix = truncated ? `\n\n${TRUNCATION_WARNING}` : '';
 	const raw = `${String(value || '').trim()}${suffix}`;
-	let text = striptags(raw, [], ' ');
-	text = collapseWhitespace(text);
+	const text = collapseWhitespace(raw);
 	const html = raw.split(/\n{2,}/).map((block) => `<p>${escapeHtml(block.trim()).replace(/\n/g, '<br>')}</p>`).join('');
 	return { text, html, truncated };
 }

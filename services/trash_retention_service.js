@@ -1,6 +1,7 @@
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { removeDocumentsBySourceIds } from '../modules/typesense.js';
 import { removeLinksForItems } from './graph_service.js';
-import { TRASH_MODEL_MAP } from './trash_service.js';
+import { cleanupDeletedItems, deleteWithCleanup, TRASH_MODEL_MAP } from './trash_service.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('trash-retention');
@@ -20,60 +21,48 @@ export function buildTrashRetentionQuery(type, cutoff) {
 	return { in_trash: true, trashed_at: { $lte: cutoff } };
 }
 
-function stringValue(value) {
-	return value?.toString ? value.toString() : String(value || '');
-}
-
-function groupIdsByHost(docs) {
+async function cleanupReferences(type, tsType, receipts, options, errors) {
 	const grouped = new Map();
-	for (const doc of docs) {
-		const id = stringValue(doc._id);
-		const hostId = stringValue(doc.host_id);
-		if (!id || !hostId) continue;
-		if (!grouped.has(hostId)) grouped.set(hostId, []);
-		grouped.get(hostId).push(id);
+	for (const receipt of receipts) {
+		if (!grouped.has(receipt.host_id)) grouped.set(receipt.host_id, []);
+		grouped.get(receipt.host_id).push(receipt);
 	}
-	return grouped;
-}
-
-async function cleanupReferences(type, tsType, docs, removeSearchDocuments, removeGraphLinks, errors) {
-	for (const [hostId, ids] of groupIdsByHost(docs)) {
-		try {
-			await removeGraphLinks(hostId, ids);
-		} catch (err) {
-			errors.push({ type, operation: 'graph_cleanup', host_id: hostId, count: ids.length, message: err?.message || String(err) });
-			log.error({ err, type, host_id: hostId, count: ids.length }, 'Trash retention graph cleanup error');
-		}
-		try {
-			await removeSearchDocuments(hostId, tsType, ids);
-		} catch (err) {
-			errors.push({ type, operation: 'typesense_cleanup', host_id: hostId, count: ids.length, message: err?.message || String(err) });
-			log.error({ err, type, host_id: hostId, count: ids.length }, 'Trash retention Typesense cleanup error');
-		}
+	for (const [hostId, rows] of grouped) {
+		const ids = rows.map((row) => String(row.source_id));
+		await cleanupDeletedItems(hostId, type, tsType, rows, ids, options, errors);
 	}
 }
 
-async function runTypeRetention(type, entry, options) {
-	const { model, tsType } = entry;
-	const { cutoff, batchSize, removeSearchDocuments, removeGraphLinks } = options;
+async function runTypeRetention(type, { model, tsType }, options, summary) {
+	const { cutoff, batchSize } = options;
 	const query = buildTrashRetentionQuery(type, cutoff);
-	const summary = { deleted: 0, batches: 0, errors: [] };
+
+	// Visit each outstanding receipt once per run, even if cleanup keeps failing.
+	let after;
+	while (true) {
+		const pending = await TrashCleanup.find({ type, ...(after && { _id: { $gt: after } }) }).sort({ _id: 1 }).limit(batchSize).lean();
+		if (!pending.length) break;
+		await cleanupReferences(type, tsType, pending, options, summary.errors);
+		if (pending.length < batchSize) break;
+		after = pending.at(-1)._id;
+	}
 
 	while (true) {
 		const docs = await model.find(query).select('_id host_id').limit(batchSize).lean();
 		if (!docs.length) break;
-		const deletedDocs = [];
-		for (const doc of docs) {
-			const deleted = await model.findOneAndDelete({ $and: [query, { _id: doc._id, host_id: doc.host_id }] }).lean();
-			if (deleted) deletedDocs.push(deleted);
-		}
-		const deletedInBatch = deletedDocs.length;
-		summary.deleted += deletedInBatch;
+		const receipts = [];
 		summary.batches++;
-		await cleanupReferences(type, tsType, deletedDocs, removeSearchDocuments, removeGraphLinks, summary.errors);
-		if (deletedInBatch === 0 || docs.length < batchSize) break;
+		try {
+			for (const doc of docs) {
+				const receipt = await deleteWithCleanup(type, model, { $and: [query, { _id: doc._id, host_id: doc.host_id }] });
+				if (receipt) receipts.push(receipt);
+			}
+		} finally {
+			summary.deleted += receipts.length;
+			await cleanupReferences(type, tsType, receipts, options, summary.errors);
+		}
+		if (!receipts.length || docs.length < batchSize) break;
 	}
-	return summary;
 }
 
 export async function runTrashRetentionCleanup({
@@ -86,16 +75,16 @@ export async function runTrashRetentionCleanup({
 	const cutoff = new Date(now.getTime() - TRASH_RETENTION_DAYS * DAY_MS);
 	const summary = { cutoff, deleted: 0, types: {}, errors: [] };
 	for (const [type, entry] of Object.entries(models)) {
+		const result = { deleted: 0, batches: 0, errors: [] };
 		try {
-			summary.types[type] = await runTypeRetention(type, entry, { cutoff, batchSize, removeSearchDocuments, removeGraphLinks });
-			summary.deleted += summary.types[type].deleted;
-			summary.errors.push(...summary.types[type].errors);
+			await runTypeRetention(type, entry, { cutoff, batchSize, removeSearchDocuments, removeGraphLinks }, result);
 		} catch (err) {
-			const error = { type, operation: 'retention', message: err?.message || String(err) };
-			summary.types[type] = { deleted: 0, batches: 0, errors: [error] };
-			summary.errors.push(error);
+			result.errors.push({ type, operation: 'retention', message: err?.message || String(err) });
 			log.error({ err, type }, 'Trash retention type error');
 		}
+		summary.types[type] = result;
+		summary.deleted += result.deleted;
+		summary.errors.push(...result.errors);
 	}
 	return summary;
 }

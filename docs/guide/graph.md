@@ -17,17 +17,17 @@ Instead of searching for each item one at a time, the graph lets you explore you
 
 ### Manual Links
 
-Links you create yourself. Open any item (note, memory, or URL), scroll to the **Links** section, search for a related item, and click to connect them. These are the most intentional and permanent connections.
+Open a note, memory or saved URL. Search for a related item, select it and click **Save**. If you see a warning about unsaved links, click **Save** again to retry those changes.
 
 ### Tag-Based Links
 
-Computed automatically from shared tags. If a note and a memory both have the tag `architecture`, the graph draws a line between them. The more items share a tag, the denser that cluster becomes — giving you a visual sense of your most documented topics.
+The editor suggests up to 50 notes, 50 memories and 50 saved URLs that share tags with the current item. Items you linked manually do not count toward these limits. If a note and a memory both have the tag `architecture`, the graph draws a line between them. The more items share a tag, the denser that cluster becomes — giving you a visual sense of your most documented topics.
 
 ### Semantic Links
 
 Discovered through vector similarity. Streamient uses Typesense embeddings to find items that are about similar topics even if they don't share tags or explicit links. These connections surface relationships based on meaning, not just keywords.
 
-Semantic links are calculated on demand and cached for performance.
+The API and MCP tool accept a similarity threshold from 0 to 1. The default is 0.7. A higher value shows closer matches. Streamient caches results separately for each threshold.
 
 ## Using the Graph
 

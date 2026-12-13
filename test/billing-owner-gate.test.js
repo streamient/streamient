@@ -43,3 +43,29 @@ describe('billing owner-only gate', () => {
 		assert.ok(checkoutIndex > gateIndex);
 	});
 });
+it('starts a no-card trial only if checkout and other trial requests have not won the race', async (t) => {
+	const { default: router } = await import('../routes/billing.js');
+	const { User } = await import('../model/user.js');
+	const { Tenant } = await import('../modules/tenancy.js');
+	const route = router.stack.find(layer => layer.route?.path === '/billing/trial').route.stack[0].handle;
+	const user = { _id: 'owner', subscription_status: 'incomplete' };
+	t.mock.method(Tenant, 'findOne', () => ({ select() { return this; }, lean: async () => ({ owner: 'owner', plan: 'free' }) }));
+	t.mock.method(User, 'findById', () => ({ select: async () => user }));
+	let matchedCount = 0;
+	const update = t.mock.method(User, 'updateOne', async (filter, change) => {
+		assert.deepEqual(filter, { _id: 'owner', subscription_status: { $in: ['incomplete', null] }, stripe_subscription_id: null, trial_ends_at: null });
+		assert.equal(change.$set.trial_source, 'no_card');
+		return { matchedCount };
+	});
+	let redirect;
+	const run = () => route({ host_id: 'h', userId: 'owner', isHosted: true }, { redirect: path => { redirect = path; } });
+	await run();
+	assert.equal(redirect, '/settings/subscription');
+	matchedCount = 1;
+	await run();
+	assert.equal(redirect, '/dashboard?trial=started');
+	user.stripe_subscription_id = 'sub_existing';
+	await run();
+	assert.equal(redirect, '/settings/subscription?trial=used');
+	assert.equal(update.mock.callCount(), 2);
+});

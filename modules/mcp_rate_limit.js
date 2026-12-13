@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { retryAfterSeconds } from '../apps/mcp/lib/errors.js';
+import { isHeavyToolName, buildToolLimitResult, getBooleanEnv, getIntegerEnv } from '../apps/mcp/lib/tool-limits.js';
+export { isHeavyToolName };
 import { getClientIp } from '../middleware/rate_limit.js';
 export { getClientIp } from '../middleware/rate_limit.js';
 import rateLimit from 'express-rate-limit';
@@ -9,32 +12,6 @@ const log = createLogger('mcp-rate-limit');
 
 const CONCURRENCY_TTL_MS = 5 * 60 * 1000;
 
-const READ_ONLY_RETRIEVAL_TOOL_NAMES = new Set([
-	'search_knowledge',
-	'search_notes',
-	'recall_memory',
-	'search_memory',
-	'search_urls',
-	'search_emails',
-]);
-
-const HEAVY_TOOL_NAMES = new Set([
-	'chat',
-	'ingest_email',
-	'trigger_git_sync',
-]);
-
-const HEAVY_TOOL_PATTERNS = [
-	/^search_/,
-	/_search$/,
-	/^bulk_/,
-	/^delete_/,
-	/_delete_/,
-	/^remove_/,
-	/_remove_/,
-	/trash/,
-];
-
 let memoryFallbackLogged = false;
 const requestLimiters = new Map();
 const memoryCounters = new Map();
@@ -42,33 +19,6 @@ const memoryConcurrency = new Map();
 
 function hashValue(value) {
 	return crypto.createHash('sha256').update(String(value)).digest('hex');
-}
-
-function getBooleanEnv(name) {
-	const value = process.env[name];
-	if (value === undefined || value === null || value === '') {
-		throw new Error(`McpRateLimit.getConfig(), missing required env '${name}'`);
-	}
-	return !['false', '0', 'no', 'off'].includes(String(value).trim().toLowerCase());
-}
-
-function getIntegerEnv(name, options = {}) {
-	const value = process.env[name];
-	if (value === undefined || value === null || value === '') {
-		throw new Error(`McpRateLimit.getConfig(), missing required env '${name}'`);
-	}
-
-	const normalizedValue = String(value).trim();
-	const min = typeof options.min === 'number' ? options.min : 0;
-	if (!/^\d+$/.test(normalizedValue)) {
-		throw new Error(`McpRateLimit.getConfig(), env '${name}' must be an integer >= ${min}`);
-	}
-
-	const parsed = Number(normalizedValue);
-	if (!Number.isSafeInteger(parsed) || parsed < min) {
-		throw new Error(`McpRateLimit.getConfig(), env '${name}' must be an integer >= ${min}`);
-	}
-	return parsed;
 }
 
 export function getConfig() {
@@ -209,7 +159,11 @@ function createRequestLimiter(product, name, limit, keyGenerator, skip, options 
 		handler: function handleRateLimit(request, response) {
 			setRateLimitHeaders(response);
 			log.warn({ product, bucket: name, method: request.method, path: getRequestPath(request) }, 'MCP rate limit exceeded');
+			const retryAfter = retryAfterSeconds(response.getHeader('Retry-After'), Math.ceil(rateLimitConfig.windowMs / 1000));
+			response.setHeader('Retry-After', String(retryAfter));
 			return response.status(429).json({
+				code: 'rate_limited',
+				retry_after_seconds: retryAfter,
 				success: false,
 				error: 'Rate limit exceeded. Please slow down and try again later.',
 			});
@@ -296,7 +250,7 @@ async function consumeCounter(product, name, key, limit, windowMs) {
 
 	const counter = getMemoryCounter(counterKey, windowMs);
 	counter.count++;
-	return { allowed: counter.count <= limit, count: counter.count };
+	return { allowed: counter.count <= limit, count: counter.count, retryMs: counter.resetAt - Date.now() };
 }
 
 async function acquireConcurrency(product, name, key, limit, coordinator) {
@@ -345,21 +299,6 @@ async function releaseConcurrency(lock, coordinator) {
 	}
 }
 
-export function isHeavyToolName(toolName) {
-	if (READ_ONLY_RETRIEVAL_TOOL_NAMES.has(toolName)) return false;
-	return HEAVY_TOOL_NAMES.has(toolName) || HEAVY_TOOL_PATTERNS.some((pattern) => pattern.test(toolName));
-}
-
-function buildToolLimitResult(toolName, error) {
-	return {
-		content: [{
-			type: 'text',
-			text: JSON.stringify({ success: false, error, tool: toolName }, null, 2),
-		}],
-		isError: true,
-	};
-}
-
 export async function runToolWithLimits(options) {
 	const rateLimitConfig = getConfig();
 	if (!rateLimitConfig.enabled) return await options.run();
@@ -373,7 +312,8 @@ export async function runToolWithLimits(options) {
 		const heavyStatus = await consumeCounter(product, 'heavy-tool', rateLimitKey, rateLimitConfig.heavyToolPerMinute, rateLimitConfig.windowMs);
 		if (!heavyStatus.allowed) {
 			log.warn({ product, tool: toolName }, 'MCP heavy-tool rate limit exceeded');
-			return buildToolLimitResult(toolName, 'Rate limit exceeded. Please slow down and try again later.');
+			// Shared counters expose no expiry. A full window is a safe upper bound.
+			return buildToolLimitResult(toolName, 'rate_limited', heavyStatus.retryMs ?? rateLimitConfig.windowMs);
 		}
 	}
 
@@ -382,7 +322,7 @@ export async function runToolWithLimits(options) {
 	const lock = await acquireConcurrency(product, concurrencyName, rateLimitKey, concurrencyLimit, options.coordinator);
 	if (!lock.allowed) {
 		log.warn({ product, tool: toolName, bucket: concurrencyName }, 'MCP tool concurrency limit exceeded');
-		return buildToolLimitResult(toolName, lock.unavailable ? 'MCP concurrency service unavailable. Please try again later.' : 'Too many concurrent MCP tool calls. Please wait and try again.');
+		return buildToolLimitResult(toolName, lock.unavailable ? 'concurrency_unavailable' : 'concurrency_limited');
 	}
 
 	try {

@@ -1,9 +1,12 @@
-import { clearCachedJson, getCachedJson, setCachedJson } from "./cache";
+import { clearCachedJson, getCachedJson, setCachedJson, updateCachedRecords } from "./cache";
 import { refreshTokens } from "./auth";
 import { uriChunk, uriSize } from "./nativeFile";
-import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
+import type { BootstrapResponse, ChangesResponse, ChatConversation, ChatMessage, Project, RecordDetail, RecordSummary, RecordsResponse, SearchResult, ServerOption, TokenSet, UploadSession } from "../types";
 
 type RequestOptions = { body?: unknown; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; signal?: AbortSignal };
+type RecordsPage = { projectId: string; type: string; cursor?: string };
+
+const recordsCacheKey = ({ projectId, type, cursor }: RecordsPage) => `records:${projectId}:${type}:${cursor || "first"}`;
 
 function cacheNamespace(server: ServerOption, token: string) {
 	try {
@@ -123,13 +126,13 @@ export class StreamientApi {
 		clearCachedJson(this.cacheNamespace);
 	}
 
-	private async cached<T>(key: string, load: () => Promise<T>) {
+	private async cached<T>(key: string, load: () => Promise<T>, write = true) {
 		try {
 			const value = await load();
-			if (this.cacheEnabled) await setCachedJson(this.cacheNamespace, key, value);
+			if (this.cacheEnabled && write) setCachedJson(this.cacheNamespace, key, value);
 			return { offline: false, value };
 		} catch (error) {
-			const cached = this.cacheEnabled ? await getCachedJson<T>(this.cacheNamespace, key) : null;
+			const cached = this.cacheEnabled ? getCachedJson<T>(this.cacheNamespace, key) : null;
 			if (cached && (!navigator.onLine || error instanceof TypeError)) return { offline: true, value: cached };
 			throw error;
 		}
@@ -147,11 +150,14 @@ export class StreamientApi {
 		return this.request<{ projects: Project[] }>("/api/v1/mobile/projects/counts");
 	}
 
-	records(options: { projectId: string; type: string; cursor?: string; limit?: number }) {
+	records(options: RecordsPage & { limit?: number }) {
 		const params = new URLSearchParams({ project_id: options.projectId, type: options.type, limit: String(options.limit || 30) });
 		if (options.cursor) params.set("cursor", options.cursor);
-		const key = `records:${options.projectId}:${options.type}:${options.cursor || "first"}`;
-		return this.cached<RecordsResponse>(key, () => this.request(`/api/v1/mobile/records?${params}`));
+		return this.cached<RecordsResponse>(recordsCacheKey(options), () => this.request(`/api/v1/mobile/records?${params}`), false);
+	}
+
+	cacheRecords(options: RecordsPage, page: RecordsResponse) {
+		if (this.cacheEnabled) setCachedJson(this.cacheNamespace, recordsCacheKey(options), page);
 	}
 
 	changes(cursor: string) {
@@ -159,14 +165,23 @@ export class StreamientApi {
 		return this.request<ChangesResponse>(`/api/v1/mobile/records/changes?${params}`);
 	}
 
+	reconcile(projectId: string, keys: string[]) {
+		return this.request<{ missing: string[] }>("/api/v1/mobile/records/reconcile", { body: { project_id: projectId, keys } });
+	}
+
+	updateCachedRecords(changes: Map<string, RecordSummary | null>, projectId?: string) {
+		if (this.cacheEnabled) updateCachedRecords(this.cacheNamespace, changes, projectId);
+	}
+
 	record(type: string, id: string) {
 		return this.request<{ record: RecordDetail }>(`/api/v1/mobile/records/${encodeURIComponent(type)}/${encodeURIComponent(id)}`);
 	}
 
-	search(query: string, options: { projectId?: string; allProjects?: boolean; type?: string } = {}) {
+	search(query: string, options: { projectId?: string; allProjects?: boolean; type?: string; limit?: number } = {}) {
 		const params = new URLSearchParams({ q: query, type: options.type || "all" });
 		if (options.projectId) params.set("project_id", options.projectId);
 		if (options.allProjects) params.set("all_projects", "true");
+		if (options.limit !== undefined) params.set("limit", String(options.limit));
 		return this.request<{ results: SearchResult[]; found: number }>(`/api/v1/mobile/search?${params}`);
 	}
 
@@ -174,7 +189,7 @@ export class StreamientApi {
 		return this.request<{ record: RecordDetail }>("/api/v1/mobile/notes", { method: "POST", body: data });
 	}
 
-	updateNote(id: string, data: { title: string; content: string; text_content: string; tags: string[]; project_id: string }) {
+	updateNote(id: string, data: { title: string; content: string; text_content: string; tags: string[]; project_id: string; expected_updated_at: string }) {
 		return this.request<{ record: RecordDetail }>(`/api/v1/mobile/notes/${encodeURIComponent(id)}`, { method: "PUT", body: data });
 	}
 
@@ -234,32 +249,40 @@ export class StreamientApi {
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = "";
-		let doneData: { conversation_id?: string; results?: SearchResult[] } = {};
-		while (true) {
-			const current = await reader.read();
-			if (current.done) break;
-			buffer += decoder.decode(current.value, { stream: true });
-			const blocks = buffer.split("\n\n");
-			buffer = blocks.pop() || "";
-			for (const block of blocks) {
-				const event = block.match(/^event:\s*(.+)$/m)?.[1] || "message";
-				const raw = block.match(/^data:\s*(.+)$/m)?.[1];
-				if (!raw) continue;
-				const data = JSON.parse(raw) as { text?: string; error?: string; conversation_id?: string; results?: SearchResult[] };
-				if (event === "token" && data.text) onToken(data.text);
-				if (event === "error") throw new Error(data.error || "AI request failed");
-				if (event === "done") doneData = data;
+		let doneData: { conversation_id?: string; results?: SearchResult[] } | undefined;
+		try {
+			while (true) {
+				const current = await reader.read();
+				if (current.done) break;
+				buffer += decoder.decode(current.value, { stream: true });
+				const blocks = buffer.split(/\r?\n\r?\n/);
+				buffer = blocks.pop() || "";
+				for (const block of blocks) {
+					const event = block.match(/^event:\s*(.+)$/m)?.[1] || "message";
+					const raw = block.match(/^data:\s*(.+)$/m)?.[1];
+					if (!raw) continue;
+					const data = JSON.parse(raw) as { text?: string; error?: string; conversation_id?: string; results?: SearchResult[] };
+					if (event === "token" && data.text) onToken(data.text);
+					if (event === "error") throw new Error(data.error || "AI request failed");
+					if (event === "done") doneData = data;
+				}
 			}
+			if (!doneData) throw new Error("The AI response ended before it was complete. Try again.");
+			return doneData;
+		} catch (error) {
+			void reader.cancel().catch(() => undefined);
+			throw error;
+		} finally {
+			reader.releaseLock();
 		}
-		return doneData;
 	}
 
 	conversations() {
 		return this.request<{ conversations: ChatConversation[] }>("/api/v1/mobile/chat/conversations");
 	}
 
-	conversationMessages(id: string) {
-		return this.request<{ messages: ChatMessage[] }>(`/api/v1/mobile/chat/conversations/${encodeURIComponent(id)}/messages`);
+	conversationMessages(id: string, page = 1) {
+		return this.request<{ messages: ChatMessage[]; has_more?: boolean }>(`/api/v1/mobile/chat/conversations/${encodeURIComponent(id)}/messages?page=${page}`);
 	}
 
 	profile() {

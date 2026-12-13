@@ -1,5 +1,8 @@
+import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Cron } from 'croner';
 
 import config from '../config.js';
 import { buildHostedTrialFields } from '../routes/auth.js';
@@ -261,7 +264,7 @@ describe('no-card trial scheduler lifecycle', () => {
 			_id: 'user-3d',
 			email: 'three@example.com',
 			name: 'Three',
-			trial_ends_at: new Date(now.getTime() + 3.5 * 24 * 60 * 60 * 1000),
+			trial_ends_at: new Date(now.getTime() + 2.5 * 24 * 60 * 60 * 1000),
 		};
 		const twentyFourHourUser = {
 			_id: 'user-24h',
@@ -296,9 +299,9 @@ describe('no-card trial scheduler lifecycle', () => {
 		const summary = await runTrialLifecycle({
 			now,
 			userModel,
-			send3DayEmail: async (email) => threeDayEmails.push(email),
-			send24HourEmail: async (email) => twentyFourHourEmails.push(email),
-			sendExpiredEmail: async (email) => expiredEmails.push(email),
+			send3DayEmail: async (email) => { threeDayEmails.push(email); return { accepted: [email] }; },
+			send24HourEmail: async (email) => { twentyFourHourEmails.push(email); return { accepted: [email] }; },
+			sendExpiredEmail: async (email) => { expiredEmails.push(email); return { accepted: [email] }; },
 		});
 
 		assert.deepEqual(threeDayEmails, ['three@example.com']);
@@ -308,7 +311,7 @@ describe('no-card trial scheduler lifecycle', () => {
 		assert.equal(updateOneCalls[1].update.$set.trial_reminder_24h_sent_at, now);
 		assert.equal(updateOneCalls[2].update.$set.subscription_status, 'trial_expired');
 		assert.equal(updateOneCalls[2].update.$set.trial_locked_at, now);
-		assert.equal(findQueries[2].trial_locked_at, null);
+		assert.equal(findQueries[2].$or[0].trial_locked_at, null);
 		// No deletion phase: only three find() calls (3d, 24h, expired).
 		assert.equal(findQueries.length, 3);
 		assert.deepEqual(summary, { reminders_3d: 1, reminders_24h: 1, expired: 1 });
@@ -316,7 +319,8 @@ describe('no-card trial scheduler lifecycle', () => {
 });
 
 describe('email retention scheduler cleanup', () => {
-	it('permanently deletes spam and trash emails older than 30 days', async () => {
+	it('permanently deletes spam and trash emails older than 30 days', async (t) => {
+		mockTrashCleanup(t);
 		const now = new Date('2026-01-31T02:30:00.000Z');
 		const trashEmail = { _id: 'trash-email', host_id: 'host-1' };
 		const secondTrashEmail = { _id: 'trash-email-2', host_id: 'host-1' };
@@ -348,10 +352,10 @@ describe('email retention scheduler cleanup', () => {
 				};
 				return chain;
 			},
-			findOneAndDelete: (query) => ({ lean: async () => {
+			findOneAndDelete: async (query) => {
 				deleteQueries.push(query);
 				return [trashEmail, secondTrashEmail, spamEmail].find((doc) => doc._id === query.$and[1]._id);
-			} }),
+			},
 		};
 
 		const summary = await runEmailRetentionCleanup({
@@ -462,12 +466,12 @@ it('trial expiry rechecks eligibility and skips a paid upgrade, extended trial, 
 		const summary = await runTrialLifecycle({ now, userModel: {
 			find: async () => ++reads === 3 ? [{ _id: 'trial', trial_ends_at: new Date('2025-12-31') }] : [],
 			updateOne: async (filter, update) => {
-				assert.deepEqual(filter, { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: { $lte: now }, trial_locked_at: null });
-				const matched = current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && current.trial_ends_at <= filter.trial_ends_at.$lte && current.trial_locked_at === null;
+				assert.deepEqual(filter, { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null });
+				const matched = current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && +current.trial_ends_at === +filter.trial_ends_at && current.trial_locked_at === null;
 				if (matched) Object.assign(current, update.$set);
 				return { matchedCount: Number(matched) };
 			},
-		}, sendExpiredEmail: async () => { emails++; } });
+		}, sendExpiredEmail: async () => { emails++; return { accepted: ['owner@example.com'] }; } });
 		assert.equal(emails, Object.keys(change).length ? 0 : 1);
 		assert.equal(summary.expired, emails);
 		assert.equal(current.subscription_status, change.subscription_status || (emails ? 'trial_expired' : 'trialing'));
@@ -476,7 +480,7 @@ it('trial expiry rechecks eligibility and skips a paid upgrade, extended trial, 
 
 it('concurrent schedulers claim a reminder once before sending', async () => {
 	const now = new Date();
-	const user = { _id: 'trial', trial_ends_at: new Date(now.getTime() + 3.5 * 86400000) };
+	const user = { _id: 'trial', trial_ends_at: new Date(now.getTime() + 2.5 * 86400000) };
 	let claimed = false;
 	let sends = 0;
 	const userModel = {
@@ -490,7 +494,7 @@ it('concurrent schedulers claim a reminder once before sending', async () => {
 			return { matchedCount };
 		},
 	};
-	const results = await Promise.all(Array.from({ length: 8 }, () => runTrialLifecycle({ now, userModel, send3DayEmail: async () => { assert.equal(claimed, true); sends++; } })));
+	const results = await Promise.all(Array.from({ length: 8 }, () => runTrialLifecycle({ now, userModel, send3DayEmail: async () => { assert.equal(claimed, true); sends++; return { accepted: ['owner@example.com'] }; } })));
 	assert.equal(sends, 1);
 	assert.equal(results.reduce((sum, result) => sum + result.reminders_3d, 0), 1);
 });
@@ -500,4 +504,79 @@ it('checkout rejects a remote past-due subscription before creating a session', 
 	try {
 		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due' }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
 	} finally { config.stripe.proPriceId = original; }
+});
+
+it('the next scheduled scan retries rejected 3-day and 24-hour notices within their delivery windows', async () => {
+	const source = readFileSync(new URL('../modules/scheduler.js', import.meta.url), 'utf8');
+	const [, schedule] = source.match(/new Cron\('([^']+)', async \(\) => \{\s*try \{\s*const summary = await runTrialLifecycle\(\)/);
+	const [now, next] = new Cron(schedule, { paused: true, timezone: 'UTC' }).nextRuns(2, new Date('2026-01-01T08:59:59Z'));
+	assert.equal(next - now, 3600000);
+	for (const [field, hours] of [['trial_reminder_3d_sent_at', 72], ['trial_reminder_24h_sent_at', 20]]) {
+		const user = { _id: 'trial', email: 'owner@example.com', trial_ends_at: new Date(+now + hours * 3600000) };
+		let sends = 0;
+		const userModel = {
+			find: async (query) => {
+				if (query[field] !== null || user[field]) return [];
+				const end = query.trial_ends_at;
+				return user.trial_ends_at > end.$gt && user.trial_ends_at <= end.$lte ? [user] : [];
+			},
+			updateOne: async (query, update) => {
+				if ((user[field] ?? null) !== query[field]) return { matchedCount: 0 };
+				user[field] = update.$set?.[field];
+				return { matchedCount: 1 };
+			},
+		};
+		const send = async () => ++sends === 1 ? { accepted: [], rejected: [user.email] } : { accepted: [user.email] };
+		const scan = (now) => runTrialLifecycle({ now, userModel, send3DayEmail: send, send24HourEmail: send });
+		await scan(new Date(+now - 5 * 3600000));
+		assert.equal(sends, 0);
+		await scan(now);
+		await Promise.all([scan(next), scan(next)]);
+		assert.equal(sends, 2);
+		assert.equal(user[field], next);
+	}
+});
+
+it('downgrades once and retries only confirmed expiry notice failures on recent, still-expired accounts', async () => {
+	const now = new Date('2026-01-01T09:00:00Z');
+	for (const scenario of ['rejected', 'smtp', 'unknown', 'lost reply', 'upgraded', 'old', 'historical']) {
+		const user = { _id: 'trial', trial_source: 'no_card', trial_ends_at: new Date(+now - 60000), subscription_status: 'trialing', trial_locked_at: null };
+		if (scenario === 'historical') Object.assign(user, { subscription_status: 'trial_expired', trial_locked_at: now });
+		let sends = 0;
+		const userModel = {
+			find: async (query) => {
+				if (!query.$or) return [];
+				const [due, retry] = query.$or;
+				if (user.subscription_status === due.subscription_status && !user.trial_locked_at) return [{ ...user }];
+				if (user.subscription_status !== retry.subscription_status || user.trial_locked_at <= retry.trial_locked_at.$gt || !(user.trial_expiry_retry_at <= retry.trial_expiry_retry_at.$lte)) return [];
+				const snapshot = { ...user };
+				if (scenario === 'upgraded') user.subscription_status = 'active';
+				return [snapshot];
+			},
+			updateOne: async (filter, update) => {
+				if (filter.subscription_status !== user.subscription_status || filter.trial_locked_at !== user.trial_locked_at) return { matchedCount: 0 };
+				if (filter.trial_expiry_retry_at && !(user.trial_expiry_retry_at <= filter.trial_expiry_retry_at.$lte)) return { matchedCount: 0 };
+				Object.assign(user, update.$set);
+				if (update.$unset) delete user.trial_expiry_retry_at;
+				return { matchedCount: 1 };
+			},
+		};
+		const sendExpiredEmail = async () => {
+			if (++sends > 1) return { accepted: ['owner@example.com'] };
+			if (scenario === 'smtp') throw Object.assign(new Error('rejected'), { responseCode: 451 });
+			if (scenario === 'lost reply') throw Object.assign(new Error('timeout'), { command: 'DATA' });
+			if (scenario === 'unknown') return;
+			return { accepted: [], rejected: ['owner@example.com'] };
+		};
+		const scan = (now) => runTrialLifecycle({ now, userModel, sendExpiredEmail });
+		assert.equal((await scan(now)).expired, scenario === 'historical' ? 0 : 1, scenario);
+		assert.equal(user.subscription_status, 'trial_expired');
+		const next = new Date(+now + (scenario === 'old' ? 25 : 1) * 3600000);
+		const results = await Promise.all([scan(next), scan(next)]);
+		await scan(new Date(+next + 3600000));
+		assert.equal(results[0].expired + results[1].expired, 0);
+		assert.equal(user.trial_locked_at, now);
+		assert.equal(sends, scenario === 'historical' ? 0 : ['smtp', 'rejected'].includes(scenario) ? 2 : 1, scenario);
+		if (scenario === 'upgraded') assert.equal(user.subscription_status, 'active');
+	}
 });

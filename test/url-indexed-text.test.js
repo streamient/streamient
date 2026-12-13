@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import pug from 'pug';
 
 import swaggerSpec from '../swagger.js';
-import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks } from '../modules/typesense.js';
+import { buildCollectionName, getIndexedPage, listIndexedPages, mergeIndexedTextChunks, toIndexDocs, toTypesenseDoc } from '../modules/typesense.js';
 
 function localPath(relativePath) {
 	return fileURLToPath(new URL(`../${relativePath}`, import.meta.url));
@@ -58,7 +58,7 @@ describe('URL indexed text', () => {
 		const client = fakeClient(async (collectionName, params) => {
 			capturedCollection = collectionName;
 			capturedParams = params;
-			return { found: 2, hits: [{ document: { id: 'page-1', source_id: 'page-1' } }] };
+			return { found: 2, grouped_hits: [{ hits: [{ document: { id: 'new-claim', source_id: 'page-1' } }] }] };
 		});
 		const result = await listIndexedPages('host-1', 'parent-1', { page: 2, perPage: 100 }, { client });
 
@@ -68,6 +68,9 @@ describe('URL indexed text', () => {
 		assert.equal(capturedParams.page, 2);
 		assert.equal(capturedParams.per_page, 100);
 		assert.equal(capturedParams.sort_by, 'crawled_at:desc');
+		assert.equal(capturedParams.group_by, 'source_id');
+		assert.equal(capturedParams.group_limit, 1);
+		assert.equal(result.hits[0].document.id, 'page-1');
 		assert.equal(result.found, 2);
 	});
 
@@ -111,6 +114,95 @@ describe('URL indexed text', () => {
 		assert.equal(page.index_complete, true);
 	});
 
+	it('reconstructs a single complete publication and keeps its metadata through range fallback', async () => {
+		const build = (title, crawled_at) => toIndexDocs('pages', { id: 'page', title, crawled_at, text_content: title.repeat(3200) }, title);
+		const old = build('A', 1);
+		const recent = build('B', 2);
+		let docs = [recent[0], old[0], old[1]];
+		const client = fakeClient(async (_, { offset = 0, limit }) => ({ found: docs.length, hits: docs.slice(offset, limit ? offset + limit : undefined).map((document) => ({ document })) }));
+		for (const range of [undefined, { offset: 0, limit: 4000 }]) {
+			const page = await getIndexedPage('host', 'parent', 'page', { client, range });
+			assert.equal(page.index_complete, true);
+			assert.equal(page.title, 'A');
+			assert.equal(page.text_content, 'A'.repeat(3200));
+			assert.equal(page.crawled_at, 1);
+		}
+		docs = [old[0], recent[0], old[1], recent[1]];
+		const page = await getIndexedPage('host', 'parent', 'page', { client });
+		assert.equal(page.title, 'B');
+		assert.equal(page.index_complete, true);
+		assert.equal(page.text_content, 'B'.repeat(3200));
+	});
+
+	it('does not fill a missing tail with a different claim even outside the requested window', async () => {
+		const [first, second] = toIndexDocs('pages', { id: 'page', crawled_at: 2, text_content: 'a'.repeat(3200) }, 'a');
+		second.claim = 'b';
+		second.text_content = 'b'.repeat(400);
+		const docs = [first, second];
+		let counts = 0;
+		const client = fakeClient(async (_, { filter_by, offset = 0, limit, per_page }) => {
+			assert.match(filter_by, /parent_url_id:=.parent./);
+			assert.match(filter_by, /source_id:=.page./);
+			if (per_page === 0) {
+				assert.match(filter_by, /claim:=.a./);
+				counts++;
+				return { found: 1, hits: [] };
+			}
+			return { found: docs.length, hits: docs.slice(offset, limit ? offset + limit : undefined).map((document) => ({ document })) };
+		});
+		for (const range of [undefined, { offset: 0, limit: 4000 }, { offset: 0, limit: 10 }]) {
+			const page = await getIndexedPage('host', 'parent', 'page', { client, range });
+			assert.equal(page.index_complete, false);
+			assert.equal(page.text_content, 'a'.repeat(3000));
+		}
+		assert.equal(counts, 1);
+		const legacy = docs.map(({ claim, ...doc }) => ({ ...doc, crawled_at: doc.chunk_index + 1 }));
+		assert.equal(mergeIndexedTextChunks(legacy).index_complete, false);
+		assert.equal(mergeIndexedTextChunks(legacy).text_content, first.text_content);
+	});
+
+	it('checks a complete claimed window with a scoped count and no extra text', async () => {
+		const text = '😀'.repeat(6000);
+		const docs = toIndexDocs('pages', { id: 'page', text_content: text }, 'active');
+		let fetched = 0;
+		const client = fakeClient(async (_, { filter_by, offset, limit, per_page }) => {
+			if (per_page === 0) {
+				assert.match(filter_by, /claim:=.active./);
+				return { found: docs.length };
+			}
+			const hits = docs.slice(offset, offset + limit).map((document) => ({ document }));
+			fetched += hits.length;
+			return { found: docs.length, hits };
+		});
+		const page = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset: 3000, limit: 5 } });
+		assert.equal(page.text_content, '😀'.repeat(5));
+		assert.equal(page.index_complete, true);
+		assert.equal(fetched, 1);
+	});
+
+	it('fetches bounded Unicode windows even at the end of a 300-chunk page', async () => {
+		const text = 'a'.repeat(2799) + '🎉' + 'Z'.repeat(837400);
+		const docs = toIndexDocs('pages', { id: 'page', text_content: text });
+		assert.equal(docs.length, 300);
+		let fetched = 0;
+		const client = fakeClient(async (_, { offset, limit }) => {
+			const hits = docs.slice(offset, offset + limit).map((document) => ({ document }));
+			fetched += hits.length;
+			return { found: docs.length, hits };
+		});
+		for (const offset of [0, 2798, 2800, 839999]) {
+			const result = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset, limit: 4000 } });
+			assert.equal(result.text_content, Array.from(text).slice(offset, offset + 4000).join(''));
+			assert.equal(result.total_chars, 840200);
+			assert.equal(result.index_complete, true);
+		}
+		assert.equal(fetched, 9);
+		const beyond = await getIndexedPage('tenant', 'parent', 'page', { client, range: { offset: Number.MAX_SAFE_INTEGER, limit: 1 } });
+		assert.equal(beyond.text_content, '');
+		assert.equal(beyond.total_chars, 840200);
+		assert.equal(fetched, 10);
+	});
+
 	it('returns null for a missing indexed page and propagates search failures', async () => {
 		const missingClient = fakeClient(async () => {
 			const err = new Error('Not found');
@@ -152,7 +244,7 @@ describe('URL indexed text', () => {
 		assert.equal($('.rm-crawl-text-panel.d-none').length, 1);
 
 		const layout = read('views/layout.pug');
-		assert.match(layout, /#rm-url-tab-text\(type="button"\) Parsed text/);
+		assert.match(layout, /#rm-url-tab-text\(type="button"[^)]*\) Parsed text/);
 		assert.match(layout, /#rm-url-text-index-status Not indexed/);
 		assert.match(layout, /#rm-url-text-content/);
 		assert.match(layout, /#rm-url-text-help Streamient uses this extracted text for keyword and semantic search\./);
@@ -188,4 +280,10 @@ describe('URL indexed text', () => {
 		assert.equal(swaggerSpec.paths['/urls/{id}/pages'].get.parameters[2].schema.maximum, 500);
 		assert.ok(swaggerSpec.components.schemas.CrawledPage.properties.index_complete);
 	});
+});
+
+it('indexes HTML-only notes on reindex without replacing supplied search text', () => {
+	const note = { id: 'html', title: 'HTML', content: '<p>One &amp; two</p><p>Three</p><style>hidden</style>' };
+	assert.equal(toTypesenseDoc('notes', note).text_content, 'One & two Three');
+	assert.equal(toTypesenseDoc('notes', { ...note, text_content: 'Index this' }).text_content, 'Index this');
 });

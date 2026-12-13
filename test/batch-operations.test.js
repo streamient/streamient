@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mockTenantWork } from './helpers/tenant-work.js';
 import { Note } from '../model/note.js';
-import { processBatch, resolveBatchIds } from '../routes/api.js';
+import router, { processBatch, resolveBatchIds } from '../routes/api.js';
 
 test('explicit batch IDs use bounded pages and at most five concurrent operations with accurate failures', async () => {
 	let active = 0;
@@ -23,23 +24,87 @@ test('explicit batch IDs use bounded pages and at most five concurrent operation
 	assert.deepEqual(result.failed.map(({ id }) => id).sort(), ['13', '14']);
 });
 
-test('select-all keyset pages retain the original ceiling and do not select newly copied records', async (t) => {
-	const originalFind = Note.find;
-	const originalFindOne = Note.findOne;
-	t.after(() => { Note.find = originalFind; Note.findOne = originalFindOne; });
-	let rows = Array.from({ length: 205 }, (_, n) => ({ _id: String(n + 1).padStart(4, '0') }));
-	const chain = (result) => ({ select() { return this; }, sort() { return this; }, read() { return this; }, limit(n) { assert.equal(n, 100); return this; }, lean: async () => result });
-	Note.findOne = () => chain(rows.at(-1));
-	Note.find = (filter) => { assert.equal(filter.host_id, 'host'); assert.equal(filter.in_trash.$ne, true); return chain(rows.filter(({ _id }) => _id <= filter._id.$lte && (!filter._id.$gt || _id > filter._id.$gt)).slice(0, 100)); };
-	const processed = [];
-	for await (const page of resolveBatchIds('host', 'notes', { all: true })) {
-		processed.push(...page);
-		rows = rows.filter(({ _id }) => !page.includes(_id));
-		rows.push({ _id: '9999' });
+const version = '2026-01-02T03:04:05.123Z';
+const project = '0123456789abcdef01234567';
+
+async function review() {
+	const handler = router.stack.find((layer) => layer.route?.path === '/batch/count').route.stack[0].handle;
+	let data;
+	await handler({ host_id: 'host', query: { type: 'notes', project } }, { set() { return this; }, json(body) { data = body; } });
+	return { ...data, all: true, filterProject: project };
+}
+
+test('ambiguous selectors and missing or malformed versions never start a write', async () => {
+	let writes = 0;
+	for (const body of [{ all: 'false' }, { all: 1 }, { all: {} }, { all: true, ids: [] }, { all: true, ids: ['a'] }, { all: true }, { ids: [] }, { ids: ['a'] }, { ids: ['a', 'b'], expected_updated_at: { a: version } }, { ids: ['a'], expected_updated_at: { a: 'bad' } }]) {
+		await assert.rejects(processBatch('host', 'notes', body, () => { writes++; }, true), { status: 400 });
 	}
-	assert.equal(processed.length, 205);
-	assert.equal(new Set(processed).size, 205);
+	assert.equal(writes, 0);
+	const result = await processBatch('host', 'notes', { all: false, ids: ['a'], expected_updated_at: { a: version } }, (id, expected) => {
+		assert.equal(id, 'a');
+		assert.equal(expected, version);
+		return null;
+	}, true);
+	assert.equal(result.failed[0].expected_updated_at, version);
+});
+
+test('select-all signs the reviewed project, tenant, type, count and cutoff and rejects changed records', async (t) => {
+	let count = 2;
+	t.mock.method(Note, 'countDocuments', async (query) => {
+		assert.equal(query.project, project);
+		assert.equal(query.host_id, 'host');
+		assert.equal(query.in_trash.$ne, true);
+		assert.equal(query.createdAt.$lt, query.updatedAt.$lt);
+		return count;
+	});
+	const body = await review();
+	assert.equal(body.count, 2);
+	for (const change of [{ count: 3 }, { filterProject: undefined }, { selected_at: version }, { selection_token: 'bad' }]) {
+		await assert.rejects(processBatch('host', 'notes', { ...body, ...change }, assert.fail), { status: 400 });
+	}
+	await assert.rejects(processBatch('other', 'notes', body, assert.fail), { status: 400 });
+	await assert.rejects(processBatch('host', 'urls', body, assert.fail), { status: 400 });
+	count--;
+	await assert.rejects(processBatch('host', 'notes', body, assert.fail), { status: 409 });
+});
+
+test('select-all keyset pages keep the reviewed cutoff, versions and ceiling when records change', async (t) => {
+	let rows = Array.from({ length: 205 }, (_, n) => ({ _id: String(n + 1).padStart(4, '0'), updatedAt: new Date(version) }));
+	const chain = (result) => ({ select() { return this; }, sort() { return this; }, limit(n) { assert.equal(n, 100); return this; }, lean: async () => result });
+	t.mock.method(Note, 'countDocuments', async () => rows.length);
+	const body = await review();
+	t.mock.method(Note, 'findOne', () => chain(rows.at(-1)));
+	t.mock.method(Note, 'find', (filter) => {
+		assert.equal(filter.updatedAt.$lt.toISOString(), body.selected_at);
+		assert.equal(filter.createdAt.$lt.toISOString(), body.selected_at);
+		assert.equal(filter.project, project);
+		return chain(rows.filter(({ _id, updatedAt }) => updatedAt < filter.updatedAt.$lt && _id <= filter._id.$lte && (!filter._id.$gt || _id > filter._id.$gt)).slice(0, 100));
+	});
+	const processed = [];
+	const result = await processBatch('host', 'notes', { ...body, visible_ids: [] }, (id, expected) => {
+		assert.equal(expected, version);
+		processed.push(id);
+		if (id === '0001') {
+			rows[104].updatedAt = new Date(body.selected_at);
+			rows.push({ _id: '9999', updatedAt: new Date(version) });
+		}
+		return { _id: id };
+	});
+	assert.equal(result.success_count, 204);
+	assert.equal(result.failed_count, 1);
+	assert.equal(result.failures_truncated, true);
+	assert.equal(new Set(processed).size, 204);
+	assert.equal(processed.includes('0105'), false);
 	assert.equal(processed.includes('9999'), false);
+});
+
+test('a full visible page does not hide the only failure outside it', async () => {
+	const ids = Array.from({ length: 1001 }, (_, i) => String(i));
+	const result = await processBatch('host', 'notes', { ids, visible_ids: ids.slice(0, 1000) }, (id) => id === '1000' ? null : { _id: id });
+	assert.equal(result.success_count, 1000);
+	assert.equal(result.failed_count, 1);
+	assert.equal(result.failures_truncated, false);
+	assert.equal(result.failed[0].id, '1000');
 });
 
 test('copies keep content with fresh identities and pending indexing', async (t) => {
@@ -93,4 +158,26 @@ test('large batches retain exact counts and bounded visible outcomes and failure
 	assert.ok(result.failed.some(({ id }) => id === '2299'));
 	assert.deepEqual(result.success_ids, ['0']);
 	assert.equal(result.outcomes.length, 1);
+});
+
+test('batch move and delete put the original version in the atomic write filter', async (t) => {
+	t.after(mockTenantWork());
+	const { Project } = await import('../model/project.js');
+	const { projectWork } = await import('../services/project_service.js');
+	const query = (doc) => ({ select() { return this; }, lean: async () => doc });
+	t.mock.method(Project, 'findOneAndUpdate', () => query({ _id: 'destination' }));
+	t.mock.method(projectWork, 'acquire', async () => ({ publish: (write) => write(), release: async () => {} }));
+	t.mock.method(Note, 'findOne', () => query({ _id: 'selected', project: 'source' }));
+	const writes = [];
+	t.mock.method(Note, 'findOneAndUpdate', async (filter) => { writes.push(filter); return null; });
+	for (const action of ['move', 'delete']) {
+		const handler = router.stack.find((layer) => layer.route?.path === '/batch/' + action).route.stack[0].handle;
+		let result;
+		const body = { type: 'notes', project: 'destination', ids: ['selected'], expected_updated_at: { selected: version } };
+		await handler({ host_id: 'host', body, headers: {} }, { json(data) { result = data; } });
+		assert.equal(result.success_count, 0);
+		assert.equal(result.failed_count, 1);
+		assert.equal(result.failed[0].expected_updated_at, version);
+		assert.deepEqual(writes.pop(), { _id: 'selected', host_id: 'host', in_trash: { $ne: true }, updatedAt: new Date(version) });
+	}
 });

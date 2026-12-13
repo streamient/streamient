@@ -183,3 +183,23 @@ describe('URLs section UI', () => {
 		assert.match(source, /include ajax\/section\/urls/);
 	});
 });
+
+it('appends sorted pages without row scans and refreshes the toolbar once per page', async () => {
+	const harness = new UrlListHarness();
+	let updates = 0;
+	harness.context.window.updateBatchBar = () => { updates++; };
+	harness.list.querySelectorAll = () => assert.fail('Unexpected list scan');
+	const updater = harness.context.window.StreamientListItems.create({ list: harness.list, type: 'url', endpoint: 'urls', bind() {} });
+	const rows = Array.from({ length: 1000 }, (_, i) => harness.url(String(1000 - i).padStart(4, '0')));
+	updater.append(rows.slice(0, 500));
+	updater.append(rows.slice(500));
+	assert.equal(updates, 2);
+	assert.deepEqual(harness.rows.map(row => row.dataset.id), rows.map(row => row._id));
+	const changed = harness.url('0001', '2026-11-01T00:00:00Z');
+	await updater.update({ detail: changed });
+	updater.remove({ detail: { _id: '0002', updatedAt: changed.updatedAt } });
+	updater.append(rows.slice(-2));
+	assert.equal(harness.rows.length, 999);
+	assert.equal(harness.rows[0].dataset.id, '0001');
+	assert.equal(harness.rows[0].dataset.updatedAt, changed.updatedAt);
+});

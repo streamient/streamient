@@ -15,6 +15,7 @@ export { Swal };
 // Marked (markdown parser)
 import { marked } from 'marked';
 export { marked };
+import DOMPurify from 'dompurify';
 
 const alertIcons = {
 	success: 'checkCircle',
@@ -75,5 +76,6 @@ window.FilePond = FilePond;
 window.Tagify = Tagify;
 window.TomSelect = TomSelect;
 window.marked = marked;
+window.DOMPurify = DOMPurify;
 window.BsModal = BsModal;
 window.BsDropdown = BsDropdown;

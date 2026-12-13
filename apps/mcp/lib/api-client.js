@@ -1,14 +1,17 @@
+import { ApiError } from './errors.js';
+
 /**
  * API client for MCP server to communicate with the main Streamient app.
  */
 export class ApiClient {
-  constructor(baseUrl, token, clientIp = null) {
+  constructor(baseUrl, token, clientIp = null, requestSignal) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.auth = typeof token === 'string'
       ? { scheme: 'Token', token }
       : { scheme: token?.scheme || 'Token', token: token?.token || '' };
     this.mcpClient = null;
     this.clientIp = clientIp;
+    this.requestSignal = requestSignal;
   }
 
   setMcpClient(clientInfo) {
@@ -21,7 +24,7 @@ export class ApiClient {
       : { scheme: token?.scheme || 'Token', token: token?.token || '' };
   }
 
-  async request(method, path, body) {
+  async request(method, path, body, signal) {
     const url = `${this.baseUrl}/api/v1${path}`;
     const headers = {
       'Content-Type': 'application/json',
@@ -29,34 +32,34 @@ export class ApiClient {
     };
     if (this.clientIp) headers['X-Forwarded-For'] = this.clientIp;
     if (this.mcpClient) headers['X-MCP-Client'] = this.mcpClient;
-    const options = { method, headers, signal: AbortSignal.timeout(30000) };
+    const options = { method, headers, signal: AbortSignal.any([AbortSignal.timeout(30000), this.requestSignal, signal].filter(Boolean)) };
 
     if (body && method !== 'GET') {
       options.body = JSON.stringify(body);
     }
 
     const response = await fetch(url, options);
-    if (!response.ok) {
-      const err = await response.text();
-      const error = new Error(`API ${method} ${path} failed (${response.status}): ${err}`);
-      error.status = response.status;
-      error.retryAfter = response.headers.get('retry-after');
-      throw error;
+    this.lastStatus = response.status;
+    if (!response.ok) throw await ApiError.fromResponse(method, response);
+    // Never interpret a legacy full record as a requested v5 text window.
+    if (this.requireV5Reads && method === 'GET' && !path.startsWith('/features') && !(Number(response.headers.get('X-Streamient-Retrieval-Version')) >= 5)) {
+      this.retrievalChanged = true;
+      await response.body?.cancel().catch(() => {});
+      throw new ApiError(method, 409, 'unsupported_retrieval_version');
     }
-
     return response.json();
   }
 
-  get(path) {
-    return this.request('GET', path);
+  get(path, signal) {
+    return this.request('GET', path, undefined, signal);
   }
-  post(path, body) {
-    return this.request('POST', path, body);
+  post(path, body, signal) {
+    return this.request('POST', path, body, signal);
   }
-  put(path, body) {
-    return this.request('PUT', path, body);
+  put(path, body, signal) {
+    return this.request('PUT', path, body, signal);
   }
-  delete(path) {
-    return this.request('DELETE', path);
+  delete(path, signal) {
+    return this.request('DELETE', path, undefined, signal);
   }
 }

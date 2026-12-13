@@ -1,0 +1,136 @@
+.export-settings
+	h2.h4.mb-5 Export Data
+	.card
+		.card-body
+			h3.h5.card-title
+				!= icon('upload')
+				span.ms-2 Export All Data
+			p.text-muted Export workspace notes, memories, URLs, emails and links as a ZIP file.
+			button.btn.btn-sm.btn-outline-secondary(type="button" data-export-button disabled) Export Data
+			.alert.d-none.mt-3.mb-0(role="status" data-export-status)
+				span.spinner-border.spinner-border-sm.me-2.d-none(aria-hidden="true" data-export-spinner)
+				span(data-export-message)
+				a.alert-link.ms-2.d-none(data-export-link) Download ZIP
+				div.small.mt-1.d-none(data-export-expiry)
+				div.small.d-none(data-export-email) Streamient emailed a download link to the person who requested the export.
+
+script.
+	(() => {
+		const root = document.currentScript.previousElementSibling;
+		const button = root.querySelector('[data-export-button]');
+		const status = root.querySelector('[data-export-status]');
+		const spinner = root.querySelector('[data-export-spinner]');
+		const message = root.querySelector('[data-export-message]');
+		const link = root.querySelector('[data-export-link]');
+		const expiry = root.querySelector('[data-export-expiry]');
+		const email = root.querySelector('[data-export-email]');
+		const modal = root.closest('.modal');
+		let timer;
+		let closed = false;
+		const isActive = () => !closed && root.isConnected;
+
+		modal?.addEventListener('hide.bs.modal', () => {
+			closed = true;
+			clearTimeout(timer);
+		}, { once: true });
+
+		function renderStatus(kind, text) {
+			status.classList.remove('alert-info', 'alert-success', 'alert-danger', 'alert-warning');
+			status.classList.toggle('d-none', !text);
+			if (kind) status.classList.add(`alert-${kind}`);
+			spinner.classList.toggle('d-none', kind !== 'info');
+			message.textContent = text || '';
+			link.classList.add('d-none');
+			link.removeAttribute('href');
+			expiry.classList.add('d-none');
+			email.classList.add('d-none');
+		}
+
+		function setBusy(busy) {
+			button.disabled = busy;
+			button.textContent = busy ? 'Exporting…' : 'Export Data';
+		}
+
+		function renderExpired() {
+			renderStatus('warning', 'The download link expired. Start a new export to download your data.');
+		}
+
+		async function loadStatus(expectExport = false) {
+			if (!isActive()) return;
+			try {
+				const data = await api('GET', '/export/status');
+				if (!isActive()) return;
+				switch (data?.status) {
+					case 'pending':
+					case 'processing':
+						setBusy(true);
+						renderStatus('info', 'Export is being prepared…');
+						timer = setTimeout(() => loadStatus(true), 3000);
+						return;
+					case 'ready': {
+						const deadline = new Date(data.expires_at);
+						const remaining = deadline.getTime() - Date.now();
+						if (remaining <= 0) {
+							renderExpired();
+						} else if (remaining > 0 && typeof data.token === 'string' && data.token) {
+							renderStatus('success', 'Export ready.');
+							link.href = '/api/v1/export/download/' + encodeURIComponent(data.token);
+							link.classList.remove('d-none');
+							expiry.textContent = 'Link expires ' + (window.StreamientDateFormat?.formatDateTime(deadline) || deadline.toLocaleString());
+							expiry.classList.remove('d-none');
+							email.classList.toggle('d-none', data.email_sent !== true);
+							timer = setTimeout(() => { if (isActive()) renderExpired(); }, remaining);
+						} else {
+							renderStatus('danger', 'The export download link is unavailable.');
+						}
+						break;
+					}
+					case 'expired':
+						renderExpired();
+						break;
+					case 'failed':
+						renderStatus('danger', data.error || 'Export failed.');
+						break;
+					case null:
+					case undefined:
+						renderStatus(expectExport ? 'warning' : '', expectExport ? 'No active export found. You can start a new export.' : '');
+						break;
+					default:
+						renderStatus('danger', 'Could not determine export status.');
+				}
+			} catch {
+				if (!isActive()) return;
+				renderStatus('danger', 'Could not check export status.');
+			}
+			setBusy(false);
+		}
+
+		button.addEventListener('click', async () => {
+			if (!isActive() || button.disabled) return;
+			button.disabled = true;
+			try {
+				const confirmed = await confirmAction('Export all data?', 'This will export workspace notes, memories, URLs, emails and links into a ZIP file.');
+				if (!isActive()) return;
+				if (!confirmed) {
+					setBusy(false);
+					return;
+				}
+				clearTimeout(timer);
+				setBusy(true);
+				renderStatus('info', 'Starting export…');
+				await api('POST', '/export');
+				if (isActive()) timer = setTimeout(() => loadStatus(true), 3000);
+			} catch (error) {
+				if (!isActive()) return;
+				clearTimeout(timer);
+				renderStatus('danger', error.message || 'Could not start export.');
+				setBusy(false);
+			}
+		});
+
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', () => loadStatus(), { once: true });
+		} else {
+			loadStatus();
+		}
+	})();

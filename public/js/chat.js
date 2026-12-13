@@ -6,12 +6,13 @@ let currentChatResults = [];
 
 function chatResultRef(item) {
 	if (!item) return null;
-	const id = String(item.id || item._id || item.source_id || '').trim();
+	const id = String(item.source_id || item._id || item.id || '').trim();
 	const type = String(item._type || item.type || '').trim();
 	if (!id || !type) return null;
 	return {
 		id,
 		type,
+		version: item.version || item.updatedAt || '',
 		project_id: String(item.project_id || item.project || '').trim(),
 	};
 }
@@ -35,7 +36,6 @@ function initChat() {
 	const historyBtn = document.getElementById('chat-history-btn');
 	const projectFilter = document.getElementById('chat-project-filter');
 	const resultsPanel = document.getElementById('chat-results-panel');
-	const pageContent = document.getElementById('page-content');
 	const resultsList = document.getElementById('chat-results-list');
 	const closeResultsBtn = document.getElementById('close-chat-results');
 	const assistantAvatarTemplate = document.getElementById('chat-assistant-avatar-template');
@@ -54,327 +54,369 @@ function initChat() {
 		input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
 	}
 
-	// Populate project filter
-	const projectFilterReady = loadProjectFilter();
-	let scopeProject = window.currentProjectId || '';
-	let activeProject = scopeProject;
-	let scopeRevision = 0;
-	Promise.resolve(projectFilterReady).then(() => {
-		scopeProject = window.currentProjectId || '';
-		activeProject = scopeProject;
+	// Populate the filter without overwriting a scope chosen while the options load.
+	const projectFilterReady = loadProjectFilter().then(() => {
 		if (projectFilter) projectFilter.value = scopeProject;
 	});
-	projectFilter?.addEventListener('change', () => {
-		scopeProject = projectFilter.value;
-		scopeRevision++;
-		currentConversationId = null;
-		currentChatResults = [];
-	});
-	window.addEventListener('search-project-changed', (event) => {
-		scopeProject = event.detail.project_id;
-		activeProject = scopeProject;
-		scopeRevision++;
-		if (projectFilter) projectFilter.value = scopeProject;
-		currentConversationId = null;
-		currentChatResults = [];
-	});
-
-	// Welcome state — hide on first interaction
+	let activeProject = window.currentProjectId || '';
+	let scopeProject = activeProject;
+	let activeSend = null;
+	let activeHistory = null;
+	let historyList = null;
+	let olderMessages = null;
+	let interacted = false;
 	const chatWelcome = document.getElementById('chat-welcome');
-	function hideWelcome() {
-		if (chatWelcome) chatWelcome.classList.add('d-none');
+
+	function updateSendState() {
+		sendBtn.disabled = Boolean(activeSend || activeHistory);
 	}
-	function showWelcome() {
-		if (chatWelcome) chatWelcome.classList.remove('d-none');
+
+	function stopSend() {
+		if (!activeSend) return;
+		activeSend.controller.abort();
+		activeSend.pendingRow?.remove();
+		activeSend = null;
 	}
+
+	function stopHistory() {
+		if (!activeHistory) return;
+		activeHistory.control.disabled = false;
+		activeHistory = null;
+	}
+
+	function resetChat() {
+		interacted = true;
+		stopSend();
+		stopHistory();
+		updateSendState();
+		currentConversationId = null;
+		historyList = null;
+		olderMessages = null;
+		dismissChatResults();
+		messagesEl.replaceChildren();
+		if (chatWelcome) {
+			chatWelcome.classList.remove('d-none');
+			messagesEl.appendChild(chatWelcome);
+		}
+	}
+
+	function syncProject(fromPageEvent = false) {
+		const project = window.currentProjectId || '';
+		if (project === activeProject && !fromPageEvent) return;
+		activeProject = project;
+		if (project === scopeProject) return;
+		scopeProject = project;
+		if (projectFilter) projectFilter.value = project;
+		resetChat();
+	}
+
+	projectFilter?.addEventListener('change', () => {
+		const project = window.currentProjectId || '';
+		if (activeProject === project && scopeProject === projectFilter.value) return;
+		activeProject = project;
+		scopeProject = projectFilter.value;
+		resetChat();
+	});
+	window.addEventListener('search-project-changed', () => syncProject(true));
 	chatWelcome?.querySelectorAll('.chat-example-btn').forEach((btn) => {
 		btn.addEventListener('click', () => {
+			syncProject();
+			if (activeSend || activeHistory) return;
 			input.value = btn.textContent;
-			resizeChatInput();
-			hideWelcome();
 			sendMessage();
 		});
 	});
-
-	// Close results panel — restore page content
 	closeResultsBtn?.addEventListener('click', dismissChatResults);
 
-	function addMessage(role, text) {
+	function renderAssistant(bubble, markdown) {
+		if (window.marked && window.DOMPurify?.isSupported) {
+			bubble.replaceChildren(window.DOMPurify.sanitize(window.marked.parse(markdown), {
+				ALLOWED_TAGS: ['a', 'b', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'li', 'ol', 'p', 'pre', 's', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
+				ALLOWED_ATTR: ['href', 'start', 'title'],
+				ALLOW_ARIA_ATTR: false,
+				ALLOW_DATA_ATTR: false,
+				RETURN_DOM_FRAGMENT: true,
+			}));
+		} else {
+			bubble.textContent = markdown;
+		}
+	}
+
+	function createMessage(role, text) {
 		const row = document.createElement('div');
 		row.className = `chat-msg-row ${role}`;
-
 		const bubble = document.createElement('div');
 		bubble.className = `chat-message ${role}`;
-		if (role === 'assistant' && window.marked) {
-			bubble.innerHTML = window.marked.parse(text);
-		} else {
-			bubble.textContent = text;
-		}
-
 		if (role === 'user') {
+			bubble.textContent = text;
 			row.innerHTML = makeAvatar(__user_name, 'xs');
 		} else {
+			renderAssistant(bubble, text);
 			row.appendChild(createAssistantAvatar());
 		}
 		row.appendChild(bubble);
-		var scrollBefore = messagesEl.scrollTop;
-		messagesEl.appendChild(row);
-		if (role === 'user') {
-			messagesEl.scrollTop = messagesEl.scrollHeight;
-		} else {
-			messagesEl.scrollTop = scrollBefore;
-		}
-		return bubble;
+		return row;
 	}
 
-	function createAssistantRow() {
-		const row = document.createElement('div');
-		row.className = 'chat-msg-row assistant';
-		row.appendChild(createAssistantAvatar());
-		const bubble = document.createElement('div');
-		bubble.className = 'chat-message assistant';
-		row.appendChild(bubble);
-		messagesEl.appendChild(row);
-		return bubble;
+	function addMessage(role, text) {
+		const scrollBefore = messagesEl.scrollTop;
+		messagesEl.appendChild(createMessage(role, text));
+		messagesEl.scrollTop = role === 'user' ? messagesEl.scrollHeight : scrollBefore;
 	}
 
 	async function sendMessage() {
+		syncProject();
 		const query = input.value.trim();
-		if (!query) return;
-		hideWelcome();
-
+		if (!query || activeSend || activeHistory) return;
+		interacted = true;
+		const request = { controller: new AbortController(), pendingRow: null };
+		activeSend = request;
+		const isCurrent = () => {
+			syncProject();
+			return activeSend === request;
+		};
+		updateSendState();
+		historyList?.remove();
+		historyList = null;
+		chatWelcome?.classList.add('d-none');
 		addMessage('user', query);
 		input.value = '';
 		resizeChatInput();
-		sendBtn.disabled = true;
 
-		// Show thinking indicator
 		const thinkingRow = document.createElement('div');
 		thinkingRow.className = 'chat-msg-row assistant';
 		thinkingRow.appendChild(createAssistantAvatar());
-		const thinkingBubble = document.createElement('div');
-		thinkingBubble.className = 'chat-message assistant';
-		thinkingBubble.innerHTML = '<span class="chat-thinking"><span>.</span><span>.</span><span>.</span></span>';
-		thinkingRow.appendChild(thinkingBubble);
+		const bubble = document.createElement('div');
+		bubble.className = 'chat-message assistant';
+		bubble.innerHTML = '<span class="chat-thinking"><span>.</span><span>.</span><span>.</span></span>';
+		thinkingRow.appendChild(bubble);
 		messagesEl.appendChild(thinkingRow);
+		request.pendingRow = thinkingRow;
 		messagesEl.scrollTop = messagesEl.scrollHeight;
 
 		try {
-			await projectFilterReady;
-			if (activeProject !== (window.currentProjectId || '')) {
-				activeProject = window.currentProjectId || '';
-				scopeProject = activeProject;
-				scopeRevision++;
-				projectFilter.value = scopeProject;
-				currentConversationId = null;
-				currentChatResults = [];
-			}
-			const projectId = scopeProject || undefined;
-			const requestScope = scopeRevision;
 			const body = {
 				query,
 				conversation_id: currentConversationId,
-				project_id: projectId,
+				project_id: scopeProject || undefined,
 				context_results: currentChatResults,
+				web_search: true,
 			};
-
 			const res = await fetch('/api/v1/chat/stream', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json', ...(typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode ? { 'X-Streamient-Demo': '1' } : {}) },
 				body: JSON.stringify(body),
+				signal: request.controller.signal,
 			});
+			if (!isCurrent()) return;
 			if (typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode && res.status === 410) {
 				window.location.href = '/dashboard?demo=false';
 				return;
 			}
-
 			if (res.status === 401 || (res.redirected && new URL(res.url).pathname.startsWith('/login'))) {
 				window.location.href = '/login';
 				return;
 			}
-
 			if (res.status === 429) {
-				let data = null;
-				try { data = await res.json(); } catch { /* non-JSON body */ }
-				thinkingRow.remove();
+				const data = await res.json().catch(() => null);
+				if (!isCurrent()) return;
 				let message = data?.error || 'Daily AI limit reached — please try again tomorrow.';
-				if (data?.code === 'AI_DAILY_LIMIT' && data?.upgrade_url) {
-					message += ` [View account limits](${data.upgrade_url})`;
-				}
-				addMessage('assistant', message);
+				if (data?.code === 'AI_DAILY_LIMIT' && data?.upgrade_url) message += ` [View account limits](${data.upgrade_url})`;
+				renderAssistant(bubble, message);
+				request.pendingRow = null;
 				return;
 			}
-
 			if (!res.ok || !res.body) {
-				let message = 'Stream request failed';
-				try {
-					const contentType = res.headers.get('Content-Type') || '';
-					if (contentType.includes('application/json')) {
-						const data = await res.json();
-						message = data?.error || message;
-					} else {
-						const text = await res.text();
-						if (text) message = text;
-					}
-				} catch {
-					// Keep generic fallback.
-				}
-				throw new Error(message);
+				const contentType = res.headers.get('Content-Type') || '';
+				const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+				throw new Error(data?.error || 'Stream request failed');
 			}
 
 			const reader = res.body.getReader();
 			const decoder = new TextDecoder();
-			let sseBuffer = '';
+			let buffer = '';
 			let markdown = '';
-			let bubble = null;
-			let currentEvent = '';
+			let terminal = null;
+			try {
+				while (!terminal) {
+					const { done, value } = await reader.read();
+					if (!isCurrent()) return;
+					if (done) throw new Error('The reply was interrupted. Please try again.');
 
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-
-				sseBuffer += decoder.decode(value, { stream: true });
-				const lines = sseBuffer.split('\n');
-				sseBuffer = lines.pop() || '';
-
-				for (const line of lines) {
-					if (line.startsWith('event: ')) {
-						currentEvent = line.slice(7).trim();
-					} else if (line.startsWith('data: ')) {
-						const payload = line.slice(6);
-						try {
-							const data = JSON.parse(payload);
-
-							if (requestScope !== scopeRevision) continue;
-							if (currentEvent === 'token') {
-								if (!bubble) {
-									thinkingRow.remove();
-									bubble = createAssistantRow();
-								}
-								markdown += data.text;
-								if (window.marked) {
-									bubble.innerHTML = window.marked.parse(markdown);
-								} else {
-									bubble.textContent = markdown;
-								}
-							} else if (currentEvent === 'done') {
-								if (data.conversation_id) {
-									currentConversationId = data.conversation_id;
-								}
-								if (data.conversation_reset) {
-									addMessage('assistant', 'Your previous chat thread expired, so I started a new conversation for this reply.');
-								}
-								if (data.search_filters) {
-									currentConversationId = null;
-									await window.__sections.search.open(data.search_filters);
-								} else if (data.results?.length && data.display_in === 'panel') {
-									renderResults(data.results, resultsList, resultsPanel);
-								}
-								if (data.action?.completed) {
-									if (data.action.type === 'move_to_project') {
-										currentChatResults = [];
-										resultsPanel?.classList.add('d-none');
-										pageContent?.classList.remove('d-none');
-									}
-									addMessage('assistant', `✓ Action completed: ${data.action.type}`);
-								}
-							} else if (currentEvent === 'error') {
-								throw new Error(data.error || 'Stream error');
-							}
-						} catch (parseErr) {
-							if (currentEvent === 'error') throw parseErr;
+					buffer += decoder.decode(value, { stream: true });
+					const frames = buffer.split(/\r?\n\r?\n/);
+					buffer = frames.pop();
+					for (const frame of frames) {
+						const lines = frame.split(/\r?\n/);
+						const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+						if (!['token', 'done', 'error'].includes(event)) continue;
+						const payload = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+						const data = JSON.parse(payload);
+						if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('The reply could not be read.');
+						if (event === 'error') throw new Error(data.error || 'Stream error');
+						if (event === 'done') {
+							terminal = data;
+							break;
 						}
-						currentEvent = '';
+						if (typeof data.text !== 'string') throw new Error('The reply could not be read.');
+						markdown += data.text;
+						renderAssistant(bubble, markdown);
 					}
 				}
+			} finally {
+				void reader.cancel().catch(() => {});
+				reader.releaseLock();
 			}
 
-			// If no tokens were received, remove thinking indicator
-			if (!bubble) {
-				thinkingRow.remove();
+			if (!markdown) thinkingRow.remove();
+			request.pendingRow = null;
+			if (terminal.conversation_id) currentConversationId = terminal.conversation_id;
+			if (terminal.conversation_reset) addMessage('assistant', 'Your previous chat thread expired, so I started a new conversation for this reply.');
+			if (terminal.search_filters) currentConversationId = null;
+			if (olderMessages && olderMessages.conversationId !== currentConversationId) {
+				olderMessages.button.remove();
+				olderMessages = null;
 			}
+			if (!terminal.search_filters && terminal.display_in === 'panel') {
+				if (terminal.results?.length) renderResults(terminal.results, resultsList, resultsPanel);
+				else dismissChatResults();
+			}
+			if (terminal.action?.type === 'move_to_project' && terminal.action.failed_items?.length) {
+				const failed = new Set(terminal.action.failed_items.map((item) => `${item.type}:${item.id}`));
+				for (const card of resultsList.querySelectorAll('.chat-result-card')) {
+					if (!failed.has(card.dataset.recordKey)) card.remove();
+				}
+				currentChatResults = terminal.action.failed_items;
+			}
+			if (terminal.action?.completed) {
+				if (terminal.action.type === 'move_to_project') dismissChatResults();
+				addMessage('assistant', `✓ Action completed: ${terminal.action.type}`);
+			}
+			if (terminal.search_filters) await window.__sections.search.open(terminal.search_filters);
 		} catch (err) {
-			thinkingRow.remove();
+			if (!isCurrent()) return;
+			request.pendingRow?.remove();
 			addMessage('assistant', 'Error: ' + (err.message || 'Failed to send message'));
 		} finally {
-			sendBtn.disabled = false;
-			input.focus();
+			if (isCurrent()) {
+				activeSend = null;
+				updateSendState();
+				input.focus();
+			}
 		}
 	}
 
 	sendBtn.addEventListener('click', sendMessage);
 	input.addEventListener('input', resizeChatInput);
-	input.addEventListener('keydown', (e) => {
-		if (e.key === 'Enter' && !e.shiftKey) {
-			e.preventDefault();
+	input.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+			event.preventDefault();
 			sendMessage();
 		}
 	});
 	resizeChatInput();
+	clearBtn?.addEventListener('click', resetChat);
 
-	// New conversation
-	clearBtn?.addEventListener('click', () => {
-		currentConversationId = null;
-		currentChatResults = [];
-		messagesEl.innerHTML = '';
-		resultsPanel?.classList.add('d-none');
-		pageContent?.classList.remove('d-none');
-		showWelcome();
-		messagesEl.appendChild(chatWelcome);
-	});
-
-	// Conversation history
-	historyBtn?.addEventListener('click', async () => {
+	async function loadHistory(control, load, apply, errorMessage) {
+		syncProject();
+		if (control.disabled || !control.isConnected) return;
+		interacted = true;
+		stopSend();
+		stopHistory();
+		const request = { control };
+		activeHistory = request;
+		control.disabled = true;
+		updateSendState();
 		try {
-			currentChatResults = [];
-			resultsPanel?.classList.add('d-none');
-			pageContent?.classList.remove('d-none');
-			const res = await api('GET', '/chat/conversations?limit=10');
-			if (!res.conversations?.length) {
-				addMessage('assistant', 'No previous conversations.');
-				return;
-			}
-			messagesEl.innerHTML = '';
-			const header = document.createElement('div');
-			header.className = 'chat-message assistant';
-			header.innerHTML = '<strong>Recent conversations:</strong>';
-			messagesEl.appendChild(header);
-
-			res.conversations.forEach((c) => {
-				const item = document.createElement('div');
-				item.className = 'chat-history-item p-2 rounded mb-1';
-				item.style.cursor = 'pointer';
-				item.textContent = c.title || `Conversation ${c.conversation_id.slice(0, 8)}`;
-				item.addEventListener('click', async () => {
-					currentConversationId = c.conversation_id;
-					messagesEl.innerHTML = '';
-					try {
-						const msgRes = await api('GET', `/chat/conversations/${c.conversation_id}/messages`);
-						const messages = msgRes.messages || [];
-						if (messages.length) {
-							// Messages are oldest → newest; addMessage() appends, so render in order.
-							messages.forEach((m) => addMessage(m.role === 'user' ? 'user' : 'assistant', m.message));
-							messagesEl.scrollTop = messagesEl.scrollHeight;
-						} else {
-							addMessage('assistant', `Resumed conversation: ${c.title || c.conversation_id.slice(0, 8)}`);
-						}
-					} catch {
-						addMessage('assistant', `Resumed conversation: ${c.title || c.conversation_id.slice(0, 8)}`);
-					}
-				});
-				messagesEl.appendChild(item);
-			});
+			const data = await load();
+			syncProject();
+			if (activeHistory === request) apply(data);
 		} catch {
-			addMessage('assistant', 'Could not load conversations.');
+			syncProject();
+			if (activeHistory === request) showError(errorMessage);
+		} finally {
+			if (activeHistory === request) {
+				stopHistory();
+				updateSendState();
+			}
 		}
-	});
+	}
+
+	function historyRows(messages, seen) {
+		const rows = document.createDocumentFragment();
+		for (const { id, role, message } of messages) {
+			if (id && seen.has(id)) continue;
+			if (id) seen.add(id);
+			rows.appendChild(createMessage(role === 'user' ? 'user' : 'assistant', message));
+		}
+		return rows;
+	}
+
+	function showConversation(conversation, { messages, has_more }) {
+		const seen = new Set();
+		const rows = historyRows(messages, seen);
+		currentConversationId = conversation.conversation_id;
+		historyList = null;
+		olderMessages = null;
+		dismissChatResults();
+		messagesEl.replaceChildren(rows);
+		if (!messages.length) addMessage('assistant', 'There are no messages in this conversation.');
+		if (has_more) {
+			const button = document.createElement('button');
+			button.className = 'btn btn-sm btn-outline-secondary mb-2';
+			button.type = 'button';
+			button.textContent = 'Load older messages';
+			const paging = { button, conversationId: currentConversationId, page: 2 };
+			olderMessages = paging;
+			button.addEventListener('click', () => loadHistory(button, () => api('GET', `${conversation.path}?page=${paging.page}`), ({ messages, has_more }) => {
+				const rows = historyRows(messages, seen);
+				const previousHeight = messagesEl.scrollHeight;
+				const previousTop = messagesEl.scrollTop;
+				const overflowAnchor = messagesEl.style.overflowAnchor;
+				messagesEl.style.overflowAnchor = 'none';
+				button.after(rows);
+				paging.page++;
+				if (!has_more) {
+					button.remove();
+					olderMessages = null;
+				}
+				messagesEl.scrollTop = previousTop + messagesEl.scrollHeight - previousHeight;
+				messagesEl.style.overflowAnchor = overflowAnchor;
+			}, 'Could not load older messages.'));
+			messagesEl.prepend(button);
+		}
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	}
+
+	historyBtn?.addEventListener('click', () => loadHistory(historyBtn, () => api('GET', '/chat/conversations?limit=10'), ({ conversations }) => {
+		const list = document.createElement('div');
+		list.className = 'mb-3';
+		const header = document.createElement('strong');
+		header.textContent = conversations.length ? 'Recent conversations' : 'No previous conversations.';
+		list.appendChild(header);
+		for (const conversation of conversations) {
+			const item = document.createElement('button');
+			item.className = 'chat-history-item btn btn-sm btn-outline-secondary d-block text-start w-100 mt-1';
+			item.type = 'button';
+			item.textContent = conversation.title || `Conversation ${conversation.conversation_id.slice(0, 8)}`;
+			const path = `/chat/conversations/${encodeURIComponent(conversation.conversation_id)}/messages`;
+			item.addEventListener('click', () => loadHistory(item, () => api('GET', path), (data) => showConversation({ ...conversation, path }, data), 'Could not load this conversation.'));
+			list.appendChild(item);
+		}
+		historyList?.remove();
+		historyList = list;
+		messagesEl.prepend(list);
+		messagesEl.scrollTop = 0;
+	}, 'Could not load conversations.'));
 
 	if (typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode && __streamient_demo_scene?.name === 'search' && __streamient_demo_scene.path === window.location.pathname && __streamient_demo_scene.chat_query && !window.__streamientDemoChatSceneApplied) {
 		window.__streamientDemoChatSceneApplied = true;
-		Promise.resolve(projectFilterReady).then(() => {
-			if (projectFilter && __streamient_demo_scene.project_id) projectFilter.value = __streamient_demo_scene.project_id;
+		void projectFilterReady.then(() => {
+			syncProject();
+			if (interacted) return;
+			if (__streamient_demo_scene.project_id) scopeProject = __streamient_demo_scene.project_id;
+			if (projectFilter) projectFilter.value = scopeProject;
 			input.value = __streamient_demo_scene.chat_query;
-			resizeChatInput();
 			sendMessage();
 		});
 	}
@@ -415,6 +457,8 @@ function renderResults(results, listEl, panelEl) {
 	results.forEach((item) => {
 		const card = document.createElement('div');
 		card.className = 'card mb-2 chat-result-card';
+		const ref = chatResultRef(item);
+		if (ref) card.dataset.recordKey = `${ref.type}:${ref.id}`;
 		card.style.cursor = 'pointer';
 		card.addEventListener('click', () => openResultModal(item));
 
@@ -448,7 +492,7 @@ function renderResults(results, listEl, panelEl) {
 
 		body.appendChild(titleRow);
 
-		const snippet = item.text_content || item.content || item.description || '';
+		const snippet = item.text_content || item.content || item.description || item.excerpt || '';
 		if (snippet) {
 			const text = document.createElement('p');
 			text.className = 'card-text text-muted small mb-0 mt-1';
@@ -497,9 +541,31 @@ let rmEmailFrom = '';
 let rmEmailRemoteImagesLoaded = false;
 let rmEmailBodyLoaded = false;
 let rmModalSeq = 0;
+let rmRecordReady = false;
+let rmExpectedUpdatedAt = null;
+let rmSavedDraft = null;
+let rmMutationPending = false;
+let rmRelSearchSeq = 0;
+let rmPreviewSeq = 0;
+
+const rmRecordEndpoints = { notes: 'notes', memory: 'memories', urls: 'urls' };
+const rmRecordFields = { notes: 'note', memory: 'memory', urls: 'url' };
 
 function rmIsDemoReadOnly() {
 	return typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode;
+}
+
+function rmCanMutate() {
+	return rmRecordReady && !rmMutationPending && !rmIsDemoReadOnly() && (!rmCurrentId || !!rmExpectedUpdatedAt);
+}
+
+function rmSetMutationControls() {
+	document.getElementById('rm-save-btn').disabled = !rmCanMutate();
+	const deleteBtn = document.getElementById('rm-delete-btn');
+	deleteBtn.disabled = !rmCanMutate() || !rmCurrentId;
+	deleteBtn.classList.toggle('d-none', !rmCurrentId || !rmRecordEndpoints[rmCurrentType] || rmIsDemoReadOnly());
+	document.getElementById('result-modal-body').inert = rmMutationPending;
+	rmSetUrlCrawlActionState();
 }
 
 function rmApplyDemoReadOnly() {
@@ -542,7 +608,6 @@ async function openItemModal(type, id, defaults = {}) {
 	const badgeEl = document.getElementById('result-modal-badge');
 	const loadingEl = document.getElementById('result-modal-loading');
 	const saveBtn = document.getElementById('rm-save-btn');
-	const deleteBtn = document.getElementById('rm-delete-btn');
 
 	// Reset
 	rmCleanup();
@@ -564,13 +629,7 @@ async function openItemModal(type, id, defaults = {}) {
 	badgeEl.className = `badge st-result-type-badge ${typeBadgeClass(type)} me-2`;
 	badgeEl.textContent = typeLabels[type] || type;
 
-	// Show/hide delete button (only for existing records)
-	if (isCreate || rmIsDemoReadOnly()) {
-		deleteBtn.classList.add('d-none');
-	} else {
-		deleteBtn.classList.remove('d-none');
-	}
-
+	rmSetMutationControls();
 	rmShowModal(modalEl);
 
 	if (isCreate) {
@@ -578,27 +637,39 @@ async function openItemModal(type, id, defaults = {}) {
 		// Start in edit mode for create
 		if (type === 'notes') rmShowNoteEdit();
 		else if (type === 'memory') rmShowMemoryEdit();
+		rmRecordReady = true;
+		rmSetMutationControls();
 	} else {
 		loadingEl.classList.remove('d-none');
 		try {
-			const typeEndpoints = { notes: 'notes', memory: 'memories', urls: 'urls' };
-			const endpoint = typeEndpoints[type];
-			const res = await api('GET', `/${endpoint}/${id}`);
+			const [res, connections] = await Promise.all([
+				api('GET', `/${rmRecordEndpoints[type]}/${id}`),
+				api('GET', `/connections/${id}`),
+			]);
 			if (openSeq !== rmModalSeq) return;
-			const record = res.note || res.memory || res.url || res;
+			const record = res[rmRecordFields[type]] || res;
+			if (!rmIsDemoReadOnly() && !Number.isFinite(Date.parse(record.updatedAt))) throw new Error('The record version is unavailable.');
 			if (record.obsidian_source?.file_id && (type === 'notes' || type === 'memory')) {
-				const contentResponse = await fetch(`/api/v1/obsidian/files/${record.obsidian_source.file_id}/content`);
+				const contentResponse = await fetch(`/api/v1/obsidian/files/${encodeURIComponent(record.obsidian_source.file_id)}/content`);
 				if (openSeq !== rmModalSeq) return;
-				if (!contentResponse.ok) throw new Error('Failed to load canonical Markdown');
+				if (!contentResponse.ok || contentResponse.redirected) throw new Error('Failed to load canonical Markdown');
 				record.markdown_content = await contentResponse.text();
 				if (openSeq !== rmModalSeq) return;
 			}
 			titleEl.textContent = record.title || record.url || 'Untitled';
-			loadingEl.classList.add('d-none');
+			rmExpectedUpdatedAt = record.updatedAt;
+			rmOriginalLinks = rmLinksFromResponse(id, connections.links);
+			rmSelectedLinks = [...new Map(rmOriginalLinks.map((link) => [link.id, { ...link }])).values()];
+			rmTagConnections = connections.tag_connections || [];
 			rmPopulate(type, record);
+			rmSavedDraft = rmReadDraft(type);
+			rmRecordReady = true;
+			rmSetMutationControls();
+			loadingEl.classList.add('d-none');
+			void rmResolveLinkTitles(openSeq, rmOriginalLinks);
 		} catch (err) {
 			if (openSeq !== rmModalSeq) return;
-			loadingEl.innerHTML = `<p class="text-danger">Failed to load: ${err.message || 'Unknown error'}</p>`;
+			loadingEl.textContent = `Failed to load. Close and reopen the record to try again. ${err.message || ''}`;
 		}
 	}
 }
@@ -624,6 +695,7 @@ async function openResultModal(item) {
 	modalEl.dataset.managaniFeature = item._type === 'pages' ? 'urls' : 'records';
 
 	rmCleanup();
+	rmCurrentType = item._type || 'preview';
 	document.getElementById('result-modal-note').classList.add('d-none');
 	document.getElementById('result-modal-memory').classList.add('d-none');
 	document.getElementById('result-modal-url').classList.add('d-none');
@@ -1051,11 +1123,25 @@ function rmSetUrlPagesTabCount(count) {
 
 async function rmHandleUrlCrawlChange(event) {
 	const input = event.target;
+	const openSeq = rmModalSeq;
 	const crawlEnabled = input.checked;
-	const needsDisableConfirmation = !!rmCurrentId && rmUrlCrawlEnabled && !crawlEnabled && !rmUrlCrawlDisableConfirmed;
+	const needsDisableConfirmation = !!rmCurrentId && rmSavedDraft?.crawl_enabled && !crawlEnabled && !rmUrlCrawlDisableConfirmed;
 
 	if (needsDisableConfirmation) {
-		const confirmed = await confirmAction('Stop Crawling?', 'This will stop crawling this URL and remove all indexed crawled pages when you save.');
+		rmMutationPending = true;
+		rmSetMutationControls();
+		let confirmed = false;
+		try {
+			confirmed = await confirmAction('Stop Crawling?', 'This will stop crawling this URL and remove all indexed crawled pages when you save.');
+		} catch {
+			if (openSeq === rmModalSeq) showError('Could not confirm the crawl change. Try again.');
+		} finally {
+			if (openSeq === rmModalSeq) {
+				rmMutationPending = false;
+				rmSetMutationControls();
+			}
+		}
+		if (openSeq !== rmModalSeq) return;
 		if (!confirmed) {
 			input.checked = true;
 			rmUrlCrawlEnabled = true;
@@ -1162,42 +1248,41 @@ async function rmLoadUrlPages(urlId, { append = false } = {}) {
 	}
 }
 
-function rmPopulate(type, record) {
-	// Load links for any item type (manual links + tag connections)
-	rmSelectedLinks = [];
-	rmOriginalLinks = [];
-	rmTagConnections = [];
-	if (record._id) {
-		api('GET', `/connections/${record._id}`).then(({ links, tag_connections }) => {
-			// Manual links
-			if (links?.length) {
-				const ids = new Set();
-				for (const l of links) {
-					const otherId = l.source_id === record._id ? l.target_id : l.source_id;
-					const otherType = l.source_id === record._id ? l.target_type : l.source_type;
-					if (!ids.has(otherId)) {
-						ids.add(otherId);
-						rmSelectedLinks.push({ id: otherId, _type: otherType, title: '', link_id: l._id });
-					}
-				}
-				// Resolve titles
-				api('POST', '/resolve', { ids: [...ids] }).then(({ items }) => {
-					for (const link of rmSelectedLinks) {
-						const resolved = items.find(i => i.id === link.id);
-						if (resolved) link.title = resolved.title;
-					}
-					rmOriginalLinks = rmSelectedLinks.map(l => ({ ...l }));
-					rmRenderLinkTags();
-				}).catch(() => {
-					rmOriginalLinks = rmSelectedLinks.map(l => ({ ...l }));
-					rmRenderLinkTags();
-				});
-			}
-			// Tag-based connections
-			rmTagConnections = tag_connections || [];
-			rmRenderLinkTags();
-		}).catch(() => {});
+function rmLinksFromResponse(itemId, links = []) {
+	return links.map((link) => {
+		const outgoing = link.source_id === itemId;
+		return { id: outgoing ? link.target_id : link.source_id, _type: outgoing ? link.target_type : link.source_type, link_id: link._id };
+	});
+}
+
+async function rmResolveLinkTitles(openSeq, links) {
+	if (!links.length) return;
+	try {
+		const { items } = await api('POST', '/resolve', { ids: [...new Set(links.map((link) => link.id))] });
+		if (openSeq !== rmModalSeq) return;
+		const titles = new Map(items.map((item) => [item.id, item.title]));
+		for (const link of rmSelectedLinks) {
+			if (titles.has(link.id) && !link.title) link.title = titles.get(link.id);
+		}
+		rmRenderLinkTags();
+	} catch {
+		// The saved links remain editable even when titles are unavailable.
 	}
+}
+
+function rmFormatTags(tags) {
+	return (tags || []).map((tag) => /[,"\r\n]/.test(tag) ? JSON.stringify(tag) : tag).join(', ');
+}
+
+function rmReadTags(value) {
+	return [...value.matchAll(/\s*("(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)/g)].map((match) => {
+		const tag = match[1].trim();
+		if (!tag.startsWith('"') || !tag.endsWith('"')) return tag;
+		try { return JSON.parse(tag); } catch { return tag; }
+	}).filter(Boolean);
+}
+
+function rmPopulate(type, record) {
 	rmRenderLinkTags();
 
 	if (type === 'notes') {
@@ -1205,7 +1290,7 @@ function rmPopulate(type, record) {
 		panel.classList.remove('d-none');
 		rmShowRecordSection(type, 'info');
 		document.getElementById('rm-note-title').value = record.title || '';
-		document.getElementById('rm-note-tags').value = (record.tags || []).join(', ');
+		document.getElementById('rm-note-tags').value = rmFormatTags(record.tags);
 		rmContent = record.content || '';
 		rmTextContent = record.text_content || '';
 		rmIsObsidianSynced = Boolean(record.obsidian_source?.file_id);
@@ -1220,7 +1305,7 @@ function rmPopulate(type, record) {
 		panel.classList.remove('d-none');
 		rmShowRecordSection(type, 'info');
 		document.getElementById('rm-memory-title').value = record.title || '';
-		document.getElementById('rm-memory-tags').value = (record.tags || []).join(', ');
+		document.getElementById('rm-memory-tags').value = rmFormatTags(record.tags);
 		document.getElementById('rm-memory-source').value = record.source || '';
 		rmContent = record.content || '';
 		rmTextContent = record.text_content || record.content || '';
@@ -1309,6 +1394,8 @@ function rmCanonicalMarkdownBody() {
 }
 
 async function rmRenderObsidianPreview(element) {
+	const openSeq = rmModalSeq;
+	const previewSeq = ++rmPreviewSeq;
 	let markdown = rmCanonicalMarkdownBody();
 	const references = [];
 	for (const match of markdown.matchAll(/!?\[\[([^\]]+)\]\]/g)) references.push(match[1].split('|')[0].split('#')[0].trim());
@@ -1337,7 +1424,7 @@ async function rmRenderObsidianPreview(element) {
 			// Keep unresolved Obsidian syntax visible when link lookup is unavailable.
 		}
 	}
-	element.innerHTML = rmRenderPreview(markdown, '');
+	if (openSeq === rmModalSeq && previewSeq === rmPreviewSeq) element.innerHTML = rmRenderPreview(markdown, '');
 }
 
 function rmShowNotePreview() {
@@ -1358,7 +1445,7 @@ function rmShowNoteEdit() {
 	document.getElementById('rm-note-preview').classList.add('d-none');
 	document.getElementById('rm-note-editor').classList.toggle('d-none', rmIsObsidianSynced);
 	document.getElementById('rm-note-markdown-wrap').classList.toggle('d-none', !rmIsObsidianSynced);
-	if (!rmIsObsidianSynced && !rmEditor) rmInitEditor('rm-note-editor', rmContent);
+	if (!rmIsObsidianSynced && !rmEditor) rmInitEditor('rm-note-editor', rmContent || rmPlainTextEditorHtml(rmTextContent));
 }
 
 function rmShowMemoryPreview() {
@@ -1404,7 +1491,7 @@ function rmShowUrlPages() {
 function rmSetUrlCrawlActionState() {
 	const resyncBtn = document.getElementById('rm-url-resync-btn');
 	const deleteBtn = document.getElementById('rm-url-delete-pages-btn');
-	const canManage = rmCurrentType === 'urls' && !!rmCurrentId;
+	const canManage = rmCanMutate() && rmCurrentType === 'urls' && !!rmCurrentId;
 	if (resyncBtn) resyncBtn.disabled = !canManage || !rmUrlCrawlEnabled;
 	if (deleteBtn) deleteBtn.disabled = !canManage || rmUrlPagesTotal <= 0;
 }
@@ -1424,6 +1511,10 @@ function rmSetUrlVisitLink(url) {
 	visitLink.classList.add('d-none');
 }
 
+function rmPlainTextEditorHtml(text) {
+	return text ? `<p>${escapeHtml(text).replace(/\r\n?/g, '\n').replace(/\n/g, '<br>')}</p>` : '';
+}
+
 function rmInitEditor(containerId, content) {
 	const container = document.getElementById(containerId);
 	container.innerHTML = '';
@@ -1433,6 +1524,12 @@ function rmInitEditor(containerId, content) {
 	} else {
 		container.innerHTML = content || '';
 		container.setAttribute('contenteditable', 'true');
+		const openSeq = rmModalSeq;
+		container.oninput = () => {
+			if (openSeq !== rmModalSeq) return;
+			rmContent = container.innerHTML;
+			rmTextContent = container.innerText;
+		};
 	}
 }
 
@@ -1441,7 +1538,7 @@ function rmGetEditorContent() {
 		const id = rmCurrentType === 'notes' ? 'rm-note-markdown' : 'rm-memory-markdown';
 		return { markdown_content: document.getElementById(id)?.value || '' };
 	}
-	if (rmEditor) return { content: rmEditor.getHTML(), text_content: rmEditor.getText() };
+	// Keep the saved body until an actual editor update. Opening Edit can normalize whitespace.
 	return { content: rmContent, text_content: rmTextContent };
 }
 
@@ -1496,7 +1593,7 @@ function rmRenderLinkTags() {
 		if (rmTagConnections.length) {
 			html += '<div class="w-100 mt-2 mb-1"><small class="text-muted">' + kkIcon('tag', 'me-1') + 'Connected via shared tags</small></div>';
 			html += rmTagConnections.map(c => `
-				<span class="badge text-bg-light border tag-badge rounded-pill d-inline-flex align-items-center gap-1 me-1 mb-1 rm-tag-connection" role="button" data-type="${c.type}" data-id="${c.id}" title="Shared tags: ${escapeHtml(c.shared_tags?.join(', ') || '')}">
+				<span class="badge text-bg-light border tag-badge rounded-pill d-inline-flex align-items-center gap-1 me-1 mb-1 rm-tag-connection" role="button" data-type="${c.type}" data-id="${c.id}" title="Shared tags: ${escapeHtml(c.shared_tags?.join(', ') || '').replaceAll('"', '&quot;')}">
 					${kkIcon(rmTypeIcons[c.type] || 'link', 'text-muted')}
 					<span class="text-muted">${escapeHtml(c.title || c.id)}</span>
 					${kkIcon('tag', 'text-success rm-shared-tag-icon')}
@@ -1506,6 +1603,7 @@ function rmRenderLinkTags() {
 		container.innerHTML = html;
 		container.querySelectorAll('.btn-close').forEach(btn => {
 			btn.addEventListener('click', () => {
+				if (!rmCanMutate()) return;
 				rmSelectedLinks.splice(parseInt(btn.dataset.index), 1);
 				rmRenderLinkTags();
 			});
@@ -1554,9 +1652,16 @@ function rmCreateLinkSearchResult(result) {
 	return button;
 }
 
-async function rmSearchLinks(query) {
-	if (!query || query.length < 3) { rmHideRelDropdown(); return; }
-	const { results } = await api('POST', '/search/all', { query });
+async function rmSearchLinks(query, openSeq, searchSeq) {
+	if (!rmCanMutate() || openSeq !== rmModalSeq || searchSeq !== rmRelSearchSeq) return;
+	if (query.length < 3) { rmHideRelDropdown(); return; }
+	let results;
+	try {
+		({ results } = await api('POST', '/search/all', { query }));
+	} catch {
+		return;
+	}
+	if (!rmCanMutate() || openSeq !== rmModalSeq || searchSeq !== rmRelSearchSeq) return;
 	const currentId = rmCurrentId;
 	const filtered = (results || []).filter(r => r.id !== currentId && !rmSelectedLinks.some(s => s.id === r.id));
 	const dd = rmEnsureRelDropdown();
@@ -1577,6 +1682,8 @@ async function rmSearchLinks(query) {
 }
 
 function rmSelectDropdownItem(btn) {
+	if (!rmCanMutate() || rmSelectedLinks.some((link) => link.id === btn.dataset.id)) return;
+	rmRelSearchSeq++;
 	rmSelectedLinks.push({ id: btn.dataset.id, _type: btn.dataset.type, title: btn.dataset.title });
 	rmRenderLinkTags();
 	const { search } = rmGetActiveLinkContainer();
@@ -1591,41 +1698,47 @@ function rmHighlightDropdownItem(idx) {
 	if (items[idx]) items[idx].scrollIntoView({ block: 'nearest' });
 }
 
-async function rmSyncLinks(itemId, itemType) {
-	const typeMap = { notes: 'notes', memory: 'memory', urls: 'urls', emails: 'emails' };
-	const currentType = typeMap[itemType] || itemType;
-
-	// Find removed links (were in original but not in current)
-	const removedLinks = rmOriginalLinks.filter(o => !rmSelectedLinks.some(s => s.id === o.id));
-	// Find added links (in current but not in original)
-	const addedLinks = rmSelectedLinks.filter(s => !rmOriginalLinks.some(o => o.id === s.id));
-
-	const promises = [];
-
-	// Delete removed links
-	for (const link of removedLinks) {
-		if (link.link_id) {
-			promises.push(api('DELETE', `/links/${link.link_id}`).catch(() => {}));
-		}
+async function rmSyncLinks(itemId, itemType, original, selected) {
+	const removed = original.filter((link) => !selected.some((item) => item.id === link.id));
+	const added = selected.filter((link) => !original.some((item) => item.id === link.id));
+	const results = await Promise.allSettled([
+		...removed.map(async (link) => {
+			try {
+				await api('DELETE', `/links/${link.link_id}`);
+			} catch (err) {
+				if (err.error !== 'Link not found') throw err;
+			}
+		}),
+		...added.map(async (link) => {
+			try {
+				const response = await api('POST', '/links', { source_id: itemId, source_type: itemType, target_id: link.id, target_type: link._type });
+				return { ...link, link_id: response.link._id };
+			} catch (err) {
+				if (err.error !== 'Link already exists') throw err;
+				const { links } = await api('GET', `/links/${itemId}`);
+				const existing = rmLinksFromResponse(itemId, links).find((item) => item.id === link.id);
+				if (!existing) throw err;
+				return { ...link, link_id: existing.link_id };
+			}
+		}),
+	]);
+	const deleted = new Set(removed.filter((_link, index) => results[index].status === 'fulfilled').map((link) => link.link_id));
+	const baseline = original.filter((link) => !deleted.has(link.link_id));
+	for (const result of results.slice(removed.length)) {
+		if (result.status === 'fulfilled') baseline.push(result.value);
 	}
-
-	// Create new links
-	for (const link of addedLinks) {
-		promises.push(api('POST', '/links', {
-			source_id: itemId,
-			source_type: currentType,
-			target_id: link.id,
-			target_type: link._type,
-		}).catch(() => {}));
-	}
-
-	if (promises.length) await Promise.all(promises);
+	return { baseline, failures: results.filter((result) => result.status === 'rejected').length };
 }
 
 // ── Cleanup ──────────────────────────────────────────────────────
 
 function rmCleanup() {
 	rmModalSeq++;
+	rmRecordReady = false;
+	rmExpectedUpdatedAt = null;
+	rmSavedDraft = null;
+	rmMutationPending = false;
+	clearTimeout(rmRelDebounce);
 	rmUrlPagesRequestSeq++;
 	rmUrlPageTextRequestSeq++;
 	rmUrlPagesPage = 1;
@@ -1653,6 +1766,7 @@ function rmCleanup() {
 	rmTagConnections = [];
 	rmRenderLinkTags();
 	if (rmRelDropdown) { rmRelDropdown.remove(); rmRelDropdown = null; }
+	document.querySelectorAll('.rm-link-search').forEach((input) => { input.value = ''; });
 	// Reset loading + form panels so modal is clean for next open
 	const loadingEl = document.getElementById('result-modal-loading');
 	if (loadingEl) {
@@ -1671,9 +1785,23 @@ function rmCleanup() {
 	}
 	rmSetUrlVisitLink('');
 	rmShowUrlDetails();
+	rmSetMutationControls();
 }
 
 // ── Save & Delete handlers ───────────────────────────────────────
+
+function rmReadDraft(type) {
+	const value = (id) => document.getElementById(id).value.trim();
+	if (type === 'urls') {
+		return { url: value('rm-url-input'), title: value('rm-url-title'), description: value('rm-url-description'), crawl_enabled: document.getElementById('rm-url-crawl').checked };
+	}
+	const editorContent = rmGetEditorContent();
+	if (rmIsObsidianSynced) return editorContent;
+	const prefix = type === 'notes' ? 'note' : 'memory';
+	const title = value(`rm-${prefix}-title`) || (type === 'notes' ? 'Untitled' : '');
+	const tags = rmReadTags(document.getElementById(`rm-${prefix}-tags`).value);
+	return { title, ...editorContent, tags, ...(type === 'memory' ? { source: value('rm-memory-source') } : {}) };
+}
 
 function initResultModalHandlers() {
 	const modalEl = document.getElementById('chat-result-modal');
@@ -1708,33 +1836,62 @@ function initResultModalHandlers() {
 		rmLoadUrlPages(rmCurrentId, { append: true });
 	});
 	document.getElementById('rm-url-resync-btn')?.addEventListener('click', async () => {
-		if (rmCurrentType !== 'urls' || !rmCurrentId || !rmUrlCrawlEnabled) return;
+		if (!rmCanMutate() || rmCurrentType !== 'urls' || !rmCurrentId || !rmUrlCrawlEnabled) return;
+		const openSeq = rmModalSeq;
+		const id = rmCurrentId;
+		rmMutationPending = true;
+		rmSetMutationControls();
 		try {
-			await api('POST', `/urls/${rmCurrentId}/resync`);
-			showSuccess('URL resync started');
+			await api('POST', `/urls/${id}/resync`);
+			if (openSeq === rmModalSeq) showSuccess('URL resync started');
 		} catch (err) {
-			showError('Resync failed: ' + (err.message || 'Unknown error'));
+			if (openSeq === rmModalSeq) showError('Resync failed: ' + (err.message || 'Unknown error'));
+		} finally {
+			if (openSeq === rmModalSeq) {
+				rmMutationPending = false;
+				rmSetMutationControls();
+			}
 		}
 	});
 	document.getElementById('rm-url-delete-pages-btn')?.addEventListener('click', async () => {
-		if (rmCurrentType !== 'urls' || !rmCurrentId) return;
-		const confirmed = await confirmAction('Delete Crawled Pages', 'This will remove indexed crawled pages for this URL.');
-		if (!confirmed) return;
+		if (!rmCanMutate() || rmCurrentType !== 'urls' || !rmCurrentId) return;
+		const openSeq = rmModalSeq;
+		const id = rmCurrentId;
+		rmMutationPending = true;
+		rmSetMutationControls();
 		try {
-			const res = await api('DELETE', `/urls/${rmCurrentId}/pages`);
+			const confirmed = await confirmAction('Delete Crawled Pages', 'This will remove indexed crawled pages for this URL.');
+			if (!confirmed || openSeq !== rmModalSeq) return;
+			const res = await api('DELETE', `/urls/${id}/pages`);
+			if (openSeq !== rmModalSeq) return;
 			showSuccess(res?.message || 'Crawled pages deleted');
-			rmLoadUrlPages(rmCurrentId);
+			rmLoadUrlPages(id);
 		} catch (err) {
-			showError('Delete failed: ' + (err.message || 'Unknown error'));
+			if (openSeq === rmModalSeq) showError('Delete failed: ' + (err.message || 'Unknown error'));
+		} finally {
+			if (openSeq === rmModalSeq) {
+				rmMutationPending = false;
+				rmSetMutationControls();
+			}
 		}
 	});
 	// Link search (all item types)
 	document.querySelectorAll('.rm-link-search').forEach(input => {
 		input.addEventListener('input', () => {
 			clearTimeout(rmRelDebounce);
-			rmRelDebounce = setTimeout(() => rmSearchLinks(input.value.trim()), 150);
+			rmHideRelDropdown();
+			const openSeq = rmModalSeq;
+			const searchSeq = ++rmRelSearchSeq;
+			const query = input.value.trim();
+			rmRelDebounce = setTimeout(() => rmSearchLinks(query, openSeq, searchSeq), 150);
 		});
-		input.addEventListener('blur', () => setTimeout(rmHideRelDropdown, 150));
+		input.addEventListener('blur', () => {
+			const openSeq = rmModalSeq;
+			const searchSeq = ++rmRelSearchSeq;
+			setTimeout(() => {
+				if (openSeq === rmModalSeq && searchSeq === rmRelSearchSeq) rmHideRelDropdown();
+			}, 150);
+		});
 		input.addEventListener('keydown', (e) => {
 			if (!rmRelDropdown || rmRelDropdown.style.display === 'none') return;
 			const items = rmRelDropdown.querySelectorAll('button');
@@ -1760,87 +1917,113 @@ function initResultModalHandlers() {
 
 	// Save (create or update)
 	document.getElementById('rm-save-btn')?.addEventListener('click', async () => {
-		if (!rmCurrentType) return;
+		const type = rmCurrentType;
+		const endpoint = rmRecordEndpoints[type];
+		if (!rmCanMutate() || !endpoint) return;
 
+		const openSeq = rmModalSeq;
+		let id = rmCurrentId;
+		const isCreate = !id;
+		const expectedUpdatedAt = rmExpectedUpdatedAt;
+		const original = rmOriginalLinks.map((link) => ({ ...link }));
+		const selected = rmSelectedLinks.map((link) => ({ ...link }));
+		const draft = rmReadDraft(type);
+		if (type === 'memory' && !rmIsObsidianSynced && !draft.title) return showError('Title is required');
+		if (type === 'urls' && !draft.url) return showError('URL is required');
+
+		rmMutationPending = true;
+		rmSetMutationControls();
 		try {
-			const isCreate = !rmCurrentId;
-			let savedUrl = null;
-
-			if (rmCurrentType === 'notes') {
-				const title = document.getElementById('rm-note-title').value.trim() || 'Untitled';
-				const editorContent = rmGetEditorContent();
-				const tags = document.getElementById('rm-note-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
-				const data = rmIsObsidianSynced ? { markdown_content: editorContent.markdown_content } : { title, content: editorContent.content, text_content: editorContent.text_content, tags, project: window.currentProjectId };
-				if (isCreate) {
-					const { note } = await api('POST', '/notes', data);
-					rmCurrentId = note._id;
-				} else {
-					await api('PUT', `/notes/${rmCurrentId}`, data);
+			let record;
+			if (isCreate) {
+				const response = await api('POST', `/${endpoint}`, { ...draft, project: window.currentProjectId });
+				if (type === 'urls' && response.duplicate) {
+					if (openSeq === rmModalSeq) showError('This URL is already saved. Open the existing URL to edit it or add related items.');
+					return;
 				}
-				await rmSyncLinks(rmCurrentId, 'notes');
-			} else if (rmCurrentType === 'memory') {
-				const title = document.getElementById('rm-memory-title').value.trim();
-				if (!title) return showError('Title is required');
-				const editorContent = rmGetEditorContent();
-				const tags = document.getElementById('rm-memory-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
-				const source = document.getElementById('rm-memory-source').value.trim();
-				const data = rmIsObsidianSynced ? { markdown_content: editorContent.markdown_content } : { title, content: editorContent.content, text_content: editorContent.text_content, tags, source, project: window.currentProjectId };
-				if (isCreate) {
-					const { memory } = await api('POST', '/memories', data);
-					rmCurrentId = memory._id;
-				} else {
-					await api('PUT', `/memories/${rmCurrentId}`, data);
+				record = response[rmRecordFields[type]];
+				id = record._id;
+			} else if (JSON.stringify(draft) !== JSON.stringify(rmSavedDraft)) {
+				const changes = type === 'urls' ? Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== rmSavedDraft[field])) : draft;
+				const response = await api('PUT', `/${endpoint}/${id}`, { ...changes, expected_updated_at: expectedUpdatedAt });
+				record = response[rmRecordFields[type]];
+			}
+			if (record && openSeq === rmModalSeq) {
+				rmCurrentId = id;
+				rmExpectedUpdatedAt = record.updatedAt;
+				rmSavedDraft = draft;
+				if (type === 'urls') {
+					document.getElementById('rm-url-input').readOnly = true;
+					rmUrlCrawlDisableConfirmed = false;
 				}
-				await rmSyncLinks(rmCurrentId, 'memory');
-			} else if (rmCurrentType === 'urls') {
-				const url = document.getElementById('rm-url-input').value.trim();
-				if (!url) return showError('URL is required');
-				const title = document.getElementById('rm-url-title').value.trim();
-				const description = document.getElementById('rm-url-description').value.trim();
-				const crawl_enabled = document.getElementById('rm-url-crawl').checked;
-				const data = { url, title, description, crawl_enabled, project: window.currentProjectId };
-				if (isCreate) {
-					const resp = await api('POST', '/urls', data);
-					rmCurrentId = resp.url._id;
-					savedUrl = resp.url;
-				} else {
-					const resp = await api('PUT', `/urls/${rmCurrentId}`, data);
-					savedUrl = resp.url;
-				}
-				await rmSyncLinks(rmCurrentId, 'urls');
+			}
+			if (record) {
+				window.dispatchEvent(new CustomEvent('item-modal-saved', { detail: { type, id, ...(type === 'urls' ? { url: record } : {}) } }));
 			}
 
+			const { baseline, failures } = await rmSyncLinks(id, type, original, selected);
+			if (openSeq !== rmModalSeq) return;
+			rmOriginalLinks = baseline;
+			if (failures) {
+				showError('Some related links could not be saved. Select Save to retry those changes.');
+				return;
+			}
 			showSuccess(isCreate ? 'Created' : 'Saved');
-			const savedDetail = { type: rmCurrentType, id: rmCurrentId, ...(savedUrl ? { url: savedUrl } : {}) };
 			BsModal.getInstance(modalEl)?.hide();
-			window.dispatchEvent(new CustomEvent('item-modal-saved', { detail: savedDetail }));
 		} catch (err) {
-			showError('Save failed: ' + (err.message || 'Unknown error'));
+			if (openSeq !== rmModalSeq) return;
+			if (err.code === 'stale_record' || err.code === 'projection_changed') {
+				showError('This record changed while you were editing. Copy your draft before reopening the record.');
+			} else {
+				showError('Save failed: ' + (err.message || 'Unknown error'));
+			}
+		} finally {
+			if (openSeq === rmModalSeq) {
+				rmMutationPending = false;
+				rmSetMutationControls();
+			}
 		}
 	});
 
 	// Delete
 	document.getElementById('rm-delete-btn')?.addEventListener('click', async () => {
-		if (!rmCurrentId || !rmCurrentType) return;
+		const type = rmCurrentType;
+		const id = rmCurrentId;
+		const endpoint = rmRecordEndpoints[type];
+		if (!rmCanMutate() || !id || !endpoint) return;
 
+		const openSeq = rmModalSeq;
+		const expectedUpdatedAt = rmExpectedUpdatedAt;
+		rmMutationPending = true;
+		rmSetMutationControls();
 		try {
-			const typeEndpoints = { notes: 'notes', memory: 'memories', urls: 'urls' };
-			const endpoint = typeEndpoints[rmCurrentType];
-			if (endpoint) await api('DELETE', `/${endpoint}/${rmCurrentId}`);
+			await api('DELETE', `/${endpoint}/${id}/guarded?expected_updated_at=${encodeURIComponent(expectedUpdatedAt)}`);
+			window.dispatchEvent(new CustomEvent('item-modal-deleted', { detail: { type, id } }));
+			if (openSeq !== rmModalSeq) return;
 			showSuccess('Moved to trash');
-			const deletedDetail = { type: rmCurrentType, id: rmCurrentId };
 			BsModal.getInstance(modalEl)?.hide();
-			window.dispatchEvent(new CustomEvent('item-modal-deleted', { detail: deletedDetail }));
 		} catch (err) {
-			showError('Delete failed: ' + (err.message || 'Unknown error'));
+			if (openSeq === rmModalSeq) showError('Delete failed: ' + (err.message || 'Unknown error'));
+		} finally {
+			if (openSeq === rmModalSeq) {
+				rmMutationPending = false;
+				rmSetMutationControls();
+			}
 		}
 	});
 
-	// Cleanup on modal close
-	modalEl.addEventListener('hidden.bs.modal', () => {
-		rmCleanup();
-		rmCleanupModalBackdrops();
+	let closingSeq;
+	modalEl.addEventListener('hide.bs.modal', () => {
+		closingSeq = ++rmModalSeq;
+		rmRecordReady = false;
+		rmSetMutationControls();
 	});
+	modalEl.addEventListener('hidden.bs.modal', () => {
+		if (closingSeq === rmModalSeq) rmCleanup();
+		rmCleanupModalBackdrops();
+		if (closingSeq !== rmModalSeq && rmCurrentType) rmShowModal(modalEl);
+	});
+
 }
 
 // Expose globally so page scripts can use it

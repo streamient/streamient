@@ -40,7 +40,7 @@
 	function getSelected() {
 		if (!listEl) return [];
 		return Array.from(listEl.querySelectorAll('.batch-cb:checked')).map(function (cb) {
-			return { type: cb.dataset.type, id: cb.value };
+			return selectedItem(cb.closest('.trash-item'));
 		});
 	}
 
@@ -145,21 +145,28 @@
 			+ '</div></div>';
 	}
 
-	function bindTrashItem(el) {
+	function selectedItem(el) {
+		return { type: el.dataset.type, id: el.dataset.id, trashed_at: el.dataset.trashedAt, updatedAt: el.dataset.updatedAt };
+	}
+
+	function bindTrashItem(el, row) {
+		el.dataset.trashedAt = row.trashed_at || '';
+		el.dataset.updatedAt = row.updatedAt || '';
 		el.querySelector('.restore-btn')?.addEventListener('click', async function (event) {
 			var button = event.currentTarget;
 			var item = { type: el.dataset.type, id: el.dataset.id };
 			setButtonLoading(button, true);
 			try {
-				await api('POST', '/trash/restore', item);
+				var result = await api('POST', '/trash/restore', item);
 				removeTrashItems([item]);
-				showSuccess('Item restored');
-				refreshTrashCount();
+				if (result.item?.link_warning) showError(result.item.link_warning);
+				else showSuccess('Item restored');
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				if (err.stale) {
 					removeTrashItems([item]);
-					refreshTrashCount();
+					loadTrashCount();
 				}
 				showError(err.message || 'Restore failed');
 			} finally {
@@ -168,16 +175,17 @@
 		});
 
 		el.querySelector('.permanent-delete-btn')?.addEventListener('click', async function (event) {
+			var button = event.currentTarget;
+			var item = selectedItem(el);
+			if (!item.trashed_at || !item.updatedAt) return showError('Refresh Trash before deleting this item.');
 			var confirmed = await confirmAction('Delete Forever', 'This item will be permanently deleted. This cannot be undone.');
 			if (!confirmed) return;
-			var button = event.currentTarget;
-			var item = { type: el.dataset.type, id: el.dataset.id };
 			setButtonLoading(button, true);
 			try {
-				await api('DELETE', '/trash/' + item.type + '/' + item.id);
+				await api('DELETE', '/trash/' + item.type + '/' + item.id + '?' + new URLSearchParams({ trashed_at: item.trashed_at, updatedAt: item.updatedAt }));
 				removeTrashItems([item]);
 				showSuccess('Item permanently deleted');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Delete failed');
@@ -201,15 +209,15 @@
 
 		if (!append) {
 			listEl.innerHTML = items.map(renderTrashItemHtml).join('');
-			listEl.querySelectorAll('.trash-item').forEach(bindTrashItem);
+			listEl.querySelectorAll('.trash-item').forEach(function (el, index) { bindTrashItem(el, items[index]); });
 			updateEmptyState();
 			return;
 		}
 
 		var wrapper = document.createElement('div');
 		wrapper.innerHTML = items.map(renderTrashItemHtml).join('');
-		Array.prototype.slice.call(wrapper.children).forEach(function (item) {
-			bindTrashItem(item);
+		Array.prototype.slice.call(wrapper.children).forEach(function (item, index) {
+			bindTrashItem(item, items[index]);
 			listEl.appendChild(item);
 		});
 		updateBatchBar();
@@ -306,10 +314,11 @@
 			if (!items.length) return;
 			setButtonLoading(batchRestoreBtn, true);
 			try {
-				await api('POST', '/trash/batch/restore', { items: items });
+				var result = await api('POST', '/trash/batch/restore', { items: items });
 				removeTrashItems(items);
-				showSuccess(items.length + ' items restored');
-				refreshTrashCount();
+				if (result.link_warning) showError(result.link_warning);
+				else showSuccess(result.message);
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Batch restore failed');
@@ -321,14 +330,15 @@
 		batchDeleteBtn?.addEventListener('click', async function () {
 			var items = getSelected();
 			if (!items.length) return;
+			if (items.some(function (item) { return !item.trashed_at || !item.updatedAt; })) return showError('Refresh Trash before deleting these items.');
 			var confirmed = await confirmAction('Delete Forever', items.length + ' items will be permanently deleted. This cannot be undone.');
 			if (!confirmed) return;
 			setButtonLoading(batchDeleteBtn, true);
 			try {
-				await api('POST', '/trash/batch/delete', { items: items });
+				var result = await api('POST', '/trash/batch/delete', { items: items });
 				removeTrashItems(items);
-				showSuccess(items.length + ' items permanently deleted');
-				refreshTrashCount();
+				showSuccess(result.message);
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Batch delete failed');
@@ -350,7 +360,7 @@
 				resetBatchBar();
 				updateEmptyState();
 				showSuccess('Trash emptied');
-				refreshTrashCount();
+				loadTrashCount();
 				refreshCounts();
 			} catch (err) {
 				showError(err.message || 'Empty trash failed');
@@ -392,24 +402,6 @@
 		knownTotal = 0;
 	}
 
-	// Global for sidebar badge updates
-	window.refreshTrashCount = function () {
-		loadTrashCount();
-	};
-
 	window.__sections = window.__sections || {};
 	window.__sections.trash = { mount: mount, unmount: unmount };
 })();
-
-async function refreshTrashCount() {
-	try {
-		const { count } = await api('GET', '/trash/count');
-		const badge = document.getElementById('trash-count-badge');
-		if (badge) {
-			badge.textContent = count || '';
-			badge.classList.toggle('d-none', !count);
-		}
-	} catch (e) {
-		// ignore
-	}
-}
