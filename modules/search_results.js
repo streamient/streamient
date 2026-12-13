@@ -29,41 +29,48 @@ export class SearchResults {
 		return createHmac('sha256', this.secret).update(JSON.stringify([String(this.hostId), item.type, item.id, item.version, SearchFilters.parse(filters)])).digest('hex');
 	}
 
-	row(type, doc, filters) {
+	row(type, doc, filters, selectionOnly = false) {
 		const value = doc.toObject ? doc.toObject() : doc;
 		const id = String(value.source_id || value._id || value.id);
 		const version = value.updatedAt ? new Date(value.updatedAt).toISOString() : String(value.updated_at || value.crawled_at || '');
-		const item = { id, type, _type: type, title: value.title || value.subject || value.url || value.path || 'Untitled', project_id: String(value.project || value.project_id || ''), tags: value.tags || [], updated_at: value.updatedAt ? Math.floor(new Date(value.updatedAt).getTime() / 1000) : value.updated_at || value.crawled_at, version, excerpt: String(value.text_content || value.content || value.description || '').replace(/<[^>]*>/g, '').slice(0, 260), url: value.url || '', parent_url_id: value.parent_url_id || '', actions: type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
+		const item = { id, type, version, actions: type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
 		item.ticket = this.ticket(item, filters);
-		return item;
+		if (selectionOnly) return item;
+		return { ...item, _type: type, title: value.title || value.subject || value.url || value.path || 'Untitled', project_id: String(value.project || value.project_id || ''), tags: value.tags || [], updated_at: value.updatedAt ? Math.floor(new Date(value.updatedAt).getTime() / 1000) : value.updated_at || value.crawled_at, excerpt: String(value.text_content || value.content || value.description || '').replace(/<[^>]*>/g, '').slice(0, 260), url: value.url || '', parent_url_id: value.parent_url_id || '' };
 	}
 
-	async collection(type, filters, page, perPage) {
+	async collection(type, filters, page, perPage, selectionOnly = false, knownCount) {
 		const Model = this.models[type];
 		const mongo = SearchFilters.mongo(this.hostId, filters);
 		if (!filters.query && Model) {
-			const [found, docs] = await Promise.all([Model.countDocuments(mongo), Model.find(mongo).select('-embedding -content -text_content -attachment_text_content -html_content').sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
-			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters) })) };
+			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
+			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
+			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) })) };
 		}
-		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by: SearchFilters.typesense(filters), page, perPage, paginate: true, strict: true });
+		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
+		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by: SearchFilters.typesense(filters), page, perPage, paginate: true, strict: true, ...projection });
 		let hits = indexed.hits || [];
 		if (Model && hits.length) {
 			const ids = hits.map((hit) => hit.document.source_id || hit.document.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
-			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select('-embedding -html_content').lean();
+			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select(selectionOnly ? '_id updatedAt' : '-embedding -html_content').lean();
 			const byId = new Map(docs.map((doc) => [String(doc._id), doc]));
 			hits = hits.flatMap((hit) => {
 				const doc = byId.get(String(hit.document.source_id || hit.document.id));
-				return doc ? [{ document: this.row(type, doc, filters) }] : [];
+				return doc ? [{ document: this.row(type, doc, filters, selectionOnly) }] : [];
 			});
-		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters) }));
+		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters, selectionOnly) }));
 		return { found: indexed.found || 0, page, hits };
 	}
 
-	async list(input = {}, allowedTypes = Object.keys(SearchResults.fields)) {
+	types(filters, allowedTypes = Object.keys(SearchResults.fields)) {
+		return allowedTypes.filter((type) => (this.includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
+	}
+
+	async list(input = {}, allowedTypes) {
 		const filters = SearchFilters.parse(input);
 		const page = Math.max(1, Math.floor(Number(input.page) || 1));
 		const perPage = Math.min(100, Math.max(1, Math.floor(Number(input.per_page) || 10)));
-		const types = allowedTypes.filter((type) => (this.includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
+		const types = this.types(filters, allowedTypes);
 		const collections = await Promise.all(types.map(async (type) => [type, await this.collection(type, filters, page, perPage)]));
 		const results = Object.fromEntries(collections);
 		const items = collections.flatMap(([, data]) => data.hits.map((hit) => hit.document));
@@ -73,16 +80,20 @@ export class SearchResults {
 	}
 
 	async selection(input) {
-		const items = new Map();
-		let page = 1;
-		let pages = 1;
-		do {
-			const result = await this.list({ ...input, page, per_page: 100 });
-			pages = result.pages;
-			for (const item of result.items) items.set(item.type + ':' + item.id, { id: item.id, type: item.type, version: item.version, ticket: item.ticket, actions: item.actions });
-			page++;
-		} while (page <= pages);
-		return [...items.values()];
+		const filters = SearchFilters.parse(input);
+		const batchSize = 100;
+		const collections = await Promise.all(this.types(filters).map(async (type) => {
+			const items = new Map();
+			let count;
+			let page = 1;
+			do {
+				const result = await this.collection(type, filters, page, batchSize, true, count);
+				count = result.found;
+				for (const { document } of result.hits) items.set(document.id, document);
+			} while (page++ * batchSize < count);
+			return [...items.values()];
+		}));
+		return collections.flat();
 	}
 
 	async refresh(input) {

@@ -66,7 +66,7 @@ async (page) => {
 		await page.getByRole('button', { name: 'Next', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-page-number')?.textContent === 'Page 2 of 2');
 		if (await page.locator('#search-selected').textContent() !== '1 selected') throw new Error('Selection lost across pagination');
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '12 selected');
 		mutation = true;
 		await page.getByRole('button', { name: 'Add tags', exact: true }).click();
@@ -83,7 +83,7 @@ async (page) => {
 			const note = (await call('GET', '/notes/' + id)).note;
 			if (!note.tags.includes('bulk-regression') || !note.tags.includes(tag) || !note.tags.includes('api')) throw new Error('Tag action lost or missed tags');
 		}
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '12 selected');
 		await page.evaluate(() => window.__kkSocket?.disconnect());
 		mutation = true;
@@ -104,7 +104,7 @@ async (page) => {
 		await page.locator('#search-project').selectOption(projects[1]);
 		await page.locator('#search-submit').click();
 		await page.waitForFunction(() => document.querySelector('#search-total')?.textContent === '13 matching records');
-		await page.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+		await page.getByRole('checkbox', { name: 'Select all', exact: true }).click();
 		await page.waitForFunction(() => document.querySelector('#search-selected')?.textContent === '13 selected');
 		mutation = true;
 		await page.getByRole('button', { name: 'Remove tags', exact: true }).click();

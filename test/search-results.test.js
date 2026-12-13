@@ -78,6 +78,64 @@ describe('exact search filters', () => {
 });
 
 describe('search selection and bulk actions', () => {
+	it('selects 10,000 indexed notes in 105 calls with five empty collections and bounded projections', async () => {
+		const calls = [];
+		const notes = {
+			find(query) {
+				assert.equal(query.host_id, 'tenant-one');
+				assert.equal(query.project, PROJECT);
+				assert.equal(query._id.$in.length, 100);
+				return { select(fields) {
+					assert.equal(fields, '_id updatedAt');
+					return { lean: async () => query._id.$in.map((_id) => ({ _id, updatedAt: VERSION, get text_content() { throw new Error('Do not build excerpts'); } })) };
+				} };
+			},
+		};
+		const search = new SearchResults('tenant-one', { models: { notes }, search: async (host, type, query, options) => {
+			calls.push(type);
+			assert.equal(options.perPage, 100);
+			assert.equal(options.strict, true);
+			if (type !== 'notes') {
+				assert.equal(options.page, 1);
+				return { found: 0, hits: [] };
+			}
+			assert.equal(options.include_fields, 'id,source_id');
+			const hits = Array.from({ length: 100 }, (_, index) => ({ document: { source_id: Records.record((options.page - 1) * 100 + index)._id } }));
+			return { found: 10000, hits };
+		} });
+		const filters = { project_id: PROJECT, query: 'test' };
+		const selected = await search.selection(filters);
+		assert.equal(calls.length, 105);
+		assert.equal(new Set(calls).size, 6);
+		assert.equal(new Set(selected.map((item) => item.id)).size, 10000);
+		assert.equal(selected.length, 10000);
+		assert.deepEqual(Object.keys(selected[0]).sort(), ['actions', 'id', 'ticket', 'type', 'version']);
+		assert.equal(selected[9999].ticket, search.ticket(selected[9999], filters));
+	});
+	it('counts filter-only matches once and selects only IDs and timestamps on each page', async () => {
+		const search = Records.search(Array.from({ length: 201 }, (_, i) => Records.record(i)));
+		const model = search.models.notes;
+		const count = mock.method(model, 'countDocuments');
+		const find = model.find.bind(model);
+		const reads = mock.method(model, 'find', (query) => {
+			const cursor = find(query);
+			cursor.select = (fields) => { assert.equal(fields, '_id updatedAt'); return cursor; };
+			return cursor;
+		});
+		assert.equal((await search.selection({ types: ['notes'] })).length, 201);
+		assert.equal(count.mock.callCount(), 1);
+		assert.equal(reads.mock.callCount(), 3);
+	});
+	it('retains read-only page identities and versions in projected selections', async () => {
+		const search = new SearchResults('tenant-one', { models: {}, search: async (host, type, query, options) => {
+			assert.equal(options.include_fields, 'id,source_id,crawled_at');
+			return { found: 1, hits: [{ document: { id: 'chunk', source_id: 'page', crawled_at: 123 } }] };
+		} });
+		const [page] = await search.selection({ types: ['pages'] });
+		assert.equal(page.id, 'page');
+		assert.equal(page.version, '123');
+		assert.deepEqual(page.actions, []);
+	});
 	it('applies OR types with AND tags/project across pagination and select-all', async () => {
 		const docs = Array.from({ length: 115 }, (_, index) => Records.record(index + 1));
 		const search = new SearchResults('tenant-one', { models: { notes: new Records(docs), memory: new Records([Records.record(200)]), urls: new Records([Records.record(201)]) }, secret: 'test-secret' });

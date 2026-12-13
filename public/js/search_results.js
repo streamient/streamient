@@ -7,6 +7,9 @@
 	let total = 0;
 	let generation = 0;
 	let busy = false;
+	let loading;
+	let tagRequest = 0;
+	let appliedTags = [];
 	let selectingAll = false;
 	let selectionRequest = 0;
 	let selectionAnchor = null;
@@ -42,15 +45,15 @@
 		root.querySelector('#search-actions').classList.toggle('d-none', !selected.size);
 		root.querySelector('#search-total').textContent = total + ' matching records';
 		const selectAll = root.querySelector('#search-select-all');
-		selectAll.checked = selectingAll || (selected.size > 0 && selected.size >= total);
-		selectAll.indeterminate = !selectingAll && selected.size > 0 && selected.size < total;
-		selectAll.disabled = busy || !total;
+		selectAll.checked = selected.size > 0 && selected.size >= total;
+		selectAll.indeterminate = selected.size > 0 && selected.size < total;
+		selectAll.disabled = busy || selectingAll || !total;
 		selectAll.setAttribute('aria-busy', String(selectingAll));
 		root.querySelector('#search-page-number').textContent = 'Page ' + page + ' of ' + pages;
-		root.querySelector('#search-prev').disabled = page <= 1;
-		root.querySelector('#search-next').disabled = page >= pages;
+		root.querySelector('#search-prev').disabled = loading?.button.id === 'search-prev' || page <= 1;
+		root.querySelector('#search-next').disabled = loading?.button.id === 'search-next' || page >= pages;
 		root.querySelector('#search-empty').classList.toggle('d-none', rows.size > 0);
-		root.querySelectorAll('[data-search-action]').forEach((button) => { button.disabled = busy || selectingAll || !selected.size; });
+		root.querySelectorAll('[data-search-action]').forEach((button) => { button.disabled = busy || !!loading || selectingAll || !selected.size; });
 		root.querySelectorAll('.search-result').forEach((row) => { row.querySelector('.search-select').checked = selected.has(row.dataset.searchKey); });
 	};
 	const applyItem = (outcome, { sequence, epoch = generation, mutation = false } = {}) => {
@@ -64,16 +67,20 @@
 			return;
 		}
 		const revision = outcome.item?.version || '';
-		if (!outcome.removed && (tombstones.has(key) || (revisions.has(key) && revision < revisions.get(key)))) return;
-		if (mutation) selected.delete(key);
+		const previous = revisions.get(key) || selected.get(key)?.version || '';
+		const removed = tombstones.has(key);
+		if (revision && revision < previous) return;
+		if (!outcome.removed && removed && revision <= previous) return;
+		const known = revisions.has(key) || rows.has(key) || selected.has(key);
 		if (outcome.removed) {
-			if (!tombstones.has(key) && (rows.has(key) || selected.has(key) || existing || mutation)) total = Math.max(0, total - 1);
+			if (!removed && known) total = Math.max(0, total - 1);
+			if (revision || previous) revisions.set(key, revision || previous);
 			tombstones.add(key);
+			selected.delete(key);
 			existing?.remove();
 			rows.delete(key);
 		} else {
-			revisions.set(key, revision);
-			if (existing || (!mutation && page === 1)) {
+			if (existing || (!mutation && page === 1 && (!known || removed))) {
 				const template = document.createElement('template');
 				template.innerHTML = outcome.html;
 				const next = template.content.firstElementChild;
@@ -84,72 +91,92 @@
 				rows.set(key, outcome.item);
 				if (active) next.querySelector(active.includes('search-select') ? '.search-select' : '.search-open')?.focus({ preventScroll: true });
 			}
+			if (removed || !known) total++;
+			tombstones.delete(key);
+			revisions.set(key, revision);
+			if (mutation || selected.get(key)?.version !== revision) selected.delete(key);
 		}
 		updateSelection();
 	};
 	const refreshItem = async (type, id, created = false) => {
 		const key = keyOf({ type, id });
-		if (!root || tombstones.has(key)) return;
-		if (busy) { queuedEvents.set(key, { type, id, created }); return; }
-		if (!rows.has(key) && !selected.has(key) && (!created || page !== 1)) return;
+		if (!root) return;
+		if (busy || loading) { queuedEvents.set(key, { type, id, created: created || queuedEvents.get(key)?.created }); return; }
+		if (!filters.per_page) return;
+		if (!created && !revisions.has(key) && !selected.has(key) && !tombstones.has(key) && !refreshes.has(key)) return;
 		const sequence = (refreshes.get(key) || 0) + 1;
 		refreshes.set(key, sequence);
 		const epoch = generation;
 		try {
 			const data = await api('POST', '/search/item', { type, id, filters });
-			if (created && epoch === generation && !rows.has(key) && !data.outcomes[0].removed) total++;
 			applyItem(data.outcomes[0], { sequence, epoch });
 		} catch (error) {
-			if (epoch === generation) showError(error.message);
+			if (epoch === generation && refreshes.get(key) === sequence) showError(error.message);
 		}
 	};
-	const loadTags = async () => {
-		const epoch = generation;
-		const project = root.querySelector('#search-project').value;
-		const data = await api('GET', '/search/tags?' + new URLSearchParams({ project_id: project }));
-		if (!root || epoch !== generation || root.querySelector('#search-project').value !== project) return;
-		const select = root.querySelector('#search-tags');
-		const picked = new Set(filters.tags || []);
-		const options = [...new Set([...data.tags, ...picked])].sort().map((tag) => ({ value: tag, text: tag }));
-		const { TomSelect } = await import('/static/js/vendor.js');
-		if (!root || epoch !== generation) return;
-		if (!typePicker) typePicker = new TomSelect(root.querySelector('#search-types'), { plugins: ['remove_button'], create: false, closeAfterSelect: true });
-		if (!tagPicker) tagPicker = new TomSelect(select, { plugins: ['remove_button'], create: false, options, closeAfterSelect: true });
-		else {
-			tagPicker.clear(true);
-			tagPicker.clearOptions();
-			tagPicker.addOptions(options);
-		}
-		tagPicker.setValue([...picked], true);
+	const loadTags = (project) => api('GET', '/search/tags?' + new URLSearchParams({ project_id: project }));
+	const setTags = (tags, picked = []) => {
+		const options = [...new Set([...tags, ...picked])].sort().map((tag) => ({ value: tag, text: tag }));
+		tagPicker.clear(true);
+		tagPicker.clearOptions();
+		tagPicker.addOptions(options);
+		tagPicker.setValue(picked, true);
 	};
-	const load = async (button) => {
+	const showFilters = () => {
+		root.querySelector('#search-query').value = filters.query;
+		root.querySelector('#search-project').value = filters.project_id;
+		typePicker.setValue(filters.types || [], true);
+		setTags(appliedTags, filters.tags);
+	};
+	const load = async (button, proposed = filters, nextPage = 1, reset = false) => {
 		if (!root || busy) return;
-		selectionAnchor = null;
-		selectionRequest++;
-		selectingAll = false;
-		updateSelection();
-		const epoch = ++generation;
+		if (loading) setButtonLoading(loading.button, false);
+		const request = { button };
+		loading = request;
+		tagRequest++;
 		setButtonLoading(button, true);
+		updateSelection();
 		try {
-			const data = await api('POST', '/search/results', { ...filters, page });
-			if (!root || epoch !== generation) return;
+			const [data, options, { TomSelect }] = await Promise.all([api('POST', '/search/results', { ...proposed, page: nextPage }), loadTags(proposed.project_id), import('/static/js/vendor.js')]);
+			if (loading !== request) return;
+			if (!typePicker) typePicker = new TomSelect(root.querySelector('#search-types'), { plugins: ['remove_button'], create: false, closeAfterSelect: true });
+			if (!tagPicker) tagPicker = new TomSelect(root.querySelector('#search-tags'), { plugins: ['remove_button'], create: false, closeAfterSelect: true });
+			generation++;
+			tagRequest++;
+			selectionAnchor = null;
+			selectionRequest++;
+			selectingAll = false;
+			refreshes.clear();
+			if (reset) { selected.clear(); tombstones.clear(); revisions.clear(); }
 			filters = { ...data.filters, per_page: data.per_page };
+			appliedTags = options.tags;
 			if ((window.currentProjectId || '') !== filters.project_id) setActiveProject(filters.project_id || null);
+			page = data.page;
 			pages = data.pages;
 			total = data.total;
 			rows.clear();
-			data.items.forEach((item) => { rows.set(keyOf(item), item); revisions.set(keyOf(item), item.version); });
+			for (const item of data.items) {
+				const key = keyOf(item);
+				if (selected.get(key)?.version !== item.version) selected.delete(key);
+				tombstones.delete(key);
+				rows.set(key, item);
+				revisions.set(key, item.version);
+			}
 			root.querySelector('#search-list').innerHTML = data.html;
-			root.querySelector('#search-query').value = filters.query;
-			await loadTags();
-			if (!root || epoch !== generation) return;
-			typePicker.setValue(filters.types || [], true);
-			updateSelection();
+			showFilters();
 			persist();
 		} catch (error) {
-			if (epoch === generation) showError(error.message);
+			if (loading !== request) return;
+			tagRequest++;
+			if (tagPicker) showFilters();
+			showError(error.message);
 		} finally {
-			setButtonLoading(button, false);
+			if (loading === request) {
+				loading = null;
+				setButtonLoading(button, false);
+				updateSelection();
+				flushEvents();
+			}
 		}
 	};
 	const runAction = async (action, extra, button, chosen) => {
@@ -180,9 +207,12 @@
 			busy = false;
 			setButtonLoading(button, false);
 			updateSelection();
-			for (const event of queuedEvents.values()) refreshItem(event.type, event.id, event.created);
-			queuedEvents.clear();
+			flushEvents();
 		}
+	};
+	const flushEvents = () => {
+		for (const event of queuedEvents.values()) refreshItem(event.type, event.id, event.created);
+		queuedEvents.clear();
 	};
 	const actionDialog = async (action, button) => {
 		const chosen = [...selected.values()];
@@ -233,28 +263,32 @@
 			if (busy) return;
 			pending = input;
 			await navigateTo('/search');
-			persist();
 		},
 		mount() {
 			root = document.getElementById('search-page');
 			if (!root) return;
 			let saved = {};
 			try { saved = JSON.parse(new URLSearchParams(location.search).get('search') || '{}'); } catch (_) { /* Ignore invalid URL state. */ }
-			filters = pending || saved;
+			const initial = pending || saved;
 			pending = null;
-			if (!Object.hasOwn(filters, 'project_id')) filters.project_id = window.currentProjectId || '';
-			page = Number(filters.page) || 1;
-			root.querySelector('#search-query').value = filters.query || '';
-			root.querySelector('#search-project').value = filters.project_id || '';
+			if (!Object.hasOwn(initial, 'project_id')) initial.project_id = window.currentProjectId || '';
+			root.querySelector('#search-query').value = initial.query || '';
+			root.querySelector('#search-project').value = initial.project_id || '';
 			on(root.querySelector('#search-form'), 'submit', (event) => {
 				event.preventDefault();
 				if (busy) return;
-				filters = { query: root.querySelector('#search-query').value, project_id: root.querySelector('#search-project').value, tags: [...root.querySelector('#search-tags').selectedOptions].map((option) => option.value), types: [...root.querySelector('#search-types').selectedOptions].map((option) => option.value) };
-				selected.clear(); tombstones.clear(); revisions.clear();
-				page = 1;
-				load(root.querySelector('#search-submit'));
+				const proposed = { query: root.querySelector('#search-query').value, project_id: root.querySelector('#search-project').value, tags: [...root.querySelector('#search-tags').selectedOptions].map((option) => option.value), types: [...root.querySelector('#search-types').selectedOptions].map((option) => option.value) };
+				load(root.querySelector('#search-submit'), proposed, 1, true);
 			});
-			on(root.querySelector('#search-project'), 'change', () => { loadTags().catch((error) => showError(error.message)); });
+			on(root.querySelector('#search-project'), 'change', async (event) => {
+				const request = ++tagRequest;
+				try {
+					const data = await loadTags(event.currentTarget.value);
+					if (request === tagRequest && tagPicker) setTags(data.tags, filters.tags);
+				} catch (error) {
+					if (request === tagRequest) showError(error.message);
+				}
+			});
 			on(root.querySelector('#search-list'), 'click', (event) => {
 				if (busy || !event.target.matches('.search-select')) return;
 				selectionRequest++;
@@ -275,7 +309,7 @@
 				if (!event.target.closest('.search-open')) return;
 				const item = rows.get(event.target.closest('.search-result').dataset.searchKey);
 				if (item.type === 'vault_files') window.open('/api/v1/obsidian/files/' + encodeURIComponent(item.id) + '/content', '_blank', 'noopener');
-				else openResultModal(item);
+				else openResultModal(item.type === 'pages' ? { ...item, text_content: item.excerpt, description: item.excerpt } : item);
 			});
 			on(root.querySelector('#search-clear'), 'click', () => {
 				if (busy) return;
@@ -287,9 +321,9 @@
 			});
 			on(root.querySelector('#search-select-all'), 'change', async (event) => {
 				if (busy) return;
-				selectionAnchor = null;
 				const request = ++selectionRequest;
 				if (!event.currentTarget.checked) {
+					selectionAnchor = null;
 					selectingAll = false;
 					selected.clear();
 					updateSelection();
@@ -297,14 +331,18 @@
 				}
 				const epoch = generation;
 				selectingAll = true;
-				rows.forEach((item, key) => selected.set(key, item));
 				updateSelection();
 				try {
 					const data = await api('POST', '/search/selection', filters);
 					if (epoch !== generation || request !== selectionRequest) return;
+					selectionAnchor = null;
 					selected.clear();
-					data.items.forEach((item) => selected.set(keyOf(item), item));
-					updateSelection();
+					for (const item of data.items) {
+						const key = keyOf(item);
+						if (tombstones.has(key) || item.version < revisions.get(key)) continue;
+						selected.set(key, item);
+						revisions.set(key, item.version);
+					}
 				} catch (error) {
 					if (epoch === generation && request === selectionRequest) showError(error.message);
 				}
@@ -313,15 +351,21 @@
 					updateSelection();
 				}
 			});
-			for (const [id, delta] of [['search-prev', -1], ['search-next', 1]]) on(root.querySelector('#' + id), 'click', (event) => { if (!busy) { page += delta; load(event.currentTarget); } });
+			for (const [id, delta] of [['search-prev', -1], ['search-next', 1]]) on(root.querySelector('#' + id), 'click', (event) => { load(event.currentTarget, filters, page + delta); });
 			root.querySelectorAll('[data-search-action]').forEach((button) => on(button, 'click', () => actionDialog(button.dataset.searchAction, button).catch((error) => showError(error.message))));
 			on(root.querySelector('#search-tags-modal'), 'hide.bs.modal', (event) => { if (busy) event.preventDefault(); });
 			for (const [eventType, type] of [['note', 'notes'], ['memory', 'memory'], ['url', 'urls'], ['email', 'emails']]) for (const action of ['created', 'updated', 'deleted']) on(window, eventType + ':' + action, (event) => { refreshItem(type, String(event.detail._id || event.detail.id), action === 'created'); });
 			for (const event of ['item-modal-saved', 'item-modal-deleted']) on(window, event, (event) => { refreshItem(event.detail.type === 'memories' ? 'memory' : event.detail.type, event.detail.id); });
-			load(root.querySelector('#search-submit'));
+			load(root.querySelector('#search-submit'), initial, Number(initial.page) || 1, true);
 		},
 		unmount() {
 			generation++;
+			loading = null;
+			tagRequest++;
+			filters = {};
+			appliedTags = [];
+			page = pages = 1;
+			total = 0;
 			selectionAnchor = null;
 			selectionRequest++;
 			selectingAll = false;
