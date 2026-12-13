@@ -1,3 +1,4 @@
+import { bumpEmailPurgeRevision } from '../modules/tenancy.js';
 import { randomUUID } from 'node:crypto';
 import mongoose from '../model/mongoose.js';
 import { acquireProjectWrite, resolveRestoreProject } from './project_service.js';
@@ -193,6 +194,7 @@ export async function deleteWithCleanup(type, model, filter) {
 		const projection = { _id: 1, host_id: 1, trashed_at: 1, 'obsidian_source.file_id': 1, 'obsidian_source.connection_id': 1 };
 		const doc = await model.findOneAndDelete(filter, { session, projection, lean: true });
 		if (!doc) return null;
+		if (type === 'emails') await bumpEmailPurgeRevision(doc.host_id, session);
 		const row = { type, host_id: doc.host_id, source_id: doc._id };
 		if (doc.obsidian_source?.file_id) Object.assign(row, { file_id: doc.obsidian_source.file_id, connection_id: doc.obsidian_source.connection_id, trashed_at: doc.trashed_at });
 		const [saved] = await TrashCleanup.create([row], { session });
