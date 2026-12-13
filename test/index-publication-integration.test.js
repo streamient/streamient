@@ -277,6 +277,34 @@ test('MCP API guards edits and reads only active vault text for this account', i
 	assert.equal((await read()).statusCode, 404);
 });
 
+test('manual resync keeps prior pages after a lost import response and retires them after success', integration, async t => {
+	const { hostId, client, owner, project } = await isolatedIndex(t);
+	const { Url } = await import('../model/url.js');
+	const { crawlSite } = await import('../modules/crawler.js');
+	const { importDocuments } = await import('../modules/typesense.js');
+	const { load } = await import('cheerio');
+	const parent = await Url.create({ host_id: hostId, project: project._id, owner, url: 'https://example.org/', crawl_enabled: true });
+	const old = Array.from({ length: 80 }, (_, i) => ({ id: 'old-' + i, parent_url_id: String(parent._id), project_id: String(project._id), title: 'Before', url: parent.url + i, text_content: 'Original', crawled_at: 1 }));
+	assert.ok((await bulkIndexDocuments(hostId, 'pages', old)).every(row => row.success));
+	const documents = client.collections(buildCollectionName('pages', hostId)).documents();
+	const hits = async () => (await documents.search({ q: '*', query_by: 'title', include_fields: 'title', per_page: 100 })).hits.map(hit => hit.document.title);
+	class LocalCrawler {
+		constructor(options) { this.options = options; }
+		async run([url]) {
+			await this.options.requestHandler({ request: { url, loadedUrl: url + 'start' }, $: load('<title>After</title><main>New page</main>'), response: { statusCode: 200, headers: { 'content-type': 'text/html' } }, enqueueLinks: async () => {} });
+		}
+	}
+	const deps = { CheerioCrawler: LocalCrawler, resetFailed: true };
+	await assert.rejects(crawlSite(parent, { ...deps, importDocuments: async (...args) => {
+		await importDocuments(...args);
+		throw new Error('Lost import response');
+	} }), /Lost import response/);
+	assert.deepEqual(await hits(), Array(80).fill('Before'));
+	const retry = await Url.findById(parent._id).lean();
+	assert.equal(await crawlSite(retry, deps), 1);
+	assert.deepEqual(await hits(), ['After']);
+});
+
 test('page windows follow project moves without recrawling or reassigning other parents', integration, async (t) => {
 	const { hostId, client, owner, project } = await isolatedIndex(t);
 	const { Url } = await import('../model/url.js');
