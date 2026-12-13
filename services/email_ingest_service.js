@@ -975,7 +975,7 @@ export async function updateEmail(host_id, emailId, data, ctx = {}) {
 	try {
 		const apply = async (session) => {
 			const saved = await Email.findOneAndUpdate(
-				{ _id: emailId, host_id, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
+				{ _id: emailId, host_id, ...(ctx.expected_project ? { project: ctx.expected_project } : {}), ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at), in_trash: { $ne: true } } : {}) },
 				{ $set: update },
 				{ returnDocument: 'after', session },
 			);

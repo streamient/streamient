@@ -117,7 +117,7 @@ export async function updateMemory(host_id, memoryId, data, ctx = {}) {
 	let mem;
 	try {
 		const apply = (session) => Memory.findOneAndUpdate(
-			{ _id: memoryId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
+			{ _id: memoryId, host_id, ...(ctx.expected_project ? { project: ctx.expected_project } : {}), in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(ctx.expected_updated_at ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);

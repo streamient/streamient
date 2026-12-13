@@ -18,6 +18,16 @@ function classList(initial) {
 }
 
 describe('chat result navigation', () => {
+	it('preserves the reviewed version and source without using an index timestamp or chunk ID', () => {
+		const context = vm.createContext({ window: {} });
+		vm.runInContext(read('public/js/chat.js'), context);
+		const version = '2026-12-10T13:45:56.123Z';
+		const [row, chunk] = context.compactChatResults([{ id: 'a', type: 'notes', project_id: 'p', version }, { id: 'a_0', source_id: 'a', _type: 'notes', updated_at: 1765429200 }]);
+		assert.deepEqual({ ...row }, { id: 'a', type: 'notes', project_id: 'p', version });
+		assert.equal(chunk.id, 'a');
+		assert.equal(chunk.version, '');
+	});
+
 	it('dismisses results and restores the current page through one shared path', () => {
 		const panel = { classList: classList([]) };
 		const page = { classList: classList(['d-none']) };

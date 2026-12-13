@@ -12,19 +12,21 @@ function loadService(name, dependencies) {
 	return context;
 }
 
+const version = '2026-12-10T13:45:56.123Z';
 function chatFixture() {
 	const writes = [];
+	const guards = [];
 	const projects = [{ _id: 'p1', name: 'Default' }, { _id: 'p2', name: 'Archive' }];
 	const chat = loadService('ai_chat', {
-		SearchFilters, searchAll: async () => ({}), hasLlmApiKey: async () => true,
+		SearchFilters, SearchResults: class { async list() { return { items: [] }; } }, hasLlmApiKey: async () => true,
 		nlSearchCompletion: async () => JSON.stringify({ intent: 'action', action_type: 'move_to_project', params: { project_name: 'Default', project_id: 'p1', item_type: 'notes' } }),
 		conversationSearch: async () => ({ results: {}, conversation: { answer: 'No change.' } }),
 		listProjects: async () => projects,
-		noteService: { updateNote: async (host, id, data) => { writes.push([id, data.project]); if (id === 'b') throw Error('busy'); return { id }; } },
+		noteService: { updateNote: async (host, id, data, ctx) => { guards.push(ctx); writes.push([id, data.project]); if (id === 'b') throw Error('busy'); return { id }; } },
 		memoryService: {}, urlService: {}, emailIngestService: {},
 	});
-	const send = (query) => chat.processChatStream({ query, projectId: 'p1', conversationId: 'conversation', contextResults: ['a', 'b'].map(id => ({ id, type: 'notes', project_id: 'p3' })) });
-	return { writes, projects, chat, send };
+	const send = (query) => chat.processChatStream({ query, projectId: 'p1', conversationId: 'conversation', contextResults: ['a', 'b'].map(id => ({ id, type: 'notes', project_id: 'p3', version })) });
+	return { writes, projects, chat, send, guards };
 }
 
 test('AI questions, negation and conversational classification cannot move visible records', async () => {
@@ -45,13 +47,18 @@ test('a missing or ambiguous destination cannot fall back to the current project
 });
 
 test('chat previews filtered moves and accepts the exact suggested follow-up', async () => {
-	const { writes, send, chat } = chatFixture();
-	chat.searchAll = async () => ({ notes: { hits: [{ document: { id: 'a', project_id: 'p3' } }] } });
+	const { writes, send, chat, guards } = chatFixture();
+	chat.SearchResults.prototype.list = async (filters, types) => {
+		assert.equal(filters.project_id, 'p1');
+		assert.deepEqual([...types], ['notes']);
+		return { items: [{ id: 'a', type: 'notes', project_id: 'p1', version }] };
+	};
 	const preview = await send('Move all notes about onboarding to the Archive project');
 	assert.deepEqual(writes, []);
 	const command = preview.answer.match(/Move these results .+$/)[0];
 	await chat.processChatStream({ query: command, conversationId: 'conversation', contextResults: preview.metadata.results });
 	assert.deepEqual(writes, [['a', 'p2']]);
+	assert.deepEqual(structuredClone(guards), [{ expected_updated_at: version, expected_project: 'p1' }]);
 });
 
 test('partial moves count actual writes and keep failed references for retry', async () => {
@@ -59,7 +66,44 @@ test('partial moves count actual writes and keep failed references for retry', a
 	const { metadata: { action } } = await send('Please move these results to the Archive project.');
 	assert.deepEqual(writes, [['a', 'p2'], ['b', 'p2']]);
 	assert.deepEqual([action.attempted, action.moved, action.failed, action.completed], [2, 1, 1, false]);
-	assert.deepEqual(structuredClone(action.failed_items), [{ id: 'b', type: 'notes' }]);
+	assert.deepEqual(structuredClone(action.failed_items), [{ id: 'b', type: 'notes', project_id: 'p3', version }]);
+});
+
+test('first-turn questions, URLs and mismatched actions do not create records', async () => {
+	const { chat, writes } = chatFixture();
+	chat.noteService.createNote = chat.memoryService.storeMemory = chat.urlService.saveUrl = async () => { writes.push('created'); return {}; };
+	for (const [action_type, query] of [['create_note', 'What is the name of the author?'], ['create_note', 'How do I create a note?'], ['create_note', 'Do not create a note'], ['create_memory', 'Remember the note?'], ['create_note', 'Remember this detail'], ['save_url', 'Review https://example.com']]) {
+		chat.nlSearchCompletion = async () => JSON.stringify({ intent: 'action', action_type, params: { url: 'https://example.com' } });
+		for (const request of [chat.processChat, chat.processChatStream]) assert.equal((await request({ query })).answer, 'No change.');
+	}
+	assert.deepEqual(writes, []);
+});
+
+test('a scoped move to the same project never searches other projects', async () => {
+	const { chat, send } = chatFixture();
+	let calls = 0;
+	chat.SearchResults.prototype.list = async () => { calls++; return { items: [] }; };
+	const result = await send('Move reports to project Default');
+	assert.equal(calls, 0);
+	assert.match(result.answer, /No matching/);
+});
+
+test('chat requires the preview version and source, and never retries stale writes unguarded', async () => {
+	const { chat } = chatFixture();
+	const request = contextResults => chat.processChat({ query: 'Move these results to project Archive', contextResults });
+	const item = { id: 'a', type: 'notes', project_id: 'p1', version };
+	let calls = 0;
+	chat.noteService.updateNote = async (host, id, data, ctx) => {
+		calls++;
+		return ctx.expected_updated_at === version && ctx.expected_project === 'p1' ? null : { id };
+	};
+	assert.match((await request([])).answer, /select the records in Search and choose Move/);
+	for (const bad of [{ version: '' }, { version: '1796910356' }, { project_id: '' }]) assert.equal((await request([{ ...item, ...bad }])).action.moved, 0);
+	assert.equal(calls, 0);
+	const failed = await request([item]);
+	assert.equal(failed.action.moved, 0);
+	assert.equal((await request(failed.action.failed_items)).action.moved, 0);
+	assert.equal(calls, 2);
 });
 
 test('graph cache respects each threshold, including zero', async () => {

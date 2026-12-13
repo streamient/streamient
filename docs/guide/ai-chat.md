@@ -19,7 +19,7 @@ Ask questions in plain English. The AI searches across all your notes, memories,
 
 To match tags exactly, ask `Show me the notes with tag qa` or `List records with tags "New York" and travel`. Put quotes around tags with spaces. The word `notes` in `List records with tag "notes"` is a tag. You can also use `type:notes tag:qa`.
 
-An exact search uses the selected project even when you ask it during another conversation. Open a match in the results panel to read the record.
+An exact search uses the selected project, even during a conversation. To move matches, select the records on the Search page and choose **Move**. You can review records across several pages before you move them.
 
 ### Get Stats
 
@@ -31,7 +31,7 @@ Ask about your data and the AI returns counts of active records. Trashed records
 
 ### Create Items via Chat
 
-Create notes, store memories, or save URLs directly from the chat. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
+Start with a direct command such as `Create a note`, `Remember that` or `Save this URL`. A question about a record or a link alone does not ask chat to save it. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
 
 > "Remember that the deploy key expires on June 15"
 
@@ -41,7 +41,7 @@ Create notes, store memories, or save URLs directly from the chat. If the select
 
 ### Analyze & Summarize
 
-Request summaries, comparisons, or deeper analysis across your stored knowledge. The AI retrieves relevant context and generates an answer.
+Ask for a summary or comparison. Specify the project, record types or tags to narrow the sources. Notes, memories and URLs support tags. Email results can include text from a matching attachment. Open **History** to read the original question and completed answer.
 
 > "Summarize everything I have about our API design"
 
@@ -51,11 +51,11 @@ Request summaries, comparisons, or deeper analysis across your stored knowledge.
 
 Move items between projects or delete them. Destructive actions (like delete) require confirmation before executing.
 
-To move the results on screen, use a direct command and the exact name of one project.
+To move records through chat, ask for a preview. For example, type `Move notes about onboarding to project Work`. Check the cards, then use the exact name of the destination.
 
 > "Move these results to the Work project"
 
-If the name matches more than one project or none at all, chat asks for clarification. If only some records move, the remaining failed records stay available for retry.
+If the name matches more than one project or none at all, chat asks for clarification. Chat skips records that changed after the preview. Review those records again in Search before retrying. A search limited to Work cannot bring records from other projects into Work.
 
 > "Delete the memory about the old server"
 

@@ -107,12 +107,18 @@ router.post('/billing/trial', async (req, res) => {
         }
 
         // Trial is one-time: any prior trial/subscription history disqualifies.
-        const usedTrialBefore = Boolean(billingUser.trial_ends_at) || status === 'trial_expired' || status === 'canceled' || status === 'unpaid';
+        const usedTrialBefore = Boolean(billingUser.trial_ends_at || billingUser.stripe_subscription_id) || status !== 'incomplete';
         if (usedTrialBefore) {
             return res.redirect('/settings/subscription?trial=used');
         }
 
-        await User.findByIdAndUpdate(billingUser._id, {
+        // Checkout or another trial request can complete after the eligibility check.
+        const result = await User.updateOne({
+            _id: billingUser._id,
+            subscription_status: { $in: ['incomplete', null] },
+            stripe_subscription_id: null,
+            trial_ends_at: null,
+        }, {
             $set: {
                 ...buildHostedTrialFields(),
                 trial_reminder_3d_sent_at: null,
@@ -121,7 +127,7 @@ router.post('/billing/trial', async (req, res) => {
             },
         });
 
-        res.redirect('/dashboard?trial=started');
+        res.redirect(result.matchedCount ? '/dashboard?trial=started' : '/settings/subscription');
     } catch (err) {
         log.error({ err, user_id: req.userId }, 'Start trial error');
         res.redirect('/settings/subscription');

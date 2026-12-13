@@ -14,12 +14,16 @@ Streamient Cloud offers two plans:
 | Price | $0 | $49/month launch pricing (regularly $99) — locked in while you stay subscribed |
 | Projects | 1 | Unlimited |
 | Users | Unlimited | Unlimited |
-| AI | Built-in AI included, 50 AI requests per workspace per day — or bring your own OpenAI/Gemini key for unlimited use on your own quota | Advanced AI model, unlimited requests (own key optional) |
+| AI | Built-in AI or your own OpenAI or Gemini key | Advanced AI model or your own key |
 | Notes, memories, URLs, stored emails | Unlimited | Unlimited |
 | MCP tools, API, browser extension | Included | Included |
 | Email AI, Git sync, scoped tokens, white-labeling | — | Included |
 
 Free is a permanent plan. You can start without a credit card or API key. If two requests to start the Free plan arrive together, Streamient reuses the same $0 subscription.
+
+## Daily AI limits
+
+Your workspace shares one AI workflow limit across all users. A saved limit applies on Free, Pro and during a trial, including when you use your own provider key. If the workspace limit is 3, the fourth request within 24 hours returns `AI_DAILY_LIMIT`. A limit of 0 removes the workspace cap. Your AI provider may also set its own limits.
 
 ## Managing Your Subscription
 

@@ -137,7 +137,7 @@ export async function updateNote(host_id, noteId, data, ctx = {}) {
 	let note;
 	try {
 		const apply = (session) => Note.findOneAndUpdate(
-			{ _id: noteId, host_id, in_trash: { $ne: true }, ...(textOnly ? { content: { $in: ['', null] } } : {}), ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}), ...(requiresUnlinked ? { 'obsidian_source.file_id': null } : {}) },
+			{ _id: noteId, host_id, ...(ctx.expected_project ? { project: ctx.expected_project } : {}), in_trash: { $ne: true }, ...(textOnly ? { content: { $in: ['', null] } } : {}), ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}), ...(requiresUnlinked ? { 'obsidian_source.file_id': null } : {}) },
 			{ $set: update },
 			{ returnDocument: 'after', ...(expectedUpdatedAt ? { timestamps: false } : {}), ...(session ? { session } : {}) },
 		);

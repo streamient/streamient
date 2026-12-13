@@ -147,12 +147,6 @@ export function getLlmScopeForIntent(intent = {}) {
 	return isEmailOnlyIntent(intent) ? 'email' : 'global';
 }
 
-const EXPLICIT_ACTION_PATTERNS = [
-	/\b(create|add|save|store|remember|delete|remove|move|copy|update|edit|rename|trash|archive)\b/i,
-	/\bmake\s+(?:a|an|this|that|new)?\s*(?:note|memory)\b/i,
-	/\bsave\s+this\s+url\b/i,
-];
-
 const FOLLOW_UP_REFERENCE_PATTERNS = [
 	/^\s*(which|what|who|why|how|when)\b/i,
 	/^\s*(tell me more|summarize|compare|explain|expand|continue)\b/i,
@@ -161,9 +155,16 @@ const FOLLOW_UP_REFERENCE_PATTERNS = [
 ];
 
 function hasExplicitActionLanguage(query = '', intent = {}) {
-	if (!query.trim()) return false;
-	if (intent.action_type === 'save_url' && /https?:\/\//i.test(query)) return true;
-	return EXPLICIT_ACTION_PATTERNS.some((pattern) => pattern.test(query));
+	const command = String(query).trim().replace(/^please\s+/i, '');
+	if (command.endsWith('?')) return false;
+	switch (intent.action_type) {
+		case 'move_to_project': return Boolean(parseMoveCommand(query));
+		case 'create_note': return /^(?:create|add|make|save|store|write)\s+(?:(?:a|the|this|new)\s+)*note\b/i.test(command);
+		case 'create_memory': return /^remember\s+\S|^(?:create|add|make|save|store)\s+(?:(?:a|the|this|new)\s+)*memory\b/i.test(command);
+		case 'save_url': return /^(?:save|add|store|bookmark)\s+(?:(?:a|the|this|new)\s+)*(?:url\b|link\b|https?:\/\/)/i.test(command);
+		case 'delete': return /^(?:delete|remove|trash)\s+/i.test(command);
+		default: return false;
+	}
 }
 
 function looksLikeFollowUpReference(query = '') {
@@ -172,7 +173,7 @@ function looksLikeFollowUpReference(query = '') {
 }
 
 export function normalizeIntentForConversationFollowup(intent, query, conversationId) {
-	if (!conversationId || !intent?.intent) return intent;
+	if (!intent?.intent) return intent;
 
 	if (intent.intent === 'action' && !hasExplicitActionLanguage(query, intent)) {
 		return {
@@ -183,6 +184,7 @@ export function normalizeIntentForConversationFollowup(intent, query, conversati
 		};
 	}
 
+	if (!conversationId || (intent.intent === 'analysis' && (intent.types?.length || intent.tags?.length))) return intent;
 	if ((intent.intent === 'search' || intent.intent === 'analysis') && looksLikeFollowUpReference(query)) {
 		return {
 			...intent,
@@ -294,7 +296,7 @@ async function handleSearch({ hostId, query, projectId, intent, includeEmails = 
 	const perPage = Math.min(100, Math.max(1, Number(intent.limit) || 10));
 	const searchFilters = { ...filters, per_page: perPage };
 	// The web results panel loads and renders the first page using these filters.
-	if (webSearch) return { answer: 'Opening matching records.', results: [], searchFilters, action: null, conversationId: null, displayIn: 'panel' };
+	if (webSearch) return { answer: 'Opening matching records. To move records, select them in Search and choose Move.', results: [], searchFilters, action: null, conversationId: null, displayIn: 'panel' };
 	const data = await new SearchResults(hostId, { includeEmails }).list(searchFilters);
 	return {
 		answer: `Found ${data.total} matching record${data.total === 1 ? '' : 's'}. Use the results list to select records and apply actions.`,
@@ -542,7 +544,7 @@ export function resultReferenceMoveRequest(query = '') {
 }
 
 function getContextResultId(item = {}) {
-	return String(item.id || item._id || item.source_id || '').trim();
+	return String(item.source_id || item._id || item.id || '').trim();
 }
 
 export function normalizeContextMoveResults(results = [], finalProjectId = null, itemType = null) {
@@ -551,16 +553,19 @@ export function normalizeContextMoveResults(results = [], finalProjectId = null,
 	const seen = new Set();
 
 	for (const item of results) {
+		if (!item) continue;
 		const id = getContextResultId(item);
 		const type = normalizeActionItemType(item.type || item._type);
 		if (!id || !type || !MOVABLE_ITEM_TYPES.has(type)) continue;
 		if (itemType && type !== itemType) continue;
-		if (finalProjectId && String(item.project_id || item.project || '') === String(finalProjectId)) continue;
+		const project_id = String(item.project_id || item.project || '').trim();
+		if (finalProjectId && project_id === String(finalProjectId)) continue;
 
 		const key = `${type}:${id}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		normalized.push({ id, type });
+		const version = item.version || item.updatedAt;
+		normalized.push({ id, type, project_id, version: typeof version === 'string' ? version : '' });
 	}
 
 	return normalized.slice(0, 100);
@@ -570,7 +575,7 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 	const items = normalizeContextMoveResults(contextResults, finalProjectId, itemType);
 	if (!items.length) {
 		return {
-			answer: 'No movable records in the current results.',
+			answer: 'No movable chat cards. For search results, select the records in Search and choose Move.',
 			results: [],
 			action: null,
 			displayIn: 'chat',
@@ -581,7 +586,8 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 	const failedItems = [];
 	for (const item of items) {
 		const updateFn = getMoveUpdateFn(item.type, includeEmails);
-		const result = updateFn && await updateFn(hostId, item.id, { project: finalProjectId }, ctx).catch((err) => {
+		const reviewed = item.project_id && Number.isFinite(Date.parse(item.version)) && new Date(item.version).toISOString() === item.version;
+		const result = reviewed && updateFn && await updateFn(hostId, item.id, { project: finalProjectId }, { ...ctx, expected_updated_at: item.version, expected_project: item.project_id }).catch((err) => {
 			log.warn({ err, host_id: hostId, item_id: item.id, type: item.type }, 'Chat move failed');
 			return null;
 		});
@@ -593,7 +599,7 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 	const failed = failedItems.length;
 	const moved = items.length - failed;
 	return {
-		answer: failed ? `Moved ${moved} of ${items.length} records to ${target}. ${failed} failed. You can retry the failed records.` : `Moved ${moved} record${moved === 1 ? '' : 's'} to ${target}.`,
+		answer: failed ? `Moved ${moved} of ${items.length} records to ${target}. ${failed} failed. Review the latest records in Search before retrying.` : `Moved ${moved} record${moved === 1 ? '' : 's'} to ${target}.`,
 		results: [],
 		action: { type: 'move_to_project', completed: failed === 0, attempted: items.length, moved, failed, failed_items: failedItems, moved_by_type: movedByType },
 		displayIn: 'chat',
@@ -601,11 +607,11 @@ async function moveContextResultsToProject({ hostId, finalProjectId, resolvedPro
 }
 
 async function findMoveCandidates({ hostId, query, searchProjectId, excludeProjectId, includeEmails, itemType }) {
-	const results = await searchKnowledge(hostId, query, { projectId: searchProjectId, perPage: 10, includeEmails });
-	const types = itemType ? [itemType] : null;
-	return flattenResults(results, types)
-		.filter((item) => MOVABLE_ITEM_TYPES.has(item._type))
-		.filter((item) => !excludeProjectId || String(item.project_id || item.project || '') !== String(excludeProjectId));
+	if (searchProjectId && String(searchProjectId) === String(excludeProjectId)) return [];
+	// Use Mongo-backed rows so the preview carries the exact version reviewed by the user.
+	const types = itemType ? [itemType] : [...MOVABLE_ITEM_TYPES];
+	const { items } = await new SearchResults(hostId, { includeEmails }).list({ query, project_id: searchProjectId }, types);
+	return items.filter((item) => item.project_id !== String(excludeProjectId));
 }
 
 export async function handleAction({ hostId, userId, query, conversationId, projectId, contextResults = [], intent, includeEmails = true, ctx = {} }) {
@@ -718,11 +724,10 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 					});
 					return { ...result, conversationId };
 				}
-				const searchProjectId = projectId && String(projectId) !== String(finalProjectId) ? projectId : null;
 				const candidates = await findMoveCandidates({
 					hostId,
 					query: intent.query || query,
-					searchProjectId,
+					searchProjectId: projectId,
 					excludeProjectId: finalProjectId,
 					includeEmails,
 					itemType: normalizeActionItemType(params.item_type),

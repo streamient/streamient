@@ -188,7 +188,7 @@ export async function getUrl(host_id, urlId, { mcp = false, range } = {}) {
 
 export async function updateUrl(host_id, urlId, data, ctx = {}) {
 	const tags = normalizeMcpWriteTags(data.tags, ctx);
-	const filter = { _id: urlId, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) };
+	const filter = { _id: urlId, host_id, ...(ctx.expected_project ? { project: ctx.expected_project } : {}), in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) };
 	const current = await Url.findOne(filter).lean();
 	if (!current) return null;
 	await requireActiveProject(host_id, data.project !== undefined ? data.project : current.project);

@@ -126,8 +126,8 @@ describe('AI Chat follow-up intent normalization', () => {
 		], 'target');
 
 		assert.deepEqual(results, [
-			{ id: 'n1', type: 'notes' },
-			{ id: 'm1', type: 'memory' },
+			{ id: 'n1', type: 'notes', project_id: 'old', version: '' },
+			{ id: 'm1', type: 'memory', project_id: 'old', version: '' },
 		]);
 	});
 });

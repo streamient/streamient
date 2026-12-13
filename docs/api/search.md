@@ -74,7 +74,7 @@ See [MCP search and follow-up reads](/mcp/tools#search-and-follow-up-reads) for 
 
 ## Selectable Results and Bulk Actions
 
-The search modal's **View all results** opens the same results page used by AI search. Select individual records, Shift-click checkboxes to select or deselect a range on the current page, or use the single **Select all** checkbox for every matching record, including other pages. The standard floating action bar appears only while records are selected; its close button clears the selection. Selection persists across pagination and clears when applying different filters.
+The search modal's **View all results** opens the same results page used by AI search. Select individual records, Shift-click checkboxes to select or deselect a range on the current page, or use the single **Select all** checkbox for every matching record, including other pages. The standard floating action bar appears only while records are selected; its close button clears the selection. Selection persists across pages. Applying new filters clears the selection once results arrive. If a page request or **Select all** fails, the previous selection stays in place. When a record leaves the results, Search removes it from the selection.
 
 The results form includes a **Types** multi-select alongside Search, Project, and Tags. Typed filters populate the pickers after searching; clearing all types restores unrestricted search. Filters survive pagination and page refresh. Successful bulk actions refresh sidebar counts even without a socket connection; delayed responses cannot overwrite newer counts. Count-fetch errors retain existing values and show an error notification.
 

@@ -6,12 +6,13 @@ let currentChatResults = [];
 
 function chatResultRef(item) {
 	if (!item) return null;
-	const id = String(item.id || item._id || item.source_id || '').trim();
+	const id = String(item.source_id || item._id || item.id || '').trim();
 	const type = String(item._type || item.type || '').trim();
 	if (!id || !type) return null;
 	return {
 		id,
 		type,
+		version: item.version || item.updatedAt || '',
 		project_id: String(item.project_id || item.project || '').trim(),
 	};
 }
@@ -488,7 +489,7 @@ function renderResults(results, listEl, panelEl) {
 
 		body.appendChild(titleRow);
 
-		const snippet = item.text_content || item.content || item.description || '';
+		const snippet = item.text_content || item.content || item.description || item.excerpt || '';
 		if (snippet) {
 			const text = document.createElement('p');
 			text.className = 'card-text text-muted small mb-0 mt-1';
