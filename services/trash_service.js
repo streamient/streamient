@@ -9,6 +9,7 @@ import { Email } from '../model/email.js';
 import { bulkIndexDocuments, bulkRemoveDocuments, exportTrashDocuments, listTrashDocuments } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import { removeLinksForItems } from './graph_service.js';
+import { linkSavedEmail } from './email_ingest_service.js';
 import { createLogger } from '../modules/logger.js';
 import { TrashCleanup } from '../model/trash_cleanup.js';
 import { purgeVaultFile, syncStreamientItem } from './obsidian_sync_service.js';
@@ -150,6 +151,7 @@ async function restoreItemsByType(host_id, type, ids, deps = {}) {
 			await release();
 		}
 		if (doc) {
+			if (type === 'emails') await linkSavedEmail(doc, host_id);
 			docs.push(doc);
 			continue;
 		}

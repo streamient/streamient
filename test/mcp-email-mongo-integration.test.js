@@ -8,7 +8,8 @@ import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { Email } from '../model/email.js';
 import { GraphLink } from '../model/graph_link.js';
-import { getEmail, ingestEmail, listEmailPage, updateEmail } from '../services/email_ingest_service.js';
+import { deleteEmail, getEmail, ingestEmail, listEmailPage, updateEmail } from '../services/email_ingest_service.js';
+import { batchRestore, restoreItem } from '../services/trash_service.js';
 
 test('MCP email continuation and body windows use scoped Mongo rows', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);
@@ -108,6 +109,49 @@ test('late and edited messages reconcile generated email links without taking ov
 	await updateEmail(host_id, parent._id, { message_id: 'renamed' }, ctx);
 	assert.equal(await GraphLink.countDocuments({ host_id }), 1);
 	assert.equal(await GraphLink.countDocuments({ _id: edge._id, auto_thread: { $exists: false } }), 1);
+});
+
+test('single and batch Trash restores rebuild email thread links after transactional cleanup', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_email_restore_' + randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	t.mock.method(getCache(), 'invalidateScope', async () => {});
+	const adapter = config.socketIO.adapter;
+	config.socketIO.adapter = 'memory';
+	t.after(() => { config.socketIO.adapter = adapter; });
+	await GraphLink.createIndexes();
+	const owner = new mongoose.Types.ObjectId();
+	const host_id = 'restore-links';
+	await Tenant.create({ host_id, name: 'Restore test', owner });
+	const project = await Project.create({ name: 'Inbox', owner, host_id });
+	const ingest = (message_id, headers = {}) => ingestEmail(owner, host_id, { project: project._id, parsed_email: { message_id, subject: message_id, ...headers } }, { skipSideEffects: true });
+	const parent = await ingest('parent');
+	const reply = await ingest('reply', { in_reply_to: 'parent', text: 'Keep this reply' });
+	const last = await ingest('last', { references: ['reply'] });
+	await Email.create({ owner, host_id: 'other-host', project: project._id, message_id: 'foreign', in_reply_to: 'reply' });
+	const generated = { host_id, auto_thread: true, label: 'thread' };
+	const deps = { bulkIndexDocuments: async () => [] };
+	const trash = (doc) => deleteEmail(host_id, doc._id, { indexEmailFn: async () => {} });
+	const assertThreadLinks = async () => {
+		assert.equal(await GraphLink.countDocuments(generated), 2);
+		assert.equal(await GraphLink.countDocuments({ ...generated, source_id: parent._id, target_id: reply._id }), 1);
+		assert.equal(await GraphLink.countDocuments({ ...generated, source_id: reply._id, target_id: last._id }), 1);
+	};
+	await assertThreadLinks();
+	let linksAtIndex;
+	await deleteEmail(host_id, reply._id, { indexEmailFn: async () => { linksAtIndex = await GraphLink.countDocuments(generated); } });
+	assert.equal(linksAtIndex, 0);
+	const restored = await restoreItem(host_id, 'emails', reply._id, deps);
+	assert.equal(restored.text_content, 'Keep this reply');
+	await assertThreadLinks();
+
+	await trash(parent);
+	await trash(reply);
+	assert.equal(await GraphLink.countDocuments(generated), 0);
+	const batch = await batchRestore(host_id, [reply, parent].map(({ _id }) => ({ type: 'emails', id: String(_id) })), deps);
+	assert.equal(batch.length, 2);
+	await assertThreadLinks();
 });
 
 test('large inbox seeks across tied dates, legacy timestamps and bridges with a bounded cursor', { skip: process.env.STREAMIENT_MCP_EMAIL_INTEGRATION !== '1', timeout: 60000 }, async (t) => {

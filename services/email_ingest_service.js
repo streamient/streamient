@@ -497,7 +497,7 @@ async function reconcileEmailThreadLinks(email, host_id, options, changes) {
 	if (!changes && result?.upsertedCount && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
 }
 
-async function linkSavedEmail(email, host_id, ctx, changes) {
+export async function linkSavedEmail(email, host_id, ctx = {}, changes) {
 	for (let attempt = 1; attempt <= 2; attempt++) {
 		try {
 			await reconcileEmailThreadLinks(email, host_id, ctx, changes);
@@ -1014,12 +1014,15 @@ export async function deleteEmail(host_id, emailId, ctx = {}) {
 			{ $set: { in_trash: true, labels: [], trashed_at: new Date(), is_indexed: false } },
 			{ returnDocument: 'after', session },
 		);
-		if (deleted) await bumpEmailListRevision(host_id, session);
+		if (deleted) {
+			// Finish cleanup before a restore can publish new thread links.
+			await removeLinksForItem(host_id, deleted._id, session);
+			await bumpEmailListRevision(host_id, session);
+		}
 		return deleted;
 	});
 	if (email) {
 		await indexEmailNow(host_id, email, emailIndexOptions(ctx));
-		removeLinksForItem(host_id, emailId).catch((err) => log.error({ err, host_id, email_id: emailId }, 'Remove links error'));
 		await emitEmailCreatedOrUpdated(host_id, 'email:updated', email);
 		emitToTenant(host_id, 'counts:refresh');
 		invalidateGraphCache(host_id).catch(() => {});
