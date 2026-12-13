@@ -47,11 +47,11 @@ If a Git edit or deletion affects a record linked to Obsidian, Streamient keeps 
 
 Streamient checks the exact version it exported. An edit saved during a push stays pending for the next sync, even if you made it within the same second. An edit during an import can cause a conflict. Changing a linked file from a note to a memory or vice versa also raises a conflict. Keep the original type to continue syncing that file.
 
-When you edit only the title or tags, Streamient keeps the original Markdown body, including tables, and preserves other frontmatter fields. Use YAML for frontmatter. Streamient rejects JavaScript headers. If a body edit cannot be exported safely, check the conflict summary and edit the original file in Git.
+When you edit only the title or tags, Streamient keeps the original Markdown body, including tables, and preserves other frontmatter fields. Use YAML for frontmatter. Streamient rejects JavaScript headers. If converting HTML to Markdown would lose formatting or updating a YAML field could remove a comment, sync reports a conflict. Check the conflict summary before editing the file in Git or simplifying the note in Streamient.
 
 If a push stops before Streamient saves the result, run sync again. Streamient checks the intended path and content before creating another file.
 
-New imports use dates from Git history. A later import that changes the content advances the Streamient edit timestamp even if the Git commit has an earlier date. For guarded edits, use the latest `updated_at` returned by the read tool.
+New imports use dates from Git history. If a commit is dated in the future, Streamient uses the import time for the record and keeps the original date in Git metadata. A later import that changes the content advances the Streamient edit timestamp even if the Git commit has an earlier date. For guarded edits, use the latest `updated_at` returned by the read tool.
 
 ### Deleted Files
 

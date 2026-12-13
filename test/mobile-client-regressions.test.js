@@ -15,6 +15,7 @@ class ApiError extends Error {
 async function compile(src, globals = {}) {
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
 	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: null }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
+	if (context.api && !context.api.updateCachedRecords) context.api.updateCachedRecords = noop;
 	vm.runInContext(code, context);
 	return { exports: context.module.exports, context };
 }
@@ -1565,7 +1566,7 @@ it('reconnect checks all loaded pages, removes purged and converted rows, and pr
 				if (requested.length === 1) await new Promise((resolve) => { release = resolve; });
 				return { missing: keys.filter((key) => [loaded[0].key, edited.key, loaded[101].key].includes(key)) };
 			},
-			updateCachedRecords: (changes, projectId) => { assert.equal(projectId, 'P'); cached.push(...changes.keys()); },
+			updateCachedRecords: (changes, projectId) => { if (projectId === 'P') cached.push(...changes.keys()); },
 		},
 		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', feedSeq: { current: 0 }, sessionEpoch: { current: 0 },
 		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setNextCursor: noop, setOffline: noop,
@@ -1587,7 +1588,7 @@ it('reconnect checks all loaded pages, removes purged and converted rows, and pr
 	assert.ok(!rows.some((row) => cached.includes(row.key)));
 });
 
-it('merges changes once per page, bounds unrelated history and folds evicted moves and deletes into the offline cache', async () => {
+it('merges changes once per page, bounds unrelated history and immediately folds moves and deletes into the offline cache', async () => {
 	const localStorage = { getItem: (key) => localStorage[key], setItem: (key, value) => { localStorage[key] = value; }, removeItem: (key) => { delete localStorage[key]; } };
 	const { exports: cache } = await compile(read('apps/mobile/src/lib/cache.ts'), { localStorage });
 	const old = { records: [record('0'), record('1'), record('2')], next_cursor: 'page2' };
@@ -1597,6 +1598,10 @@ it('merges changes once per page, bounds unrelated history and folds evicted mov
 	const { exports: f, context } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges, applyFeedRecord };', {
 		api: {
 			changes: async () => {
+				if (page === 1) {
+					const afterFirst = await cache.getCachedJson('A', 'records:P:all:first');
+					assert.deepEqual(Array.from(afterFirst.records, (row) => row.id), ['2']);
+				}
 				const changes = Array.from({ length: 100 }, (_, n) => {
 					const id = String(page * 100 + n);
 					const item = record(id, 'Q');

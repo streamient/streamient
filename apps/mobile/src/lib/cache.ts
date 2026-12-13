@@ -22,7 +22,7 @@ export async function setCachedJson(namespace: string, key: string, value: unkno
 	}
 }
 
-// Fold evicted live versions into existing offline pages without changing their cursors.
+// Fold accepted changes into existing offline pages without changing their cursors.
 export function updateCachedRecords(namespace: string, changes: Map<string, RecordSummary | null>, projectId?: string) {
 	const prefix = `${PREFIX}${encodeURIComponent(namespace)}:records:${projectId ? projectId + ":" : ""}`;
 	try {

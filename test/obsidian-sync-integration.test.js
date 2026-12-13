@@ -156,5 +156,12 @@ test('reconciles scoped projects from two isolated accounts', { skip: !enabled }
 	});
 	assert.equal(personalPreview.summary.counts.upload, 1);
 	assert.equal(personalPreview.summary.counts.ignore, 1);
+
+	// A file rebound to a different record must not keep the repair queue open.
+	const moved = await ObsidianFile.updateOne({ note: insertedBatchItems[0]._id }, { $set: { blob: null, note: new mongoose.Types.ObjectId() } });
+	assert.equal(moved.matchedCount, 1);
+	const done = await materializeProjectExports(accounts[1].hostId, accounts[1].connection.id, { device_id: 'device-1', device_name: 'Integration test', platform: 'desktop' });
+	assert.equal(done.has_more, false);
+	assert.equal(done.actions.length, 0);
 	await assert.rejects(() => reconcileManifest(accounts[1].user._id, accounts[1].hostId, accounts[0].connection.id, { files: [], preview: true, scope: { vault_mode: 'off', selected_paths: [], excluded_paths: [] } }), /connection not found/i);
 });

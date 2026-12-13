@@ -945,11 +945,15 @@ async function pendingProjectItems(connection) {
 	]);
 }
 
-function staleProjectPipeline(connection, limit) {
+function staleProjectPipeline(connection, field, limit) {
 	return [
 		{ $match: { host_id: connection.host_id, project: connection.project, in_trash: { $ne: true }, 'obsidian_source.connection_id': connection._id } },
 		{ $lookup: { from: ObsidianFile.collection.name, let: { file_id: '$obsidian_source.file_id' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$_id', '$$file_id'] }, { $eq: ['$host_id', connection.host_id] }, { $eq: ['$connection', connection._id] }] } } }], as: 'obsidian_files' } },
-		{ $match: { $expr: { $or: [{ $eq: [{ $size: '$obsidian_files' }, 0] }, { $eq: [{ $ifNull: [{ $arrayElemAt: ['$obsidian_files.blob', 0] }, null] }, null] }] } } },
+		{ $unwind: { path: '$obsidian_files', preserveNullAndEmptyArrays: true } },
+		{ $match: { $or: [
+			{ obsidian_files: { $exists: false } },
+			{ 'obsidian_files.blob': null, 'obsidian_files.projection_detached': { $ne: true }, 'obsidian_files.project': connection.project, $expr: { $eq: ['$obsidian_files.' + field, '$_id'] } },
+		] } },
 		{ $limit: limit },
 		{ $project: { _id: 1, 'obsidian_source.file_id': 1 } },
 	];
@@ -960,7 +964,7 @@ async function staleProjectItemBatch(connection, limit) {
 	for (const projection of MARKDOWN_PROJECTIONS) {
 		const remaining = limit - items.length;
 		if (!remaining) break;
-		const docs = await projection.Model.aggregate(staleProjectPipeline(connection, remaining));
+		const docs = await projection.Model.aggregate(staleProjectPipeline(connection, projection.field, remaining));
 		for (const item of docs) {
 			// A candidate can finish exporting or be rebound between the lookup and this transaction.
 			const repaired = await withProjectGate(connection, (publish) => publish(async (session) => {
@@ -1006,7 +1010,7 @@ async function hasPendingProjectItems(connection) {
 
 async function hasStaleProjectItems(connection) {
 	for (const projection of MARKDOWN_PROJECTIONS) {
-		if ((await projection.Model.aggregate(staleProjectPipeline(connection, 1))).length) return true;
+		if ((await projection.Model.aggregate(staleProjectPipeline(connection, projection.field, 1))).length) return true;
 	}
 	return false;
 }

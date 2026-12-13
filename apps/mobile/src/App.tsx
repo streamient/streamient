@@ -394,24 +394,21 @@ export function App() {
 	const trimFeedHistory = useCallback(() => {
 		// Keep the loaded feed, pending reads and a short history for late events from other projects.
 		if (Math.max(feedVersions.current.size, feedEvents.current.size) <= loadedKeys.current.size + 512) return;
-		const evicted = new Map<string, RecordSummary | null>();
 		const history = new Set([...feedVersions.current.keys(), ...feedEvents.current.keys()]);
 		for (const key of history) {
 			if (history.size <= loadedKeys.current.size + 256) break;
 			if (loadedKeys.current.has(key) || liveEvents.current.has(key) || [...catchupEvents.current].some((pending) => pending.has(key))) continue;
-			if (feedEvents.current.has(key)) evicted.set(key, feedEvents.current.get(key)!);
 			feedVersions.current.delete(key);
 			feedEvents.current.delete(key);
 			history.delete(key);
 		}
-		if (evicted.size) api?.updateCachedRecords(evicted);
-	}, [api]);
+	}, []);
 
-	const applyFeedRecords = useCallback((changes: { key: string; record: RecordSummary | null; version?: number }[]) => {
+	const applyFeedRecords = useCallback((changes: { key: string; record: RecordSummary | null; version?: number }[], cacheProjectId?: string) => {
 		const scope = feedKey.current;
 		const epoch = sessionEpoch.current;
 		const [projectId, type] = scope.split(":");
-		const batch = new Map<string, RecordSummary | null>();
+		const accepted = new Map<string, RecordSummary | null>();
 		for (const { key, record, version = Date.parse(record?.updated_at || "") } of changes) {
 			const latest = feedVersions.current.get(key);
 			if (latest !== undefined && (version < latest || (version === latest && record && feedEvents.current.get(key) === null))) continue;
@@ -421,12 +418,15 @@ export function App() {
 			}
 			for (const pending of catchupEvents.current) pending.set(key, version);
 			feedEvents.current.set(key, record);
-			batch.set(key, upsertRecord(loadedKeys.current, key, record, projectId, type as FeedFilter));
+			accepted.set(key, record);
 		}
-		if (!batch.size) return;
+		if (!accepted.size) return;
+		api?.updateCachedRecords(accepted, cacheProjectId);
+		const batch = new Map<string, RecordSummary | null>();
+		for (const [key, record] of accepted) batch.set(key, upsertRecord(loadedKeys.current, key, record, projectId, type as FeedFilter));
 		trimFeedHistory();
 		setRecords((items) => epoch === sessionEpoch.current && scope === feedKey.current ? mergeFeed(items, batch) : items);
-	}, [trimFeedHistory]);
+	}, [api, trimFeedHistory]);
 
 	const applyFeedRecord = useCallback((key: string, record: RecordSummary | null, version?: number) => {
 		applyFeedRecords([{ key, record, version }]);
@@ -571,8 +571,7 @@ export function App() {
 				if (!valid()) return;
 				const removed = missing.filter((key) => loadedKeys.current.has(key) && !intervening.has(key));
 				if (!removed.length) continue;
-				applyFeedRecords(removed.map((key) => ({ key, record: null, version: feedVersions.current.get(key) })));
-				api.updateCachedRecords(new Map(removed.map((key) => [key, null])), activeProjectId);
+				applyFeedRecords(removed.map((key) => ({ key, record: null, version: feedVersions.current.get(key) })), activeProjectId);
 			} finally { catchupEvents.current.delete(intervening); }
 		}
 		if (valid()) setOffline(false);

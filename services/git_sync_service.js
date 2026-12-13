@@ -151,11 +151,20 @@ function parseMarkdownFile(content) {
 	};
 }
 
+function gitNoteBody(item, previous = '') {
+	const body = noteMarkdownBody(item);
+	const rendered = marked.parse(body).trim();
+	if (item.content && rendered !== item.content.trim()) return null;
+	if ((previous.match(/<table\b/gi) || []).length > (rendered.match(/<table\b/gi) || []).length) return null;
+	return body;
+}
+
 function itemToMarkdown(type, item) {
 	const fm = { title: item.title };
 	if (item.tags?.length) fm.tags = item.tags;
 	fm.type = type;
-	const content = type === 'note' ? noteMarkdownBody(item) : item.content || '';
+	const content = type === 'note' ? gitNoteBody(item) : item.content || '';
+	if (content === null) return null;
 	return matter.stringify({ content, data: {} }, fm);
 }
 
@@ -168,12 +177,8 @@ function linkedMarkdown(type, item, raw) {
 	const localBody = note ? item.content || item.text_content || '' : item.content || '';
 	let body = content;
 	if ((note && !item.content ? original : existingBody) !== localBody.trim()) {
-		const edited = note ? noteMarkdownBody(item) : item.content || '';
-		if (note) {
-			const rendered = marked.parse(edited).trim();
-			if (item.content && rendered !== item.content.trim()) return null;
-			if ((existingBody.match(/<table\b/gi) || []).length > (rendered.match(/<table\b/gi) || []).length) return null;
-		}
+		const edited = note ? gitNoteBody(item, existingBody) : item.content || '';
+		if (edited === null) return null;
 		body = edited.endsWith('\n') ? edited : edited + '\n';
 	}
 
@@ -186,7 +191,12 @@ function linkedMarkdown(type, item, raw) {
 		if (!header) header = '---' + newline + '---' + newline;
 		const field = key + ': ' + JSON.stringify(value);
 		const pattern = new RegExp('^' + key + '[ \\t]*:[^\\n]*(?:\\n(?:[ \\t]+|-[ \\t]+)[^\\n]*)*', 'm');
-		if (pattern.test(header)) header = header.replace(pattern, (line) => field + (line.endsWith('\r') ? '\r' : ''));
+		const current = header.match(pattern);
+		if (current && /\s#/.test(current[0])) {
+			const scalar = current[0].slice(current[0].indexOf(':') + 1).trim();
+			if (!/^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')$/.test(scalar) && scalar !== JSON.stringify(data[key])) return null;
+		}
+		if (current) header = header.replace(pattern, (line) => field + (line.endsWith('\r') ? '\r' : ''));
 		else header = header.replace(/\n---[ \t]*(?:\r?\n)?$/, (end) => '\n' + field + newline + end.slice(1));
 	}
 	const result = header + body;
@@ -836,7 +846,7 @@ async function pullFromGit(git, dir, syncBase, gitRepo, userId, hostId, ctx, sum
 		const content = type === 'note' ? marked.parse(parsed.body) : parsed.body;
 		const fields = { title, content, tags };
 		if (type === 'note') fields.text_content = striptags(content);
-		const updatedAt = existing ? new Date(Math.max(now.getTime(), existing.updatedAt.getTime() + 1)) : fileDates.updatedAt;
+		const updatedAt = existing ? new Date(Math.max(now.getTime(), existing.updatedAt.getTime() + 1)) : fileDates.updatedAt > now ? now : fileDates.updatedAt;
 		const git_source = { repo_id: gitRepo._id, file_path: relPath, last_sha: sha, last_synced_at: now, synced_version: updatedAt, updated_at: fileDates.updatedAt, origin: 'import' };
 		if (existing) {
 			const $set = { ...fields, git_source, updatedAt, is_indexed: false };
@@ -845,7 +855,7 @@ async function pullFromGit(git, dir, syncBase, gitRepo, userId, hostId, ctx, sum
 		} else {
 			const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
 			try {
-				await gate.publish((session) => Model.create([{ ...fields, project: gitRepo.project, owner: userId, host_id: hostId, git_source, git_imported_at: now, createdAt: fileDates.createdAt, updatedAt }], { timestamps: false, session }));
+				await gate.publish((session) => Model.create([{ ...fields, project: gitRepo.project, owner: userId, host_id: hostId, git_source, git_imported_at: now, createdAt: fileDates.createdAt > now ? now : fileDates.createdAt, updatedAt }], { timestamps: false, session }));
 			} finally {
 				await gate.release();
 			}
@@ -1070,7 +1080,7 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 		catch { syncLease.getStore()?.assert(); }
 	}
 	// A rewrite can invalidate the cursor. Reuse the history window and deduplicate by SHA.
-	const since = new Date(Date.now() - (gitRepo.commit_history_days || 90) * 24 * 60 * 60 * 1000);
+	const since = new Date(Math.max(0, Date.now() - (gitRepo.commit_history_days || 90) * 86400000));
 	const revisions = hasAncestor ? [`${previous}..${head}`] : [`--since-as-filter=${since.toISOString()}`, head];
 	const raw = await git.raw(['log', '--reverse', '--topo-order', '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s', ...revisions]);
 	const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -1117,6 +1127,8 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 
 		const gate = await acquireProjectWrite(hostId, gitRepo.project, { withOwnership: syncMutation });
 		try {
+			const imported = new Date();
+			const version = commit.committed_at > imported ? imported : commit.committed_at;
 			await gate.publish((session) => Memory.create([{
 				title: `Commit ${commit.short_sha}: ${commit.subject || '(no subject)'}`,
 				content: commitMemoryContent(commit, message, changedFiles, gitRepo),
@@ -1125,9 +1137,9 @@ async function importCommits(git, gitRepo, userId, hostId, summary) {
 				project: gitRepo.project,
 				owner: userId,
 				host_id: hostId,
-				git_imported_at: new Date(),
-				createdAt: commit.committed_at,
-				updatedAt: commit.committed_at,
+				git_imported_at: imported,
+				createdAt: version,
+				updatedAt: version,
 				git_commit: {
 					repo_id: gitRepo._id,
 					sha: commit.sha,

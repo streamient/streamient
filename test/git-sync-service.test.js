@@ -1049,12 +1049,43 @@ test('source changes require an unlinked repo and include trashed records and co
 	assert.equal((await update({ branch: 'other' })).branch, 'other');
 });
 
+test('new table exports and commented YAML edits conflict without discarding source content', async (t) => {
+	const { remote, notes, sync, local, publish, read } = await syncFixture(t);
+	const raw = '---\ntitle: Original # inline\n  # indented\n---\nBody\n';
+	fs.writeFileSync(path.join(remote.work, 'original.md'), raw);
+	await publish('original');
+	await sync();
+	notes[0].title = 'Edited';
+	notes[0].updatedAt = now(5000);
+	notes.push(local('Table', { content: '<table><tr><td>A</td></tr></table>' }));
+	const summary = await sync();
+	assert.equal(summary.exported_files, 0);
+	assert.equal(summary.conflicts, 2);
+	assert.equal(await read('original.md'), raw);
+	assert.equal(notes[1].git_source, undefined);
+});
+
+test('large history windows and future commit dates cannot break the sync clock', async (t) => {
+	const { remote, notes, memories, sync, publish } = await syncFixture(t, { commit_sync_enabled: true, commit_history_days: 1_000_000_000 });
+	fs.writeFileSync(path.join(remote.work, 'future.md'), 'Body\n');
+	const future = new Date(Math.floor(Date.now() / 1000) * 1000 + 86400000);
+	await publish('future', future);
+	await sync();
+	const memory = memories.find((item) => item.git_commit?.committed_at?.getTime() === future.getTime());
+	assert.ok(memory);
+	assert.equal(notes[0].git_source.updated_at.getTime(), future.getTime());
+	for (const item of [notes[0], memory]) {
+		assert.equal(item.updatedAt.getTime(), item.git_imported_at.getTime());
+		assert.ok(item.createdAt <= item.updatedAt);
+	}
+});
+
 test('metadata changes preserve exact table Markdown, custom YAML, comments and memory bodies', async (t) => {
 	const { remote, notes, memories, sync, publish, read } = await syncFixture(t);
 	const body = '\n| Left | Right |\n| :--- | ---: |\n| **x** | [link](url) |  \n\n';
 	const custom = '# keep this\npublished: 2026-04-01\nextra:\n  flag: true\n  names: [one, two]\n';
 	for (const type of ['note', 'memory']) {
-		fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntitle: Original\n' + custom + 'type: ' + type + '\ntags:\n  - alpha\n---\n' + body);
+		fs.writeFileSync(path.join(remote.work, type + '.md'), '---\ntitle: "Issue #42"\n' + custom + 'type: ' + type + '\ntags:\n  - alpha\n---\n' + body);
 	}
 	await publish('original');
 	await sync();
