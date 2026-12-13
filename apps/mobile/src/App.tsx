@@ -158,7 +158,7 @@ export function App() {
 	const [appearance, setAppearance] = useState(localStorage.getItem("streamient_appearance") || "system");
 	const sessionApi = useRef<StreamientApi | null>(null);
 	const liveEvents = useRef(new Map<string, { version: number }>());
-	const catchupEvents = useRef(new Set<Set<string>>());
+	const catchupEvents = useRef(new Set<Map<string, number>>());
 	const feedEvents = useRef(new Map<string, RecordSummary | null>());
 	const feedVersions = useRef(new Map<string, number>());
 	const uploadControllers = useRef(new Map<string, AbortController>());
@@ -371,7 +371,7 @@ export function App() {
 		const previous = feedEvents.current.get(key);
 		if (latest !== undefined && (version < latest || (version === latest && record && previous === null))) return;
 		if (Number.isFinite(version)) feedVersions.current.set(key, version);
-		for (const pending of catchupEvents.current) pending.add(key);
+		for (const pending of catchupEvents.current) pending.set(key, version);
 		feedEvents.current.set(key, record);
 		const scope = feedKey.current;
 		const epoch = sessionEpoch.current;
@@ -385,7 +385,7 @@ export function App() {
 	const loadFeed = useCallback(async (cursor = "", manual = false, projectId = activeProjectId) => {
 		if (!api || !projectId) return;
 		const requestId = ++feedSeq.current;
-		const intervening = new Set<string>();
+		const intervening = new Map<string, number>();
 		catchupEvents.current.add(intervening);
 		let feedLoaded = () => {};
 		if (!cursor) { feedKey.current = `${projectId}:${filter}`; feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; }); }
@@ -400,7 +400,7 @@ export function App() {
 				const known = feedVersions.current.get(record.key);
 				if (known !== undefined && (version < known || (version === known && feedEvents.current.get(record.key) === null))) {
 					superseded.add(record.key);
-					intervening.add(record.key);
+					intervening.set(record.key, known);
 				} else if (!intervening.has(record.key) || (known !== undefined && version > known)) {
 					if (Number.isFinite(version)) feedVersions.current.set(record.key, version);
 					if (feedEvents.current.has(record.key)) feedEvents.current.set(record.key, record);
@@ -459,7 +459,7 @@ export function App() {
 		while (true) {
 			const cursor = changeCursor.current;
 			const stillCurrent = () => current() && changeCursor.current === cursor;
-			const intervening = new Set<string>();
+			const intervening = new Map<string, number>();
 			catchupEvents.current.add(intervening);
 			let result;
 			const legacyDeletes = new Map<string, { record: RecordSummary | null; version: number | undefined; previous: RecordSummary | null | undefined }>();
@@ -478,11 +478,12 @@ export function App() {
 			} finally { catchupEvents.current.delete(intervening); }
 			if (!stillCurrent()) return;
 			for (const change of result.changes) {
-				if (intervening.has(change.key)) continue;
+				const version = Date.parse(change.action === "upsert" ? change.record.updated_at : change.updated_at || "");
+				const seen = intervening.get(change.key);
+				if (seen !== undefined && !(version > seen)) continue;
 				if (change.action === "upsert") {
-					applyFeedRecord(change.key, change.record);
+					applyFeedRecord(change.key, change.record, version);
 				} else {
-					const version = Date.parse(change.updated_at || "");
 					if (Number.isFinite(version)) {
 						applyFeedRecord(change.key, null, version);
 						continue;

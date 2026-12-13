@@ -1439,6 +1439,25 @@ it('reconnect applies versioned tombstones without rereads and preserves a newer
 	assert.deepEqual(Array.from(currentRows), [newer]);
 });
 
+it('a newer restore in the catch-up response wins over an intervening older socket delete', async () => {
+	const restored = record('restored', 'P', '2026-10-25T00:00:00Z');
+	const unknown = record('unknown', 'P', restored.updated_at);
+	let currentRows = [];
+	let release;
+	const { exports: f } = await compile(feedUpdater + block('const applyChanges = useCallback', '\n\trealtimeEventHandler.current =') + '\nexport { applyChanges, applyFeedRecord };', {
+		api: { changes: () => new Promise((resolve) => { release = resolve; }) },
+		changeCursor: { current: 'start' }, activeProjectId: 'P', filter: 'all', sessionEpoch: { current: 0 },
+		setRecords: (update) => { currentRows = update(currentRows); },
+	});
+	const pending = f.applyChanges();
+	await new Promise((resolve) => setImmediate(resolve));
+	f.applyFeedRecord(restored.key, null, Date.parse('2026-10-24T00:00:00Z'));
+	f.applyFeedRecord(unknown.key, null);
+	release({ changes: [restored, unknown].map((item) => ({ action: 'upsert', key: item.key, record: item })), next_cursor: 'next', has_more: false });
+	await pending;
+	assert.deepEqual(Array.from(currentRows), [restored]);
+});
+
 it('checks legacy tombstones in sequence and preserves edits that land during a reread', async () => {
 	let release;
 	let calls = 0;

@@ -123,6 +123,13 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.equal((await cleanupObsidianRetention()).purged_files, 1);
 		assert.equal((await cleanupObsidianRetention()).purged_files, 0);
 		assert.equal((await current()).storage_bytes, snapshot.storage_bytes);
+		const expired = await ObsidianFile.findById(winners[0].value.file._id);
+		const restore = { modifiedAt: new Date(), source: 'obsidian', operationId: 'restore-expired' };
+		await assert.rejects(syncTest.commitFileAtomic(snapshot, expired, 'restore', restore), { code: 'upload_required' });
+		assert.equal(expired.in_trash, true);
+		const replacement = await syncTest.commitFileAtomic(snapshot, expired, 'restore', { ...restore, blob });
+		assert.equal(replacement.file.in_trash, false);
+		assert.equal((await current()).storage_bytes, config.obsidian.maxVaultBytes);
 	});
 
 	await t.test('concurrent change allocations produce unique contiguous sequences', async () => {

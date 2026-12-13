@@ -97,6 +97,12 @@ export function isExcludedVaultPath(value) {
 	return /(?:^|\/)(?:~[^/]+|[^/]+\.tmp|[^/]+\.temp|[^/]+\.swp)$/.test(normalized);
 }
 
+function exportFolder(value) {
+	const folder = normalizeVaultPath(value);
+	if (isExcludedVaultPath(`${folder}/file.md`)) throw new ObsidianSyncError('Choose a visible folder for synchronization', 400, 'path_excluded');
+	return folder;
+}
+
 function normalizeScopePaths(value, label) {
 	const values = Array.isArray(value) ? value : [];
 	if (values.length > OBSIDIAN_SCOPE_MAX_PATHS) throw new ObsidianSyncError(`${label} may contain at most ${OBSIDIAN_SCOPE_MAX_PATHS} paths`, 400, 'scope_too_large');
@@ -570,6 +576,7 @@ function fileDelta(file) {
 
 async function commitFile(connection, file, operation, options, { session } = {}) {
 	if (options.returnRecord && (file.projection_detached || file.in_trash || String(file[options.itemType]) !== String(options.itemId))) throw staleRecord();
+	if (operation === 'restore' && !file.blob && !options.blob) throw new ObsidianSyncError('The retained file expired. Upload its contents to restore it.', 409, 'upload_required');
 	const baseRevision = file.revision;
 	const previousSize = file.size || 0;
 	const previousBlob = file.blob || null;
@@ -1084,7 +1091,7 @@ export async function createConnection(userId, hostId, data, ctx = {}) {
 						owner: userId,
 						host_id: hostId,
 						name: String(data.name || 'Obsidian vault').trim().slice(0, 200),
-						streamient_folder: normalizeVaultPath(data.streamient_folder || 'Streamient'),
+						streamient_folder: exportFolder(data.streamient_folder || 'Streamient'),
 					};
 					if (session) return (await ObsidianConnection.create([payload], { session }))[0];
 					return ObsidianConnection.create(payload);
@@ -1114,7 +1121,7 @@ export async function updateConnection(hostId, connectionId, data, ctx = {}) {
 	if (data.enabled !== undefined) set.enabled = Boolean(data.enabled);
 	if (data.name !== undefined) set.name = String(data.name || '').trim().slice(0, 200);
 	if (data.streamient_folder !== undefined) {
-		set.streamient_folder = normalizeVaultPath(data.streamient_folder || 'Streamient');
+		set.streamient_folder = exportFolder(data.streamient_folder || 'Streamient');
 		const current = await ObsidianConnection.findOne({ _id: connectionId, host_id: hostId }).select('streamient_folder').lean();
 		if (!current) throw new ObsidianSyncError('Obsidian connection not found', 404, 'connection_not_found');
 		if (set.streamient_folder !== current.streamient_folder && await ObsidianFile.exists({ connection: connectionId, host_id: hostId })) throw new ObsidianSyncError('Use project-folder relocation to move an existing synchronized folder', 409, 'folder_relocation_required');
@@ -1132,8 +1139,8 @@ function relocationFileQuery(connection, fromFolder, toFolder) {
 }
 
 export async function relocateConnectionFolder(hostId, connectionId, data, ctx = {}) {
+	const toFolder = exportFolder(data.streamient_folder);
 	const connection = await connectionForWrite(hostId, connectionId);
-	const toFolder = normalizeVaultPath(data.streamient_folder);
 	const activeFrom = connection.folder_relocation?.from || '';
 	const activeTo = connection.folder_relocation?.to || '';
 	if (!activeTo && toFolder === connection.streamient_folder) return { connection: publicConnection(connection), changes: [], moved: 0, remaining: 0, has_more: false };
@@ -1471,14 +1478,18 @@ export async function cleanupObsidianRetention(now = new Date()) {
 	return { purged_files: purgedFiles, deleted_blobs: 0 };
 }
 
-export async function processObsidianExtraction(fileId, hostId, { data, signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
+export async function processObsidianExtraction(fileId, hostId, { data, dedupKey, signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
 	signal?.throwIfAborted();
-	// A legacy job has no revision. Recovery will enqueue the current revision after it finishes.
-	if (data && data.revision === undefined) return null;
+	// Jobs queued before the revision field already carry it in the dedup key.
+	let revision = data?.revision;
+	if (data && revision === undefined) {
+		revision = Number(dedupKey?.split(':')[1]);
+		if (!Number.isSafeInteger(revision) || revision < 1 || dedupKey !== `${fileId}:${revision}`) return null;
+	}
 	const releaseAccountWork = await acquireTenantWork(hostId);
 	try {
 		const filter = { _id: fileId, host_id: hostId, in_trash: false, extraction_status: { $in: ['pending', 'processing', 'failed'] } };
-		if (data) filter.revision = data.revision;
+		if (data) filter.revision = revision;
 		const file = await ObsidianFile.findOne(filter).lean();
 		if (!file || !file.blob || !['canvas', 'base', 'document'].includes(file.kind)) return null;
 		await requireActiveProject(hostId, file.project);

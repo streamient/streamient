@@ -109,7 +109,7 @@ Text extraction runs in the background. Streamient resumes interrupted jobs auto
 
 ## Trash and Disconnect
 
-Deletes move the file and projected Streamient item to trash. Restoring on either side restores the other side. After the 30-day retention period, trashed files lose their content links and expired revision history is removed. A lightweight tombstone prevents stale offline devices from silently resurrecting old data. Restored files keep their content.
+Deletes move the file and projected Streamient item to trash. Restoring on either side restores the other side. After the 30-day retention period, trashed files lose their content links and expired revision history is removed. A lightweight tombstone prevents stale offline devices from silently resurrecting old data. During retention, restored files keep their content. After the content expires, upload a copy to restore the file.
 
 Encrypted blobs are currently retained to protect content that another file or upload may still reference. Deleted content can therefore continue to use server disk space; automatic removal of unreferenced blobs is deferred until reference creation and cleanup can be coordinated safely.
 

@@ -1,3 +1,4 @@
+import { accountWork } from '../modules/tenancy.js';
 import { IndexCleanup } from '../model/index_cleanup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -342,3 +343,16 @@ for (const offline of [false, true]) {
 		assert.deepEqual(storeChunkClaims(store), [state.index_claim]);
 	});
 }
+
+test('a thrown tenant release after import also discards the uncertain publication', async (t) => {
+	const state = baseState();
+	const store = { chunks: new Map(), deletes: [] };
+	t.after(fakeTypesense(store));
+	t.after(mockCache());
+	t.after(mockTenantWork());
+	t.mock.method(accountWork, 'acquire', async () => async ({ indexChanged } = {}) => { if (indexChanged) throw new Error('release failed'); });
+	const { publishClaimedDocuments } = await import('../modules/typesense.js?release-failure');
+	await assert.rejects(publishClaimedDocuments(state.host_id, 'notes', makeModel(state), [{ ...state }]), /release failed/);
+	assert.equal(store.chunks.size, 0);
+	assert.equal(state.is_indexed, false);
+});

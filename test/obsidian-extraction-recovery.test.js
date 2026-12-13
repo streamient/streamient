@@ -74,3 +74,12 @@ for (const fail of [false, true]) test(`a late extraction ${fail ? 'failure' : '
 	else assert.equal(await result, null);
 	assert.deepEqual(writes, ['processing', fail ? 'failed' : 'complete']);
 });
+
+test('a legacy extraction retry targets only the revision encoded for that file', async (t) => {
+	t.after(mockTenantWork());
+	const lookup = t.mock.method(ObsidianFile, 'findOne', () => ({ lean: async () => null }));
+	await processObsidianExtraction('file', 'host', { data: {}, dedupKey: 'another:4' });
+	await processObsidianExtraction('file', 'host', { data: {}, dedupKey: 'file:4' });
+	assert.equal(lookup.mock.callCount(), 1);
+	assert.equal(lookup.mock.calls[0].arguments[0].revision, 4);
+});

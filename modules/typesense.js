@@ -1063,8 +1063,8 @@ function deletePublicationClaims(host_id, type, source_ids, claims) {
 async function discardPublications(host_id, type, rows) {
 	for (let i = 0; i < rows.length; i += INDEX_CLEANUP_BATCH_SIZE) {
 		const batch = rows.slice(i, i + INDEX_CLEANUP_BATCH_SIZE);
-		const source_ids = batch.map((row) => String(row._id));
-		const claims = batch.map((row) => row.index_claim);
+		const source_ids = batch.map((row) => row.sourceId);
+		const claims = batch.map((row) => row.token);
 		try {
 			await deletePublicationClaims(host_id, type, source_ids, claims);
 		} catch (err) {
@@ -1160,7 +1160,13 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	}
 
 	await removeLegacyClaimlessChunks(host_id, type, legacySources);
-	const importResults = await importDocuments(host_id, type, sourceEntries.map((entry) => entry.doc), options.action || 'upsert');
+	let importResults;
+	try {
+		importResults = await importDocuments(host_id, type, sourceEntries.map((entry) => entry.doc), options.action || 'upsert') ?? [];
+	} catch (err) {
+		await discardPublications(host_id, type, claimedDocs);
+		throw err;
+	}
 
 	const successCounts = new Map();
 	const failedIds = new Map();
@@ -1178,7 +1184,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	for (const claimed of claimedDocs) {
 		const { sourceId } = claimed;
 		if ((successCounts.get(sourceId) || 0) !== chunkCounts.get(sourceId) || failedIds.has(sourceId)) {
-			rejected.push({ _id: claimed.doc._id, index_claim: claimed.token });
+			rejected.push(claimed);
 			results.set(sourceId, { id: sourceId, success: false, error: failedIds.get(sourceId) || 'import_failed' });
 		} else {
 			importedDocs.push(claimed);
@@ -1189,7 +1195,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	// after a newer publisher already cleaned up this attempt.
 	await discardPublications(host_id, type, rejected);
 	for (let i = 0; i < rejected.length; i += BATCH_LIMIT) {
-		await model.updateMany({ host_id, $or: rejected.slice(i, i + BATCH_LIMIT) }, { $unset: { index_cleanup_claims: 1 } }, { timestamps: false });
+		await model.updateMany({ host_id, $or: rejected.slice(i, i + BATCH_LIMIT).map(({ doc, token }) => ({ _id: doc._id, index_claim: token })) }, { $unset: { index_cleanup_claims: 1 } }, { timestamps: false });
 	}
 
 	const markFilter = ({ doc, token, version }) => ({ _id: doc._id, ...version, index_claim: token, ...(type === 'urls' && !doc.in_trash ? { page_project_pending: null } : {}) });
@@ -1215,7 +1221,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 	// Reconcile lost claims: remove only this worker's own chunks and requeue
 	// conditionally (still holding the claim + version) so a newer publisher's
 	// mark is never overwritten.
-	await discardPublications(host_id, type, staleDocs.map(({ sourceId, token }) => ({ _id: sourceId, index_claim: token })));
+	await discardPublications(host_id, type, staleDocs);
 	for (const { doc, sourceId, token, version } of staleDocs) {
 		await model.findOneAndUpdate(
 			{ _id: doc._id, host_id, ...version, index_claim: token },

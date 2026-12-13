@@ -19,7 +19,7 @@ import mongoose from '../model/mongoose.js';
 import { requireObsidianAccess, requireProjectManager } from '../routes/obsidian_api.js';
 import { __test as oauthRouteTest } from '../routes/oauth.js';
 import { readBlob, storeBuffer } from '../services/obsidian_blob_service.js';
-import { createConnection, normalizeVaultPath, isExcludedVaultPath, vaultFileKind, __test as syncTest } from '../services/obsidian_sync_service.js';
+import { createConnection, updateConnection, relocateConnectionFolder, normalizeVaultPath, isExcludedVaultPath, vaultFileKind, __test as syncTest } from '../services/obsidian_sync_service.js';
 import { validateAuthorizationRequest } from '../services/oauth_service.js';
 
 test('validates Obsidian vault paths and content kinds', () => {
@@ -414,4 +414,11 @@ test('applies newest-wins conflicts and keeps repeated operations idempotent', a
 test('new vault files preserve text-only note bodies', () => {
 	const raw = syncTest.itemMarkdown('note', { title: 'Plain', content: '', text_content: 'One\nTwo' });
 	assert.match(raw, /One\nTwo/);
+});
+
+test('hidden destination folders cannot strand synchronized files', async () => {
+	for (const streamient_folder of ['.hidden', 'Work/.hidden', 'Work/a/../.hidden']) {
+		await assert.rejects(updateConnection('host', 'connection', { streamient_folder }), { code: 'path_excluded' });
+		await assert.rejects(relocateConnectionFolder('host', 'connection', { streamient_folder }), { code: 'path_excluded' });
+	}
 });

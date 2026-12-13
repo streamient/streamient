@@ -10163,7 +10163,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Idempotent upsert/delete change list and next cursor"
+            "description": "Idempotent change list and next cursor. Each delete includes key and updated_at. Ignore a delete older than the local record."
           },
           "400": {
             "description": "Invalid request",
