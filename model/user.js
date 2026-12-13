@@ -28,6 +28,7 @@ export function toSafeUser(user) {
 	delete obj.stripe_checkout_attempt;
 	delete obj.stripe_subscription_id;
 	delete obj.stripe_free_subscription_id;
+	delete obj.stripe_free_subscription_attempt;
 	delete obj.stripe_subscription_event_at;
 	delete obj.timezone_configured;
 	delete obj.product_updates_seen_at;
@@ -63,6 +64,7 @@ const userSchema = new mongoose.Schema(
 		// $0 tracking subscription for Free accounts — never mirrored into
 		// subscription_status, so it can't block checkout or the trial flow.
 		stripe_free_subscription_id: { type: String, select: false },
+		stripe_free_subscription_attempt: { type: mongoose.Schema.Types.Mixed, select: false },
 		// Unix seconds of the most recent applied Stripe subscription event for
 		// the current stripe_subscription_id. Guards against a delayed older
 		// webhook (e.g. a stale "updated" after a newer "deleted") reactivating

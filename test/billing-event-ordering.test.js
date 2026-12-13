@@ -200,6 +200,18 @@ describe('invoice.payment_failed conditional past_due', () => {
 		assert.equal(userModel.state.stripe_subscription_event_at, 200);
 	});
 
+	it('advances the timestamp on repeated failures so an older recovery cannot clear past_due', async () => {
+		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
+		await applyInvoicePaymentFailed('sub_1', 20, { userModel });
+		await applyInvoicePaymentFailed('sub_1', 40, { userModel });
+
+		assert.equal(await applySubscriptionUpdatedEvent(sub('active'), 30, { userModel }), null);
+		assert.equal(userModel.state.subscription_status, 'past_due');
+		assert.equal(userModel.state.stripe_subscription_event_at, 40);
+		assert.equal(await applyInvoicePaymentFailed('sub_1', 40, { userModel }), null);
+		assert.equal((await applySubscriptionUpdatedEvent(sub('active'), 50, { userModel })).subscription_status, 'active');
+	});
+
 	it('does not restore past_due after a cancellation (delayed failure)', async () => {
 		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'canceled', stripe_subscription_event_at: 300 });
 		const user = await applyInvoicePaymentFailed('sub_1', 150, { userModel });

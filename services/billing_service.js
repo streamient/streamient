@@ -8,6 +8,7 @@ import config from '../config.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('billing');
+const entitledStatuses = ['active', 'trialing', 'past_due'];
 
 async function listDeletionBillingObjects(resource, params) {
 	const items = [];
@@ -102,7 +103,7 @@ export function buildHostedTrialFields(now = new Date(), trialDays = config.stri
  */
 export function resolvePlanFromSubscription(subscription) {
     const status = subscription?.status;
-    const entitled = status === 'active' || status === 'trialing' || status === 'past_due';
+    const entitled = entitledStatuses.includes(status);
     if (!entitled) return 'free';
     if (isFreePriceSubscription(subscription)) return 'free';
     return 'pro';
@@ -219,27 +220,47 @@ export async function ensureFreeSubscriptionForAccountHolder(user, tenant = null
 	if (user.stripe_free_subscription_id) return user.stripe_free_subscription_id;
 	// Accounts carrying a live paid subscription need no tracking subscription.
 	// No-card trials have no stripe_subscription_id, so they still get one.
-	if (user.stripe_subscription_id && ['active', 'trialing', 'past_due'].includes(user.subscription_status)) return null;
+	if (user.stripe_subscription_id && entitledStatuses.includes(user.subscription_status)) return null;
 	const customerId = user.stripe_customer_id;
 	if (!customerId) return null;
 
 	const release = !options.userModel || options.userModel === User ? await acquireTenantWork(tenant?.host_id || user.host_id) : null;
 	try {
-	const stripe = options.stripe || getStripe();
-	const userModel = options.userModel || User;
-	// Remote idempotency: reuse an existing active free-price subscription so
-	// webhook replays and re-runs never create duplicates.
-	const existing = await stripe.subscriptions.list({
-		customer: customerId,
-		price: config.stripe.freePriceId,
-		status: 'active',
-		limit: 1,
-	});
-	const subscription = existing?.data?.[0]
-		|| await stripe.subscriptions.create(buildFreeSubscriptionParams(customerId, user, tenant));
-	await userModel.findByIdAndUpdate(user._id, { stripe_free_subscription_id: subscription.id });
-	user.stripe_free_subscription_id = subscription.id;
-	return subscription.id;
+		const stripe = options.stripe || getStripe();
+		const userModel = options.userModel || User;
+		const owner = { _id: user._id, stripe_customer_id: customerId };
+		const candidate = { key: randomUUID(), params: buildFreeSubscriptionParams(customerId, user, tenant) };
+		// Reserve before listing. Concurrent callers and retries share the exact Stripe request.
+		const pending = { $ifNull: ['$stripe_free_subscription_attempt', { $literal: candidate }] };
+		const reserved = await userModel.findOneAndUpdate(
+			{ ...owner, $or: [{ stripe_subscription_id: null }, { subscription_status: { $nin: entitledStatuses } }] },
+			[{ $set: { stripe_free_subscription_attempt: { $cond: ['$stripe_free_subscription_id', '$$REMOVE', pending] } } }],
+			{ new: true, updatePipeline: true },
+		).select('+stripe_free_subscription_attempt +stripe_free_subscription_id').lean();
+		if (!reserved) return null;
+		if (reserved.stripe_free_subscription_id) {
+			user.stripe_free_subscription_id = reserved.stripe_free_subscription_id;
+			return user.stripe_free_subscription_id;
+		}
+		const attempt = reserved.stripe_free_subscription_attempt;
+		if (attempt.params.customer !== customerId) throw new Error('Stripe customer account mismatch');
+		const existing = await stripe.subscriptions.list({ customer: customerId, price: attempt.params.items[0].price, status: 'active', limit: 1 });
+		const subscription = existing.data[0] || await stripe.subscriptions.create(attempt.params, { idempotencyKey: attempt.key });
+
+		// Retire only this attempt. A delayed response must never restore a canceled subscription.
+		const stored = await userModel.findOneAndUpdate(
+			{ ...owner, $or: [{ 'stripe_free_subscription_attempt.key': attempt.key }, { stripe_free_subscription_id: subscription.id }] },
+			{ $set: { stripe_free_subscription_id: subscription.id }, $unset: { stripe_free_subscription_attempt: '' } },
+			{ new: true },
+		).select('+stripe_subscription_id').lean();
+		if (!stored) return null;
+		// Checkout may have completed before the new tracking ID was available to cancel.
+		if (stored.stripe_subscription_id && entitledStatuses.includes(stored.subscription_status)) {
+			await cancelFreeSubscriptionForUser(user._id, { stripe, userModel, subscriptionId: subscription.id });
+			return null;
+		}
+		user.stripe_free_subscription_id = subscription.id;
+		return subscription.id;
 	} finally { if (release) await release(); }
 }
 
@@ -250,16 +271,16 @@ export async function ensureFreeSubscriptionForAccountHolder(user, tenant = null
  */
 export async function cancelFreeSubscriptionForUser(userId, options = {}) {
 	const userModel = options.userModel || User;
-	const user = await userModel.findById(userId).select('+stripe_free_subscription_id');
-	if (!user?.stripe_free_subscription_id) return false;
+	const subscriptionId = options.subscriptionId || (await userModel.findById(userId).select('+stripe_free_subscription_id').lean())?.stripe_free_subscription_id;
+	if (!subscriptionId) return false;
 	const stripe = options.stripe || getStripe();
 	try {
-		await stripe.subscriptions.cancel(user.stripe_free_subscription_id);
+		await stripe.subscriptions.cancel(subscriptionId);
 	} catch (err) {
 		const code = err?.code || err?.raw?.code;
 		if (code !== 'resource_missing' && !/canceled/i.test(err?.message || '')) throw err;
 	}
-	await userModel.findByIdAndUpdate(userId, { $unset: { stripe_free_subscription_id: '' } });
+	await userModel.updateOne({ _id: userId, stripe_free_subscription_id: subscriptionId }, { $unset: { stripe_free_subscription_id: '' } });
 	return true;
 }
 
@@ -425,19 +446,16 @@ export async function applySubscriptionDeletedEvent(subscription, eventCreated, 
 /**
  * Mark a subscription past_due only when the invoice's subscription is still the
  * user's current, entitled subscription and the payment_failed event is newer
- * than the last applied subscription event. A delayed payment_failed for a
+ * than the last applied subscription event. Repeated failures advance the
+ * timestamp even when already past_due. A delayed payment_failed for a
  * canceled subscription must never restore entitled (past_due) state.
  */
 export async function applyInvoicePaymentFailed(subscriptionId, eventCreated, options = {}) {
 	const userModel = options.userModel || User;
 	return userModel.findOneAndUpdate(
 		{
-			stripe_subscription_id: subscriptionId,
-			subscription_status: { $in: ['active', 'trialing'] },
-			$or: [
-				{ stripe_subscription_event_at: { $lt: eventCreated } },
-				{ stripe_subscription_event_at: { $exists: false } },
-			],
+			...buildSubscriptionEventFilter(subscriptionId, eventCreated),
+			subscription_status: { $in: entitledStatuses },
 		},
 		{ $set: { subscription_status: 'past_due', stripe_subscription_event_at: eventCreated } },
 		{ returnDocument: 'after' },
