@@ -141,7 +141,16 @@ async (page) => {
 		for (const [type, ids] of [['notes', records], ['memories', memories]]) {
 			if (!ids.length) continue;
 			items.push(...ids.map(id => ({ type, id })));
-			try { await call('POST', '/batch/delete', { type, ids, visible_ids: [] }); } catch (error) { failures.push(error.message); }
+			try {
+				const expected_updated_at = {};
+				for (const id of ids) {
+					const response = await call('GET', '/' + type + '/' + id);
+					const item = response[type === 'notes' ? 'note' : 'memory'];
+					if (!item.in_trash) expected_updated_at[id] = item.updatedAt;
+				}
+				const active = Object.keys(expected_updated_at);
+				if (active.length) await call('POST', '/batch/delete', { type, ids: active, expected_updated_at, visible_ids: [] });
+			} catch (error) { failures.push(error.message); }
 		}
 		if (items.length) {
 			try {

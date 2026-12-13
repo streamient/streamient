@@ -37,11 +37,6 @@
 		});
 	}
 
-	function renderEmails(emails) {
-		emails.forEach(itemUpdater.apply);
-		itemUpdater.empty();
-	}
-
 	function emailsPath(offset) {
 		var params = ['offset=' + offset, 'limit=' + PAGE_SIZE];
 		if (currentProjectId) params.push('project=' + currentProjectId);
@@ -59,7 +54,7 @@
 		var emails = data.emails || [];
 		hasMore = emails.length === PAGE_SIZE;
 
-		renderEmails(emails);
+		itemUpdater.append(emails);
 		infiniteScroll?.kick();
 	}
 
@@ -73,10 +68,10 @@
 			if (!listEl || seq !== loadSeq) return;
 			var emails = data.emails || [];
 			hasMore = emails.length === PAGE_SIZE;
-			renderEmails(emails);
+			itemUpdater.append(emails);
 			appended = emails.length > 0;
 		} catch (err) {
-			showError('Failed to load more emails: ' + (err.message || 'Unknown error'));
+			if (seq === loadSeq) showError('Failed to load more emails: ' + (err.message || 'Unknown error'));
 		} finally {
 			if (seq === loadSeq) {
 				loadingMore = false;

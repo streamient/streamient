@@ -26,8 +26,6 @@
 		});
 	}
 
-	function updateEmptyState() { itemUpdater.empty(); }
-	function applyUrlItem(url) { itemUpdater.apply(url); }
 	function onUrlUpdated(event) { return itemUpdater.update(event); }
 	function onUrlDeleted(event) { itemUpdater.remove(event); }
 
@@ -41,8 +39,7 @@
 		if (!listEl || seq !== loadSeq) return;
 		var urls = data.urls || [];
 		hasMore = urls.length === PAGE_SIZE;
-		urls.forEach(applyUrlItem);
-		updateEmptyState();
+		itemUpdater.append(urls);
 		infiniteScroll?.kick();
 	}
 
@@ -56,10 +53,10 @@
 			if (!listEl || seq !== loadSeq) return;
 			var urls = data.urls || [];
 			hasMore = urls.length === PAGE_SIZE;
-			urls.forEach(applyUrlItem);
+			itemUpdater.append(urls);
 			appended = urls.length > 0;
 		} catch (err) {
-			showError('Failed to load more URLs: ' + (err.message || 'Unknown error'));
+			if (seq === loadSeq) showError('Failed to load more URLs: ' + (err.message || 'Unknown error'));
 		} finally {
 			if (seq === loadSeq) {
 				loadingMore = false;

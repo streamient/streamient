@@ -32,7 +32,7 @@ import { listConversations, getConversationPage, deleteConversation } from '../m
 import * as trashService from '../services/trash_service.js';
 import { crawlSite } from '../modules/crawler.js';
 import { getProjectCounts } from '../services/project_service.js';
-import { reindexHost, getReindexStatus, searchMcp, searchCollection, getFilteredCount, getIndexedPage, listIndexedPages, cleanupDisabledPages, removeDocumentsByFilter } from '../modules/typesense.js';
+import { reindexHost, getReindexStatus, searchMcp, searchCollection, getIndexedPage, listIndexedPages, cleanupDisabledPages, removeDocumentsByFilter } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import mongoose, { queryForSave, textWindowProjection } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
@@ -807,76 +807,96 @@ router.post('/urls/search', async (req, res) => {
 
 // ---- Batch Operations ----
 
-const BATCH_TYPES = ['notes', 'memories', 'urls', 'emails'];
-const TS_TYPE_MAP = { notes: 'notes', memories: 'memory', urls: 'urls', emails: 'emails' };
+const BATCH_MODELS = { notes: Note, memories: Memory, urls: Url, emails: Email };
+const BATCH_TYPES = Object.keys(BATCH_MODELS);
 
-export async function* resolveBatchIds(host_id, type, body, selectedAt = new Date()) {
-	const Model = { notes: Note, memories: Memory, urls: Url, emails: Email }[type];
-	if (!body.all) {
-		const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(String) : [])];
-		for (let offset = 0; offset < ids.length; offset += 100) yield ids.slice(offset, offset + 100);
+function batchFilter(host_id, project, selectedAt) {
+	if (project !== undefined && (typeof project !== 'string' || !mongoose.isObjectIdOrHexString(project))) throw Object.assign(new Error('Invalid source project'), { status: 400 });
+	return { host_id, in_trash: { $ne: true }, createdAt: { $lt: selectedAt }, updatedAt: { $lt: selectedAt }, ...(project ? { project } : {}) };
+}
+
+function batchToken(hostId, type, project, selectedAt, count) {
+	return crypto.createHmac('sha256', config.sessionSecret).update(JSON.stringify(['batch', String(hostId), type, project, selectedAt, count])).digest('hex');
+}
+
+export async function* resolveBatchIds(host_id, type, body, requireVersions = false) {
+	const invalid = (message) => Object.assign(new Error(message), { status: 400 });
+	if (body.all !== undefined && typeof body.all !== 'boolean') throw invalid('all must be a boolean');
+	if (body.all !== true) {
+		if (!Array.isArray(body.ids) || !body.ids.length || body.ids.some((id) => typeof id !== 'string' || !id.trim())) throw invalid('Select at least one ID');
+		if (body.filterProject !== undefined || body.selection_token !== undefined || body.selected_at !== undefined || body.count !== undefined) throw invalid('Explicit IDs cannot include select-all fields');
+		const ids = [...new Set(body.ids)];
+		const versions = body.expected_updated_at;
+		if ((requireVersions || versions !== undefined) && (!versions || typeof versions !== 'object' || Array.isArray(versions) || ids.some((id) => !Object.hasOwn(versions, id) || !RECORD_VERSION.safeParse(versions[id]).success))) throw invalid('Provide expected_updated_at for every selected ID');
+		for (let offset = 0; offset < ids.length; offset += 100) yield ids.slice(offset, offset + 100).map((id) => ({ id, version: versions?.[id] }));
 		return;
 	}
-	const query = { host_id, in_trash: { $ne: true }, createdAt: { $lt: selectedAt }, ...(body.filterProject ? { project: body.filterProject } : {}) };
+	if (body.ids !== undefined || body.expected_updated_at !== undefined) throw invalid('Select all cannot include explicit IDs or versions');
+	const { filterProject, selected_at, count, selection_token } = body;
+	if (!RECORD_VERSION.safeParse(selected_at).success || !Number.isSafeInteger(count) || count < 1 || typeof selection_token !== 'string' || !/^[a-f0-9]{64}$/.test(selection_token)) throw invalid('Review the batch count before selecting all');
+	const query = batchFilter(host_id, filterProject, new Date(selected_at));
+	const signature = batchToken(host_id, type, filterProject, selected_at, count);
+	if (!crypto.timingSafeEqual(Buffer.from(selection_token), Buffer.from(signature))) throw invalid('Invalid batch selection. Select the items again.');
+	const Model = BATCH_MODELS[type];
+	if (await Model.countDocuments(query) !== count) throw Object.assign(new Error('The selected items changed. Review the selection again.'), { status: 409 });
 	const ceiling = await Model.findOne(query).select('_id').sort({ _id: -1 }).lean();
 	if (!ceiling) return;
 	let after;
 	for (;;) {
-		const docs = await Model.find({ ...query, _id: { $lte: ceiling._id, ...(after ? { $gt: after } : {}) } }).select('_id').sort({ _id: 1 }).limit(100).lean();
+		const docs = await Model.find({ ...query, _id: { $lte: ceiling._id, ...(after ? { $gt: after } : {}) } }).select('_id updatedAt').sort({ _id: 1 }).limit(100).lean();
 		if (!docs.length) return;
-		yield docs.map((doc) => String(doc._id));
+		yield docs.map((doc) => ({ id: String(doc._id), version: doc.updatedAt.toISOString() }));
 		after = docs.at(-1)._id;
 	}
 }
 
-export async function processBatch(hostId, type, body, operation) {
-	const selectedAt = new Date();
+export async function processBatch(hostId, type, body, operation, requireVersions = false) {
 	const visible = body.visible_ids === undefined ? null : new Set(Array.isArray(body.visible_ids) ? body.visible_ids.map(String) : []);
 	if (body.visible_ids !== undefined && (!Array.isArray(body.visible_ids) || visible.size > 1000)) throw Object.assign(new Error('visible_ids must contain at most 1000 unique IDs'), { status: 400 });
-	let selection = body;
+	let pages = resolveBatchIds(hostId, type, body, requireVersions);
 	if (!visible) {
 		const selected = [];
-		for await (const ids of resolveBatchIds(hostId, type, body, selectedAt)) {
-			selected.push(...ids);
+		for await (const page of pages) {
+			selected.push(...page);
 			if (selected.length > 1000) throw Object.assign(new Error('Batch limit is 1000 items; use pagination or visible_ids for a bounded select-all response'), { status: 400 });
 		}
-		selection = { ids: selected };
+		pages = [selected];
 	}
 	const outcomes = [];
 	const failed = [];
+	const hiddenFailures = [];
 	const warnings = [];
 	let success_count = 0;
 	let failed_count = 0;
 	let warning_count = 0;
-	let hiddenFailures = 0;
-	for await (const ids of resolveBatchIds(hostId, type, selection, selectedAt)) {
-		for (let offset = 0; offset < ids.length; offset += 5) {
-			await Promise.all(ids.slice(offset, offset + 5).map(async (id) => {
+	for await (const page of pages) {
+		for (let offset = 0; offset < page.length; offset += 5) {
+			await Promise.all(page.slice(offset, offset + 5).map(async ({ id, version }) => {
 				try {
-					const item = await operation(id);
+					const item = await operation(id, version);
 					if (!item) throw new Error('Item not found or changed');
 					if (item.sync_warning) { warning_count++; if (warnings.length < 1000) warnings.push({ id, message: item.sync_warning }); }
-					success_count++;
 					if (!visible || visible.has(id)) {
 						const decorated = type === 'urls' ? urlService.attachScreenshotUrl(item) : attachItemHtml({ notes: 'note', memories: 'memory', emails: 'email' }[type], item);
 						outcomes.push({ id, item: decorated });
 					}
+					success_count++;
 				} catch (err) {
 					failed_count++;
-					if (!visible || visible.has(id) || hiddenFailures < 1000 - visible.size) {
-						failed.push({ id, error: err.message || 'Item failed' });
-						if (visible && !visible.has(id)) hiddenFailures++;
-					}
+					const failures = !visible || visible.has(id) ? failed : hiddenFailures;
+					if (failures.length < 1000) failures.push({ id, error: err.message || 'Item failed', ...(version ? { expected_updated_at: version } : {}) });
 				}
 			}));
 		}
 	}
+	failed.push(...hiddenFailures.slice(0, 1000 - failed.length));
+	// Records that changed during keyset pagination no longer match the reviewed selection.
+	if (body.all === true) failed_count = Math.max(failed_count, body.count - success_count);
 	return { outcomes, failed, success_ids: outcomes.map(({ id }) => id), success_count, failed_count, failures_truncated: failed_count > failed.length, warnings, warning_count };
 }
 
 export async function copyBatchItem(type, userId, hostId, id, project, ctx) {
-	const Model = { notes: Note, memories: Memory, urls: Url, emails: Email }[type];
-	const source = await Model.findOne({ _id: id, host_id: hostId, in_trash: { $ne: true } }).lean();
+	const source = await BATCH_MODELS[type].findOne({ _id: id, host_id: hostId, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) }).lean();
 	if (!source) return null;
 	if (type === 'notes') return noteService.createNote(userId, hostId, { title: source.title, content: source.content, text_content: source.text_content, tags: source.tags, project }, ctx);
 	if (type === 'memories') return memoryService.storeMemory(userId, hostId, { title: source.title, content: source.content, tags: source.tags, project }, ctx);
@@ -891,11 +911,12 @@ router.get('/batch/count', async (req, res) => {
 		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
 			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
 		}
-		const count = await getFilteredCount(req.host_id, TS_TYPE_MAP[type], project || null);
-		res.json({ count });
+		const selectedAt = new Date();
+		const count = await BATCH_MODELS[type].countDocuments(batchFilter(req.host_id, project, selectedAt));
+		res.set('Cache-Control', 'no-store').json({ count, selected_at: selectedAt.toISOString(), selection_token: batchToken(req.host_id, type, project, selectedAt, count) });
 	} catch (err) {
 		log.error({ err }, 'Batch count error');
-		res.status(500).json({ error: 'Failed to get count' });
+		res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to get count' });
 	}
 });
 
@@ -908,7 +929,7 @@ router.post('/batch/delete', async (req, res) => {
 		}
 
 		const deleteFn = { notes: noteService.deleteNote, memories: memoryService.deleteMemory, urls: urlService.deleteUrl, emails: emailIngestService.deleteEmail }[type];
-		const result = await processBatch(req.host_id, type, req.body, (id) => deleteFn(req.host_id, id, auditCtx(req)));
+		const result = await processBatch(req.host_id, type, req.body, (id, version) => deleteFn(req.host_id, id, { ...auditCtx(req), expected_updated_at: version }), true);
 		for (const outcome of result.outcomes) outcome.event = `${{ notes: 'note', memories: 'memory', urls: 'url', emails: 'email' }[type]}:deleted`;
 		const deleted = result.success_count;
 		res.json({ message: `${deleted} items deleted`, deleted, ...result, deleted_ids: result.success_ids });
@@ -929,7 +950,7 @@ router.post('/batch/move', async (req, res) => {
 
 		await projectService.requireActiveProject(req.host_id, project);
 		const updateFn = { notes: noteService.updateNote, memories: memoryService.updateMemory, urls: urlService.updateUrl, emails: emailIngestService.updateEmail }[type];
-		const result = await processBatch(req.host_id, type, req.body, (id) => updateFn(req.host_id, id, { project }, auditCtx(req)));
+		const result = await processBatch(req.host_id, type, req.body, (id, version) => updateFn(req.host_id, id, { project }, { ...auditCtx(req), expected_updated_at: version, expected_project: req.body.filterProject }), true);
 		for (const outcome of result.outcomes) outcome.event = `${{ notes: 'note', memories: 'memory', urls: 'url', emails: 'email' }[type]}:updated`;
 		const moved = result.success_count;
 		if (moved) emitToTenant(req.host_id, 'counts:refresh');
@@ -950,7 +971,7 @@ router.post('/batch/copy', async (req, res) => {
 		if (!project) return res.status(400).json({ error: 'project required' });
 
 		await projectService.requireActiveProject(req.host_id, project);
-		const result = await processBatch(req.host_id, type, req.body, (id) => copyBatchItem(type, req.userId, req.host_id, id, project, auditCtx(req)));
+		const result = await processBatch(req.host_id, type, req.body, (id, version) => copyBatchItem(type, req.userId, req.host_id, id, project, { ...auditCtx(req), expected_updated_at: version }));
 		for (const outcome of result.outcomes) outcome.event = `${{ notes: 'note', memories: 'memory', urls: 'url', emails: 'email' }[type]}:created`;
 		const copied = result.success_count;
 		if (copied) emitToTenant(req.host_id, 'counts:refresh');

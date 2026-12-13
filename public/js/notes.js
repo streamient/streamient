@@ -27,12 +27,6 @@
 		});
 	}
 
-	function renderNotes(items, append) {
-		if (!listEl) return;
-		items.forEach(itemUpdater.apply);
-		itemUpdater.empty();
-	}
-
 	async function loadNotes() {
 		if (!listEl) return;
 		var seq = ++loadSeq;
@@ -43,7 +37,7 @@
 		if (!listEl || seq !== loadSeq) return;
 		var notes = data.notes || [];
 		hasMore = notes.length === PAGE_SIZE;
-		renderNotes(notes, false);
+		itemUpdater.append(notes);
 		infiniteScroll?.kick();
 	}
 
@@ -57,10 +51,10 @@
 			if (!listEl || seq !== loadSeq) return;
 			var notes = data.notes || [];
 			hasMore = notes.length === PAGE_SIZE;
-			renderNotes(notes, true);
+			itemUpdater.append(notes);
 			appended = notes.length > 0;
 		} catch (err) {
-			showError('Failed to load more notes: ' + (err.message || 'Unknown error'));
+			if (seq === loadSeq) showError('Failed to load more notes: ' + (err.message || 'Unknown error'));
 		} finally {
 			if (seq === loadSeq) {
 				loadingMore = false;

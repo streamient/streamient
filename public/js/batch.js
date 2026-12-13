@@ -4,10 +4,32 @@
 	var batchDeleteBtn, batchMoveBtn, batchCopyBtn, selectAllBanner, batchDismissBtn;
 	var selectAllRecords = false;
 	var failedSelection = new Set();
-	var totalRecordCount = 0;
+	var versions = new Map();
+	var review = null;
+	var revision = 0;
+	var closePicker = null;
 	var lastChecked = null;
 	var docListeners = [];
-	var projectPickerOpening = false;
+	var projectPickerOpening = null;
+	var pendingDelete = null;
+
+	function current(request) {
+		return request.revision === revision && request.project === currentProjectId && request.toolbar === toolbar;
+	}
+
+	function snapshot() {
+		return { revision: revision, project: currentProjectId, toolbar: toolbar };
+	}
+
+	function select(cb, checked) {
+		cb.checked = checked;
+		if (!checked) {
+			versions.delete(cb.value);
+			failedSelection.delete(cb.value);
+		} else if (!versions.has(cb.value)) {
+			versions.set(cb.value, cb.closest('[data-id]')?.dataset.updatedAt);
+		}
+	}
 
 	function addDocListener(event, handler, capture) {
 		document.addEventListener(event, handler, !!capture);
@@ -23,18 +45,26 @@
 	}
 
 	function clearSelectAllRecords() {
+		projectPickerOpening = null;
 		selectAllRecords = false;
-		totalRecordCount = 0;
+		review = null;
+		revision++;
 		if (selectAllBanner) selectAllBanner.classList.add('d-none');
 	}
 
 	function updateBatchBar() {
 		if (!batchActions) return;
-		var selected = getSelected();
-		var count = selectAllRecords ? totalRecordCount : selected.length;
+		var all = getAllCheckboxes();
+		var checked = 0;
+		all.forEach(function (cb) {
+			if (failedSelection.has(cb.value)) cb.checked = true;
+			if (selectAllRecords && !cb.checked && Date.parse(cb.closest('[data-id]')?.dataset.updatedAt) < Date.parse(review.selected_at)) select(cb, true);
+			if (cb.checked) checked++;
+		});
+		var count = selectAllRecords ? review.count : getSelected().length;
 
 		if (selectAllRecords) {
-			batchCount.textContent = 'All ' + totalRecordCount + ' selected';
+			batchCount.textContent = 'All ' + review.count + ' selected';
 		} else {
 			batchCount.textContent = count + ' selected';
 		}
@@ -45,13 +75,17 @@
 			batchActions.classList.add('d-none');
 		}
 
-		var all = getAllCheckboxes();
-		selectAllCb.checked = all.length > 0 && selected.length === all.length;
-		selectAllCb.indeterminate = selected.length > 0 && selected.length < all.length;
+		selectAllCb.checked = all.length > 0 && checked === all.length;
+		selectAllCb.indeterminate = checked > 0 && checked < all.length;
 	}
 
 	function resetBatch() {
+		closePicker?.();
+		if (pendingDelete) finishDelete(pendingDelete);
 		failedSelection.clear();
+		versions.clear();
+		lastChecked = null;
+		getAllCheckboxes().forEach(function (cb) { cb.checked = false; });
 		if (!selectAllCb) return;
 		selectAllCb.checked = false;
 		selectAllCb.indeterminate = false;
@@ -62,22 +96,28 @@
 	function buildBatchBody(extra) {
 		var body = Object.assign({ type: batchType, visible_ids: Array.from(getAllCheckboxes()).map(function (cb) { return cb.value; }).slice(0, 1000) }, extra || {});
 		if (selectAllRecords) {
+			if (currentProjectId !== review.project) throw new Error('Project changed. Select the items again.');
 			body.all = true;
-			if (currentProjectId) body.filterProject = currentProjectId;
+			body.count = review.count;
+			body.selected_at = review.selected_at;
+			body.selection_token = review.selection_token;
+			if (review.project) body.filterProject = review.project;
 		} else {
 			body.ids = getSelected();
+			body.expected_updated_at = Object.fromEntries(body.ids.map(function (id) { return [id, versions.get(id)]; }));
 		}
 		return body;
 	}
 
 	function getActionCount() {
-		return selectAllRecords ? totalRecordCount : getSelected().length;
+		return selectAllRecords ? review.count : getSelected().length;
 	}
 
-	async function getProjectPickerHtml(action) {
+	async function getProjectPickerHtml(action, request) {
 		var params = new URLSearchParams({ action: action });
 		if (currentProjectId) params.set('current', currentProjectId);
 		var res = await fetch('/ajax/batch-project-picker?' + params);
+		if (!current(request)) return '';
 		if (isLoginRedirect(res)) {
 			redirectToLogin();
 			return '';
@@ -97,21 +137,27 @@
 
 	async function onSelectAllChange() {
 		var checked = selectAllCb.checked;
-		getAllCheckboxes().forEach(function (cb) { cb.checked = checked; });
-
-		if (!checked) { clearSelectAllRecords(); failedSelection.clear(); }
+		clearSelectAllRecords();
+		failedSelection.clear();
+		versions.clear();
+		getAllCheckboxes().forEach(function (cb) { select(cb, checked); });
 		updateBatchBar();
 
 		if (checked && selectAllBanner) {
+			var request = snapshot();
 			var params = new URLSearchParams({ type: batchType });
 			if (currentProjectId) params.set('project', currentProjectId);
 			try {
 				var data = await api('GET', '/batch/count?' + params);
-				totalRecordCount = data.count;
+				if (!current(request) || !selectAllCb.checked || !data.selection_token) return;
+				review = { project: request.project, count: data.count, selected_at: data.selected_at, selection_token: data.selection_token };
 				var visibleCount = getAllCheckboxes().length;
 
 				if (data.count > visibleCount) {
-					selectAllBanner.innerHTML = 'All ' + visibleCount + ' items on this page are selected. <a href="#" id="select-all-records-link">Select all ' + data.count + ' items</a>';
+					selectAllBanner.querySelector('[data-batch-summary]').textContent = 'All ' + visibleCount + ' items on this page are selected.';
+					selectAllBanner.querySelector('#select-all-records-link').textContent = 'Select all ' + data.count + ' items';
+					selectAllBanner.querySelector('#select-all-records-link').classList.remove('d-none');
+					selectAllBanner.querySelector('#clear-all-records-link').classList.add('d-none');
 					selectAllBanner.classList.remove('d-none');
 				}
 			} catch (e) {
@@ -123,23 +169,25 @@
 	function onBannerClick(e) {
 		if (e.target.id === 'select-all-records-link') {
 			e.preventDefault();
+			if (!review || review.project !== currentProjectId) return;
+			revision++;
 			selectAllRecords = true;
-			batchCount.textContent = 'All ' + totalRecordCount + ' selected';
-			selectAllBanner.innerHTML = 'All ' + totalRecordCount + ' items are selected. <a href="#" id="clear-all-records-link">Clear selection</a>';
+			batchCount.textContent = 'All ' + review.count + ' selected';
+			selectAllBanner.querySelector('[data-batch-summary]').textContent = 'All ' + review.count + ' items are selected.';
+			selectAllBanner.querySelector('#select-all-records-link').classList.add('d-none');
+			selectAllBanner.querySelector('#clear-all-records-link').classList.remove('d-none');
+			updateBatchBar();
 		} else if (e.target.id === 'clear-all-records-link') {
 			e.preventDefault();
-			failedSelection.clear();
-			selectAllCb.checked = false;
-			getAllCheckboxes().forEach(function (cb) { cb.checked = false; });
-			clearSelectAllRecords();
-			updateBatchBar();
+			resetBatch();
 		}
 	}
 
 	function onDocChange(e) {
 		if (e.target.classList.contains('batch-cb')) {
-			if (!e.target.checked) failedSelection.delete(e.target.value);
-			if (selectAllRecords && !e.target.checked) clearSelectAllRecords();
+			clearSelectAllRecords();
+			if (e.target.checked) versions.delete(e.target.value);
+			select(e.target, e.target.checked);
 			updateBatchBar();
 		}
 	}
@@ -165,7 +213,8 @@
 				var low = Math.min(start, end);
 				var high = Math.max(start, end);
 				var checked = cb.checked;
-				for (var i = low; i <= high; i++) all[i].checked = checked;
+				clearSelectAllRecords();
+				for (var i = low; i <= high; i++) select(all[i], checked);
 				updateBatchBar();
 			}
 		}
@@ -175,10 +224,16 @@
 
 	function applyBatchResult(result, action) {
 		(result.outcomes || []).forEach(function (outcome) { window.dispatchEvent(new CustomEvent(outcome.event, { detail: outcome.item })); });
-		var successful = new Set((result.success_ids || []).map(String));
-		successful.forEach(function (id) { failedSelection.delete(id); });
-		(result.failed || []).forEach(function (failure) { failedSelection.add(String(failure.id)); });
-		getAllCheckboxes().forEach(function (cb) { if (successful.has(cb.value)) cb.checked = false; });
+		// success_ids is bounded by visible_ids. Retry only confirmed failures.
+		failedSelection.clear();
+		var original = versions;
+		versions = new Map();
+		(result.failed || []).forEach(function (failure) {
+			var id = String(failure.id);
+			failedSelection.add(id);
+			versions.set(id, failure.expected_updated_at || original.get(id));
+		});
+		getAllCheckboxes().forEach(function (cb) { cb.checked = failedSelection.has(cb.value); });
 		clearSelectAllRecords();
 		updateBatchBar();
 		window.dispatchEvent(new CustomEvent('batch-done'));
@@ -190,46 +245,67 @@
 		return !failedCount;
 	}
 
+	function finishDelete(request) {
+		if (pendingDelete !== request) return;
+		pendingDelete = null;
+		batchDeleteBtn.disabled = false;
+		batchDeleteBtn.removeAttribute('aria-busy');
+	}
+
 	async function onDelete() {
-		if (!getActionCount() || batchDeleteBtn.disabled) return;
+		if (!getActionCount() || batchDeleteBtn.disabled || projectPickerOpening || closePicker) return;
+		revision++;
+		var request = snapshot();
+		pendingDelete = request;
 		batchDeleteBtn.disabled = true;
 		batchDeleteBtn.setAttribute('aria-busy', 'true');
 		try {
 			var result = await api('POST', '/batch/delete', buildBatchBody());
-			applyBatchResult(result, 'delete');
-		} catch (err) { showError(err.message || 'Batch deletion failed'); }
-		finally { batchDeleteBtn.disabled = false; batchDeleteBtn.removeAttribute('aria-busy'); }
+			if (current(request)) applyBatchResult(result, 'delete');
+		} catch (err) { if (current(request)) showError(err.message || 'Batch deletion failed'); }
+		finally { finishDelete(request); }
 	}
 
 	async function pickProject(action) {
 		var count = getActionCount();
-		if (!count || projectPickerOpening) return;
+		if (!count || projectPickerOpening || closePicker || batchDeleteBtn.disabled) return;
 
 		var root = document.getElementById('batch-project-modal-root');
 		if (!root) return showError('Project picker is unavailable.');
-		projectPickerOpening = true;
+		revision++;
+		var request = snapshot();
+		projectPickerOpening = request;
 		try {
-			var html = await getProjectPickerHtml(action);
-			if (!html) return;
+			var html = await getProjectPickerHtml(action, request);
+			if (!html || !current(request)) return;
+			var Modal = await ensureBootstrapModal();
+			if (!current(request)) return;
 			root.innerHTML = html;
 			var modalEl = root.querySelector('#batchProjectModal');
 			var form = root.querySelector('#batch-project-form');
 			var select = root.querySelector('#batch-project-select');
 			if (!modalEl || !form || !select) throw new Error('Project picker is unavailable');
 
-			var Modal = await ensureBootstrapModal();
 			var modal = Modal.getOrCreateInstance(modalEl);
+			var close = function () {
+				if (closePicker === close) closePicker = null;
+				setProjectPickerBusy(form, false);
+				modal.hide();
+			};
+			closePicker = close;
 			modalEl.addEventListener('hide.bs.modal', function (event) {
 				if (form.dataset.busy === 'true') event.preventDefault();
 			});
 			modalEl.addEventListener('hidden.bs.modal', function () {
+				if (closePicker === close) closePicker = null;
 				modal.dispose();
-				root.replaceChildren();
+				if (root.contains(modalEl)) root.replaceChildren();
 			}, { once: true });
 			select.addEventListener('change', function () { select.classList.remove('is-invalid'); });
 			form.addEventListener('submit', async function (event) {
 				event.preventDefault();
-				if (form.dataset.busy === 'true') return;
+				if (form.dataset.busy === 'true' || closePicker !== close) return;
+				if (!current(request) || !getActionCount()) return close();
 				var project = select.value;
 				if (!project) {
 					select.classList.add('is-invalid');
@@ -241,20 +317,25 @@
 				setProjectPickerBusy(form, true);
 				try {
 					var result = await api('POST', '/batch/' + action, buildBatchBody({ project: project }));
+					if (closePicker !== close) return;
+					if (!current(request)) return close();
 					setProjectPickerBusy(form, false);
-					if (applyBatchResult(result, action)) modal.hide();
-					else select.focus();
+					if (applyBatchResult(result, action) || !getActionCount()) close();
+					else { request = snapshot(); select.focus(); }
 				} catch (err) {
+					if (closePicker !== close) return;
+					if (!current(request)) return close();
 					setProjectPickerBusy(form, false);
 					showError(err.message || 'Batch action failed');
 				}
 			});
 			modal.show();
 		} catch (err) {
+			if (!current(request)) return;
 			root.replaceChildren();
 			showError(err.message || 'Failed to load projects');
 		} finally {
-			projectPickerOpening = false;
+			if (projectPickerOpening === request) projectPickerOpening = null;
 		}
 	}
 
@@ -273,7 +354,8 @@
 		batchDismissBtn = document.getElementById('batch-dismiss-btn');
 
 		selectAllRecords = false;
-		totalRecordCount = 0;
+		review = null;
+		revision++;
 		lastChecked = null;
 
 		selectAllCb?.addEventListener('change', onSelectAllChange);
@@ -281,7 +363,9 @@
 		batchDeleteBtn?.addEventListener('click', onDelete);
 		batchMoveBtn?.addEventListener('click', function () { pickProject('move'); });
 		batchCopyBtn?.addEventListener('click', function () { pickProject('copy'); });
-		batchDismissBtn?.addEventListener('click', function () { resetBatch(); getAllCheckboxes().forEach(function (cb) { cb.checked = false; }); });
+		batchDismissBtn?.addEventListener('click', resetBatch);
+		window.addEventListener('project-changed', resetBatch);
+		window.addEventListener('search-project-changed', resetBatch);
 
 		addDocListener('change', onDocChange);
 		addDocListener('click', onDocClick, true);
@@ -290,14 +374,13 @@
 	}
 
 	function unmount() {
-		failedSelection.clear();
+		window.removeEventListener('project-changed', resetBatch);
+		window.removeEventListener('search-project-changed', resetBatch);
+		resetBatch();
 		for (var i = 0; i < docListeners.length; i++) {
 			document.removeEventListener(docListeners[i][0], docListeners[i][1], docListeners[i][2]);
 		}
 		docListeners.length = 0;
-		lastChecked = null;
-		selectAllRecords = false;
-		totalRecordCount = 0;
 		toolbar = null;
 		batchActions = null;
 		selectAllCb = null;
