@@ -19,6 +19,10 @@ Click **New URL** or paste a link. Streamient fetches the page and extracts:
 
 You can override the extracted title or description with your own if you prefer.
 
+If the project already contains the address, open the existing URL to edit its details or add links. Saving the same address again leaves the existing title, description and links in place.
+
+Editing the title or description keeps the current crawl settings and indexed pages.
+
 To change the address, save a new URL. Each address keeps its own extracted text, screenshot and crawled pages. The API returns `409 url_address_change` if you try to replace an existing address.
 
 ### Search

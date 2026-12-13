@@ -1,4 +1,5 @@
 import { avatarStyleValues } from './modules/avatar.js';
+const recordVersion = { type: 'string', format: 'date-time', description: 'Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits.' };
 const textRangeParameters = [
     { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 }, description: 'Unicode code point offset.' },
     { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 20000, default: 4000 } },
@@ -1275,7 +1276,7 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, title: { type: 'string' }, content: { type: 'string', description: 'HTML for notes not synced with Obsidian.' }, markdown_content: { type: 'string', description: 'Full Markdown for an Obsidian-synced note, preserving existing frontmatter. Edit title and tags in the frontmatter. Send Markdown separately from other editable fields.' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { note: { $ref: '#/components/schemas/Note' } } } } } },
@@ -1351,7 +1352,7 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, writeReceipt],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Reject edits if the record changed since this timestamp.' }, title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, title: { type: 'string' }, content: { type: 'string' }, project: { type: 'string' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { memory: { $ref: '#/components/schemas/Memory' } } } } } },
@@ -1583,7 +1584,7 @@ const swaggerSpec = {
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, compactWrite],
                 requestBody: {
                     required: true,
-                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Copy updatedAt from the last URL read to reject stale edits.' }, url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
+                    content: { 'application/json': { schema: { type: 'object', properties: { expected_updated_at: recordVersion, url: { type: 'string', format: 'uri' }, title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, project: { type: 'string' }, crawl_enabled: { type: 'boolean' } } } } },
                 },
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { url: { $ref: '#/components/schemas/Url' }, deleted_pages: { type: 'integer', description: 'Number of crawled page documents removed when crawling was disabled.' } } } } } },
@@ -2952,7 +2953,7 @@ Object.assign(swaggerSpec.paths, {
 		get: { tags: ['Mobile'], summary: 'List available note and memory tags', security: mobileReadSecurity, parameters: [{ name: 'project_id', in: 'query', schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 200: { description: 'Sorted unique tags' } } },
 	},
 	'/mobile/notes/{id}': {
-		put: { tags: ['Mobile'], summary: 'Update an editable note', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['expected_updated_at'], properties: { expected_updated_at: { type: 'string', format: 'date-time', description: 'Original updated_at from the note detail.' }, project_id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } } } } }, responses: { ...mobileErrorResponses, 200: { description: 'Note updated' }, 409: { description: 'Note changed, was deleted, or requires Markdown editing' } } },
+		put: { tags: ['Mobile'], summary: 'Update an editable note', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['expected_updated_at'], properties: { expected_updated_at: recordVersion, project_id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, text_content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } } } } }, responses: { ...mobileErrorResponses, 200: { description: 'Note updated' }, 409: { description: 'Note changed, was deleted, or requires Markdown editing' } } },
 	},
 	'/mobile/urls': {
 		post: { tags: ['Mobile'], summary: 'Save an HTTP(S) URL', security: mobileWriteSecurity, requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['url', 'project_id'], properties: { url: { type: 'string', format: 'uri' }, title: { type: 'string' }, project_id: { type: 'string' } } } } } }, responses: { ...mobileErrorResponses, 201: { description: 'URL saved' } } },
@@ -3165,7 +3166,7 @@ for (const collection of ['notes', 'memories', 'emails', 'urls']) {
 		delete: {
 			tags: remove.tags,
 			summary: remove.summary + ' if unchanged',
-			parameters: [...remove.parameters, { name: 'expected_updated_at', in: 'query', required: true, schema: { type: 'string', format: 'date-time' }, description: 'UTC timestamp from a fresh record read.' }],
+			parameters: [...remove.parameters, { name: 'expected_updated_at', in: 'query', required: true, schema: recordVersion, description: recordVersion.description }],
 			responses: { ...remove.responses, 400: { description: 'Missing or invalid timestamp' }, 409: { description: 'stale_record. Read the record again before deleting.' } },
 		},
 	};

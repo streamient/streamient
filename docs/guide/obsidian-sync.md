@@ -83,6 +83,8 @@ If a linked Markdown edit cannot reach its vault connection, the API reports a c
 
 Moving a Note, Memory, or saved URL to another Streamient project keeps the same record and content. Its old linked Markdown file becomes a protected trash entry. If the destination has an enabled Obsidian connection, the record is exported into that project's managed folder; otherwise it remains in the destination without a vault link and can be exported when a connection is enabled later. Existing files are preserved when names collide.
 
+For moves between connected projects, Streamient keeps the original Markdown available until the destination file is saved. If the move needs a retry, the next export can reuse the original formatting and custom frontmatter.
+
 Late edits or restores from the old file cannot move the record back or overwrite its new copy. Uploaded offline edits are retained as recoverable conflict revisions. To move the record back, use Streamient's project move action rather than restoring the old vault file. Exporting current Streamient content to Markdown does not reimport it or reset the record's project, tags, or modification time.
 
 ## Abort and Resume

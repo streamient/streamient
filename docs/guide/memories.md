@@ -17,11 +17,11 @@ Memories are especially powerful when used through the [MCP Server](/mcp/) — y
 
 ### Create & Edit
 
-Click **New Memory** to store something. Give it a title and content. Memories are plain text — no rich formatting, just the information that matters.
+Click **New Memory** to store something. Give it a title and content. If an assistant or teammate changes the memory while you edit it, copy your draft before reopening the latest version.
 
 ### Tags
 
-Tag your memories to group them by topic. Tags drive automatic connections in the [Knowledge Graph](/guide/graph), linking memories to notes and URLs that share the same tags. Use the tag autocomplete to reuse existing tags and keep things consistent.
+Separate tags with commas. Put double quotes around a tag that contains a comma, such as `"Paris, France"`. Tags drive automatic connections in the [Knowledge Graph](/guide/graph), linking memories to notes and URLs that share the same tags. Use the tag autocomplete to reuse existing tags and keep things consistent.
 
 ### Source
 

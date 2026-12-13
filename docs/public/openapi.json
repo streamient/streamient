@@ -4273,7 +4273,7 @@
                   "expected_updated_at": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "Reject edits if the record changed since this timestamp."
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
                   },
                   "title": {
                     "type": "string"
@@ -4696,7 +4696,7 @@
                   "expected_updated_at": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "Reject edits if the record changed since this timestamp."
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
                   },
                   "title": {
                     "type": "string"
@@ -5891,7 +5891,7 @@
                   "expected_updated_at": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "Copy updatedAt from the last URL read to reject stale edits."
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
                   },
                   "url": {
                     "type": "string",
@@ -10597,7 +10597,7 @@
                   "expected_updated_at": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "Original updated_at from the note detail."
+                    "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
                   },
                   "project_id": {
                     "type": "string"
@@ -13333,9 +13333,10 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
             },
-            "description": "UTC timestamp from a fresh record read."
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
           }
         ],
         "responses": {
@@ -13485,9 +13486,10 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
             },
-            "description": "UTC timestamp from a fresh record read."
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
           }
         ],
         "responses": {
@@ -13637,9 +13639,10 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
             },
-            "description": "UTC timestamp from a fresh record read."
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
           }
         ],
         "responses": {
@@ -13698,9 +13701,10 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
             },
-            "description": "UTC timestamp from a fresh record read."
+            "description": "Copy the UTC edit timestamp from a fresh record read. Use a trailing Z and at most three fractional digits."
           }
         ],
         "responses": {

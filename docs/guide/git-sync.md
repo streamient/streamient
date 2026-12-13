@@ -41,6 +41,8 @@ Once the repository has linked records, keep its URL, branch and sync folder unc
 
 ### Conflict Resolution
 
+If a Markdown file has invalid metadata at the top of the file (frontmatter), Git Sync lists the file as a conflict and continues with the other files. Correct the metadata in Git and sync again. Streamient keeps the linked record and skips exports to the affected path until the conflict is resolved.
+
 Git Sync uses guarded conflict handling. If the same item changed in both Streamient and Git since the last sync, Streamient skips the overwrite and records a conflict in the sync summary.
 
 If a Git edit or deletion affects a record linked to Obsidian, Streamient keeps the vault copy and reports a conflict. Check the differences before applying the change in Obsidian.

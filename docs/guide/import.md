@@ -35,6 +35,8 @@ You can import multiple files at once. Each file becomes a separate note.
 
 The extracted content is stored as both plain text (for search indexing) and HTML (for the note editor). All imported notes are indexed in Typesense for full-text and semantic search.
 
+Plain text and PDF imports preserve text inside angle brackets, including email addresses and code such as `Map<Key, Value>`. If PDF extraction fails partway through, the import reports an error. Check that the PDF opens correctly and retry with a complete copy.
+
 ## Share from iOS and Android
 
 Open the system share sheet and choose **Add to Streamient** on iOS or **Streamient** on Android. On iOS, tap **Done** and open Streamient. If you are signed out, sign in to review the item. Shared items stay on your device until you save or discard them.

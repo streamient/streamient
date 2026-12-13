@@ -59,7 +59,7 @@ In version 4, note and memory writes return a short receipt with the ID, project
 
 After a write, `search_pending: true` means the record is saved and indexing is still in progress. Keep the returned ID. Use the saved result or read by ID if you need to verify it immediately. Avoid repeating the write when search has no match yet.
 
-When you edit a note, memory or saved URL, copy `updated_at` from the latest read into `expected_updated_at`. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
+When you edit a note, memory or saved URL, copy `updated_at` from the latest read into `expected_updated_at`. Use the UTC value exactly as returned, including the trailing `Z`. Timestamps can have up to three fractional digits. If the server returns `409 stale_record`, read the record again and apply your changes to that version.
 
 Version 5 lets you pass a unique `idempotency_key` to `create_note` and `store_memory`. Reuse the key and original input after a timeout. The key belongs to one account, user and tool. A replay returns `duplicate: true`. If the input changes, the server returns `idempotency_conflict`. If the item moved, was trashed or no longer exists, check the original destination before creating another item. A `sync_warning` means the change was saved but Obsidian sync is pending.
 
