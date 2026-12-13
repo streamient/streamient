@@ -21,6 +21,7 @@ import { detectFileType } from '../modules/file_detect.js';
 import * as memoryService from '../services/memory_service.js';
 import * as urlService from '../services/url_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
+import { parseStreamChunks } from '../modules/llm_client.js';
 import { searchKnowledge, aiChatSearch, processChat, processChatStream, friendlyChatError } from '../services/ai_chat_service.js';
 import { quickSearchKnowledge } from '../services/quick_search_service.js';
 import { SearchResults } from '../modules/search_results.js';
@@ -1276,7 +1277,10 @@ router.post(['/search/results', '/search/selection', '/search/actions', '/search
 		let payload;
 		if (req.path === '/search/actions') payload = { outcomes: await search.apply(req.body, auditCtx(req)) };
 		else if (req.path === '/search/item') payload = { outcomes: [await search.refresh(req.body)] };
-		else payload = await search.list(req.body);
+		else {
+			payload = await search.list(req.body);
+			if (req.body.compact === true) delete payload.results;
+		}
 		const items = payload.items || payload.outcomes.filter((outcome) => outcome.item).map((outcome) => outcome.item);
 		const names = await projectService.getProjectNames(req.host_id, items.map((item) => item.project_id));
 		for (const item of items) item.project_name = names.get(item.project_id) || 'Deleted project';
@@ -1364,13 +1368,22 @@ router.post('/search/knowledge', async (req, res) => {
 // and zero-limit tenants are unlimited. MCP chat proxies here and is covered.
 const aiDailyLimiter = createAiDailyLimiter();
 
+function chatSignal(res) {
+	const controller = new AbortController();
+	res.once('close', () => controller.abort());
+	return controller.signal;
+}
+
 router.post('/chat', aiDailyLimiter, async (req, res) => {
+	const signal = chatSignal(res);
 	try {
 		const { query, conversation_id, project_id, context_results } = req.body;
 		if (!query) return res.status(400).json({ error: 'query required' });
 		const emailEnabled = await getEmailFeatureAccess(req);
 
 		const result = await processChat({
+			signal,
+			mcp: Boolean(req.headers['x-mcp-client']),
 			hostId: req.host_id,
 			userId: req.userId,
 			query,
@@ -1396,6 +1409,7 @@ router.post('/chat', aiDailyLimiter, async (req, res) => {
 			display_in: result.displayIn,
 		});
 	} catch (err) {
+		if (signal.aborted) return;
 		log.error({ err, host_id: req.host_id }, 'AI Chat error');
 		res.status(err.status || 500).json({ error: err.status ? err.message : friendlyChatError(err) });
 	}
@@ -1408,11 +1422,10 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 	res.setHeader('X-Accel-Buffering', 'no');
 	res.flushHeaders();
 
-	let closed = false;
-	res.on('close', () => { closed = true; });
+	const signal = chatSignal(res);
 
 	function sendSSE(event, data) {
-		if (closed) return;
+		if (signal.aborted) return;
 		res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 	}
 
@@ -1425,6 +1438,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 		const emailEnabled = await getEmailFeatureAccess(req);
 
 		const { stream, answer, metadata } = await processChatStream({
+			signal,
 			webSearch: req.body.web_search === true,
 			hostId: req.host_id,
 			userId: req.userId,
@@ -1442,7 +1456,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 
 		if (stream) {
 			for await (const text of stream) {
-				if (closed) break;
+				if (signal.aborted) break;
 				sendSSE('token', { text });
 			}
 		} else if (answer) {
@@ -1459,6 +1473,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 			previous_conversation_id: conversationReset ? conversation_id : undefined,
 		});
 	} catch (err) {
+		if (signal.aborted) return;
 		log.error({ err, host_id: req.host_id }, 'AI Chat stream error');
 		sendSSE('error', { error: err.status ? err.message : friendlyChatError(err) });
 	}
@@ -1504,37 +1519,29 @@ router.delete('/chat/conversations/:id', async (req, res) => {
 
 // Legacy endpoint — deprecated, use POST /chat instead
 router.post('/chat/search', aiDailyLimiter, async (req, res) => {
+	const { query, stream } = req.body;
+	if (!query) return res.status(400).json({ error: 'query required' });
+	const signal = chatSignal(res);
 	try {
-		const { query, stream: useStream } = req.body;
 		const includeEmails = await getEmailFeatureAccess(req);
-		if (!query) return res.status(400).json({ error: 'query required' });
+		const answer = await aiChatSearch(req.host_id, query, { stream: Boolean(stream), includeEmails, signal });
+		if (!stream) return res.json({ answer });
 
-		if (useStream) {
-			res.setHeader('Content-Type', 'text/event-stream');
-			res.setHeader('Cache-Control', 'no-cache');
-			res.setHeader('Connection', 'keep-alive');
-
-			const body = await aiChatSearch(req.host_id, query, { stream: true, includeEmails });
-			const reader = body.getReader();
-			const decoder = new TextDecoder();
-
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					res.write(`data: ${decoder.decode(value)}\n\n`);
-				}
-			} finally {
-				res.write('data: [DONE]\n\n');
-				res.end();
-			}
-		} else {
-			const answer = await aiChatSearch(req.host_id, query, { includeEmails });
-			res.json({ answer });
+		res.setHeader('Content-Type', 'text/event-stream');
+		res.setHeader('Cache-Control', 'no-cache');
+		res.setHeader('X-Accel-Buffering', 'no');
+		res.flushHeaders();
+		for await (const text of parseStreamChunks(answer)) {
+			if (signal.aborted) return;
+			res.write(`data: ${JSON.stringify({ text })}\n\n`);
 		}
+		if (!signal.aborted) res.end('data: [DONE]\n\n');
 	} catch (err) {
+		if (signal.aborted) return;
 		log.error({ err }, 'AI Chat (legacy) error');
-		res.status(500).json({ error: friendlyChatError(err) });
+		const error = friendlyChatError(err);
+		if (res.headersSent) return res.end(`event: error\ndata: ${JSON.stringify({ error })}\n\n`);
+		res.status(500).json({ error });
 	}
 });
 

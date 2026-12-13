@@ -139,7 +139,7 @@
 		setButtonLoading(button, true);
 		updateSelection();
 		try {
-			const [data, options, { TomSelect }] = await Promise.all([api('POST', '/search/results', { ...proposed, page: nextPage }), loadTags(proposed.project_id), import('/static/js/vendor.js')]);
+			const [data, options, { TomSelect }] = await Promise.all([api('POST', '/search/results', { ...proposed, page: nextPage, compact: true }), loadTags(proposed.project_id), import('/static/js/vendor.js')]);
 			if (loading !== request) return;
 			if (!typePicker) typePicker = new TomSelect(root.querySelector('#search-types'), { plugins: ['remove_button'], create: false, closeAfterSelect: true });
 			if (!tagPicker) tagPicker = new TomSelect(root.querySelector('#search-tags'), { plugins: ['remove_button'], create: false, closeAfterSelect: true });

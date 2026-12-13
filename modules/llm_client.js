@@ -114,7 +114,8 @@ export async function hasLlmApiKey({ hostId = null, provider, scope = 'global', 
  *   purpose   - Managed model matrix slot: 'chat' | 'nlSearch' (default 'chat')
  *   thinkingLevel - Gemini thinking level override (minimal, low, medium, high)
  */
-export async function chatCompletion({ messages, stream = false, provider: providerOverride, model: modelOverride, maxTokens = 4096, hostId = null, scope = 'global', purpose = 'chat', thinkingLevel: thinkingLevelOverride }) {
+export async function chatCompletion({ messages, stream = false, provider: providerOverride, model: modelOverride, maxTokens = 4096, hostId = null, scope = 'global', purpose = 'chat', thinkingLevel: thinkingLevelOverride, signal }) {
+	signal?.throwIfAborted();
 	const { name, provider, apiKey, ctx, switched } = await resolveProvider(providerOverride, { hostId, scope, purpose });
 	// When we fell back to a different provider than requested, the configured
 	// model override was for the original provider — use the resolved provider's
@@ -141,8 +142,10 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		span.setAttribute('gen_ai.input.estimated_tokens', estimateMessageTokens(messages));
 		if (googleThinkingLevel) span.setAttribute('gen_ai.request.thinking_level', googleThinkingLevel);
 
+		const deadline = AbortSignal.timeout(120_000);
+		const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
 		if (name === 'google') {
-			const result = await googleChat({ messages, model, stream, apiKey, maxTokens, thinkingLevel: googleThinkingLevel });
+			const result = await googleChat({ signal: requestSignal, messages, model, stream, apiKey, maxTokens, thinkingLevel: googleThinkingLevel });
 			if (!stream) span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(result));
 			return result;
 		}
@@ -157,6 +160,7 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 		if (reasoningEffort) body.reasoning_effort = reasoningEffort;
 		const response = await fetch(`${provider.baseUrl}/chat/completions`, {
 			method: 'POST',
+			signal: requestSignal,
 			headers: {
 				'Content-Type': 'application/json',
 				Authorization: `Bearer ${apiKey}`,
@@ -194,7 +198,7 @@ function estimateMessageTokens(messages = []) {
 	return messages.reduce((sum, message) => sum + estimateTextTokens(message.content), 0);
 }
 
-async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
+async function googleChat({ signal, messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
 	// Convert OpenAI format to Gemini format
 	const contents = messages
 		.filter((m) => m.role !== 'system')
@@ -215,6 +219,7 @@ async function googleChat({ messages, model, stream, apiKey, maxTokens = 4096, t
 	}
 
 	const response = await fetch(url, {
+		signal,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
@@ -243,8 +248,9 @@ function geminiText(candidate) {
 /**
  * Convenience: chat completion using the NL search model (lightweight, fast).
  */
-export async function nlSearchCompletion({ messages, maxTokens = 1024, hostId = null, scope = 'global' }) {
+export async function nlSearchCompletion({ signal, messages, maxTokens = 1024, hostId = null, scope = 'global' }) {
 	return chatCompletion({
+		signal,
 		messages,
 		provider: config.llm.nlSearchProvider,
 		model: config.llm.nlSearchModel,
@@ -258,8 +264,9 @@ export async function nlSearchCompletion({ messages, maxTokens = 1024, hostId = 
 /**
  * Convenience: chat completion using the main chat model (richer).
  */
-export async function chatModelCompletion({ messages, stream = false, maxTokens = 4096, hostId = null, scope = 'global' }) {
+export async function chatModelCompletion({ signal, messages, stream = false, maxTokens = 4096, hostId = null, scope = 'global' }) {
 	return chatCompletion({
+		signal,
 		messages,
 		stream,
 		provider: config.llm.chatProvider,

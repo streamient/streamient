@@ -8203,7 +8203,7 @@
         ],
         "summary": "AI-powered chat search (legacy)",
         "deprecated": true,
-        "description": "Deprecated. Use POST /chat instead.",
+        "description": "Use POST /chat or /chat/stream. Legacy streams send JSON text events, then [DONE] on success or an error event on failure.",
         "requestBody": {
           "required": true,
           "content": {
@@ -13204,7 +13204,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SearchFilters"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SearchFilters"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "compact": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Keep items and HTML but omit the duplicate grouped results."
+                      }
+                    }
+                  }
+                ]
               }
             }
           }

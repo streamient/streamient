@@ -224,7 +224,9 @@ Use `chat` to search, analyze records or create items. Pass the returned `conver
 
 For analysis, pass `project_id` and name the record types or tags in your question. For example, ask `Summarize notes tagged onboarding`. The conversation stores the original question and the completed answer. Use a direct command such as `Create a note` to request a write.
 
-Chat results include record IDs and short excerpts when text is available. To read a source, call its `read_tool` with the supplied `read_args`. For example, a note result with `"read_tool": "read_note"` provides the note ID in `read_args.id`. Keep any parent ID or offset in the arguments.
+Chat results include record IDs and short excerpts when text is available. To read a source, call its `read_tool` with the supplied `read_args`. For example, a note result with `"read_tool": "read_note"` provides the note ID in `read_args.id`. Keep any parent ID or offset in the arguments. For an attachment match, pass the supplied attachment flags and `attachment_offset` to `read_email` to read the matching passage.
+
+To move or delete records, open **Search** in the Streamient web app. Select the records and choose **Move** or **Delete**. MCP chat cannot confirm a selection of web result cards.
 
 The `/mcp/app` app profile hides this broad chat tool. Public app submissions expose only private notes, memories, and project metadata tools; URL, email, git sync, graph, broad search, and chat orchestration tools stay on the full `/mcp` endpoint.
 

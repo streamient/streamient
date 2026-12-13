@@ -126,7 +126,7 @@ If results look incomplete, click **Reindex All My Data** and confirm. You can k
 
 Owners and admins can start account exports from **Settings > Export**. Exports include active notes, memories, URLs, and emails; records in trash are excluded.
 
-Download your export from Settings within 24 hours of completion. Cleanup removes expired archives and abandoned files independently of newer exports. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first.
+Download your export from Settings within 24 hours of completion. Cleanup removes expired archives and abandoned files independently of newer exports. If the notification email fails, Streamient retries with longer intervals between attempts. Delivery stops after eight attempts or when the export expires, whichever comes first. If the archive goes missing before a retry, the export fails. Start a new export from **Settings > Export**.
 
 ## Usage
 

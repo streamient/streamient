@@ -78,7 +78,7 @@ The search modal's **View all results** opens the same results page used by AI s
 
 The results form includes a **Types** multi-select alongside Search, Project, and Tags. Typed filters populate the pickers after searching; clearing all types restores unrestricted search. Filters survive pagination and page refresh. Successful bulk actions refresh sidebar counts even without a socket connection; delayed responses cannot overwrite newer counts. Count-fetch errors retain existing values and show an error notification.
 
-- `POST /api/v1/search/results`: filters, paginated records, counts, and server-rendered row fragments.
+- `POST /api/v1/search/results`: filters, paginated records, counts, and server-rendered row fragments. Set `compact` to `true` to receive `items` and `html` without a second copy of the records grouped under `results`.
 - `GET /api/v1/search/tags?project_id=...`: available tags for the project.
 - `POST /api/v1/search/selection`: resolve every matching page into fixed signed record references.
 - `POST /api/v1/search/actions`: apply `move`, `add_tags`, `remove_tags`, or `trash` to at most 50 selected references per request.
@@ -113,4 +113,8 @@ POST /api/v1/chat
 }
 ```
 
-Search requests return structured `search_filters` for the shared results page. For example, “show me all the records with the tag Typerelay” becomes an exact tag filter scoped to the selected project. The active app project initializes the AI project picker; changing it clears prior search context. Analysis and conversational answers continue using the configured AI provider.
+Search requests return structured `search_filters` for the shared results page. For example, “show me all the records with the tag Typerelay” becomes an exact tag filter scoped to the selected project. The active app project initializes the AI project picker; changing it clears prior search context. Analysis and conversational answers use the configured AI provider.
+
+For streaming replies, use `POST /api/v1/chat/stream`. Read each `token` event and wait for `done` before treating the answer as complete. An `error` event or a disconnected stream leaves the answer incomplete. Closing the connection cancels the active provider request.
+
+The deprecated `POST /api/v1/chat/search` endpoint accepts `"stream": true`. Each data event carries a JSON object with a `text` field. Only a completed reply ends with `[DONE]`. A failure after the stream starts sends an `error` event instead.

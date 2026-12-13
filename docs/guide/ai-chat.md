@@ -31,7 +31,7 @@ Ask about your data and the AI returns counts of active records. Trashed records
 
 ### Create Items via Chat
 
-Start with a direct command such as `Create a note`, `Remember that` or `Save this URL`. A question about a record or a link alone does not ask chat to save it. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
+Start with a direct command such as `Create a note`, `Remember that` or `Save this URL`. A question about a record or a link alone does not ask chat to save it. Chat saves new items in the selected project. If you name a different project in the command, select it first and try again. If the selected project is no longer active, chat asks you to choose a project before it saves anything.
 
 > "Remember that the deploy key expires on June 15"
 
@@ -41,7 +41,7 @@ Start with a direct command such as `Create a note`, `Remember that` or `Save th
 
 ### Analyze & Summarize
 
-Ask for a summary or comparison. Specify the project, record types or tags to narrow the sources. Notes, memories and URLs support tags. Email results can include text from a matching attachment. Open **History** to read the original question and completed answer.
+Ask for a summary or comparison. Specify the project, record types or tags to narrow the sources. Notes, memories and URLs support tags. Analysis uses one matching passage per source so a long document leaves room for other records. Email results can include text from a matching attachment. Open **History** to read the original question and completed answer.
 
 > "Summarize everything I have about our API design"
 
@@ -49,7 +49,7 @@ Ask for a summary or comparison. Specify the project, record types or tags to na
 
 ### Manage Items
 
-Move items between projects or delete them. Destructive actions (like delete) require confirmation before executing.
+Use **Search** to review records across several pages. Select the records and choose **Move** or **Delete**. Confirming **Delete** moves supported records to **Trash**, where you can restore them.
 
 To move records through chat, ask for a preview. For example, type `Move notes about onboarding to project Work`. Check the cards, then use the exact name of the destination.
 
@@ -57,7 +57,7 @@ To move records through chat, ask for a preview. For example, type `Move notes a
 
 If the name matches more than one project or none at all, chat asks for clarification. Chat skips records that changed after the preview. Review those records again in Search before retrying. A search limited to Work cannot bring records from other projects into Work.
 
-> "Delete the memory about the old server"
+A new preview replaces the previous selection, even if it finds no matches. The move command applies only to the records shown. If chat cannot verify a card, review the current record in **Search**.
 
 ## How It Works
 

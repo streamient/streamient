@@ -273,20 +273,21 @@ router.delete('/note-imports/:id', requireOAuthScopes('knowledge:write'), requir
 router.post('/chat/stream', requireOAuthScopes('ai:chat'), aiDailyLimiter, async (req, res) => {
 	res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
 	res.flushHeaders();
-	let closed = false;
-	res.once('close', () => { closed = true; });
-	const send = (event, data) => { if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+	const controller = new AbortController();
+	res.once('close', () => controller.abort());
+	const send = (event, data) => { if (!controller.signal.aborted) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
 	try {
 		const query = String(req.body.query || '').trim();
 		if (!query) {
 			send('error', { error: 'query required' });
 			return res.end();
 		}
-		const { stream, answer, metadata } = await processChatStream({ hostId: req.host_id, userId: req.userId, query, conversationId: req.body.conversation_id, projectId: req.body.all_projects ? null : req.body.project_id, contextResults: req.body.context_results || [], includeEmails: await emailAccess(req), allowActions: false, ctx: auditCtx(req) });
-		if (stream) for await (const text of stream) { if (closed) break; send('token', { text }); }
+		const { stream, answer, metadata } = await processChatStream({ signal: controller.signal, hostId: req.host_id, userId: req.userId, query, conversationId: req.body.conversation_id, projectId: req.body.all_projects ? null : req.body.project_id, contextResults: req.body.context_results || [], includeEmails: await emailAccess(req), allowActions: false, ctx: auditCtx(req) });
+		if (stream) for await (const text of stream) { if (controller.signal.aborted) break; send('token', { text }); }
 		else if (answer) send('token', { text: answer });
 		send('done', { conversation_id: metadata.conversationId, results: (metadata.results || []).map(mobileService.normalizeSearchReference).filter(Boolean), action: null, display_in: metadata.displayIn });
 	} catch (err) {
+		if (controller.signal.aborted) return;
 		log.error({ err, host_id: req.host_id }, 'Mobile AI stream error');
 		send('error', { error: friendlyChatError(err) });
 	}

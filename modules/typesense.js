@@ -1783,44 +1783,35 @@ export async function searchAll(host_id, query, options = {}) {
 	if (options.strict) await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const requested = options.perPage || 5;
-	// Over-fetch so source_id dedup (chunk collapse) can still fill the page.
-	const fetchSize = Math.min(requested * 3, 250);
-
-	const searchRequests = {
-		searches: types.map((type) => {
-			const includeFields = resolveIncludeFields(options.include_fields, type);
-			const search = { collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
-			const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters));
-			if (filterBy) search.filter_by = filterBy;
-			if (includeFields) {
-				search.include_fields = _chunk_fields[type] ? includeSourceIdField(includeFields) : includeFields;
-			} else {
-				search.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
-			}
-			return search;
-		}),
-	};
-	const commonSearchParams = {
-		q: query || '*',
-		prefix: false,
-		per_page: fetchSize,
-	};
+	// Rank distinct documents so long files do not consume the entire context.
+	const searches = types.map((type) => {
+		const includeFields = resolveIncludeFields(options.include_fields, type);
+		const search = { group_by: 'source_id', group_limit: 1, group_missing_values: false, collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
+		if (query) search.vector_query = 'embedding:([], k:1000)';
+		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters));
+		if (filterBy) search.filter_by = filterBy;
+		if (includeFields) {
+			search.include_fields = _chunk_fields[type] ? includeSourceIdField(includeFields) : includeFields;
+		} else {
+			search.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
+		}
+		return search;
+	});
+	const commonSearchParams = { q: query || '*', prefix: false, per_page: requested };
 
 	const results = await withTypesenseResilience(
 		`multiSearch host ${host_id}`,
 		async () => {
-			const response = await ts.multiSearch.perform(searchRequests, commonSearchParams);
-			if (options.strict) {
-				validateMultiSearchResponse(response, types.length);
-				for (const result of response.results) validateSearchPage(result, fetchSize);
-			}
+			const response = await groupedMultiSearch(ts, searches, commonSearchParams, options.signal);
+			if (options.strict) for (const result of response.results) validateSearchPage(result, requested);
 			return response;
 		},
 		options.strict ? {} : { fallback: { results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })) } },
 	);
 	const merged = {};
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(results.results[i], requested);
+		const { grouped_hits, ...result } = normalizeGroupedSearchResult(results.results[i]);
+		merged[type] = result;
 	});
 	return merged;
 }
@@ -1952,22 +1943,28 @@ function mcpHit(hit, matchIndex) {
 	return sanitizeDeep({ document: compactMetadata(document), vector_distance: hit.vector_distance, text_match_info: hit.text_match_info });
 }
 
+async function groupedMultiSearch(ts, searches, params, signal) {
+	signal?.throwIfAborted();
+	const response = await ts.multiSearch.perform({ searches }, params, { abortSignal: signal });
+	const legacy = searches.flatMap((search, index) => {
+		const result = response?.results?.[index];
+		return [400, 404].includes(result?.code) && result.error?.includes('source_id') ? [index] : [];
+	});
+	if (legacy.length) {
+		// Pre-chunk collections have no source_id. Keep the query, filters,
+		// ordering and pagination unchanged; only retry those collections.
+		const fallback = await ts.multiSearch.perform({ searches: legacy.map((index) => withoutGrouping(searches[index])) }, params, { abortSignal: signal });
+		validateMultiSearchResponse(fallback, legacy.length);
+		legacy.forEach((index, i) => { response.results[index] = fallback.results[i]; });
+	}
+	validateMultiSearchResponse(response, searches.length);
+	return response;
+}
+
 async function mcpMultiSearch(hostId, searches) {
 	const ts = getTypesenseClient();
 	return withTypesenseResilience(`MCP search host ${hostId}`, async () => {
-		const response = await ts.multiSearch.perform({ searches }, {});
-		const legacy = searches.flatMap((search, index) => {
-			const result = response?.results?.[index];
-			return [400, 404].includes(result?.code) && result.error?.includes('source_id') ? [index] : [];
-		});
-		if (legacy.length) {
-			// Pre-chunk collections have no source_id. Keep the query, filters,
-			// ordering and pagination unchanged; only retry those collections.
-			const fallback = await ts.multiSearch.perform({ searches: legacy.map((index) => withoutGrouping(searches[index])) }, {});
-			validateMultiSearchResponse(fallback, legacy.length);
-			legacy.forEach((index, i) => { response.results[index] = fallback.results[i]; });
-		}
-		validateMultiSearchResponse(response, searches.length);
+		const response = await groupedMultiSearch(ts, searches, {});
 		return response.results.map((result, index) => {
 			const { hits = searches[index].per_page === 0 ? [] : undefined, found, out_of = 0 } = normalizeGroupedSearchResult(result);
 			if (result.search_cutoff || !Number.isSafeInteger(found) || found < 0 || !Number.isSafeInteger(out_of) || out_of < 0 || !Array.isArray(hits) || hits.some((hit) => !hit?.document?.id)) throw new Error('Incomplete Typesense search results');
@@ -2895,7 +2892,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	}
 
 	async function performConversationMultiSearch() {
-		const response = validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, searchParams), searches.length);
+		options.signal?.throwIfAborted();
+		const response = validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, searchParams, { abortSignal: options.signal }), searches.length);
 		for (const result of response.results) validateSearchPage(result, perPage);
 		return response;
 	}

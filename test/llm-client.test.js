@@ -42,6 +42,19 @@ describe('LLM client model routing', () => {
 		};
 	});
 
+	it('cancels stalled OpenAI and Google requests when the caller disconnects', async () => {
+		config.llm.googleApiKey = 'test';
+		for (const provider of ['openai', 'google']) {
+			const controller = new AbortController();
+			globalThis.fetch = async (_, { signal }) => {
+				assert.equal(signal.aborted, false);
+				controller.abort();
+				signal.throwIfAborted();
+			};
+			await assert.rejects(chatCompletion({ provider, messages: [], signal: controller.signal }), { name: 'AbortError' });
+		}
+	});
+
 	it('joins visible parts in a nonstreaming Gemini response', async () => {
 		config.llm.googleApiKey = 'test';
 		globalThis.fetch = async () => ({ ok: true, json: async () => ({ candidates: [candidate] }) });

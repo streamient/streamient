@@ -2357,7 +2357,7 @@ const swaggerSpec = {
                 tags: ['AI Chat'],
                 summary: 'AI-powered chat search (legacy)',
                 deprecated: true,
-                description: 'Deprecated. Use POST /chat instead.',
+                description: 'Use POST /chat or /chat/stream. Legacy streams send JSON text events, then [DONE] on success or an error event on failure.',
                 requestBody: {
                     required: true,
                     content: { 'application/json': { schema: { type: 'object', properties: { query: { type: 'string' }, stream: { type: 'boolean', description: 'Enable SSE streaming' } }, required: ['query'] } } },
@@ -3147,7 +3147,7 @@ swaggerSpec.components.schemas.SearchSelectionItem = {
 	properties: { id: { type: 'string' }, type: { type: 'string' }, version: { type: 'string' }, ticket: { type: 'string', description: 'Server-issued selection signature bound to tenant, record version and filters.' } },
 };
 for (const [path, summary, schema] of [
-	['/search/results', 'Paginated selectable search results', { $ref: '#/components/schemas/SearchFilters' }],
+	['/search/results', 'Paginated selectable search results', { allOf: [{ $ref: '#/components/schemas/SearchFilters' }, { type: 'object', properties: { compact: { type: 'boolean', default: false, description: 'Keep items and HTML but omit the duplicate grouped results.' } } }] }],
 	['/search/selection', 'Resolve every matching record into a fixed selection', { $ref: '#/components/schemas/SearchFilters' }],
 	['/search/actions', 'Apply an action to selected records', { type: 'object', required: ['filters', 'items', 'action'], properties: { filters: { $ref: '#/components/schemas/SearchFilters' }, items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/SearchSelectionItem' } }, action: { type: 'string', enum: ['move', 'add_tags', 'remove_tags', 'trash'] }, project_id: { type: 'string', description: 'Destination for move; must belong to the current tenant.' }, tags: { type: 'array', items: { type: 'string' }, description: 'Tags to add or remove.' } } }],
 	['/search/item', 'Reconcile one search result after an item event', { type: 'object', required: ['type', 'id', 'filters'], properties: { type: { type: 'string' }, id: { type: 'string' }, filters: { $ref: '#/components/schemas/SearchFilters' } } }],

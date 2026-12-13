@@ -67,4 +67,4 @@ Email lists, counts, search results, and AI chat context require Pro or an activ
 
 Repeated checkout requests reuse the account’s open payment session. If checkout cannot confirm its state, it stops instead of opening another payable session. Concurrent team additions respect the user limit; rejected additions do not create user accounts.
 
-Trial reminders retry confirmed delivery failures. An interrupted send with an unknown delivery result is not retried automatically, to avoid duplicate messages.
+Streamient checks hourly for trial reminders and retries confirmed delivery failures while the reminder still applies. If the mail service rejects the expiration notice, Streamient retries it for up to 24 hours after the downgrade. An interrupted send with an unknown delivery result is not retried automatically, to avoid duplicate messages.

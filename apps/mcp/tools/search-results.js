@@ -87,7 +87,9 @@ export function slimSearchResults(results, { type, perPage, retrievalVersion = M
 export function slimChatResults(rows, retrievalVersion = MCP_RETRIEVAL_VERSION) {
 	return rows.map((row) => {
 		const type = row._type || row.type;
-		const hit = slimSearchHit(row, type, retrievalVersion);
+		// Indexed chat hits contain a body chunk or an attachment chunk.
+		const attachment = type === 'emails' && row.attachment_text_content && (!row.text_content || row.match_field === 'attachment_text_content');
+		const hit = slimSearchHit(attachment ? { ...row, match_field: 'attachment_text_content', match_offset: row.match_offset ?? row.attachment_offset } : row, type, retrievalVersion);
 		if (type === 'emails' && row.title && !hit.subject) hit.subject = truncate(row.title);
 		if (row.project && !hit.project_id) hit.project_id = String(row.project._id || row.project);
 		if (hit.read_tool && hit.id && !hit.read_args && (type !== 'pages' || hit.parent_url_id)) hit.read_args = { id: hit.id, ...(type === 'pages' ? { parent_url_id: hit.parent_url_id } : {}) };
@@ -125,7 +127,7 @@ function slimSearchHit(hit, type, retrievalVersion) {
 		metadata.updated_at = document.updated_at;
 	}
 	const result = compactMetadata(metadata);
-	const excerpt = buildExcerpt(hit, document);
+	const excerpt = collection === 'emails' && document.match_field === 'attachment_text_content' && document.attachment_text_content ? truncate(cleanSearchText(document.attachment_text_content)) : buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
 	const rangeRead = collection === 'pages' || collection === 'vault_files' || (collection === 'urls' && retrievalVersion >= 4);
 	if (READ_TOOLS[collection] && (!rangeRead || retrievalVersion >= 1)) result.read_tool = READ_TOOLS[collection];

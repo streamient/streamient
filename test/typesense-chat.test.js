@@ -180,3 +180,27 @@ test('strict keyword searches reject partial groups and accept complete last pag
 	assert.equal((await page()).hits.length, 1);
 	for (result of [{ ...result, search_cutoff: true }, { ...result, partial: true }, { grouped_hits: [{ hits: [] }], found: 3 }]) await assert.rejects(page(), /Incomplete/);
 });
+
+test('analysis ranks unique documents and retries only older indexes without grouping', async (t) => {
+	const { signal } = new AbortController();
+	const calls = [];
+	const ts = await fixture(t, { perform: async ({ searches }, params, options) => {
+		calls.push(searches);
+		assert.equal(options.abortSignal, signal);
+		assert.equal(params.per_page, 2);
+		if (calls.length === 2) {
+			assert.equal(searches.length, 1);
+			assert.match(searches[0].collection, /memory/);
+			assert.equal(searches[0].group_by, undefined);
+			return { results: [{ found: 1, hits: [{ document: { id: 'old' } }] }] };
+		}
+		assert.ok(searches.every((s) => s.group_by === 'source_id' && s.group_limit === 1 && s.group_missing_values === false));
+		const grouped_hits = ['long', 'short'].map((source_id) => ({ hits: [{ document: { id: source_id + '-chunk', source_id } }] }));
+		return { results: [{ found: 2, grouped_hits }, { code: 400, error: 'unknown source_id field' }] };
+	} });
+	const result = await ts.searchAll(host, 'report', { perPage: 2, strict: true, types: ['notes', 'memory'], signal });
+	assert.deepEqual(result.notes.hits.map((hit) => hit.document.id), ['long', 'short']);
+	assert.equal(result.notes.grouped_hits, undefined);
+	assert.equal(result.memory.hits[0].document.id, 'old');
+	assert.equal(calls.length, 2);
+});

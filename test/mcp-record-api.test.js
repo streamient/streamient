@@ -19,7 +19,7 @@ const id = '507f1f77bcf86cd799439011';
 
 async function request(method, path, overrides = {}) {
 	const handler = api.stack.find(({ route }) => route?.path === path && route.methods[method]).route.stack.at(-1).handle;
-	const res = { statusCode: 200, setHeader() {}, status(code) { this.statusCode = code; return this; }, json(data) { this.body = data; } };
+	const res = { statusCode: 200, once() {}, setHeader() {}, status(code) { this.statusCode = code; return this; }, json(data) { this.body = data; } };
 	const req = { host_id: host, userId: 'agent', authMethod: 'mcp-bridge', headers: { 'x-mcp-client': 'test' }, params: { id }, query: { mcp: 'true' }, ...overrides };
 	try {
 		await handler(req, res);
@@ -280,4 +280,21 @@ test('conversation routes reject invalid ids and pages before fetching history',
 	assert.equal((await request('get', path, { query: { page: '0' } })).statusCode, 400);
 	assert.equal((await request('get', path)).statusCode, 400);
 	assert.equal((await request('delete', '/chat/conversations/:id')).statusCode, 400);
+});
+
+test('compact browser search keeps rows, counts and HTML while API callers retain grouped results', async (t) => {
+	t.mock.method(SearchResults.prototype, 'list', async () => {
+		const item = { id, title: 'Example', type: 'notes', actions: [], tags: [] };
+		return { total: 1, items: [item], results: { notes: { hits: [{ document: item }] } } };
+	});
+	const path = '/search/results';
+	const handler = api.stack.find(({ route }) => Array.isArray(route?.path) && route.path.includes(path)).route.stack.at(-1).handle;
+	for (const compact of [true, false]) {
+		const res = { json(data) { this.body = data; } };
+		await handler({ path, host_id: host, body: { compact }, headers: {} }, res);
+		assert.equal('results' in res.body, !compact);
+		assert.equal(res.body.total, 1);
+		assert.equal(res.body.items[0].id, id);
+		assert.match(res.body.html, /Example/);
+	}
 });
