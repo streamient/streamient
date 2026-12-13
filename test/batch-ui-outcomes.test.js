@@ -26,10 +26,11 @@ it('applies only authoritative successful outcomes, keeps failed selection inclu
 	assert.deepEqual(Array.from(api.getSelected()).sort(), ['two', 'unloaded']);
 	assert.equal(events[0].type, 'note:deleted');
 	assert.equal(events[0].detail, item);
-	assert.deepEqual(successes, ['1 moved to trash']);
+	assert.deepEqual(successes, []);
+	assert.match(errors[0], /1 moved to trash/);
 	assert.match(errors[0], /2 item\(s\) failed/);
 	assert.equal(api.applyBatchResult({ copied: 0, success_ids: [], outcomes: [], failed: [{ id: 'two', error: 'Conflict' }] }, 'copy'), false);
-	assert.equal(successes.length, 1);
+	assert.equal(successes.length, 0);
 });
 
 it('renders escaped server fragments for each record type without executable user HTML', () => {
@@ -57,7 +58,8 @@ it('reports complete failure counts and truncated retry details honestly', () =>
 	vm.runInContext(source, context);
 	assert.equal(context.window.testBatch.applyBatchResult({ moved: 50, success_ids: [], outcomes: [], failed: [], failed_count: 1400, failures_truncated: true, warning_count: 2 }, 'move'), false);
 	assert.match(errors[0], /1400 item\(s\) failed.*narrow the selection/);
-	assert.match(errors[1], /2 saved item\(s\) have Obsidian sync pending/);
+	assert.equal(errors.length, 1);
+	assert.match(errors[0], /2 saved item\(s\) have Obsidian sync pending/);
 });
 
 function batchHarness(size = 1) {
@@ -151,4 +153,33 @@ it('keeps select-all in its reviewed project and carries failed versions for unl
 	ui.applyBatchResult({ moved: 14, failed: [{ id: 'unloaded', expected_updated_at: '2026-01-01T00:00:00Z' }] }, 'move');
 	assert.equal(ui.buildBatchBody().expected_updated_at.unloaded, '2026-01-01T00:00:00Z');
 	assert.equal(ui.buildBatchBody().all, undefined);
+});
+
+it('requests the selected row beyond the first 1000, even with no socket updates', async () => {
+	const { controls, rows, requests, ui } = batchHarness(1001);
+	rows[1000].checked = true;
+	ui.onDocChange({ target: rows[1000] });
+	const pending = controls['batch-delete-btn'].click();
+	assert.deepEqual(Array.from(requests[0].data.visible_ids), ['1000']);
+	requests[0].resolve({ deleted: 1, failed: [] });
+	await pending;
+	assert.equal(ui.getSelected().length, 0);
+});
+
+it('requests explicit outcomes in bounded groups and retains failures from earlier groups', async () => {
+	const { controls, requests, ui } = batchHarness(1001);
+	const all = controls['select-all-cb'];
+	all.checked = true;
+	const counting = all.change();
+	requests[0].resolve({ count: 1001 });
+	await counting;
+	const pending = controls['batch-delete-btn'].click();
+	assert.equal(requests[1].data.ids.length, 1000);
+	requests[1].resolve({ success_count: 999, failed: [{ id: '23', error: 'Conflict' }] });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(Array.from(requests[2].data.visible_ids), ['1000']);
+	assert.deepEqual(Object.keys(requests[2].data.expected_updated_at), ['1000']);
+	requests[2].resolve({ success_count: 1, failed: [] });
+	await pending;
+	assert.deepEqual(Array.from(ui.getSelected()), ['23']);
 });

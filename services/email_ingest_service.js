@@ -481,8 +481,20 @@ async function reconcileEmailThreadLinks(email, host_id, options, changes) {
 	if (changes && parentsChanged) operations.push({ deleteMany: { filter: { ...stale, target_id: email._id, source_id: { $nin: parents.map((doc) => doc._id) } } } });
 	if (changes && childrenChanged) operations.push({ deleteMany: { filter: { ...stale, source_id: email._id, target_id: { $nin: children.map((doc) => doc._id) } } } });
 	if (!operations.length) return;
-	const result = await GraphLink.bulkWrite(operations, { ordered: false, throwOnValidationError: true });
-	if (!changes && result.upsertedCount && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
+	// A later header edit can finish while the lookups above are running.
+	// Fence graph changes against the saved headers without changing the user's edit time.
+	const guard = { _id: email._id, host_id, in_trash: email.in_trash ? true : { $ne: true } };
+	if (parentsChanged) {
+		guard.references = email.references?.length ? [...email.references] : { $in: [[], null] };
+		guard.in_reply_to = email.in_reply_to || { $in: ['', null] };
+	}
+	if (childrenChanged) guard.message_id = email.message_id || { $in: ['', null] };
+	const result = await mongoose.connection.transaction(async (session) => {
+		const locked = await Email.updateOne(guard, { $inc: { __v: 1 } }, { session, timestamps: false });
+		if (!locked.matchedCount) return;
+		return GraphLink.bulkWrite(operations, { session, ordered: false, throwOnValidationError: true });
+	});
+	if (!changes && result?.upsertedCount && !options.skipSideEffects) invalidateGraphCache(host_id).catch(() => {});
 }
 
 async function linkSavedEmail(email, host_id, ctx, changes) {

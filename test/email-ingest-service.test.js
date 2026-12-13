@@ -29,6 +29,7 @@ describe('Email ingest storage service', () => {
 	const originalEmailCreate = Email.create;
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
+	const originalEmailUpdateOne = Email.updateOne;
 	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
 	const originalAdapter = config.socketIO.adapter;
 
@@ -41,6 +42,7 @@ describe('Email ingest storage service', () => {
 				lean: async () => [],
 			}),
 		});
+		Email.updateOne = async () => ({ matchedCount: 1 });
 		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
 	});
 
@@ -50,6 +52,7 @@ describe('Email ingest storage service', () => {
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
 		Email.find = originalEmailFind;
+		Email.updateOne = originalEmailUpdateOne;
 		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
 	});
 
@@ -256,7 +259,7 @@ describe('Email ingest storage service', () => {
 		assert.deepEqual(lookups, [{ query: { ...scope, $or: [{ references: 'parent' }, { in_reply_to: 'parent' }] }, fields: '_id owner' }]);
 		const pair = { host_id: 'host-1', source_type: 'emails', target_type: 'emails' };
 		assert.equal(batches.length, 1);
-		assert.deepEqual(batches[0].options, { ordered: false, throwOnValidationError: true });
+		assert.deepEqual(batches[0].options, { session: 'unit-session', ordered: false, throwOnValidationError: true });
 		assert.equal(batches[0].ops.length, 2);
 		for (const [i, { updateOne }] of batches[0].ops.entries()) {
 			assert.deepEqual(updateOne.filter, { ...pair, source_id: 'parent', target_id: children[i]._id });
@@ -281,6 +284,25 @@ describe('Email ingest storage service', () => {
 		await updateEmail('host-1', parent._id, { subject: 'No thread edits' }, ctx);
 		assert.equal(batches.length, 3);
 		assert.equal(lookups.length, 2);
+	});
+
+	it('skips stale thread changes when a newer header edit wins before link publication', async () => {
+		const email = { _id: 'child', project: '507f1f77bcf86cd799439011', references: ['old'] };
+		Email.findOne = () => ({ lean: async () => email });
+		Email.findOneAndUpdate = async (_filter, update) => ({ ...email, ...update.$set });
+		Email.find = () => ({ select: () => ({ lean: async () => [{ _id: 'parent' }] }) });
+		let guard, options, writes = 0;
+		Email.updateOne = async (filter, update, opts) => {
+			guard = filter;
+			options = opts;
+			return { matchedCount: 0 };
+		};
+		GraphLink.bulkWrite = async () => { writes++; };
+		const saved = await updateEmail('host-1', 'child', { references: ['intermediate'] }, { skipSideEffects: true });
+		assert.deepEqual(guard.references, ['intermediate']);
+		assert.deepEqual(options, { session: 'unit-session', timestamps: false });
+		assert.equal(writes, 0);
+		assert.equal(saved.link_warning, undefined);
 	});
 
 	it('reuses the rendered update and traverses only thread fields from the saved root, preserving warnings', async (t) => {

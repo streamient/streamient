@@ -40,6 +40,7 @@ describe('Email forwarding import route', () => {
 	const originalEmailCreate = Email.create;
 	const originalEmailUpsert = Email.findOneAndUpdate;
 	const originalEmailFind = Email.find;
+	const originalEmailUpdateOne = Email.updateOne;
 	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
 	const originalTenantFindOne = Tenant.findOne;
 	const originalAuditLogCreate = AuditLog.create;
@@ -72,6 +73,7 @@ describe('Email forwarding import route', () => {
 				lean: async () => [],
 			}),
 		});
+		Email.updateOne = async () => ({ matchedCount: 1 });
 		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
 		Tenant.findOne = () => ({
 			select: () => ({
@@ -91,6 +93,7 @@ describe('Email forwarding import route', () => {
 		Email.create = originalEmailCreate;
 		Email.findOneAndUpdate = originalEmailUpsert;
 		Email.find = originalEmailFind;
+		Email.updateOne = originalEmailUpdateOne;
 		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
 		Tenant.findOne = originalTenantFindOne;
 		AuditLog.create = originalAuditLogCreate;

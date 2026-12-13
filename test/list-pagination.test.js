@@ -23,7 +23,7 @@ for (const [section, singular, load, more] of [['notes', 'note', 'loadNotes', 'l
 		});
 		const source = readFileSync(new URL('../public/js/' + section + '.js', import.meta.url), 'utf8');
 		context.rows = rows;
-		vm.runInContext(source.replace('window.__sections.' + section + ' = { mount: mount, unmount: unmount };', `listEl = document.getElementById('list'); itemUpdater = { reset() { rows.length = 0; }, apply(item) { if (!rows.some(row => row._id === item._id)) rows.push(item); }, empty() {} }; window.pagination = { load: ${load}, more: ${more} };`), context);
+		vm.runInContext(source.replace('window.__sections.' + section + ' = { mount: mount, unmount: unmount };', `listEl = document.getElementById('list'); itemUpdater = { reset() { rows.length = 0; }, append(items) { for (const item of items) if (!rows.some(row => row._id === item._id)) rows.push(item); } }; window.pagination = { load: ${load}, more: ${more} };`), context);
 		await context.window.pagination.load();
 		assert.equal(rows.length, 50);
 		dataset.splice(0, 50);

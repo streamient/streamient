@@ -94,16 +94,18 @@
 	}
 
 	function buildBatchBody(extra) {
-		var body = Object.assign({ type: batchType, visible_ids: Array.from(getAllCheckboxes()).map(function (cb) { return cb.value; }).slice(0, 1000) }, extra || {});
+		var body = Object.assign({ type: batchType }, extra || {});
 		if (selectAllRecords) {
 			if (currentProjectId !== review.project) throw new Error('Project changed. Select the items again.');
 			body.all = true;
+			body.visible_ids = Array.from(getAllCheckboxes()).slice(0, 1000).map(function (cb) { return cb.value; });
 			body.count = review.count;
 			body.selected_at = review.selected_at;
 			body.selection_token = review.selection_token;
 			if (review.project) body.filterProject = review.project;
 		} else {
 			body.ids = getSelected();
+			body.visible_ids = body.ids.slice(0, 1000);
 			body.expected_updated_at = Object.fromEntries(body.ids.map(function (id) { return [id, versions.get(id)]; }));
 		}
 		return body;
@@ -222,8 +224,40 @@
 		lastChecked = cb;
 	}
 
-	function applyBatchResult(result, action) {
+	function dispatchOutcomes(result) {
 		(result.outcomes || []).forEach(function (outcome) { window.dispatchEvent(new CustomEvent(outcome.event, { detail: outcome.item })); });
+	}
+
+	async function submitBatch(action, request, extra) {
+		var body = buildBatchBody(extra);
+		var path = '/batch/' + action;
+		if (body.all || body.ids.length <= 1000) return api('POST', path, body);
+
+		// Ask for every explicit outcome, even when the selected rows span several responses.
+		var total = { success_count: 0, failed: [], warning_count: 0 };
+		for (var offset = 0; offset < body.ids.length; offset += 1000) {
+			var ids = body.ids.slice(offset, offset + 1000);
+			var expected = Object.fromEntries(ids.map(function (id) { return [id, body.expected_updated_at[id]]; }));
+			var result;
+			try {
+				result = await api('POST', path, { ...body, ids: ids, visible_ids: ids, expected_updated_at: expected });
+			} catch (err) {
+				if (!offset) throw err;
+				// The last request may have committed. Do not offer an automatic duplicate copy.
+				total.interrupted = 'Batch interrupted. Review the remaining items before retrying.';
+				break;
+			}
+			if (!current(request)) return;
+			dispatchOutcomes(result);
+			total.success_count += result.success_count;
+			total.warning_count += result.warning_count || 0;
+			total.failed.push(...result.failed);
+		}
+		return total;
+	}
+
+	function applyBatchResult(result, action) {
+		dispatchOutcomes(result);
 		// success_ids is bounded by visible_ids. Retry only confirmed failures.
 		failedSelection.clear();
 		var original = versions;
@@ -237,12 +271,16 @@
 		clearSelectAllRecords();
 		updateBatchBar();
 		window.dispatchEvent(new CustomEvent('batch-done'));
-		var processed = result[action === 'delete' ? 'deleted' : action === 'move' ? 'moved' : 'copied'] || 0;
-		if (processed) showSuccess(processed + ' ' + (action === 'delete' ? 'moved to trash' : action === 'move' ? 'moved' : 'copied'));
+		var processed = result.success_count ?? result[action === 'delete' ? 'deleted' : action === 'move' ? 'moved' : 'copied'] ?? 0;
+		var summary = processed + ' ' + (action === 'delete' ? 'moved to trash' : action === 'move' ? 'moved' : 'copied');
 		var failedCount = result.failed_count ?? result.failed?.length ?? 0;
-		if (failedCount) showError(failedCount + ' item(s) failed' + (result.failed?.[0]?.error ? ': ' + result.failed[0].error : '') + (result.failures_truncated ? '. Only part of the failure list is shown; narrow the selection to retry the remaining items.' : ''));
-		if (result.warning_count) showError(result.warning_count + ' saved item(s) have Obsidian sync pending.');
-		return !failedCount;
+		var messages = [];
+		if (failedCount) messages.push(failedCount + ' item(s) failed' + (result.failed?.[0]?.error ? ': ' + result.failed[0].error : '') + (result.failures_truncated ? '. Only some failures are shown. Please narrow the selection to retry the remaining items.' : '.'));
+		if (result.interrupted) messages.push(result.interrupted);
+		if (result.warning_count) messages.push(result.warning_count + ' saved item(s) have Obsidian sync pending.');
+		if (messages.length) showError((processed ? summary + '. ' : '') + messages.join(' '));
+		else if (processed) showSuccess(summary);
+		return !failedCount && !result.interrupted;
 	}
 
 	function finishDelete(request) {
@@ -260,7 +298,7 @@
 		batchDeleteBtn.disabled = true;
 		batchDeleteBtn.setAttribute('aria-busy', 'true');
 		try {
-			var result = await api('POST', '/batch/delete', buildBatchBody());
+			var result = await submitBatch('delete', request);
 			if (current(request)) applyBatchResult(result, 'delete');
 		} catch (err) { if (current(request)) showError(err.message || 'Batch deletion failed'); }
 		finally { finishDelete(request); }
@@ -316,7 +354,7 @@
 				select.classList.remove('is-invalid');
 				setProjectPickerBusy(form, true);
 				try {
-					var result = await api('POST', '/batch/' + action, buildBatchBody({ project: project }));
+					var result = await submitBatch(action, request, { project: project });
 					if (closePicker !== close) return;
 					if (!current(request)) return close();
 					setProjectPickerBusy(form, false);
