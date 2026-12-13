@@ -1078,6 +1078,7 @@ export function App() {
 				setChatMessages((current) => current.map((message, index) => index === current.length - 1 ? { ...message, message: answer } : message));
 			});
 			if (epoch !== sessionEpoch.current) return;
+			if (result.conversation_id && result.conversation_id !== conversationId) resetOlderMessages(null);
 			setConversationId(result.conversation_id || conversationId);
 			setChatMessages((current) => current.map((message, index) => index === current.length - 1 ? { ...message, sources: result.results } : message));
 		} catch (chatError) {

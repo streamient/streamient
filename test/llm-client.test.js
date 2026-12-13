@@ -14,7 +14,8 @@ it('reads all visible Gemini parts and handles split SSE frames', async () => {
 });
 
 it('fails on provider errors, missing completion and truncated responses', async () => {
-	for (const payload of [{ error: { message: 'unavailable' } }, { choices: [{ delta: { content: 'partial' } }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]) {
+	await assert.rejects(Array.fromAsync(parseStreamChunks([Buffer.from('data: [DONE]\n\n')])), /stopped before completion/);
+	for (const payload of [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'hidden' }] } }] }, { error: { message: 'unavailable' } }, { choices: [{ delta: { content: 'partial' } }] }, { candidates: [{ finishReason: 'MAX_TOKENS' }] }]) {
 		await assert.rejects(Array.fromAsync(parseStreamChunks([Buffer.from('data: ' + JSON.stringify(payload) + '\n\n')])), /unavailable|stopped before completion/);
 	}
 });

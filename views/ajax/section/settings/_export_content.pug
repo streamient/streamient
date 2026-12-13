@@ -5,14 +5,14 @@
 			h3.h5.card-title
 				!= icon('upload')
 				span.ms-2 Export All Data
-			p.text-muted Export all your notes, memories, URLs, and links as a ZIP file.
+			p.text-muted Export workspace notes, memories, URLs, emails and links as a ZIP file.
 			button.btn.btn-sm.btn-outline-secondary(type="button" data-export-button disabled) Export Data
 			.alert.d-none.mt-3.mb-0(role="status" data-export-status)
 				span.spinner-border.spinner-border-sm.me-2.d-none(aria-hidden="true" data-export-spinner)
 				span(data-export-message)
 				a.alert-link.ms-2.d-none(data-export-link) Download ZIP
 				div.small.mt-1.d-none(data-export-expiry)
-				div.small.d-none(data-export-email) A download link was sent to your email.
+				div.small.d-none(data-export-email) Streamient emailed a download link to the person who requested the export.
 
 script.
 	(() => {
@@ -109,7 +109,7 @@ script.
 			if (!isActive() || button.disabled) return;
 			button.disabled = true;
 			try {
-				const confirmed = await confirmAction('Export all data?', 'This will export all your notes, memories, URLs, and links into a ZIP file.');
+				const confirmed = await confirmAction('Export all data?', 'This will export workspace notes, memories, URLs, emails and links into a ZIP file.');
 				if (!isActive()) return;
 				if (!confirmed) {
 					setBusy(false);

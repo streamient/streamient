@@ -1326,11 +1326,11 @@ it('search sequence fences stale results, errors and loading; changed context in
 
 it('chat switching is blocked throughout streaming, including already-open history and late history reads', async () => {
 	let releaseChat, releaseHistory, token;
-	let messages = [], id = 'old';
+	let messages = [], id = 'old', olderPage = 2;
 	const chatBusy = { current: false }, chatSeq = { current: 0 };
 	const { exports: f } = await compile(block('async function sendChat()', '\n\tasync function signOut()') + '\nexport { sendChat, selectConversation };', {
 		api: { chat: async (query, options, cb) => { token = cb; return new Promise((resolve) => { releaseChat = resolve; }); }, conversationMessages: () => new Promise((resolve) => { releaseHistory = resolve; }) }, chatBusy, chatSeq, chatQuery: 'question', online: true, activeProjectId: 'P', chatAllProjects: false, conversationId: 'old', sessionEpoch: { current: 0 },
-		setChatQuery: noop, setChatting: noop, setChatMessages: (next) => { messages = typeof next === 'function' ? next(messages) : next; }, setConversationId: (next) => { id = next; }, setHistoryDrawer: noop,
+		setChatQuery: noop, setChatting: noop, setChatMessages: (next) => { messages = typeof next === 'function' ? next(messages) : next; }, setConversationId: (next) => { id = next; }, setHistoryDrawer: noop, setOlderPage: (next) => { olderPage = next; },
 	});
 	const history = f.selectConversation({ conversation_id: 'history' });
 	const stream = f.sendChat();
@@ -1339,6 +1339,7 @@ it('chat switching is blocked throughout streaming, including already-open histo
 	releaseChat({ conversation_id: 'stream', results: [] }); await stream;
 	releaseHistory({ messages: [{ message: 'history' }] }); await history;
 	assert.equal(id, 'stream');
+	assert.equal(olderPage, null);
 	assert.equal(messages.at(-1).message, 'answer');
 	assert.match(app, /onNew=\{\(\) => \{ if \(chatBusy.current\) return;/);
 	assert.match(app, /className="history-row" disabled=\{chatting \|\| historySelection/);

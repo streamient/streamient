@@ -143,7 +143,7 @@ async (page) => {
 			test.resolveExport({ status: 'ready', expires_at: new Date(Date.now() + 3000).toISOString(), token: 'valid', email_sent: false });
 		});
 		await exportScope.getByRole('link', { name: 'Download ZIP' }).waitFor();
-		if (await exportScope.getByText('A download link was sent to your email.').isVisible()) throw new Error('Export promised unconfirmed email');
+		if (await exportScope.locator('[data-export-email]').isVisible()) throw new Error('Export promised unconfirmed email');
 		await exportScope.getByText('The download link expired.', { exact: false }).waitFor({ timeout: 15_000 });
 		if (await exportScope.getByRole('link', { name: 'Download ZIP' }).count()) throw new Error('Expired link remained visible');
 		await page.evaluate(() => {

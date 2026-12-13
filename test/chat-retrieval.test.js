@@ -9,6 +9,9 @@ import { memoryTools } from '../apps/mcp/tools/memory.js';
 test('tag values cannot set the record type or displace unquoted tags', () => {
 	const intent = SearchFilters.intent('list records with tags "notes", blue and "New York"');
 	assert.equal(intent.types, null);
+	assert.deepEqual(SearchFilters.intent('show notes with tags "do-not-delete" "save"').tags, ['do-not-delete', 'save']);
+	assert.equal(SearchFilters.intent('show records with tag qa and delete them'), null);
+	for (const query of ['show records with tag "   "', 'tag:"   "']) assert.throws(() => SearchFilters.intent(query), { status: 400 });
 	assert.deepEqual(intent.tags, ['notes', 'blue', 'New York']);
 	assert.deepEqual(SearchFilters.intent('find memories with tag notes').types, ['memory']);
 });

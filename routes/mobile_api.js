@@ -48,7 +48,7 @@ function requireObjectId(req, res, next) {
 
 function tags(value) {
 	if (!Array.isArray(value)) return [];
-	return value.map((tag) => String(tag || '').trim()).filter(Boolean);
+	return [...new Set(value.map((tag) => String(tag || '').trim()).filter(Boolean))];
 }
 
 function sendError(res, err, fallback = 'Request failed') {

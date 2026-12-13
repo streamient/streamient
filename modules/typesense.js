@@ -1394,7 +1394,8 @@ export async function searchCollection(host_id, type, query, options = {}) {
 		`search ${collectionName}`,
 		async () => {
 			const result = await ts.collections(collectionName).documents().search(params);
-			return options.paginate ? normalizeGroupedSearchResult(result) : isChunked ? dedupeHitsBySourceId(result, requested) : result;
+			if (options.paginate) return options.strict ? validateSearchPage(result, params.per_page, params.page) : normalizeGroupedSearchResult(result);
+			return isChunked ? dedupeHitsBySourceId(result, requested) : result;
 		},
 		options.strict ? {} : { fallback: { hits: [], found: 0, out_of: 0, page: params.page || 1 } },
 	);

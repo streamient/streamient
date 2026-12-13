@@ -272,6 +272,7 @@ export async function* parseStreamChunks(body) {
 	const decoder = new TextDecoder();
 	let buffer = '';
 	let finished = false;
+	let visible = false;
 
 	for await (const chunk of body) {
 		buffer += decoder.decode(chunk, { stream: true });
@@ -280,7 +281,10 @@ export async function* parseStreamChunks(body) {
 		for (const line of lines) {
 			if (!line.startsWith('data:')) continue;
 			const payload = line.slice(5).trim();
-			if (payload === '[DONE]') return;
+			if (payload === '[DONE]') {
+				if (!visible) throw new Error('AI response stopped before completion');
+				return;
+			}
 			if (!payload) continue;
 			const json = JSON.parse(payload);
 			if (json.error) throw new Error(json.error.message || 'AI provider stream failed');
@@ -290,11 +294,12 @@ export async function* parseStreamChunks(body) {
 			if (reason && reason.toLowerCase() !== 'stop') throw new Error('AI response stopped before completion');
 			if (reason) finished = true;
 			const text = choice?.delta?.content || geminiText(candidate);
+			if (text.trim()) visible = true;
 			if (text) yield text;
 		}
 	}
 	// Gemini closes after a finishReason. Compatible providers may send [DONE].
-	if (!finished || buffer.trim()) throw new Error('AI response stopped before completion');
+	if (!finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
 }
 
 /**

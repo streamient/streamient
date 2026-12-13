@@ -172,3 +172,11 @@ test('cached model repair rechecks history, ignores both signatures and retries 
 		await assert.rejects(ts.quickSearch(host, 'test'));
 	}
 });
+
+test('strict keyword searches reject partial groups and accept complete last pages', async (t) => {
+	let result = { grouped_hits: [{ hits: [{ document: { id: 'a' } }] }], found: 3 };
+	const ts = await fixture(t, { search: async () => result });
+	const page = () => ts.searchCollection(host, 'notes', 'report', { strict: true, paginate: true, page: 2, perPage: 2 });
+	assert.equal((await page()).hits.length, 1);
+	for (result of [{ ...result, search_cutoff: true }, { ...result, partial: true }, { grouped_hits: [{ hits: [] }], found: 3 }]) await assert.rejects(page(), /Incomplete/);
+});

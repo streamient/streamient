@@ -32,7 +32,7 @@ it('mobile note writes preserve long titles, all tags, rich HTML and literal tex
 	const expected = { title, tags, content, text_content: original.text_content, project: 'project' };
 	let status, accepted;
 	const res = { status(value) { status = value; return this; }, json(value) { accepted = value; } };
-	await handlers['/notes']({ body: original }, res);
+	await handlers['/notes']({ body: { ...original, tags: [...tags, tags[0]] } }, res);
 	assert.equal(status, 201);
 	assert.deepEqual(accepted.record, expected);
 	await handlers['/notes/:id']({ body: original, params: { id: 'note' } }, res);

@@ -10,7 +10,9 @@ export class SearchFilters {
 		const keyword = strictTypes && input.mode === 'keyword';
 		const inlineTypes = [];
 		const query = String(input.query || '').replace(/(?:^|\s)tag:(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"']+))/gi, (_, double, single, plain) => {
-			tags.push(double || single || plain);
+			const name = (double || single || plain).trim();
+			if (!name) throw Object.assign(new Error('Tags cannot be blank'), { status: 400 });
+			tags.push(name);
 			return ' ';
 		}).replace(/(?:^|\s)type:([^\s]*)/gi, (token, values, index, text) => {
 			// In code, "type: value" is a property. Inline filters use "type:value".
@@ -43,15 +45,16 @@ export class SearchFilters {
 
 	static intent(query) {
 		const text = String(query || '').trim();
-		if (/^(?:show|find|list|search|get)\b/i.test(text) && /\b(?:move|delete|remove|add|create|save|remember)\b/i.test(text)) return null;
 		const match = text.match(/^(?:(?:show|find|list|get)(?:\s+me)?\s+)?(?:all\s+)?(?:the\s+)?(records|items|notes|memories|urls)\s+(?:with|having)\s+(?:the\s+)?tags?\s+(.+?)[.!?]?$/i);
 		if (match) {
 			const values = [];
-			const tag = /(?:"([^"]+)"|'([^']+)'|([\w.-]+))(?:\s*,\s*(?:and\s+)?|\s+and\s+|$)/iy;
+			const tag = /(?:"([^"]+)"|'([^']+)'|([\w.-]+))(?:\s*,\s*(?:and\s+)?(?=\S)|\s+and\s+|\s+(?=["'])|$)/iy;
 			while (tag.lastIndex < match[2].length) {
 				const value = tag.exec(match[2]);
 				if (!value) return null;
-				values.push(value[1] || value[2] || value[3]);
+				const name = (value[1] || value[2] || value[3]).trim();
+				if (!name) throw Object.assign(new Error('Tags cannot be blank'), { status: 400 });
+				values.push(name);
 			}
 			const type = this.typeNames[match[1].toLowerCase()];
 			return { intent: 'search', query: '', tags: values, types: type ? [type] : null, action_type: null, params: {} };

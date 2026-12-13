@@ -101,8 +101,9 @@ function initChat() {
 
 	function syncProject(fromPageEvent = false) {
 		const project = window.currentProjectId || '';
-		if (project === activeProject && (!fromPageEvent || project === scopeProject)) return;
+		if (project === activeProject && !fromPageEvent) return;
 		activeProject = project;
+		if (project === scopeProject) return;
 		scopeProject = project;
 		if (projectFilter) projectFilter.value = project;
 		resetChat();
