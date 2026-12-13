@@ -35,7 +35,6 @@ function initChat() {
 	const historyBtn = document.getElementById('chat-history-btn');
 	const projectFilter = document.getElementById('chat-project-filter');
 	const resultsPanel = document.getElementById('chat-results-panel');
-	const pageContent = document.getElementById('page-content');
 	const resultsList = document.getElementById('chat-results-list');
 	const closeResultsBtn = document.getElementById('close-chat-results');
 	const assistantAvatarTemplate = document.getElementById('chat-assistant-avatar-template');
@@ -54,334 +53,365 @@ function initChat() {
 		input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
 	}
 
-	// Populate project filter
-	const projectFilterReady = loadProjectFilter();
-	let scopeProject = window.currentProjectId || '';
-	let activeProject = scopeProject;
-	let scopeRevision = 0;
-	Promise.resolve(projectFilterReady).then(() => {
-		scopeProject = window.currentProjectId || '';
-		activeProject = scopeProject;
+	// Populate the filter without overwriting a scope chosen while the options load.
+	const projectFilterReady = loadProjectFilter().then(() => {
 		if (projectFilter) projectFilter.value = scopeProject;
 	});
-	projectFilter?.addEventListener('change', () => {
-		scopeProject = projectFilter.value;
-		scopeRevision++;
-		currentConversationId = null;
-		currentChatResults = [];
-	});
-	window.addEventListener('search-project-changed', (event) => {
-		scopeProject = event.detail.project_id;
-		activeProject = scopeProject;
-		scopeRevision++;
-		if (projectFilter) projectFilter.value = scopeProject;
-		currentConversationId = null;
-		currentChatResults = [];
-	});
-
-	// Welcome state — hide on first interaction
+	let activeProject = window.currentProjectId || '';
+	let scopeProject = activeProject;
+	let activeSend = null;
+	let activeHistory = null;
+	let historyList = null;
+	let olderMessages = null;
+	let interacted = false;
 	const chatWelcome = document.getElementById('chat-welcome');
-	function hideWelcome() {
-		if (chatWelcome) chatWelcome.classList.add('d-none');
+
+	function updateSendState() {
+		sendBtn.disabled = Boolean(activeSend || activeHistory);
 	}
-	function showWelcome() {
-		if (chatWelcome) chatWelcome.classList.remove('d-none');
+
+	function stopSend() {
+		if (!activeSend) return;
+		activeSend.controller.abort();
+		activeSend.pendingRow?.remove();
+		activeSend = null;
 	}
+
+	function stopHistory() {
+		if (!activeHistory) return;
+		activeHistory.control.disabled = false;
+		activeHistory = null;
+	}
+
+	function resetChat() {
+		interacted = true;
+		stopSend();
+		stopHistory();
+		updateSendState();
+		currentConversationId = null;
+		historyList = null;
+		olderMessages = null;
+		dismissChatResults();
+		messagesEl.replaceChildren();
+		if (chatWelcome) {
+			chatWelcome.classList.remove('d-none');
+			messagesEl.appendChild(chatWelcome);
+		}
+	}
+
+	function syncProject(fromPageEvent = false) {
+		const project = window.currentProjectId || '';
+		if (project === activeProject && (!fromPageEvent || project === scopeProject)) return;
+		activeProject = project;
+		scopeProject = project;
+		if (projectFilter) projectFilter.value = project;
+		resetChat();
+	}
+
+	projectFilter?.addEventListener('change', () => {
+		const project = window.currentProjectId || '';
+		if (activeProject === project && scopeProject === projectFilter.value) return;
+		activeProject = project;
+		scopeProject = projectFilter.value;
+		resetChat();
+	});
+	window.addEventListener('search-project-changed', () => syncProject(true));
 	chatWelcome?.querySelectorAll('.chat-example-btn').forEach((btn) => {
 		btn.addEventListener('click', () => {
+			syncProject();
+			if (activeSend || activeHistory) return;
 			input.value = btn.textContent;
-			resizeChatInput();
-			hideWelcome();
 			sendMessage();
 		});
 	});
-
-	// Close results panel — restore page content
 	closeResultsBtn?.addEventListener('click', dismissChatResults);
 
-	function addMessage(role, text) {
+	function renderAssistant(bubble, markdown) {
+		if (window.marked && window.DOMPurify?.isSupported) {
+			bubble.replaceChildren(window.DOMPurify.sanitize(window.marked.parse(markdown), {
+				ALLOWED_TAGS: ['a', 'b', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'li', 'ol', 'p', 'pre', 's', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
+				ALLOWED_ATTR: ['href', 'start', 'title'],
+				ALLOW_ARIA_ATTR: false,
+				ALLOW_DATA_ATTR: false,
+				RETURN_DOM_FRAGMENT: true,
+			}));
+		} else {
+			bubble.textContent = markdown;
+		}
+	}
+
+	function createMessage(role, text) {
 		const row = document.createElement('div');
 		row.className = `chat-msg-row ${role}`;
-
 		const bubble = document.createElement('div');
 		bubble.className = `chat-message ${role}`;
-		if (role === 'assistant' && window.marked) {
-			bubble.innerHTML = window.marked.parse(text);
-		} else {
-			bubble.textContent = text;
-		}
-
 		if (role === 'user') {
+			bubble.textContent = text;
 			row.innerHTML = makeAvatar(__user_name, 'xs');
 		} else {
+			renderAssistant(bubble, text);
 			row.appendChild(createAssistantAvatar());
 		}
 		row.appendChild(bubble);
-		var scrollBefore = messagesEl.scrollTop;
-		messagesEl.appendChild(row);
-		if (role === 'user') {
-			messagesEl.scrollTop = messagesEl.scrollHeight;
-		} else {
-			messagesEl.scrollTop = scrollBefore;
-		}
-		return bubble;
+		return row;
 	}
 
-	function createAssistantRow() {
-		const row = document.createElement('div');
-		row.className = 'chat-msg-row assistant';
-		row.appendChild(createAssistantAvatar());
-		const bubble = document.createElement('div');
-		bubble.className = 'chat-message assistant';
-		row.appendChild(bubble);
-		messagesEl.appendChild(row);
-		return bubble;
+	function addMessage(role, text) {
+		const scrollBefore = messagesEl.scrollTop;
+		messagesEl.appendChild(createMessage(role, text));
+		messagesEl.scrollTop = role === 'user' ? messagesEl.scrollHeight : scrollBefore;
 	}
 
 	async function sendMessage() {
+		syncProject();
 		const query = input.value.trim();
-		if (!query) return;
-		hideWelcome();
-
+		if (!query || activeSend || activeHistory) return;
+		interacted = true;
+		const request = { controller: new AbortController(), pendingRow: null };
+		activeSend = request;
+		const isCurrent = () => {
+			syncProject();
+			return activeSend === request;
+		};
+		updateSendState();
+		historyList?.remove();
+		historyList = null;
+		chatWelcome?.classList.add('d-none');
 		addMessage('user', query);
 		input.value = '';
 		resizeChatInput();
-		sendBtn.disabled = true;
 
-		// Show thinking indicator
 		const thinkingRow = document.createElement('div');
 		thinkingRow.className = 'chat-msg-row assistant';
 		thinkingRow.appendChild(createAssistantAvatar());
-		const thinkingBubble = document.createElement('div');
-		thinkingBubble.className = 'chat-message assistant';
-		thinkingBubble.innerHTML = '<span class="chat-thinking"><span>.</span><span>.</span><span>.</span></span>';
-		thinkingRow.appendChild(thinkingBubble);
+		const bubble = document.createElement('div');
+		bubble.className = 'chat-message assistant';
+		bubble.innerHTML = '<span class="chat-thinking"><span>.</span><span>.</span><span>.</span></span>';
+		thinkingRow.appendChild(bubble);
 		messagesEl.appendChild(thinkingRow);
+		request.pendingRow = thinkingRow;
 		messagesEl.scrollTop = messagesEl.scrollHeight;
 
 		try {
-			await projectFilterReady;
-			if (activeProject !== (window.currentProjectId || '')) {
-				activeProject = window.currentProjectId || '';
-				scopeProject = activeProject;
-				scopeRevision++;
-				projectFilter.value = scopeProject;
-				currentConversationId = null;
-				currentChatResults = [];
-			}
-			const projectId = scopeProject || undefined;
-			const requestScope = scopeRevision;
 			const body = {
 				query,
 				conversation_id: currentConversationId,
-				project_id: projectId,
+				project_id: scopeProject || undefined,
 				context_results: currentChatResults,
+				web_search: true,
 			};
-
 			const res = await fetch('/api/v1/chat/stream', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json', ...(typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode ? { 'X-Streamient-Demo': '1' } : {}) },
 				body: JSON.stringify(body),
+				signal: request.controller.signal,
 			});
+			if (!isCurrent()) return;
 			if (typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode && res.status === 410) {
 				window.location.href = '/dashboard?demo=false';
 				return;
 			}
-
 			if (res.status === 401 || (res.redirected && new URL(res.url).pathname.startsWith('/login'))) {
 				window.location.href = '/login';
 				return;
 			}
-
 			if (res.status === 429) {
-				let data = null;
-				try { data = await res.json(); } catch { /* non-JSON body */ }
-				thinkingRow.remove();
+				const data = await res.json().catch(() => null);
+				if (!isCurrent()) return;
 				let message = data?.error || 'Daily AI limit reached — please try again tomorrow.';
-				if (data?.code === 'AI_DAILY_LIMIT' && data?.upgrade_url) {
-					message += ` [View account limits](${data.upgrade_url})`;
-				}
-				addMessage('assistant', message);
+				if (data?.code === 'AI_DAILY_LIMIT' && data?.upgrade_url) message += ` [View account limits](${data.upgrade_url})`;
+				renderAssistant(bubble, message);
+				request.pendingRow = null;
 				return;
 			}
-
 			if (!res.ok || !res.body) {
-				let message = 'Stream request failed';
-				try {
-					const contentType = res.headers.get('Content-Type') || '';
-					if (contentType.includes('application/json')) {
-						const data = await res.json();
-						message = data?.error || message;
-					} else {
-						const text = await res.text();
-						if (text) message = text;
-					}
-				} catch {
-					// Keep generic fallback.
-				}
-				throw new Error(message);
+				const contentType = res.headers.get('Content-Type') || '';
+				const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+				throw new Error(data?.error || 'Stream request failed');
 			}
 
 			const reader = res.body.getReader();
 			const decoder = new TextDecoder();
-			let sseBuffer = '';
+			let buffer = '';
 			let markdown = '';
-			let bubble = null;
-			let currentEvent = '';
+			let terminal = null;
+			try {
+				while (!terminal) {
+					const { done, value } = await reader.read();
+					if (!isCurrent()) return;
+					if (done) throw new Error('The reply was interrupted. Please try again.');
 
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-
-				sseBuffer += decoder.decode(value, { stream: true });
-				const lines = sseBuffer.split('\n');
-				sseBuffer = lines.pop() || '';
-
-				for (const line of lines) {
-					if (line.startsWith('event: ')) {
-						currentEvent = line.slice(7).trim();
-					} else if (line.startsWith('data: ')) {
-						const payload = line.slice(6);
-						try {
-							const data = JSON.parse(payload);
-
-							if (requestScope !== scopeRevision) continue;
-							if (currentEvent === 'token') {
-								if (!bubble) {
-									thinkingRow.remove();
-									bubble = createAssistantRow();
-								}
-								markdown += data.text;
-								if (window.marked) {
-									bubble.innerHTML = window.marked.parse(markdown);
-								} else {
-									bubble.textContent = markdown;
-								}
-							} else if (currentEvent === 'done') {
-								if (data.conversation_id) {
-									currentConversationId = data.conversation_id;
-								}
-								if (data.conversation_reset) {
-									addMessage('assistant', 'Your previous chat thread expired, so I started a new conversation for this reply.');
-								}
-								if (data.search_filters) {
-									currentConversationId = null;
-									await window.__sections.search.open(data.search_filters);
-								} else if (data.results?.length && data.display_in === 'panel') {
-									renderResults(data.results, resultsList, resultsPanel);
-								}
-								if (data.action?.type === 'move_to_project' && data.action.failed_items?.length) {
-									const failed = new Set(data.action.failed_items.map((item) => `${item.type}:${item.id}`));
-									for (const card of resultsList.querySelectorAll('.chat-result-card')) {
-										if (!failed.has(card.dataset.recordKey)) card.remove();
-									}
-									currentChatResults = data.action.failed_items;
-								}
-								if (data.action?.completed) {
-									if (data.action.type === 'move_to_project') {
-										currentChatResults = [];
-										resultsPanel?.classList.add('d-none');
-										pageContent?.classList.remove('d-none');
-									}
-									addMessage('assistant', `✓ Action completed: ${data.action.type}`);
-								}
-							} else if (currentEvent === 'error') {
-								throw new Error(data.error || 'Stream error');
-							}
-						} catch (parseErr) {
-							if (currentEvent === 'error') throw parseErr;
+					buffer += decoder.decode(value, { stream: true });
+					const frames = buffer.split(/\r?\n\r?\n/);
+					buffer = frames.pop();
+					for (const frame of frames) {
+						const lines = frame.split(/\r?\n/);
+						const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+						if (!['token', 'done', 'error'].includes(event)) continue;
+						const payload = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+						const data = JSON.parse(payload);
+						if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('The reply could not be read.');
+						if (event === 'error') throw new Error(data.error || 'Stream error');
+						if (event === 'done') {
+							terminal = data;
+							break;
 						}
-						currentEvent = '';
+						if (typeof data.text !== 'string') throw new Error('The reply could not be read.');
+						markdown += data.text;
+						renderAssistant(bubble, markdown);
 					}
 				}
+			} finally {
+				void reader.cancel().catch(() => {});
+				reader.releaseLock();
 			}
 
-			// If no tokens were received, remove thinking indicator
-			if (!bubble) {
-				thinkingRow.remove();
+			if (!markdown) thinkingRow.remove();
+			request.pendingRow = null;
+			if (terminal.conversation_id) currentConversationId = terminal.conversation_id;
+			if (terminal.conversation_reset) addMessage('assistant', 'Your previous chat thread expired, so I started a new conversation for this reply.');
+			if (terminal.search_filters) currentConversationId = null;
+			if (olderMessages && olderMessages.conversationId !== currentConversationId) {
+				olderMessages.button.remove();
+				olderMessages = null;
 			}
+			if (!terminal.search_filters && terminal.results?.length && terminal.display_in === 'panel') renderResults(terminal.results, resultsList, resultsPanel);
+			if (terminal.action?.type === 'move_to_project' && terminal.action.failed_items?.length) {
+				const failed = new Set(terminal.action.failed_items.map((item) => `${item.type}:${item.id}`));
+				for (const card of resultsList.querySelectorAll('.chat-result-card')) {
+					if (!failed.has(card.dataset.recordKey)) card.remove();
+				}
+				currentChatResults = terminal.action.failed_items;
+			}
+			if (terminal.action?.completed) {
+				if (terminal.action.type === 'move_to_project') dismissChatResults();
+				addMessage('assistant', `✓ Action completed: ${terminal.action.type}`);
+			}
+			if (terminal.search_filters) await window.__sections.search.open(terminal.search_filters);
 		} catch (err) {
-			thinkingRow.remove();
+			if (!isCurrent()) return;
+			request.pendingRow?.remove();
 			addMessage('assistant', 'Error: ' + (err.message || 'Failed to send message'));
 		} finally {
-			sendBtn.disabled = false;
-			input.focus();
+			if (isCurrent()) {
+				activeSend = null;
+				updateSendState();
+				input.focus();
+			}
 		}
 	}
 
 	sendBtn.addEventListener('click', sendMessage);
 	input.addEventListener('input', resizeChatInput);
-	input.addEventListener('keydown', (e) => {
-		if (e.key === 'Enter' && !e.shiftKey) {
-			e.preventDefault();
+	input.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+			event.preventDefault();
 			sendMessage();
 		}
 	});
 	resizeChatInput();
+	clearBtn?.addEventListener('click', resetChat);
 
-	// New conversation
-	clearBtn?.addEventListener('click', () => {
-		currentConversationId = null;
-		currentChatResults = [];
-		messagesEl.innerHTML = '';
-		resultsPanel?.classList.add('d-none');
-		pageContent?.classList.remove('d-none');
-		showWelcome();
-		messagesEl.appendChild(chatWelcome);
-	});
-
-	// Conversation history
-	historyBtn?.addEventListener('click', async () => {
+	async function loadHistory(control, load, apply, errorMessage) {
+		syncProject();
+		if (control.disabled || !control.isConnected) return;
+		interacted = true;
+		stopSend();
+		stopHistory();
+		const request = { control };
+		activeHistory = request;
+		control.disabled = true;
+		updateSendState();
 		try {
-			currentChatResults = [];
-			resultsPanel?.classList.add('d-none');
-			pageContent?.classList.remove('d-none');
-			const res = await api('GET', '/chat/conversations?limit=10');
-			if (!res.conversations?.length) {
-				addMessage('assistant', 'No previous conversations.');
-				return;
-			}
-			messagesEl.innerHTML = '';
-			const header = document.createElement('div');
-			header.className = 'chat-message assistant';
-			header.innerHTML = '<strong>Recent conversations:</strong>';
-			messagesEl.appendChild(header);
-
-			res.conversations.forEach((c) => {
-				const item = document.createElement('div');
-				item.className = 'chat-history-item p-2 rounded mb-1';
-				item.style.cursor = 'pointer';
-				item.textContent = c.title || `Conversation ${c.conversation_id.slice(0, 8)}`;
-				item.addEventListener('click', async () => {
-					currentConversationId = c.conversation_id;
-					messagesEl.innerHTML = '';
-					try {
-						const msgRes = await api('GET', `/chat/conversations/${c.conversation_id}/messages`);
-						const messages = msgRes.messages || [];
-						if (messages.length) {
-							// Messages are oldest → newest; addMessage() appends, so render in order.
-							messages.forEach((m) => addMessage(m.role === 'user' ? 'user' : 'assistant', m.message));
-							messagesEl.scrollTop = messagesEl.scrollHeight;
-						} else {
-							addMessage('assistant', `Resumed conversation: ${c.title || c.conversation_id.slice(0, 8)}`);
-						}
-					} catch {
-						addMessage('assistant', `Resumed conversation: ${c.title || c.conversation_id.slice(0, 8)}`);
-					}
-				});
-				messagesEl.appendChild(item);
-			});
+			const data = await load();
+			syncProject();
+			if (activeHistory === request) apply(data);
 		} catch {
-			addMessage('assistant', 'Could not load conversations.');
+			syncProject();
+			if (activeHistory === request) showError(errorMessage);
+		} finally {
+			if (activeHistory === request) {
+				stopHistory();
+				updateSendState();
+			}
 		}
-	});
+	}
+
+	function historyRows(messages, seen) {
+		const rows = document.createDocumentFragment();
+		for (const { id, role, message } of messages) {
+			if (id && seen.has(id)) continue;
+			if (id) seen.add(id);
+			rows.appendChild(createMessage(role === 'user' ? 'user' : 'assistant', message));
+		}
+		return rows;
+	}
+
+	function showConversation(conversation, { messages, has_more }) {
+		const seen = new Set();
+		const rows = historyRows(messages, seen);
+		currentConversationId = conversation.conversation_id;
+		historyList = null;
+		olderMessages = null;
+		dismissChatResults();
+		messagesEl.replaceChildren(rows);
+		if (!messages.length) addMessage('assistant', 'There are no messages in this conversation.');
+		if (has_more) {
+			const button = document.createElement('button');
+			button.className = 'btn btn-sm btn-outline-secondary mb-2';
+			button.type = 'button';
+			button.textContent = 'Load older messages';
+			const paging = { button, conversationId: currentConversationId, page: 2 };
+			olderMessages = paging;
+			button.addEventListener('click', () => loadHistory(button, () => api('GET', `${conversation.path}?page=${paging.page}`), ({ messages, has_more }) => {
+				const rows = historyRows(messages, seen);
+				const previousHeight = messagesEl.scrollHeight;
+				const previousTop = messagesEl.scrollTop;
+				const overflowAnchor = messagesEl.style.overflowAnchor;
+				messagesEl.style.overflowAnchor = 'none';
+				button.after(rows);
+				paging.page++;
+				if (!has_more) {
+					button.remove();
+					olderMessages = null;
+				}
+				messagesEl.scrollTop = previousTop + messagesEl.scrollHeight - previousHeight;
+				messagesEl.style.overflowAnchor = overflowAnchor;
+			}, 'Could not load older messages.'));
+			messagesEl.prepend(button);
+		}
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	}
+
+	historyBtn?.addEventListener('click', () => loadHistory(historyBtn, () => api('GET', '/chat/conversations?limit=10'), ({ conversations }) => {
+		const list = document.createElement('div');
+		list.className = 'mb-3';
+		const header = document.createElement('strong');
+		header.textContent = conversations.length ? 'Recent conversations' : 'No previous conversations.';
+		list.appendChild(header);
+		for (const conversation of conversations) {
+			const item = document.createElement('button');
+			item.className = 'chat-history-item btn btn-sm btn-outline-secondary d-block text-start w-100 mt-1';
+			item.type = 'button';
+			item.textContent = conversation.title || `Conversation ${conversation.conversation_id.slice(0, 8)}`;
+			const path = `/chat/conversations/${encodeURIComponent(conversation.conversation_id)}/messages`;
+			item.addEventListener('click', () => loadHistory(item, () => api('GET', path), (data) => showConversation({ ...conversation, path }, data), 'Could not load this conversation.'));
+			list.appendChild(item);
+		}
+		historyList?.remove();
+		historyList = list;
+		messagesEl.prepend(list);
+		messagesEl.scrollTop = 0;
+	}, 'Could not load conversations.'));
 
 	if (typeof __streamient_demo_mode === 'boolean' && __streamient_demo_mode && __streamient_demo_scene?.name === 'search' && __streamient_demo_scene.path === window.location.pathname && __streamient_demo_scene.chat_query && !window.__streamientDemoChatSceneApplied) {
 		window.__streamientDemoChatSceneApplied = true;
-		Promise.resolve(projectFilterReady).then(() => {
-			if (projectFilter && __streamient_demo_scene.project_id) projectFilter.value = __streamient_demo_scene.project_id;
+		void projectFilterReady.then(() => {
+			syncProject();
+			if (interacted) return;
+			if (__streamient_demo_scene.project_id) scopeProject = __streamient_demo_scene.project_id;
+			if (projectFilter) projectFilter.value = scopeProject;
 			input.value = __streamient_demo_scene.chat_query;
-			resizeChatInput();
 			sendMessage();
 		});
 	}

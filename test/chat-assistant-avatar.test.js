@@ -18,7 +18,7 @@ describe('chat assistant avatar', () => {
 		const source = fs.readFileSync(new URL('../public/js/chat.js', import.meta.url), 'utf8');
 
 		assert.match(source, /assistantAvatarTemplate\.content\.cloneNode\(true\)/);
-		assert.equal(source.match(/appendChild\(createAssistantAvatar\(\)\)/g)?.length, 3);
+		assert.equal(source.match(/appendChild\(createAssistantAvatar\(\)\)/g)?.length, 2);
 		assert.doesNotMatch(source, />K<\/span>/);
 		assert.doesNotMatch(source, /background:#253055/);
 	});
