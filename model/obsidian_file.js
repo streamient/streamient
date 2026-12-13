@@ -28,6 +28,7 @@ const obsidianFileSchema = new mongoose.Schema({
 	trashed_at: { type: Date, default: null },
 }, { timestamps: true, read: 'secondaryPreferred' });
 
+obsidianFileSchema.index({ extraction_status: 1, in_trash: 1 });
 obsidianFileSchema.index({ host_id: 1, connection: 1, path: 1 }, { unique: true });
 obsidianFileSchema.index({ host_id: 1, project: 1, in_trash: 1, updatedAt: -1 });
 obsidianFileSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });

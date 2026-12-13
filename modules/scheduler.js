@@ -16,7 +16,7 @@ import { runEmailRetentionCleanup, runTrashRetentionCleanup } from '../services/
 import { cleanupOrphanedImportFiles, createNoteImportWorker, logImportWorkerError, recoverNoteImports } from '../services/note_import_service.js';
 import { startHelpmonksSignupSequenceWorker } from '../services/helpmonks_signup_sequence_service.js';
 import { cleanupOrphanedUploads } from '../services/obsidian_blob_service.js';
-import { cleanupObsidianRetention, createObsidianExtractionWorker } from '../services/obsidian_sync_service.js';
+import { cleanupObsidianRetention, createObsidianExtractionWorker, recoverObsidianExtractions } from '../services/obsidian_sync_service.js';
 import { syncProductUpdates } from '../services/product_update_service.js';
 import { createLogger } from './logger.js';
 import config from '../config.js';
@@ -150,6 +150,16 @@ export function startScheduler() {
 	if (config.obsidian.enabled) {
 		const obsidianExtractionWorker = createObsidianExtractionWorker();
 		obsidianExtractionWorker.start().catch((err) => log.error({ err }, 'Obsidian extraction worker failed'));
+		let recovering = false;
+		const recover = async () => {
+			if (recovering) return;
+			recovering = true;
+			try { await recoverObsidianExtractions(); }
+			catch (err) { log.error({ err }, 'Obsidian extraction recovery failed'); }
+			finally { recovering = false; }
+		};
+		void recover();
+		new Cron('*/2 * * * *', recover);
 	}
 
 	let crawlReindexRunning = false;

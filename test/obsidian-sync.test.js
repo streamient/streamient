@@ -27,6 +27,10 @@ test('validates Obsidian vault paths and content kinds', () => {
 	assert.equal(isExcludedVaultPath('.obsidian/plugins/x/data.json'), true);
 	assert.equal(isExcludedVaultPath('Notes/.private/secret.md'), true);
 	assert.equal(isExcludedVaultPath('Notes/Today.md'), false);
+	for (const title of ['.draft', '~plan', '  .hidden', '~offline copy']) {
+		for (const type of ['note', 'memory', 'url']) assert.equal(isExcludedVaultPath(syncTest.exportFilePath({ streamient_folder: 'Streamient' }, type, title)), false);
+	}
+	assert.throws(() => syncTest.exportFilePath({ streamient_folder: '.hidden' }, 'note', 'Today'), { code: 'path_excluded' });
 	assert.equal(vaultFileKind('Boards/Plan.canvas'), 'canvas');
 	assert.equal(vaultFileKind('Files/Plan.pdf'), 'document');
 	assert.throws(() => normalizeVaultPath('../../outside.md'));
@@ -390,6 +394,8 @@ test('applies newest-wins conflicts and keeps repeated operations idempotent', a
 
 	const duplicate = await syncTest.applyMutation(connection, 'user-1', { operation_id: 'older', operation: 'trash', file_id: file._id, path: file.path, base_revision: 1, modified_at: new Date(currentTime - 60_000), device_id: 'device-1' });
 	assert.equal(duplicate.duplicate, true);
+	assert.equal(duplicate.accepted, false);
+	assert.equal(createdChanges[0].accepted, false);
 	assert.equal(createdChanges.length, 1);
 
 	const newer = await syncTest.applyMutation(connection, 'user-1', { operation_id: 'newer', operation: 'trash', file_id: file._id, path: file.path, base_revision: 1, modified_at: new Date(currentTime + 60_000), device_id: 'device-2' });
@@ -397,6 +403,11 @@ test('applies newest-wins conflicts and keeps repeated operations idempotent', a
 	assert.equal(newer.conflict, true);
 	assert.equal(file.in_trash, true);
 	assert.equal(file.revision, 3);
+	assert.equal(createdChanges[1].accepted, true);
+	const winner = await syncTest.applyMutation(connection, 'user-1', { operation_id: 'newer' });
+	assert.equal(winner.duplicate, true);
+	assert.equal(winner.accepted, true);
+	assert.equal(winner.conflict, true);
 	assert.equal(createdChanges.length, 2);
 });
 

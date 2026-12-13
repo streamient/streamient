@@ -123,7 +123,7 @@ test('commitFileAtomic retries a lost revision and applies the storage delta onc
 	});
 	mock.method(mongoose.connection, 'transaction', async (callback) => callback(undefined));
 
-	const connection = { _id: 'conn', host_id: 'host', project: 'project', storage_bytes: 100, owner: 'owner' };
+	const connection = ObsidianConnection.hydrate({ _id: new mongoose.Types.ObjectId(), host_id: 'host', storage_bytes: 100, sequence: 0 });
 	const file = { ...structuredClone(persisted) };
 	const result = await syncTest.commitFileAtomic(connection, file, 'update', { blob: { _id: 'A', sha256: 'A', total_bytes: 5 }, modifiedAt: new Date(2000), source: 'obsidian', operationId: 'A' });
 
@@ -131,6 +131,8 @@ test('commitFileAtomic retries a lost revision and applies the storage delta onc
 	assert.equal(result.file.revision, 2);
 	assert.equal(persisted.blob, 'A');
 	assert.equal(connection.storage_bytes, 104, 'storage delta applied exactly once across the retry');
+	assert.equal(connection.isModified('storage_bytes'), false, 'device saves cannot overwrite the atomic charge');
+	assert.equal(connection.isModified('sequence'), false, 'device saves cannot overwrite the atomic cursor');
 });
 
 test('commitFileAtomic defers socket events to the committed attempt buffer', async () => {
@@ -195,4 +197,76 @@ test('buffered socket events are deferred to an active attempt buffer', async ()
 	assert.equal(buffer.length, 2);
 	assert.deepEqual(buffer[0], { hostId: 'host', event: 'obsidian:file-changed', payload: { id: 1 } });
 	assert.deepEqual(buffer[1], { hostId: 'host', event: 'counts:refresh', payload: { project: 'p' } });
+});
+
+test('the storage limit fences positive deltas on the connection write and permits shrinking a full vault', async () => {
+	const { default: config } = await import('../config.js');
+	const cap = config.obsidian.maxVaultBytes;
+	config.obsidian.maxVaultBytes = 100;
+	const session = {};
+	const file = { _id: 'file', connection: 'conn', host_id: 'host', path: 'a.png', size: 5, revision: 1, blob: 'old', sha256: 'old' };
+	const connection = { _id: 'conn', host_id: 'host', storage_bytes: 0 };
+	const publish = async (callback) => callback(session);
+	mock.method(ObsidianRevision, 'create', async (data) => data);
+	mock.method(ObsidianBlob, 'findOneAndUpdate', async () => null);
+	mock.method(ObsidianFile, 'findOneAndUpdate', async (_, update, opts) => {
+		assert.equal(opts.session, session);
+		return { ...file, ...update.$set };
+	});
+	const change = mock.method(ObsidianChange, 'create', async (data) => data);
+	mock.method(ObsidianConnection, 'findOneAndUpdate', async () => ({ sequence: 1 }));
+	mock.method(ObsidianConnection, 'updateOne', async (filter, update, opts) => {
+		assert.equal(opts.session, session);
+		if (update.$inc.storage_bytes > 0) {
+			assert.deepEqual(filter.storage_bytes, { $lte: 96 });
+			return { matchedCount: 0 };
+		}
+		assert.equal(filter.storage_bytes, undefined);
+		assert.equal(update.$inc.storage_bytes, -2);
+		return { matchedCount: 1 };
+	});
+	try {
+		await assert.rejects(syncTest.commitFileAtomic(connection, { ...file }, 'update', { blob: { _id: 'larger', total_bytes: 9 } }, publish), { status: 413, code: 'vault_too_large' });
+		assert.equal(change.mock.callCount(), 0);
+		assert.equal(connection.storage_bytes, 0);
+		connection.storage_bytes = 110;
+		await syncTest.commitFileAtomic(connection, { ...file }, 'update', { blob: { _id: 'smaller', total_bytes: 3 } }, publish);
+		assert.equal(connection.storage_bytes, 108);
+	} finally { config.obsidian.maxVaultBytes = cap; }
+});
+
+test('a failed occupied rename cannot commit the destination displacement first', async () => {
+	const source = { _id: 'source', connection: 'conn', host_id: 'host', path: 'a.png', revision: 1, modified_at: new Date(1), size: 0 };
+	const destination = { ...source, _id: 'destination', path: 'b.png', last_source: 'obsidian' };
+	const connection = { _id: 'conn', host_id: 'host', storage_bytes: 0 };
+	const sessions = [];
+	const changes = [];
+	const publish = async (callback) => {
+		const session = {};
+		sessions.push(session);
+		return callback(session);
+	};
+	mock.method(ObsidianChange, 'findOne', () => mockQuery(null));
+	mock.method(ObsidianFile, 'findOne', () => mockQuery({ ...source }));
+	mock.method(ObsidianFile, 'findOneAndUpdate', async (filter, update, options) => {
+		assert.equal(options.session, sessions[0]);
+		if (filter.path) return { ...destination };
+		if (filter._id === 'source') throw new Error('Source write failed');
+		assert.match(update.$set.path, /obsidian conflict/);
+		return { ...destination, ...update.$set };
+	});
+	mock.method(ObsidianConnection, 'findOneAndUpdate', async () => ({ sequence: 1 }));
+	mock.method(ObsidianConnection, 'updateOne', async (_, update, options) => {
+		assert.equal(options.session, sessions[0]);
+		return { matchedCount: 1 };
+	});
+	mock.method(ObsidianChange, 'create', async (rows, opts) => {
+		assert.equal(opts.session, sessions[0]);
+		changes.push(...rows);
+		return rows;
+	});
+	const mutation = { operation_id: 'rename', operation: 'rename', file_id: 'source', path: 'b.png', base_revision: 1, modified_at: new Date() };
+	await assert.rejects(syncTest.applyMutation(connection, 'user', mutation, 'obsidian', publish), /Source write failed/);
+	assert.equal(sessions.length, 1);
+	assert.equal(changes[0].file, 'destination');
 });

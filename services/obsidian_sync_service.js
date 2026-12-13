@@ -13,6 +13,7 @@ import mongoose, { queryForSave } from '../model/mongoose.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { ObsidianConnection } from '../model/obsidian_connection.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import { ObsidianChange } from '../model/obsidian_change.js';
@@ -254,8 +255,12 @@ function parsedMarkdown(raw, filePath) {
 	};
 }
 
-function safeFileName(value) {
-	return String(value || 'Untitled').replace(/[<>:"/\\|?*]/g, '_').trim().slice(0, 100) || 'Untitled';
+function exportFilePath(connection, type, title) {
+	const folder = type === 'memory' ? `${connection.streamient_folder}/Memories` : type === 'url' ? `${connection.streamient_folder}/URLs` : connection.streamient_folder;
+	const name = String(title || 'Untitled').replace(/[<>:"/\\|?*]/g, '_').trim().replace(/^[.~]/, '_$&').slice(0, 100) || 'Untitled';
+	const filePath = normalizeVaultPath(`${folder}/${name}.md`);
+	if (isExcludedVaultPath(filePath)) throw new ObsidianSyncError('Choose a project folder outside excluded vault paths.', 400, 'path_excluded');
+	return filePath;
 }
 
 function itemMarkdown(type, item, existingRaw = '') {
@@ -313,7 +318,9 @@ async function nextSequence(connection, session) {
 		{ returnDocument: 'after', session },
 	);
 	if (!updated) throw new ObsidianSyncError('Obsidian connection disappeared', 404, 'connection_not_found');
+	// Device and folder saves must never write our snapshot over concurrent counter increments.
 	connection.sequence = updated.sequence;
+	connection.unmarkModified?.('sequence');
 	return updated.sequence;
 }
 
@@ -350,6 +357,9 @@ async function removeOtherMarkdownProjections(file, retainedType, session) {
 		if (projection.type === retainedType || !file[projection.field]) continue;
 		const removed = await projection.Model.findOneAndDelete({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, session ? { session } : undefined);
 		if (!removed) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+		// The same vault file now owns the replacement projection. Only clean the old graph and index.
+		const type = projection.type === 'memory' ? 'memories' : 'notes';
+		await TrashCleanup.create([{ type, host_id: file.host_id, source_id: removed._id }], { session });
 		bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
 		file[projection.field] = null;
 	}
@@ -365,10 +375,23 @@ function staleRecord() {
 	return new ObsidianSyncError('Record changed. Read it again before editing.', 409, 'stale_record');
 }
 
+async function updateLinkedProjection(file, projection, data, session, expectedUpdatedAt) {
+	const filter = { _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } };
+	const options = { returnDocument: 'after', timestamps: false, session };
+	const record = await projection.Model.findOneAndUpdate(filter, { $inc: { __v: 0 } }, options);
+	if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+	if (data.url && new URL(record.url).href !== new URL(data.url).href) throw new ObsidianSyncError('Save the new address as a separate URL.', 409, 'url_address_change');
+	if (expectedUpdatedAt && (record.in_trash || record.updatedAt.getTime() !== Date.parse(expectedUpdatedAt))) throw staleRecord();
+	// Device clocks arbitrate file conflicts. Record versions must advance even for backdated uploads.
+	data.updatedAt = new Date(Math.max(Date.now(), record.updatedAt.getTime() + 1));
+	const updated = await projection.Model.findOneAndUpdate({ ...filter, updatedAt: record.updatedAt }, { $set: data }, options);
+	if (!updated) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+	return updated;
+}
+
 async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedAt) {
 	if (file.projection_detached) return null;
 	const parsed = parsedMarkdown(raw, file.path);
-	const now = file.modified_at || new Date();
 	const currentProjectionType = file.url ? 'url' : file.memory ? 'memory' : file.note ? 'note' : '';
 	if (expectedUpdatedAt && currentProjectionType !== parsed.type) throw staleRecord();
 	const changesUrlBoundary = Boolean(currentProjectionType) && (currentProjectionType === 'url') !== (parsed.type === 'url');
@@ -385,7 +408,7 @@ async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedA
 		in_trash: file.in_trash,
 		trashed_at: file.in_trash ? file.trashed_at || new Date() : null,
 		obsidian_source: { connection_id: file.connection, file_id: file._id },
-		updatedAt: now,
+		updatedAt: new Date(),
 	};
 	if (parsed.type === 'url') Object.assign(data, { url: parsed.url, normalized_url: normalizeUrl(parsed.url), description: parsed.body.trim() });
 	else if (parsed.type === 'memory') data.content = parsed.body.trim();
@@ -396,14 +419,7 @@ async function projectMarkdownFile(file, raw, ownerId, session, expectedUpdatedA
 	let record = null;
 	let created = false;
 	if (file[projection.field]) {
-		// Authoritative conditional write-return resolves the projection identity scoped to
-		// file and host, so a stale secondary null can never mint a duplicate projection.
-		record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, { $inc: { __v: 0 } }, { returnDocument: 'after', timestamps: false, session });
-		if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
-		if (parsed.type === 'url' && new URL(record.url).href !== new URL(parsed.url).href) throw new ObsidianSyncError('Save the new address as a separate URL.', 409, 'url_address_change');
-		if (expectedUpdatedAt && (record.in_trash || record.updatedAt.getTime() !== Date.parse(expectedUpdatedAt))) throw staleRecord();
-		record = await projection.Model.findOneAndUpdate({ _id: record._id, host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false }, updatedAt: record.updatedAt }, { $set: data }, { returnDocument: 'after', timestamps: false, session });
-		if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+		record = await updateLinkedProjection(file, projection, data, session, expectedUpdatedAt);
 	} else {
 		record = session ? (await projection.Model.create([data], { session }))[0] : await projection.Model.create(data);
 		file[projection.field] = record._id;
@@ -449,8 +465,7 @@ async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 		file.extraction_error = '';
 		for (const projection of MARKDOWN_PROJECTIONS) {
 			if (!file[projection.field]) continue;
-			const record = await projection.Model.findOneAndUpdate({ _id: file[projection.field], host_id: file.host_id, project: file.project, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }, { $set: { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false } }, session ? { session } : undefined);
-			if (!record) throw new ObsidianSyncError('The linked record changed or has an export pending. Synchronize again.', 409, 'projection_changed');
+			await updateLinkedProjection(file, projection, { in_trash: true, trashed_at: file.trashed_at || new Date(), is_indexed: false }, session);
 			bufferedEmit(file.host_id, `${projection.type}:deleted`, { _id: file[projection.field] });
 		}
 		file.is_indexed = file.kind === 'markdown';
@@ -480,9 +495,37 @@ async function updateProjection(file, ownerId, session, expectedUpdatedAt) {
 	file.is_indexed = false;
 }
 
-async function enqueueExtraction(file) {
-	if (file.extraction_status !== 'pending') return;
-	await MongoQueue.add(OBSIDIAN_EXTRACTION_QUEUE, { file_id: String(file._id), host_id: file.host_id }, { dedupKey: `${file._id}:${file.revision}`, maxAttempts: 3 });
+function extractionFilter(file) {
+	return { _id: file._id, host_id: file.host_id, revision: file.revision, blob: file.blob, in_trash: false };
+}
+
+function extractionError(file, err, session, retry = false) {
+	const filter = { ...extractionFilter(file), extraction_status: file.extraction_status };
+	const state = { extraction_status: retry ? file.extraction_status : 'failed', extraction_error: String(err?.message || err).slice(0, 1000), is_indexed: false };
+	return ObsidianFile.updateOne(filter, { $set: state }, { session });
+}
+
+async function enqueueExtraction(file, recover = false) {
+	if (!recover && file.extraction_status !== 'pending') return;
+	const dedupKey = `${file._id}:${file.revision}`;
+	try {
+		if (recover) {
+			const job = await MongoQueue.getJob(dedupKey, { queue: OBSIDIAN_EXTRACTION_QUEUE });
+			if (job?.status === 'processing' || job?.status === 'pending') return;
+			if (job?.status === 'failed') return extractionError(file, job.error || 'Extraction interrupted');
+		}
+		await MongoQueue.add(OBSIDIAN_EXTRACTION_QUEUE, { file_id: String(file._id), host_id: file.host_id, revision: file.revision }, { dedupKey, maxAttempts: 3, requeueCompleted: recover });
+	} catch (err) {
+		if (err.code === 'account_unavailable') return;
+		log.error({ err, file_id: file._id }, 'Obsidian file extraction queue failed');
+		// Keep the committed revision recoverable even when the queue is unavailable.
+		await extractionError(file, err, undefined, true).catch((error) => log.error({ error, file_id: file._id }, 'Obsidian extraction status update failed'));
+	}
+}
+
+export async function recoverObsidianExtractions() {
+	const files = ObsidianFile.find({ extraction_status: { $in: ['pending', 'processing'] }, in_trash: false, blob: { $ne: null } }).select('host_id revision blob extraction_status').lean().cursor();
+	for await (const file of files) await enqueueExtraction(file, true);
 }
 
 // Allocate the connection sequence and insert the change in one write-only transaction so a
@@ -504,6 +547,7 @@ async function recordChange(connection, file, operation, options = {}, session) 
 			source: options.source || file.last_source,
 			device_id: options.deviceId || file.last_device_id || '',
 			operation_id: options.operationId || crypto.randomUUID(),
+			accepted: options.accepted ?? true,
 			conflict: Boolean(options.conflict),
 			conflict_reason: options.conflictReason || '',
 			losing_revision: options.losingRevision || null,
@@ -528,9 +572,7 @@ async function commitFile(connection, file, operation, options, { session } = {}
 	if (options.returnRecord && (file.projection_detached || file.in_trash || String(file[options.itemType]) !== String(options.itemId))) throw staleRecord();
 	const baseRevision = file.revision;
 	const previousSize = file.size || 0;
-	const nextSize = options.blob ? options.blob.total_bytes : previousSize;
-	const projectedStorage = Number(connection.storage_bytes || 0) - previousSize + nextSize;
-	if (config.obsidian.maxVaultBytes && projectedStorage > config.obsidian.maxVaultBytes) throw new ObsidianSyncError('Vault exceeds the configured Streamient storage limit', 413, 'vault_too_large');
+	const previousBlob = file.blob || null;
 	const previousRevision = file.revision ? await preserveRevision(file, options.revisionReason || 'File updated', session) : null;
 	if (options.path) file.path = options.path;
 	if (options.blob) {
@@ -572,13 +614,13 @@ async function commitFile(connection, file, operation, options, { session } = {}
 		if (!acknowledged.matchedCount) throw staleRecord();
 	}
 
-	// Atomic conditional file publication: the observed revision is the fence. A concurrent
-	// writer that already advanced the revision loses here and its whole transaction rolls back.
+	// Retention can release the blob without publishing a file change. Fence both values
+	// so a stale writer cannot restore the old bytes without charging storage again.
 	if (file.isNew) {
 		await file.save(session ? { session } : undefined);
 	} else {
 		const published = await ObsidianFile.findOneAndUpdate(
-			{ _id: file._id, connection: connection._id, host_id: connection.host_id, revision: baseRevision },
+			{ _id: file._id, connection: connection._id, host_id: connection.host_id, revision: baseRevision, blob: previousBlob },
 			{ $set: fileDelta(file) },
 			{ returnDocument: 'after', timestamps: false, session },
 		);
@@ -586,16 +628,17 @@ async function commitFile(connection, file, operation, options, { session } = {}
 		Object.assign(file, published.toObject ? published.toObject() : published);
 	}
 
-	if (!session) {
-		await enqueueExtraction(file).catch(async (err) => {
-			log.error({ err, file_id: file._id }, 'Obsidian file extraction queue failed');
-			await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $set: { extraction_status: 'failed', extraction_error: err.message || String(err), is_indexed: false } }, { timestamps: false });
-		});
-	}
 	const storageDelta = (file.size || 0) - previousSize;
 	const updates = { $set: { last_synced_at: new Date(), last_sync_status: 'success', last_sync_error: '', sync_requested_at: null } };
+	const filter = { _id: connection._id, host_id: connection.host_id };
+	if (storageDelta > 0 && config.obsidian.maxVaultBytes) filter.storage_bytes = { $lte: config.obsidian.maxVaultBytes - storageDelta };
 	if (storageDelta) updates.$inc = { storage_bytes: storageDelta };
-	await ObsidianConnection.updateOne({ _id: connection._id, host_id: connection.host_id }, updates, session ? { session } : undefined);
+	if (options.conflict && options.countConflict) updates.$inc = { ...updates.$inc, conflict_count: 1 };
+	const charged = await ObsidianConnection.updateOne(filter, updates, { session });
+	if (charged.matchedCount === 0) {
+		if (filter.storage_bytes) throw new ObsidianSyncError('Vault exceeds the configured Streamient storage limit', 413, 'vault_too_large');
+		throw new ObsidianSyncError('Obsidian connection disappeared', 404, 'connection_not_found');
+	}
 	const change = await recordChange(connection, file, operation, { ...options, losingRevision: options.conflict ? previousRevision?._id : null }, session);
 	bufferedEmit(connection.host_id, 'obsidian:file-changed', publicChange(change));
 	bufferedEmit(connection.host_id, 'counts:refresh', { project: String(connection.project) });
@@ -633,29 +676,35 @@ async function withProjectGate(connection, persist) {
 	}
 }
 
-// Commit a file publication atomically inside one write-only transaction, buffering socket
-// events per attempt and flushing only after a successful commit. A concurrent writer that
-// advances the revision aborts the attempt; the caller reloads authoritatively and retries.
+// Restore the source snapshot for every transaction retry. Resolve the destination
+// again in that transaction, so a failed rename cannot displace another file.
+async function publishFile(connection, file, operation, options, publish) {
+	const original = { note: null, memory: null, url: null, ...fileDelta(file) };
+	const wasNew = file.isNew;
+	const { result, buffer, displaced } = await publish(async (session) => {
+		Object.assign(file, original);
+		file.isNew = wasNew;
+		const buffer = [];
+		return emitBuffer.run(buffer, async () => {
+			const attempt = { ...options };
+			const displaced = operation === 'rename' ? await resolveRenamePath(connection, file, attempt, session) : null;
+			const result = await commitFile(connection, file, operation, attempt, { session });
+			return { result, buffer, displaced };
+		});
+	});
+	for (const entry of buffer) emitToTenant(entry.hostId, entry.event, entry.payload);
+	connection.storage_bytes = Math.max(0, Number(connection.storage_bytes || 0) + result.storageDelta);
+	connection.unmarkModified?.('storage_bytes');
+	if (displaced) await enqueueExtraction(displaced);
+	await enqueueExtraction(file);
+	return result;
+}
+
 async function commitFileAtomic(connection, file, operation, options, publish = plainTransaction) {
 	let attempt = 0;
 	while (true) {
-		const original = { note: null, memory: null, url: null, ...fileDelta(file) };
-		const wasNew = file.isNew;
 		try {
-			const { result, buffer } = await publish(async (session) => {
-				Object.assign(file, original);
-				file.isNew = wasNew;
-				const buffer = [];
-				const result = await emitBuffer.run(buffer, () => commitFile(connection, file, operation, options, { session }));
-				return { result, buffer };
-			});
-			for (const entry of buffer) emitToTenant(entry.hostId, entry.event, entry.payload);
-			connection.storage_bytes = Math.max(0, Number(connection.storage_bytes || 0) + result.storageDelta);
-			if (file.extraction_status === 'pending') await enqueueExtraction(file).catch(async (err) => {
-				log.error({ err, file_id: file._id }, 'Obsidian file extraction queue failed');
-				await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $set: { extraction_status: 'failed', extraction_error: err.message || String(err), is_indexed: false } }, { timestamps: false });
-			});
-			return result;
+			return await publishFile(connection, file, operation, options, publish);
 		} catch (err) {
 			// A purge must recheck the binding on retry, never follow a replacement projection.
 			if (options.purge || !(err instanceof ObsidianFileRevisionLostError)) throw err;
@@ -690,24 +739,31 @@ function conflictPath(value, source) {
 	return `${stem} (${source} conflict ${suffix})${extension}`;
 }
 
-async function resolveRenamePath(connection, file, requestedPath, modifiedAt, options, publish = plainTransaction) {
-	const collision = await queryForSave(ObsidianFile.findOne({ connection: connection._id, host_id: connection.host_id, path: requestedPath, _id: { $ne: file._id } }));
-	if (!collision) return { path: requestedPath, conflict: false };
-	await ObsidianConnection.updateOne({ _id: connection._id, host_id: connection.host_id }, { $inc: { conflict_count: 1 } });
-	if (modifiedAt.getTime() <= new Date(collision.modified_at).getTime()) return { path: conflictPath(requestedPath, options.source), conflict: true };
-	const previousPath = collision.path;
-	await commitFileAtomic(connection, collision, 'rename', {
-		path: conflictPath(requestedPath, collision.last_source),
-		modifiedAt,
+async function resolveRenamePath(connection, file, options, session) {
+	const collision = await ObsidianFile.findOneAndUpdate(
+		{ connection: connection._id, host_id: connection.host_id, path: options.path, _id: { $ne: file._id } },
+		{ $inc: { revision: 0 } },
+		{ returnDocument: 'after', timestamps: false, session },
+	);
+	if (!collision) return null;
+	options.conflict = true;
+	options.conflictReason = 'Another file claimed the requested path';
+	if (options.modifiedAt.getTime() <= new Date(collision.modified_at).getTime()) {
+		options.path = conflictPath(options.path, options.source);
+		return null;
+	}
+	await commitFile(connection, collision, 'rename', {
+		path: conflictPath(options.path, collision.last_source),
+		modifiedAt: options.modifiedAt,
 		source: options.source,
 		deviceId: options.deviceId,
 		operationId: `${options.operationId}:collision`,
-		previousPath,
+		previousPath: collision.path,
 		revisionReason: 'Rename path collision',
 		conflict: true,
 		conflictReason: 'Another file claimed this path',
-	}, publish);
-	return { path: requestedPath, conflict: true };
+	}, { session });
+	return collision;
 }
 
 async function recordLosingConflict(connection, file, mutation, blob, modifiedAt, source, deviceId, reason = 'Current file is newer') {
@@ -732,6 +788,7 @@ async function recordLosingConflict(connection, file, mutation, blob, modifiedAt
 		source,
 		deviceId,
 		operationId: mutation.operation_id,
+		accepted: false,
 		previousPath: mutation.path && mutation.path !== file.path ? mutation.path : '',
 		conflict: true,
 		conflictReason: reason,
@@ -746,7 +803,7 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 	const previous = await ObsidianChange.findOne({ connection: connection._id, host_id: connection.host_id, operation_id: operationId }).lean();
 	if (previous) {
 		const existingFile = await ObsidianFile.findOne({ _id: previous.file, host_id: connection.host_id }).lean();
-		return { accepted: !previous.conflict, duplicate: true, conflict: previous.conflict, file: publicFile(existingFile), change: publicChange(previous) };
+		return { accepted: previous.accepted ?? (!previous.conflict || previous.operation === 'rename' || previous.conflict_reason === 'Incoming file is newer'), duplicate: true, conflict: previous.conflict, file: publicFile(existingFile), change: publicChange(previous) };
 	}
 	const operation = String(mutation.operation || 'update');
 	if (!['create', 'update', 'rename', 'trash', 'restore'].includes(operation)) throw new ObsidianSyncError('Unsupported sync operation', 400, 'invalid_operation');
@@ -759,7 +816,6 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 	let blob = null;
 	if (['create', 'update', 'restore'].includes(operation) && mutation.upload_id) blob = await uploadBlobForMutation(connection, userId, mutation.upload_id);
 	if (['create', 'update'].includes(operation) && !blob) throw new ObsidianSyncError('File content upload required', 400, 'upload_required');
-	if (file?.projection_detached) return recordLosingConflict(connection, file, mutation, blob, modifiedAt, source, deviceId, 'The linked record moved to another project');
 	if (!file) {
 		file = new ObsidianFile({
 			connection: connection._id,
@@ -777,17 +833,11 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 	const baseRevision = Number(mutation.base_revision || 0);
 	let attempt = 0;
 	while (true) {
+		if (file.projection_detached) return recordLosingConflict(connection, file, { ...mutation, operation_id: operationId }, blob, modifiedAt, source, deviceId, 'The linked record moved to another project');
 		if (file.revision && baseRevision !== file.revision && modifiedAt.getTime() <= new Date(file.modified_at).getTime()) {
 			return recordLosingConflict(connection, file, { ...mutation, operation, operation_id: operationId }, blob, modifiedAt, source, deviceId);
 		}
-		if (file.revision && baseRevision !== file.revision) await ObsidianConnection.updateOne({ _id: connection._id, host_id: connection.host_id }, { $inc: { conflict_count: 1 } });
-		const previousPath = file.path;
-		let renameConflict = false;
-		if (operation === 'rename') {
-			const rename = await resolveRenamePath(connection, file, requestedPath, modifiedAt, { source, deviceId, operationId }, publish);
-			requestedPath = rename.path;
-			renameConflict = rename.conflict;
-		}
+		const conflict = file.revision > 0 && baseRevision !== file.revision;
 		const commitOptions = {
 			path: requestedPath,
 			blob,
@@ -795,28 +845,14 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 			source,
 			deviceId,
 			operationId,
-			previousPath: operation === 'rename' ? previousPath : '',
-			revisionReason: baseRevision !== file.revision ? 'Won newest-wins conflict' : 'File updated',
-			conflict: renameConflict || file.revision > 0 && baseRevision !== file.revision,
-			conflictReason: renameConflict ? 'Another file claimed the requested path' : file.revision > 0 && baseRevision !== file.revision ? 'Incoming file is newer' : '',
+			previousPath: operation === 'rename' ? file.path : '',
+			revisionReason: conflict ? 'Won newest-wins conflict' : 'File updated',
+			conflict,
+			countConflict: true,
+			conflictReason: conflict ? 'Incoming file is newer' : '',
 		};
-		const original = { note: null, memory: null, url: null, ...fileDelta(file) };
-		const wasNew = file.isNew;
 		try {
-			const { result, buffer } = await publish(async (session) => {
-				Object.assign(file, original);
-				file.isNew = wasNew;
-				const buffer = [];
-				const result = await emitBuffer.run(buffer, () => commitFile(connection, file, operation === 'create' && file.revision ? 'update' : operation, commitOptions, { session }));
-				return { result, buffer };
-			});
-			for (const entry of buffer) emitToTenant(entry.hostId, entry.event, entry.payload);
-			connection.storage_bytes = Math.max(0, Number(connection.storage_bytes || 0) + result.storageDelta);
-			// Extraction enqueue runs after a committed transaction so its queue writes never survive a rollback.
-			if (file.extraction_status === 'pending') await enqueueExtraction(file).catch(async (err) => {
-				log.error({ err, file_id: file._id }, 'Obsidian file extraction queue failed');
-				await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $set: { extraction_status: 'failed', extraction_error: err.message || String(err), is_indexed: false } }, { timestamps: false });
-			});
+			const result = await publishFile(connection, file, operation === 'create' && file.revision ? 'update' : operation, commitOptions, publish);
 			return { accepted: true, conflict: Boolean(result.change.conflict), file: publicFile(result.file), change: publicChange(result.change) };
 		} catch (err) {
 			if (!(err instanceof ObsidianFileRevisionLostError)) throw err;
@@ -831,8 +867,7 @@ async function applyMutation(connection, userId, mutation, source = 'obsidian', 
 }
 
 async function exportProjectItem(connection, type, item, options = {}, publish = plainTransaction) {
-	const folder = type === 'memory' ? `${connection.streamient_folder}/Memories` : type === 'url' ? `${connection.streamient_folder}/URLs` : connection.streamient_folder;
-	const filePath = `${folder}/${safeFileName(item.title)}.md`;
+	const filePath = exportFilePath(connection, type, item.title);
 	const file = new ObsidianFile({
 		connection: connection._id,
 		project: connection.project,
@@ -1229,9 +1264,9 @@ export async function reconcileManifest(userId, hostId, connectionId, data) {
 	if (data.preview === true) {
 		const [notes, memories, urls] = await pendingProjectItems(connection);
 		previewExports = [
-			...notes.map((note) => ({ action: 'download', path: `${connection.streamient_folder}/${safeFileName(note.title)}.md`, size: Buffer.byteLength(itemMarkdown('note', note)), preview: true })),
-			...memories.map((memory) => ({ action: 'download', path: `${connection.streamient_folder}/Memories/${safeFileName(memory.title)}.md`, size: Buffer.byteLength(itemMarkdown('memory', memory)), preview: true })),
-			...urls.map((url) => ({ action: 'download', path: `${connection.streamient_folder}/URLs/${safeFileName(url.title)}.md`, size: Buffer.byteLength(itemMarkdown('url', url)), preview: true })),
+			...notes.map((note) => ({ action: 'download', path: exportFilePath(connection, 'note', note.title), size: Buffer.byteLength(itemMarkdown('note', note)), preview: true })),
+			...memories.map((memory) => ({ action: 'download', path: exportFilePath(connection, 'memory', memory.title), size: Buffer.byteLength(itemMarkdown('memory', memory)), preview: true })),
+			...urls.map((url) => ({ action: 'download', path: exportFilePath(connection, 'url', url.title), size: Buffer.byteLength(itemMarkdown('url', url)), preview: true })),
 		];
 	} else {
 		const lock = await acquireManifestLock(connection._id);
@@ -1418,9 +1453,16 @@ export async function cleanupObsidianRetention(now = new Date()) {
 	const cutoff = new Date(now.getTime() - OBSIDIAN_REVISION_RETENTION_MS);
 	let purgedFiles = 0;
 	for (const markdown of [true, false]) while (true) {
-		const file = await ObsidianFile.findOneAndUpdate({ kind: markdown ? 'markdown' : { $ne: 'markdown' }, in_trash: true, trashed_at: { $lte: cutoff }, blob: { $ne: null } }, { $set: { blob: null, sha256: '', size: 0, text_content: '', extraction_status: 'not_needed', extraction_error: '', is_indexed: markdown } }, { returnDocument: 'before', timestamps: false }).lean();
-		if (!file) break;
-		if (file.size) await ObsidianConnection.updateOne({ _id: file.connection, host_id: file.host_id }, { $inc: { storage_bytes: -file.size } });
+		const purged = await plainTransaction(async (session) => {
+			const file = await ObsidianFile.findOneAndUpdate({ kind: markdown ? 'markdown' : { $ne: 'markdown' }, in_trash: true, trashed_at: { $lte: cutoff }, blob: { $ne: null } }, { $set: { blob: null, sha256: '', size: 0, text_content: '', extraction_status: 'not_needed', extraction_error: '', is_indexed: markdown } }, { session, returnDocument: 'before', timestamps: false }).lean();
+			if (!file) return false;
+			if (file.size) {
+				const released = await ObsidianConnection.updateOne({ _id: file.connection, host_id: file.host_id }, { $inc: { storage_bytes: -file.size } }, { session });
+				if (!released.matchedCount) throw new ObsidianSyncError('Obsidian connection disappeared', 404, 'connection_not_found');
+			}
+			return true;
+		});
+		if (!purged) break;
 		purgedFiles++;
 	}
 	await ObsidianRevision.deleteMany({ expires_at: { $lte: now } });
@@ -1429,35 +1471,34 @@ export async function cleanupObsidianRetention(now = new Date()) {
 	return { purged_files: purgedFiles, deleted_blobs: 0 };
 }
 
-export async function processObsidianExtraction(fileId, hostId, { signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
+export async function processObsidianExtraction(fileId, hostId, { data, signal, assertOwnership, isOwner, withOwnership = (callback) => callback(undefined) } = {}) {
 	signal?.throwIfAborted();
+	// A legacy job has no revision. Recovery will enqueue the current revision after it finishes.
+	if (data && data.revision === undefined) return null;
 	const releaseAccountWork = await acquireTenantWork(hostId);
 	try {
-	const file = await queryForSave(ObsidianFile.findOne({ _id: fileId, host_id: hostId, in_trash: false }));
-	if (!file || !file.blob || !['canvas', 'base', 'document'].includes(file.kind)) return null;
-	await requireActiveProject(hostId, file.project);
-	file.extraction_status = 'processing';
-	file.extraction_error = '';
-	await withOwnership((session) => ObsidianFile.updateOne({ _id: file._id, host_id: hostId, blob: file.blob }, { $set: { extraction_status: file.extraction_status, extraction_error: file.extraction_error } }, { session }));
-	try {
-		const blob = await ObsidianBlob.findOne({ _id: file.blob, host_id: hostId }).lean();
-		if (!blob) throw new Error('Synchronized blob not found');
-		file.text_content = await extractFileText(file, blob, signal);
-		signal?.throwIfAborted();
-		await assertOwnership?.();
-		file.extraction_status = 'complete';
-		file.extraction_error = '';
-		file.is_indexed = false;
-		await withOwnership((session) => ObsidianFile.updateOne({ _id: file._id, host_id: hostId, blob: file.blob }, { $set: { text_content: file.text_content, extraction_status: file.extraction_status, extraction_error: file.extraction_error, is_indexed: false } }, { session }));
-		return file;
-	} catch (err) {
-		if (isOwner && !await isOwner()) throw err;
-		file.extraction_status = 'failed';
-		file.extraction_error = String(err?.message || err).slice(0, 1000);
-		file.is_indexed = false;
-		await withOwnership((session) => ObsidianFile.updateOne({ _id: file._id, host_id: hostId, blob: file.blob }, { $set: { extraction_status: file.extraction_status, extraction_error: file.extraction_error, is_indexed: false } }, { session }), { allowAborted: true });
-		throw err;
-	}
+		const filter = { _id: fileId, host_id: hostId, in_trash: false, extraction_status: { $in: ['pending', 'processing', 'failed'] } };
+		if (data) filter.revision = data.revision;
+		const file = await ObsidianFile.findOne(filter).lean();
+		if (!file || !file.blob || !['canvas', 'base', 'document'].includes(file.kind)) return null;
+		await requireActiveProject(hostId, file.project);
+		const claimed = await withOwnership((session) => ObsidianFile.updateOne({ ...extractionFilter(file), extraction_status: filter.extraction_status }, { $set: { extraction_status: 'processing', extraction_error: '' } }, { session }));
+		if (!claimed.matchedCount) return null;
+		file.extraction_status = 'processing';
+		try {
+			const blob = await ObsidianBlob.findOne({ _id: file.blob, host_id: hostId }).lean();
+			if (!blob) throw new Error('Synchronized blob not found');
+			const text = await extractFileText(file, blob, signal);
+			signal?.throwIfAborted();
+			await assertOwnership?.();
+			const state = { text_content: text, extraction_status: 'complete', extraction_error: '', is_indexed: false };
+			const completed = await withOwnership((session) => ObsidianFile.updateOne({ ...extractionFilter(file), extraction_status: 'processing' }, { $set: state }, { session }));
+			return completed.matchedCount ? { ...file, ...state } : null;
+		} catch (err) {
+			if (isOwner && !await isOwner()) throw err;
+			await withOwnership((session) => extractionError(file, err, session), { allowAborted: true });
+			throw err;
+		}
 	} finally { await releaseAccountWork(); }
 }
 
@@ -1470,4 +1511,4 @@ export async function deleteObsidianHostDirectory(hostId) {
 	for (const area of ['blobs', 'uploads', 'server', 'extract']) await rm(path.resolve(config.obsidian.vaultsDir, area, String(hostId)), { recursive: true, force: true });
 }
 
-export const __test = { pendingProjectQuery, normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };
+export const __test = { exportFilePath, pendingProjectQuery, normalizedModifiedAt, parsedMarkdown, itemMarkdown, projectMarkdownFile, commitFile, commitFileAtomic, bufferedEmit, emitBuffer, recordChange, nextSequence, renderCanonicalMarkdown, canvasText, conflictPath, publicFile, publicChange, applyMutation, normalizeSyncScope, pathInSyncScope, summarizeActions, registerDeviceOnConnection, reconcileManifestEntries, scopeMongoFilter };

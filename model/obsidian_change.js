@@ -14,6 +14,7 @@ const obsidianChangeSchema = new mongoose.Schema({
 	source: { type: String, enum: ['obsidian', 'streamient'], required: true },
 	device_id: { type: String, default: '' },
 	operation_id: { type: String, required: true },
+	accepted: Boolean,
 	conflict: { type: Boolean, default: false },
 	conflict_reason: { type: String, default: '' },
 	losing_revision: { type: mongoose.Schema.Types.ObjectId, ref: 'ObsidianRevision', default: null },

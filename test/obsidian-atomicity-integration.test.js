@@ -14,7 +14,7 @@ import { ObsidianUpload } from '../model/obsidian_upload.js';
 import { ObsidianRevision } from '../model/obsidian_revision.js';
 import { ObsidianChange } from '../model/obsidian_change.js';
 import { ObsidianBlob } from '../model/obsidian_blob.js';
-import { applyMutations, syncStreamientItem, deleteObsidianHostDirectory, __test as syncTest } from '../services/obsidian_sync_service.js';
+import { applyMutations, syncStreamientItem, cleanupObsidianRetention, deleteObsidianHostDirectory, __test as syncTest } from '../services/obsidian_sync_service.js';
 import { storeBuffer } from '../services/obsidian_blob_service.js';
 
 // Isolated Mongo regression for concurrent public mutations, Streamient-side edits, and
@@ -80,6 +80,49 @@ test('concurrent Obsidian mutations and Streamient edits stay atomic', { skip: p
 		assert.ok(winner?.updatedAt > storedNote.updatedAt, edits.map((edit) => edit.reason?.stack || edit.value?.updatedAt).join('\n'));
 		assert.match(winner.markdown_content, /^# (Left|Right)$/);
 		assert.equal(edits.find((edit) => edit.status === 'rejected')?.reason.code, 'stale_record');
+	});
+
+	await t.test('occupied renames publish both changes together and replay the winner', async () => {
+		const [source, target] = await ObsidianFile.create(['A.png', 'B.png'].map((path) => ({ connection: connection._id, project: project._id, host_id: hostId, path, kind: 'image', revision: 1, modified_at: new Date(Date.now() - 60_000) })));
+		const mutation = { operation_id: 'occupied', operation: 'rename', file_id: source._id, path: target.path, base_revision: 1, modified_at: new Date() };
+		const run = () => applyMutations(user._id, hostId, connection._id, { mutations: [mutation] });
+		const { results: [winner] } = await run();
+		assert.equal(winner.accepted, true);
+		assert.equal(winner.conflict, true);
+		assert.equal(winner.file.path, 'B.png');
+		const { results: [retry] } = await run();
+		assert.equal(retry.duplicate, true);
+		assert.equal(retry.accepted, true);
+		const changes = await ObsidianChange.find({ host_id: hostId, operation_id: { $in: ['occupied', 'occupied:collision'] } }).sort({ sequence: 1 }).lean();
+		assert.equal(changes.length, 2);
+		assert.equal(String(changes[0].file), String(target._id));
+		assert.match(changes[0].path, /obsidian conflict/);
+		assert.equal(String(changes[1].file), String(source._id));
+		assert.equal(changes[1].sequence, changes[0].sequence + 1);
+	});
+
+	await t.test('competing uploads cannot overbook storage and retention releases the winning charge once', async (t) => {
+		const limit = config.obsidian.maxVaultBytes;
+		t.after(() => { config.obsidian.maxVaultBytes = limit; });
+		const current = () => ObsidianConnection.findOneAndUpdate({ _id: connection._id }, { $inc: { storage_bytes: 0 } }, { timestamps: false, returnDocument: 'after' }).lean();
+		const snapshot = await current();
+		const blob = await storeBuffer(hostId, Buffer.from('last'), 'image/png');
+		config.obsidian.maxVaultBytes = snapshot.storage_bytes + blob.total_bytes;
+		const paths = ['Quota1.png', 'Quota2.png'];
+		const outcomes = await Promise.allSettled(paths.map((path) => {
+			const file = new ObsidianFile({ connection: connection._id, project: project._id, host_id: hostId, path, kind: 'image', modified_at: new Date() });
+			return syncTest.commitFileAtomic({ ...snapshot }, file, 'create', { blob, source: 'obsidian', modifiedAt: new Date(), operationId: path });
+		}));
+		const winners = outcomes.filter((result) => result.status === 'fulfilled');
+		assert.equal(winners.length, 1, outcomes.map((result) => result.reason?.stack).join('\n'));
+		assert.equal(outcomes.find((result) => result.status === 'rejected').reason.code, 'vault_too_large');
+		assert.equal((await current()).storage_bytes, config.obsidian.maxVaultBytes);
+		assert.equal(await ObsidianFile.countDocuments({ connection: connection._id, path: { $in: paths } }), 1);
+		assert.equal(await ObsidianChange.countDocuments({ connection: connection._id, operation_id: { $in: paths } }), 1);
+		await ObsidianFile.updateOne({ _id: winners[0].value.file._id }, { $set: { in_trash: true, trashed_at: new Date(0) } });
+		assert.equal((await cleanupObsidianRetention()).purged_files, 1);
+		assert.equal((await cleanupObsidianRetention()).purged_files, 0);
+		assert.equal((await current()).storage_bytes, snapshot.storage_bytes);
 	});
 
 	await t.test('concurrent change allocations produce unique contiguous sequences', async () => {

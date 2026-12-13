@@ -8,6 +8,7 @@ import { afterEach, describe, it, mock } from 'node:test';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { ObsidianBlob } from '../model/obsidian_blob.js';
 import { ObsidianConnection } from '../model/obsidian_connection.js';
 import { ObsidianChange } from '../model/obsidian_change.js';
@@ -106,4 +107,49 @@ it('finds pending linked exports including trash and rejects superseded acknowle
 		return { matchedCount: 0 };
 	});
 	await assert.rejects(syncTest.commitFile(connection, file, 'trash', { itemType: 'note', itemId: 'record', exportToken: 'older', updateRecord: false }, { session }), { code: 'stale_record' });
+});
+
+it('advances a linked projection version despite repeated or older device timestamps', async () => {
+	const file = { _id: 'file', host_id: 'tenant', project: 'project', note: 'note', path: 'Draft.md', modified_at: new Date(1) };
+	const initial = new Date(Date.now() + 60_000);
+	let record = { _id: 'note', updatedAt: initial };
+	mock.method(Note, 'findOneAndUpdate', async (filter, update, options) => {
+		if (update.$inc) return record;
+		assert.equal(options.timestamps, false);
+		assert.equal(filter.updatedAt, record.updatedAt);
+		record = { ...record, ...update.$set };
+		return record;
+	});
+	await syncTest.emitBuffer.run([], async () => {
+		const first = await syncTest.projectMarkdownFile(file, 'First', 'owner');
+		const second = await syncTest.projectMarkdownFile(file, 'Second', 'owner');
+		assert.ok(first.updatedAt > initial);
+		assert.ok(second.updatedAt > first.updatedAt);
+		assert.equal(file.modified_at.getTime(), 1);
+		await assert.rejects(syncTest.projectMarkdownFile(file, 'Stale', 'owner', undefined, first.updatedAt.toISOString()), { code: 'stale_record' });
+	});
+});
+
+it('queues cleanup of a replaced Markdown record in the projection transaction without purging its file', async () => {
+	const receipts = [];
+	const session = {};
+	mock.method(TrashCleanup, 'create', async ([row], opts) => { assert.equal(opts.session, session); receipts.push(row); });
+	for (const [from, to, Original, Replacement] of [['note', 'memory', Note, Memory], ['memory', 'note', Memory, Note]]) {
+		const file = { _id: 'file', host_id: 'tenant', project: 'project', [from]: 'old', path: 'Draft.md', modified_at: new Date(1) };
+		mock.method(Original, 'findOneAndDelete', async (filter, opts) => {
+			assert.equal(filter['obsidian_source.file_id'], 'file');
+			assert.equal(opts.session, session);
+			return { _id: 'old' };
+		});
+		mock.method(Replacement, 'create', async ([data], opts) => {
+			assert.equal(opts.session, session);
+			assert.equal(data.obsidian_source.file_id, 'file');
+			assert.ok(data.updatedAt > file.modified_at);
+			return [{ _id: 'new', ...data }];
+		});
+		await syncTest.emitBuffer.run([], () => syncTest.projectMarkdownFile(file, `---\nstreamient_type: ${to}\n---\nKept`, 'owner', session));
+		assert.equal(file[from], null);
+		assert.equal(file[to], 'new');
+	}
+	assert.deepEqual(receipts, [{ host_id: 'tenant', type: 'notes', source_id: 'old' }, { host_id: 'tenant', type: 'memories', source_id: 'old' }]);
 });
