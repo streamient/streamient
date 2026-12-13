@@ -279,7 +279,7 @@ export async function processAccountDeletion(data, options = {}) {
 				if (membership || owned) {
 					if (user.host_id === hostId || String(user.tenant) === String(tenant._id)) {
 						const next = owned || { _id: membership.tenant, host_id: membership.host_id };
-						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', subscription_status: '', trial_source: '', trial_ends_at: '' } }, { session });
+						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', stripe_free_subscription_attempt: '', subscription_status: '', trial_source: '', trial_ends_at: '' } }, { session });
 					}
 					return;
 				}

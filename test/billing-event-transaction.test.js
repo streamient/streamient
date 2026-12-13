@@ -6,7 +6,7 @@ import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import { applySubscriptionPlanEvent, applySubscriptionToUser } from '../services/billing_service.js';
+import { applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
 
 async function runTransaction(callback) {
 	const session = await mongoose.connection.startSession();
@@ -62,6 +62,38 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	const afterRollback = await User.findById(user._id).select('+stripe_subscription_event_at').lean();
 	assert.equal(afterRollback.subscription_status, 'canceled');
 	assert.equal(afterRollback.stripe_subscription_event_at, 100);
+});
+
+test('concurrent free subscriptions share one persisted creation key', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_tracking_test_' + crypto.randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	assert.equal(mongoose.connection.db.databaseName, dbName);
+	const { secretKey, freePriceId } = config.stripe;
+	t.after(async () => {
+		Object.assign(config.stripe, { secretKey, freePriceId });
+		await mongoose.connection.dropDatabase();
+		await mongoose.disconnect();
+	});
+	Object.assign(config.stripe, { secretKey: 'test', freePriceId: 'price_free' });
+	const user = await User.create({ email: 'tracking@example.invalid', name: 'Owner', password: 'integration-only', host_id: 'tracking', stripe_customer_id: 'cus_tracking' });
+	const tenant = await Tenant.create({ owner: user._id, host_id: 'tracking', name: 'Tracking' });
+	const keys = new Set();
+	const stripe = { subscriptions: {
+		list: async () => ({ data: [] }),
+		create: async (params, options) => {
+			assert.equal(params.customer, 'cus_tracking');
+			assert.ok(options.idempotencyKey);
+			keys.add(options.idempotencyKey);
+			return { id: 'sub_tracking' };
+		},
+	} };
+	const results = await Promise.all(Array.from({ length: 6 }, () => ensureFreeSubscriptionForAccountHolder({ _id: user._id, stripe_customer_id: 'cus_tracking' }, tenant, { stripe })));
+	assert.equal(keys.size, 1);
+	assert.deepEqual(results, Array(6).fill('sub_tracking'));
+	const stored = await User.findById(user._id).select('+stripe_free_subscription_id +stripe_free_subscription_attempt').lean();
+	assert.equal(stored.stripe_free_subscription_id, 'sub_tracking');
+	assert.equal(stored.stripe_free_subscription_attempt, undefined);
 });
 
 test('checkout apply cannot reactivate a canceled same subscription but applies a new one', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {

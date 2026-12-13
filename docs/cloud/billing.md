@@ -19,7 +19,7 @@ Streamient Cloud offers two plans:
 | MCP tools, API, browser extension | Included | Included |
 | Email AI, Git sync, scoped tokens, white-labeling | — | Included |
 
-Free is a permanent plan — no credit card and no API key required to get started.
+Free is a permanent plan. You can start without a credit card or API key. If two requests to start the Free plan arrive together, Streamient reuses the same $0 subscription.
 
 ## Managing Your Subscription
 
