@@ -692,9 +692,6 @@ async function commitFile(connection, file, operation, options, { session } = {}
 // pass gate.publish instead so the lease fence and the file/change write share one transaction.
 const plainTransaction = (callback) => mongoose.connection.transaction(callback);
 
-// Acquire the destination project's write lease outside any transaction, then run `persist`
-// in a single write-only transaction that re-verifies the lease (active, no pending deletion,
-// unexpired) before the record write. One lease per publication/item; never nest.
 export async function purgeVaultFile({ type, host_id, source_id, file_id, connection_id, trashed_at }) {
 	const field = type === 'memories' ? 'memory' : type.slice(0, -1);
 	const filter = { _id: file_id, host_id, [field]: source_id, in_trash: { $ne: true }, projection_detached: { $ne: true } };
@@ -710,8 +707,9 @@ export async function purgeVaultFile({ type, host_id, source_id, file_id, connec
 	}, publish));
 }
 
-async function withProjectGate(connection, persist) {
-	const gate = await acquireProjectWrite(connection.host_id, connection.project, { withOwnership: plainTransaction });
+// Acquire leases outside the transaction. A move passes the source publisher to fence both projects in one session.
+async function withProjectGate(connection, persist, withOwnership = plainTransaction) {
+	const gate = await acquireProjectWrite(connection.host_id, connection.project, { withOwnership });
 	try {
 		return await persist(gate.publish);
 	} finally {
@@ -730,6 +728,11 @@ async function publishFile(connection, file, operation, options, publish) {
 		const buffer = [];
 		return emitBuffer.run(buffer, async () => {
 			const attempt = { ...options };
+			if (options.move) {
+				// Both changes share this attempt's transaction and event buffer. Retry from the original file.
+				const { connection: source, file: originalFile, operationId } = options.move;
+				await commitFile(source, { ...originalFile, projection_detached: true }, 'trash', { source: 'streamient', modifiedAt: options.modifiedAt, updateRecord: false, operationId }, { session });
+			}
 			const displaced = operation === 'rename' ? await resolveRenamePath(connection, file, attempt, session) : null;
 			const result = await commitFile(connection, file, operation, attempt, { session });
 			return { result, buffer, displaced };
@@ -750,8 +753,9 @@ async function commitFileAtomic(connection, file, operation, options, publish = 
 		try {
 			return await publishFile(connection, file, operation, options, publish);
 		} catch (err) {
-			// A purge must recheck the binding on retry, never follow a replacement projection.
-			if (options.purge || !(err instanceof ObsidianFileRevisionLostError)) throw err;
+			// Purges and moves must recheck the source binding and bytes on retry.
+			if (options.purge || options.move || !(err instanceof ObsidianFileRevisionLostError)) throw err;
+			if (options.source === 'streamient' && options.updateRecord === false) throw staleRecord();
 			const reloaded = await ObsidianFile.findOneAndUpdate({ _id: file._id, host_id: connection.host_id }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' });
 			if (!reloaded) throw new ObsidianSyncError('Synchronized file not found', 404, 'file_not_found');
 			Object.assign(file, reloaded.toObject ? reloaded.toObject() : reloaded);
@@ -923,7 +927,8 @@ async function exportProjectItem(connection, type, item, options = {}, publish =
 		// Claim the exact version serialized above and create the complete file in one transaction.
 		// A path collision aborts the claim as well. Retry with a fresh, unmodified file.
 		const bindAndPublish = (persist) => publish(async (session) => {
-			const filter = { ...scope, _id: item._id, updatedAt: item.updatedAt, in_trash: { $ne: true }, 'obsidian_source.connection_id': null, 'obsidian_source.file_id': null };
+			const filter = { ...scope, _id: item._id, updatedAt: item.updatedAt, in_trash: { $ne: true }, 'obsidian_source.connection_id': item.obsidian_source?.connection_id ?? null, 'obsidian_source.file_id': item.obsidian_source?.file_id ?? null };
+			if (options.move) filter['obsidian_source.export_pending'] = item.obsidian_source.export_pending ?? null;
 			const binding = { connection_id: connection._id, file_id: file._id };
 			const claimed = await Model.updateOne(filter, { $set: { obsidian_source: binding } }, { timestamps: false, session });
 			if (!claimed.matchedCount) throw staleRecord();
@@ -931,7 +936,7 @@ async function exportProjectItem(connection, type, item, options = {}, publish =
 		});
 		try {
 			await commitFileAtomic(connection, file, 'create', {
-				blob, modifiedAt, source: 'streamient', updateRecord: typeof options.markdown === 'string',
+				blob, modifiedAt, source: 'streamient', updateRecord: typeof options.markdown === 'string', move: options.move,
 				operationId: `streamient:${type}:${item._id}:create:${file._id}`,
 			}, bindAndPublish);
 			return file;
@@ -1478,13 +1483,20 @@ export async function syncStreamientItem(type, itemId, hostId, options = {}) {
 	const connection = await ObsidianConnection.findOne({ project: item.project, host_id: hostId, enabled: true }).lean();
 	let file = item.obsidian_source?.file_id ? await queryForSave(ObsidianFile.findOneAndUpdate({ _id: item.obsidian_source.file_id, host_id: hostId }, { $inc: { revision: 0 } }, { timestamps: false, returnDocument: 'after' })) : null;
 	if (options.returnRecord && (!connection || !file || file.projection_detached || String(file.project) !== String(item.project) || String(file.connection) !== String(connection._id))) throw staleRecord();
-	const existingRaw = typeof options.markdown !== 'string' && file?.blob ? await getMarkdownContent(hostId, file._id) : '';
+	if (file && (file.kind !== 'markdown' || String(file[type]) !== String(itemId) || String(file.connection) !== String(item.obsidian_source.connection_id))) throw staleRecord();
+	const existingRaw = typeof options.markdown !== 'string' && file?.blob ? (await readBlobBuffer(file.blob, hostId)).toString('utf8') : '';
 	if (item.obsidian_source?.file_id && (!file || file.projection_detached || String(file.project) !== String(item.project) || (connection && String(file.connection) !== String(connection._id)))) {
 		if (file) {
 			const previousConnection = await ObsidianConnection.findOne({ _id: file.connection, host_id: hostId }).lean();
 			if (!previousConnection) throw new ObsidianSyncError('The original vault connection is unavailable', 409, 'connection_not_found');
+			const operationId = `streamient:${type}:${item._id}:${file._id}:move:${file.revision + 1}`;
+			if (connection && !item.in_trash) {
+				// Keep the original Markdown bound until both vaults commit under their project leases.
+				const move = { connection: previousConnection, file: file.toObject(), operationId };
+				return withProjectGate(previousConnection, (publishSource) => withProjectGate(connection, (publish) => exportProjectItem(connection, type, item, { ...options, existingRaw, move }, publish), publishSource));
+			}
 			file.projection_detached = true;
-			await withProjectGate(previousConnection, (publish) => commitFileAtomic(previousConnection, file, 'trash', { modifiedAt: item.updatedAt || new Date(), source: 'streamient', updateRecord: false, operationId: `streamient:${type}:${item._id}:${file._id}:move:${file.revision + 1}` }, publish));
+			await withProjectGate(previousConnection, (publish) => commitFileAtomic(previousConnection, file, 'trash', { modifiedAt: item.updatedAt || new Date(), source: 'streamient', updateRecord: false, operationId }, publish));
 		}
 		const detached = await Model.updateOne({ _id: itemId, host_id: hostId, project: item.project, updatedAt: item.updatedAt, 'obsidian_source.file_id': item.obsidian_source.file_id }, { $unset: { obsidian_source: '' } }, { timestamps: false });
 		if (!detached.modifiedCount) return null;
