@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import test from 'node:test';
+import { wasEmailAccepted } from '../services/email_service.js';
 
 const source = fs.readFileSync(new URL('../services/export_service.js', import.meta.url), 'utf8');
 
@@ -16,7 +17,7 @@ function extract(name) {
 }
 
 function load(names, globals) {
-	const context = vm.createContext({ MAX_EMAIL_ATTEMPTS: 8, Date, Number, String, Math, Set, Map, Error, Buffer, crypto, path, fs, structuredClone, ...globals });
+	const context = vm.createContext({ MAX_EMAIL_ATTEMPTS: 8, Date, Number, String, Math, Set, Map, Error, Buffer, crypto, path, fs, structuredClone, wasEmailAccepted, ...globals });
 	vm.runInContext(names.map(extract).join('\n'), context);
 	return context;
 }
@@ -30,10 +31,9 @@ function setValue(obj, key, value) {
 	target[parts.at(-1)] = value;
 }
 
-test('export email failure propagates to the worker and a retry delivers the notification', async () => {
+test('an unaccepted export email stays unsent and a retry delivers the notification', async () => {
 	const row = { _id: 'export', host_id: 'host', token: 'token', owner: 'owner', user_email: 'synthetic@example.invalid', file_path: '/virtual/archive.zip', status: 'ready', expires_at: new Date(Date.now() + 60_000), email_sent_at: null };
 	let emails = 0;
-	let failFirst = true;
 	const context = load(['processExport'], {
 		ACTIVE_STATUSES: ['pending', 'processing'], EXPORT_DIR: '/virtual', EXPORT_QUEUE: 'account-export', EXPIRY_MS: 24 * 60 * 60 * 1000,
 		Export: {
@@ -47,13 +47,13 @@ test('export email failure propagates to the worker and a retry delivers the not
 			},
 		},
 		User: { findById: () => ({ select: () => ({ lean: async () => null }) }) },
-		sendExportReadyEmail: async () => { emails++; if (failFirst) { failFirst = false; throw new Error('synthetic SMTP failure'); } },
+		sendExportReadyEmail: async (email) => ++emails === 1 ? { accepted: [], rejected: [email] } : { accepted: [email] },
 		log: { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} },
 		fs: { promises: { rm: async () => {}, stat: async () => { const err = new Error('ENOENT'); err.code = 'ENOENT'; throw err; }, mkdir: async () => {} } },
 		writeExportArchive: async () => {},
 	});
 
-	await assert.rejects(context.processExport('export', 'host'), /synthetic SMTP failure/);
+	await assert.rejects(context.processExport('export', 'host'), /Export email was not accepted by SMTP/);
 	assert.equal(row.email_sent_at, null);
 	assert.equal(row.status, 'ready');
 	assert.equal(emails, 1);
@@ -127,7 +127,12 @@ test('a lost database acknowledgement after SMTP acceptance still consumes the l
 				return { matchedCount: 1 };
 			},
 		},
-		sendExportReadyEmail: async () => { assert.equal(row.email_attempts, 8); assert.ok(row.email_retry_at > new Date()); sent++; },
+		sendExportReadyEmail: async (email) => {
+			assert.equal(row.email_attempts, 8);
+			assert.ok(row.email_retry_at > new Date());
+			sent++;
+			return { accepted: [email] };
+		},
 		fs: { promises: { rm: async () => {} } },
 	});
 	await assert.rejects(context.processExport('id', 'host'), /ack lost/);

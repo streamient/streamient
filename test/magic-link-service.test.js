@@ -17,7 +17,7 @@ describe('magic link flow hardening', () => {
 			},
 			sendEmail: async (email, token, baseUrl) => {
 				sent = { email, token, baseUrl };
-				return { messageId: 'message-1' };
+				return { messageId: 'message-1', accepted: [email] };
 			},
 		});
 
@@ -39,13 +39,14 @@ describe('magic link flow hardening', () => {
 	});
 
 	it('returns false when no SMTP delivery occurs', async () => {
-		const result = await sendMagicLink('owner@example.com', null, {
-			userId: 'user-1',
-			generateLink: async () => ({ token: 'token-1' }),
-			sendEmail: async () => undefined,
-		});
-
-		assert.equal(result, false);
+		for (const delivery of [undefined, { accepted: [], rejected: ['owner@example.com'] }]) {
+			const result = await sendMagicLink('owner@example.com', null, {
+				userId: 'user-1',
+				generateLink: async () => ({ token: 'token-1' }),
+				sendEmail: async () => delivery,
+			});
+			assert.equal(result, false);
+		}
 	});
 
 	it('checks link validity without consuming token', async () => {

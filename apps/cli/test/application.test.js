@@ -129,6 +129,23 @@ describe('Streamient CLI application', () => {
 		assert.match(stderr.value, /endpoint profile/);
 	});
 
+	it('reports MCP tool error codes and retry details with the tool exit code', async () => {
+		const data = { success: false, tool: 'search_knowledge', code: 'rate_limited', error: 'Wait before retrying.', status: 429, retry_after_seconds: 12 };
+		for (const result of [{ content: [{ type: 'text', text: JSON.stringify(data) }] }, { structuredContent: { data } }]) {
+			const { application, stdout, stderr } = harness({ result: { ...result, isError: true } });
+			assert.equal(await application.run(['knowledge', 'search', 'release']), EXIT_CODES.TOOL);
+			assert.equal(stdout.value, '');
+			assert.deepEqual(JSON.parse(stderr.value), { error: { code: 'rate_limited', message: data.error, details: data } });
+		}
+	});
+
+	it('reports legacy text errors with the generic tool code', async () => {
+		const result = { content: [{ type: 'text', text: 'Legacy tool failure' }], isError: true };
+		const { application, stderr } = harness({ result });
+		assert.equal(await application.run(['knowledge', 'search', 'release']), EXIT_CODES.TOOL);
+		assert.deepEqual(JSON.parse(stderr.value), { error: { code: 'TOOL_ERROR', message: 'Legacy tool failure' } });
+	});
+
 	it('never prints the access token in normalized failures', async () => {
 		const stdout = new CaptureStream();
 		const stderr = new CaptureStream();

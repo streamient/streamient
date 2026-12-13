@@ -96,15 +96,11 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 		// Conflict with orphan cleanup before linking an existing user to another account.
 		const current = await User.updateOne({ _id: user._id, is_active: true }, { $inc: { __v: 1 } }, { session });
 		if (!current.matchedCount) throw new Error('User is no longer available');
-		return (await TenantMember.create([{
+		const [member] = await TenantMember.create([{
 			tenant: tenant._id, user: user._id, host_id, role: 'member', invited_by: userId, joined_at: new Date(),
-		}], { session }))[0];
-	});
-
-	await TeamInvite.deleteMany({
-		tenant: tenant._id,
-		email,
-		accepted_at: null,
+		}], { session });
+		await TeamInvite.deleteMany({ tenant: tenant._id, email, accepted_at: null }, { session });
+		return member;
 	});
 
 	if (data.send_welcome_email === true) {

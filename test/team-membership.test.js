@@ -157,7 +157,8 @@ describe('team membership helpers', () => {
 		TenantMember.findOne = () => ({
 			lean: async () => null,
 		});
-		TenantMember.create = async (rows) => {
+		TenantMember.create = async (rows, { session }) => {
+			assert.equal(session, 'unit-session');
 			const payload = rows[0];
 			createdMembershipPayload = payload;
 			const membership = {
@@ -171,7 +172,8 @@ describe('team membership helpers', () => {
 			};
 			return [membership];
 		};
-		TeamInvite.deleteMany = async (filter) => {
+		TeamInvite.deleteMany = async (filter, { session }) => {
+			assert.equal(session, 'unit-session');
 			deletedInviteFilter = filter;
 			return { deletedCount: 0 };
 		};
@@ -256,7 +258,8 @@ describe('team membership helpers', () => {
 				return null;
 			},
 		});
-		TenantMember.create = async (rows) => {
+		TenantMember.create = async (rows, { session }) => {
+			assert.equal(session, 'unit-session');
 			const payload = rows[0];
 			createdMembershipPayload = payload;
 			return [{
@@ -266,7 +269,8 @@ describe('team membership helpers', () => {
 				user: payload.user,
 			}];
 		};
-		TeamInvite.deleteMany = async (filter) => {
+		TeamInvite.deleteMany = async (filter, { session }) => {
+			assert.equal(session, 'unit-session');
 			deletedInviteFilter = filter;
 			return { deletedCount: 0 };
 		};

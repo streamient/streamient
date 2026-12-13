@@ -49,6 +49,20 @@ describe('backend admin settings API', () => {
 		SystemSetting.findOneAndUpdate = originalFindOneAndUpdate;
 	});
 
+	it('keeps the team invitation template available and reports no SMTP delivery', async (t) => {
+		const originalSmtp = config.smtp;
+		config.smtp = { servers: [] };
+		t.after(() => { config.smtp = originalSmtp; });
+		const server = await createServer();
+		try {
+			const response = await request(server, 'POST', '/api/email-templates/team_invite/test', { email: 'test@example.invalid' });
+			assert.equal(response.status, 500);
+			assert.deepEqual(await response.json(), { error: 'Failed to send test email' });
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
 	it('saves and reads safe Managani settings without exposing the secret', async () => {
 		const server = await createServer();
 		try {

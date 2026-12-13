@@ -35,7 +35,7 @@ it('builds magic links from the configured app URL, not Host headers', async (t)
 	t.mock.method(User, 'findOne', () => ({ select: async () => ({ _id: 'user-1' }) }));
 	t.mock.method(MagicLink, 'generate', async () => ({ token: 'magic-token' }));
 	t.mock.method(SystemSetting, 'findOne', async () => null);
-	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail: async (data) => { message = data; } }));
+	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail: async (data) => { message = data; return { accepted: [data.to] }; } }));
 	const headers = { host: 'evil.tld', 'x-forwarded-host': 'evil.tld', 'x-forwarded-proto': 'https' };
 	await handler('/magic-link')({ body: { email: 'owner@example.com' }, headers, protocol: 'http' }, response());
 	assert.equal(message.html.includes('evil.tld'), false);
@@ -43,6 +43,25 @@ it('builds magic links from the configured app URL, not Host headers', async (t)
 
 	await handler('/magic-link')({ body: { email: 'owner@example.com' }, headers, whiteLabelHostId: 'host-1', whiteLabel: { dns_name_custom: 'docs.customer.example' } }, response());
 	assert.ok(message.html.includes('https://docs.customer.example/magic?token=magic-token'));
+});
+
+it('keeps the magic-link response neutral when SMTP rejects the email', async (t) => {
+	const originalSmtp = config.smtp;
+	config.smtp = { servers: [{ name: 'magic-rejection-test', host: 'smtp.example.invalid', port: 1025, from: 'test@example.invalid' }] };
+	t.after(() => { config.smtp = originalSmtp; });
+	t.mock.method(User, 'findOne', ({ email }) => ({ select: async () => email === 'known@example.com' ? { _id: 'user-1' } : null }));
+	t.mock.method(MagicLink, 'generate', async () => ({ token: 'magic-token' }));
+	t.mock.method(SystemSetting, 'findOne', async () => null);
+	const sendMail = t.mock.fn(async () => { throw new Error('SMTP rejected recipient'); });
+	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail }));
+	const known = response();
+	const unknown = response();
+	await handler('/magic-link')({ body: { email: 'known@example.com' } }, known);
+	await handler('/magic-link')({ body: { email: 'unknown@example.com' } }, unknown);
+	assert.equal(sendMail.mock.callCount(), 1);
+	assert.equal(known.statusCode, unknown.statusCode);
+	assert.deepEqual(known.body, unknown.body);
+	assert.deepEqual(known.body, { message: 'If an account exists, a login link has been sent.' });
 });
 
 it('clears the pending 2FA login after five wrong codes', async (t) => {

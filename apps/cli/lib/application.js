@@ -135,8 +135,14 @@ export class CliApplication {
 
 	async callAndWrite(client, tool, args, options) {
 		const result = await client.callTool(tool.name, args);
-		if (result.isError) throw new CliError('TOOL_ERROR', this.resultErrorMessage(result), { exitCode: EXIT_CODES.TOOL, details: result.structuredContent?.data });
-		this.writer.write(this.resultData(result), { ...options, tool: tool.name });
+		const data = this.resultData(result);
+		if (result.isError) {
+			const code = typeof data?.code === 'string' && data.code ? data.code : 'TOOL_ERROR';
+			const message = data?.error || result.content?.find((item) => item.type === 'text')?.text || 'Streamient tool failed';
+			const details = result.structuredContent?.data ?? (data && !Array.isArray(data) && typeof data === 'object' ? data : undefined);
+			throw new CliError(code, String(message), { exitCode: EXIT_CODES.TOOL, details });
+		}
+		this.writer.write(data, { ...options, tool: tool.name });
 		return EXIT_CODES.SUCCESS;
 	}
 
@@ -168,12 +174,6 @@ export class CliApplication {
 			try { return JSON.parse(text); } catch { return text; }
 		}
 		return result.content || null;
-	}
-
-	resultErrorMessage(result) {
-		const data = result.structuredContent?.data;
-		if (data?.error) return String(data.error);
-		return result.content?.find((item) => item.type === 'text')?.text || 'Streamient tool failed';
 	}
 
 	runCompletion(parsed) {

@@ -15,7 +15,7 @@ import { GraphLink } from '../model/graph_link.js';
 import { User } from '../model/user.js';
 import { MongoQueue, MongoWorker } from '../modules/mongo_queue.js';
 import { EXPORT_ADMISSION_OPTIONS } from './export_ttl_migration_service.js';
-import { sendExportReadyEmail } from './email_service.js';
+import { sendExportReadyEmail, wasEmailAccepted } from './email_service.js';
 import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('export');
@@ -129,7 +129,8 @@ export async function processExport(exportId, hostId, { signal, assertOwnership,
 			const reserved = await withOwnership((session) => Export.updateOne(due, { $inc: { email_attempts: 1 }, $set: { email_retry_at: retryAt } }, { session }));
 			if (!reserved.matchedCount || doc.expires_at <= new Date()) return;
 			signal?.throwIfAborted();
-			await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			const delivery = await sendExportReadyEmail(doc.user_email || user?.email, doc.user_name || user?.name, doc.token);
+			if (!wasEmailAccepted(delivery)) throw new Error('Export email was not accepted by SMTP');
 			await withOwnership((session) => Export.updateOne({ _id: doc._id }, { $set: { email_sent_at: new Date() } }, { session }));
 		}
 	} catch (err) {
