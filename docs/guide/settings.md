@@ -61,7 +61,9 @@ Signing out revokes the current browser session. Revoking a session signs that b
 
 If the mobile app cannot load your account, select **Retry** to reconnect with the same session. Choose **Sign out** to switch accounts. Once the list loads, open a record to read the full text behind its preview.
 
-When the app reconnects, it checks loaded records for permanent deletions and picks up new Git imports. Imported records keep their original Git dates, so an older file can appear farther down the list.
+The app checks for new records when Git sync finishes and again when it reconnects. On reconnect, it also checks loaded records for permanent deletions. Imported records keep their original Git dates, so an older file can appear farther down the list.
+
+If you delete or move the last visible record, choose **Load more** to see the next page when one is available.
 
 In the mobile app, choose **Settings > Refresh data** to reload your projects and the records in the selected project.
 

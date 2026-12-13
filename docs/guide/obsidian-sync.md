@@ -95,6 +95,8 @@ Removing selected content or a project profile stops further synchronization whi
 
 Every file has a server revision. When both sides changed from the same older revision, the newest normalized modification time wins. Device times more than five minutes away from server time use the server receipt time; exact ties keep the current server version. The losing version remains recoverable for 30 days.
 
+When you edit a linked record in Streamient, keep its type in the Markdown frontmatter. Changing a note to a memory or a memory to a note through a record edit causes a conflict. Metadata edits preserve YAML comments and custom fields. New exports keep HTML tables and their cell boundaries.
+
 Each accepted content edit advances the Streamient record version, even when two edits share a file timestamp. For MCP edits, use the latest `updated_at` from Streamient as `expected_updated_at`. The file's modification time belongs to Obsidian.
 
 If you lose a sync response, retry with the same operation ID. Streamient returns the original outcome, including whether it accepted an edit that conflicted with another version. If a rename fails, both files keep their original paths.

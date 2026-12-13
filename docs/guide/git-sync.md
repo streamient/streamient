@@ -27,7 +27,7 @@ Each repo has a **sync mode**:
 - **Read-only** (default) — Streamient only *imports* from the repo. It never commits or pushes, so adding a repo can never modify it. This is the safe default.
 - **Read/write** imports the repository first, then exports notes and memories as commits. If a new filename is taken, Streamient picks a free name such as `name-2.md`. Plain-text notes keep their text. A leading dot in a generated filename becomes an underscore.
 
-Streamient imports tracked Markdown files from the branch you selected. If Git cannot fetch or switch to that branch, the sync stops. Files left over from an interrupted export stay out of the next import.
+Streamient imports tracked Markdown files from the branch you selected. It keeps leading indentation, including a code block on the first line. If Git cannot fetch or switch to that branch, the sync stops. Files left over from an interrupted export stay out of the next import.
 
 Choose visible directories for sync. Hidden directories are excluded. If Git ignores a new export, check the conflict summary and update the ignore rule before syncing again.
 
