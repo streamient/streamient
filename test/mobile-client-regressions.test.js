@@ -14,7 +14,7 @@ class ApiError extends Error {
 
 async function compile(src, globals = {}) {
 	const code = (await transform(src.replace(/^import .*\n/gm, ''), { loader: 'ts', format: 'cjs', target: 'es2022' })).code;
-	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: globals.api ?? null }, sessionEpoch: { current: 0 }, catchupRequest: { current: null }, countRequest: { current: null }, countRevision: { current: 0 }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, ...globals });
+	const context = vm.createContext({ module: { exports: {} }, console, ApiError, URL, URLSearchParams, Headers, Response, Blob, TextDecoder, TextEncoder, DOMException, Error, TypeError, atob, btoa, crypto, navigator: { onLine: true }, searchSeq: { current: 0 }, chatBusy: { current: false }, chatSeq: { current: 0 }, sessionApi: { current: globals.api ?? null }, sessionEpoch: { current: 0 }, catchupRequest: { current: null }, countRequest: { current: null }, countRevision: { current: 0 }, liveEvents: { current: new Map() }, catchupEvents: { current: new Set() }, feedLoad: { current: Promise.resolve() }, feedKey: { current: "P:all" }, feedPage: { current: 'empty' }, feedEvents: { current: new Map() }, loadedKeys: { current: new Set() }, feedVersions: { current: new Map() }, useCallback: (fn) => fn, setChatting: noop, setError: noop, setFeedUnavailable: noop, retryMissingFeed: noop, ...globals });
 	if (context.api && !context.api.updateCachedRecords) context.api.updateCachedRecords = noop;
 	if (context.api && !context.api.cacheRecords) context.api.cacheRecords = noop;
 	if (context.api && !context.api.clearCache) context.api.clearCache = noop;
@@ -914,6 +914,85 @@ it('live bulk refresh drains the change cursor and catches changes signaled duri
 	assert.equal(changeCursor.current, 'done');
 	assert.equal(refreshedCounts, 1);
 	assert.deepEqual(errors, []);
+});
+
+it('an uncached project or filter hides the previous feed offline and loads its own page on reconnect', async () => {
+	const load = block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")');
+	const retry = block('const retryMissingFeed = useCallback', '\n\tuseEffect(() => {\n\t\tconst reconnected');
+	const connection = block('useEffect(() => {\n\t\tconst reconnected', '\n\tconst refreshCounts');
+	const realtime = block('const applyChanges = useCallback', '\n\tconst realtimeHostId');
+	for (const { previousScope, oldRecord, reconnect } of [
+		{ previousScope: 'P:all', oldRecord: { ...record('url'), type: 'urls' }, reconnect: 'network' },
+		{ previousScope: 'Q:notes', oldRecord: record('other-project', 'Q'), reconnect: 'socket' },
+	]) {
+		let rows = [oldRecord], nextCursor = 'old-cursor', unavailable = false;
+		const navigator = { onLine: false };
+		const currentRecord = record('current-project');
+		const requests = [];
+		const realtimeEventHandler = { current: null };
+		const changeCursor = { current: 'start' };
+		const { exports: f, context } = await compile(feedUpdater + load + retry + realtime + `\nexport function runConnectionEffect() { ${connection} }\nexport { loadFeed };`, {
+			api: { records: async (options) => {
+				requests.push(options);
+				if (!navigator.onLine) throw new TypeError('Offline');
+				return { offline: false, value: { records: [currentRecord], next_cursor: 'new-cursor' } };
+			}, changes: async () => ({ changes: [], next_cursor: 'next', has_more: false }) },
+			navigator, online: false, wasOnline: { current: false }, view: 'projects', useEffect: (fn) => fn(),
+			changeCursor, realtimeEventHandler, refreshCounts: noop,
+			activeProjectId: 'P', filter: 'notes', feedSeq: { current: 0 }, feedKey: { current: previousScope }, loadedKeys: { current: new Set([oldRecord.key]) },
+			setRecords: (fn) => { rows = fn(rows); }, setNextCursor: (value) => { nextCursor = value; },
+			setFeedUnavailable: (value) => { unavailable = value; }, setLoadingMore: noop, setFeedLoading: noop, setOffline: noop,
+			Swal: { fire: () => assert.fail('expected missing-cache state') }, setError: (error) => assert.fail(error),
+		});
+		await f.loadFeed();
+		assert.equal(rows.length, 0);
+		assert.equal(nextCursor, null);
+		assert.equal(unavailable, true);
+		assert.equal(context.loadedKeys.current.size, 0);
+		if (reconnect === 'socket') {
+			realtimeEventHandler.current('connection:reconnected', {});
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.equal(requests.length, 2);
+			assert.equal(changeCursor.current, 'start');
+			assert.equal(unavailable, true);
+		}
+		navigator.onLine = true;
+		if (reconnect === 'network') {
+			context.online = true;
+			f.runConnectionEffect();
+		} else realtimeEventHandler.current('connection:reconnected', {});
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(requests.length, reconnect === 'socket' ? 3 : 2);
+		for (const { projectId, type, cursor } of requests) assert.deepEqual([projectId, type, cursor], ['P', 'notes', undefined]);
+		assert.equal(rows[0], currentRecord);
+		assert.equal(nextCursor, 'new-cursor');
+		assert.equal(unavailable, false);
+		assert.equal(changeCursor.current, reconnect === 'socket' ? 'next' : 'start');
+	}
+});
+
+it('returning online keeps the cursor and rows of a cached filtered feed', async () => {
+	const load = block('const loadFeed = useCallback', '\n\tuseEffect(() => { if (view === "projects")');
+	const retry = block('const retryMissingFeed = useCallback', '\n\tuseEffect(() => {\n\t\tconst reconnected');
+	let rows = [], nextCursor;
+	const calls = [];
+	const { exports: f } = await compile(feedUpdater + load + retry + '\nexport { loadFeed, retryMissingFeed };', {
+		api: { records: async ({ cursor }) => {
+			calls.push(cursor);
+			return { offline: true, value: { records: [record(cursor || 'first')], next_cursor: cursor ? null : 'second' } };
+		} },
+		activeProjectId: 'P', filter: 'notes', feedSeq: { current: 0 }, setNextCursor: (value) => { nextCursor = value; },
+		setRecords: (fn) => { rows = fn(rows); }, setLoadingMore: noop, setFeedLoading: noop, setOffline: noop,
+		Swal: { fire: (error) => assert.fail(error.text) },
+	});
+	await f.loadFeed();
+	await f.retryMissingFeed();
+	assert.equal(nextCursor, 'second');
+	assert.deepEqual(calls, [undefined]);
+	await f.loadFeed(nextCursor);
+	assert.deepEqual(calls, [undefined, 'second']);
+	assert.deepEqual(Array.from(rows, ({ id }) => id), ['second', 'first']);
+	assert.equal(nextCursor, null);
 });
 
 it('live create and delete wait for the initial snapshot; older reads cannot resurrect deletion', async () => {

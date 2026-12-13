@@ -149,6 +149,7 @@ export function App() {
 	const [records, setRecords] = useState<RecordSummary[]>([]);
 	const [nextCursor, setNextCursor] = useState<string | null>(null);
 	const [feedLoading, setFeedLoading] = useState(false);
+	const [feedUnavailable, setFeedUnavailable] = useState(false);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [offline, setOffline] = useState(false);
 	const [projectDrawer, setProjectDrawer] = useState(false);
@@ -194,6 +195,8 @@ export function App() {
 	const countRevision = useRef(0);
 	const feedLoad = useRef<Promise<void>>(Promise.resolve());
 	const feedKey = useRef("");
+	const feedPage = useRef<"empty" | "ready" | "unavailable">("empty");
+	const wasOnline = useRef(online);
 	const authHandled = useRef(false);
 	const sessionEpoch = useRef(0);
 	const feedSeq = useRef(0);
@@ -216,6 +219,7 @@ export function App() {
 		feedVersions.current.clear();
 		loadedKeys.current.clear();
 		feedKey.current = "";
+		feedPage.current = "empty";
 		liveEvents.current.clear();
 		for (const controller of uploadControllers.current.values()) controller.abort();
 		uploadControllers.current.clear();
@@ -249,6 +253,7 @@ export function App() {
 		setUploadTray(false);
 		setSaving(false);
 		setFeedLoading(false);
+		setFeedUnavailable(false);
 		setLoadingMore(false);
 		setNoteDraft({ title: "", content: "", text: "", tags: "", projectId: "" });
 		setUrlDraft({ url: "", title: "", projectId: "" });
@@ -448,7 +453,13 @@ export function App() {
 		let feedLoaded = () => {};
 		if (!cursor) {
 			const scope = `${projectId}:${filter}`;
-			if (feedKey.current !== scope) setNextCursor(null);
+			if (feedKey.current !== scope) {
+				loadedKeys.current.clear();
+				feedPage.current = "empty";
+				setRecords(() => []);
+				setNextCursor(null);
+				setFeedUnavailable(false);
+			}
 			feedKey.current = scope;
 			feedLoad.current = new Promise<void>((resolve) => { feedLoaded = resolve; });
 		}
@@ -501,9 +512,19 @@ export function App() {
 				return mergeFeed(cursor ? current : [], page);
 			});
 			setNextCursor(result.value.next_cursor);
+			if (!cursor) {
+				feedPage.current = "ready";
+				setFeedUnavailable(false);
+			}
 			setOffline(result.offline);
 		} catch (loadError) {
 			if (!currentRequest()) return;
+			if (!cursor && feedPage.current !== "ready" && (loadError instanceof TypeError || !navigator.onLine)) {
+				feedPage.current = "unavailable";
+				setFeedUnavailable(true);
+				setOffline(true);
+				if (!manual) return;
+			}
 			if (manual) throw loadError;
 			void Swal.fire({ icon: "error", title: "Could not load records", text: loadError instanceof Error ? loadError.message : "Try again." });
 		} finally {
@@ -518,6 +539,18 @@ export function App() {
 	}, [api, activeProjectId, filter, trimFeedHistory]);
 
 	useEffect(() => { if (view === "projects") void loadFeed(); }, [loadFeed, view]);
+
+	const retryMissingFeed = useCallback(async () => {
+		const epoch = sessionEpoch.current;
+		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
+		if (epoch === sessionEpoch.current && feedKey.current === `${activeProjectId}:${filter}` && feedPage.current === "unavailable") await loadFeed();
+	}, [activeProjectId, filter, loadFeed]);
+
+	useEffect(() => {
+		const reconnected = online && !wasOnline.current;
+		wasOnline.current = online;
+		if (reconnected && view === "projects") void retryMissingFeed();
+	}, [online, retryMissingFeed, view]);
 
 	const refreshCounts = useCallback(async () => {
 		if (!api || sessionApi.current !== api) return;
@@ -545,12 +578,14 @@ export function App() {
 	}, [api]);
 
 	const applyChanges = useCallback(async () => {
-		if (!api || !activeProjectId || !changeCursor.current) return;
+		if (!api || !activeProjectId) return;
 		const epoch = sessionEpoch.current;
 		// A project or filter switch makes this catch-up obsolete; the new feed load covers it.
 		const current = () => epoch === sessionEpoch.current && feedKey.current === `${activeProjectId}:${filter}`;
 		for (let pending: Promise<void> | null = null; pending !== feedLoad.current;) { pending = feedLoad.current; await pending; }
 		if (!current()) return;
+		if (feedPage.current === "unavailable") await retryMissingFeed();
+		if (!current() || !changeCursor.current || feedPage.current === "unavailable") return;
 		while (true) {
 			const cursor = changeCursor.current;
 			const stillCurrent = () => current() && changeCursor.current === cursor;
@@ -611,7 +646,7 @@ export function App() {
 			} finally { catchupEvents.current.delete(intervening); }
 		}
 		if (valid()) setOffline(false);
-	}, [api, activeProjectId, filter, applyFeedRecords]);
+	}, [api, activeProjectId, filter, applyFeedRecords, retryMissingFeed]);
 
 	realtimeEventHandler.current = (event, payload) => {
 		if (!api) return;
@@ -1073,7 +1108,7 @@ export function App() {
 	if (!bootstrap) return <div className="app-loading" role="status" aria-label="Loading Streamient"><span className="brand-mark" aria-hidden="true">S</span><span className="spinner dark" /></div>;
 
 	return <div className="mobile-shell">
-		{(!online || offline) && <div className="offline-banner"><Icon name="cloud_off" /> Offline — showing cached records</div>}
+		{(!online || offline) && <div className="offline-banner"><Icon name="cloud_off" /> {feedUnavailable ? "Offline" : "Offline — showing cached records"}</div>}
 		{view === "projects" && <>
 			<header className="top-bar">
 				<BrandHomeButton onClick={showAllRecords} />
@@ -1083,7 +1118,7 @@ export function App() {
 				<div className="feed-heading"><div><h1>Records</h1><p><span className="feed-project-dot" style={{ background: activeProject?.color }} />{activeProject?.name || "Project"} · {activeProject ? countTotal(activeProject) : 0} records</p></div>{uploads.length > 0 && <button className="upload-pill" onClick={() => setUploadTray(true)}><Icon name="upload" />{uploads.length}</button>}</div>
 
 				<div className="filter-row" role="tablist">{visibleFilters.map((item) => <button aria-selected={filter === item.value} key={item.value} className={filter === item.value ? "active" : ""} onClick={() => setFilter(item.value)} role="tab" type="button"><Icon name={item.icon} />{item.label}</button>)}</div>
-				{feedLoading ? <RecordSkeleton /> : records.length || nextCursor ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
+				{feedLoading ? <RecordSkeleton /> : records.length || nextCursor ? <div className="record-list">{records.map((record) => <RecordRow key={record.key} record={record} onOpen={() => void openRecord(record)} />)}{nextCursor && <button className="button subtle full" disabled={loadingMore} onClick={() => void loadFeed(nextCursor)}>{loadingMore ? "Loading…" : "Load more"}</button>}</div> : feedUnavailable ? <div className="empty-state" role="status"><h2>No cached records for this view</h2><p>Connect to load records.</p></div> : <EmptyFeed filter={filter} onAdd={() => openAdd(filter === "urls" ? "url" : "note")} />}
 			</main>
 		</>}
 
