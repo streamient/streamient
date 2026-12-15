@@ -108,8 +108,8 @@ html(lang="en")
 										span.d-none.d-md-inline What's new
 										span.badge.rounded-pill.text-bg-danger.d-none#product-updates-badge 0
 								if !streamient_demo_mode
-									button.btn.btn-link.btn-sm.d-none.d-md-inline-flex.align-items-center.text-nowrap.st-mobile-beta-link.st-mobile-beta-header-link(type="button" data-bs-toggle="modal" data-bs-target="#mobileBetaModal" data-track="mobile_beta_open" data-managani-feature="mobile_apps" data-managani-label="Try the mobile apps")
-										span Try our mobile apps
+									button.btn.btn-link.btn-sm.d-none.d-md-inline-flex.align-items-center.text-nowrap.st-mobile-beta-link.st-mobile-beta-header-link(type="button" data-bs-toggle="modal" data-bs-target="#mobileBetaModal" data-track="mobile_beta_open" data-managani-feature="mobile_apps" data-managani-label="Download mobile apps")
+										span Download mobile apps
 								if typeof managani_browser !== 'undefined' && managani_browser
 									button.me-2.btn.btn-sm.btn-link.feedback-click.st-support-button(type=`button` data-managani-widget-open="default" data-managani-feature="support" data-managani-label="Support")
 										!= icon('question', 'me-1')
@@ -422,7 +422,7 @@ html(lang="en")
 			.modal-dialog.modal-lg.modal-dialog-centered
 				.modal-content
 					.modal-header
-						h5.modal-title#mobileBetaModalLabel Try the Streamient mobile apps
+						h5.modal-title#mobileBetaModalLabel Streamient mobile apps
 						button.btn-close(type="button" data-bs-dismiss="modal" aria-label="Close")
 					.modal-body#mobile-beta-modal-body
 						.st-mobile-beta-loading.text-center.py-5.text-muted

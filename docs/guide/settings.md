@@ -59,6 +59,8 @@ Signing out revokes the current browser session. Revoking a session signs that b
 
 ### Mobile sessions and uploads
 
+Download Streamient from the [App Store](https://apps.apple.com/app/id6800445223) for iPhone and iPad or from [Google Play](https://play.google.com/store/apps/details?id=com.streamient.mobile) for Android. You can also select **Download mobile apps** in the web app on your computer to scan the QR code for your device.
+
 If the mobile app cannot load your account, select **Retry** to reconnect with the same session. Choose **Sign out** to switch accounts. Once the list loads, open a record to read the full text behind its preview.
 
 The app checks for new records when Git sync finishes and again when it reconnects. On reconnect, it also checks loaded records for permanent deletions. Imported records keep their original Git dates, so an older file can appear farther down the list.
