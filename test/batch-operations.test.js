@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mockTenantWork } from './helpers/tenant-work.js';
+import { Email } from '../model/email.js';
 import { Note } from '../model/note.js';
 import router, { processBatch, resolveBatchIds } from '../routes/api.js';
 
@@ -27,10 +28,10 @@ test('explicit batch IDs use bounded pages and at most five concurrent operation
 const version = '2026-01-02T03:04:05.123Z';
 const project = '0123456789abcdef01234567';
 
-async function review() {
+async function review(type = 'notes') {
 	const handler = router.stack.find((layer) => layer.route?.path === '/batch/count').route.stack[0].handle;
 	let data;
-	await handler({ host_id: 'host', query: { type: 'notes', project } }, { set() { return this; }, json(body) { data = body; } });
+	await handler({ host_id: 'host', query: { type, project } }, { set() { return this; }, json(body) { data = body; } });
 	return { ...data, all: true, filterProject: project };
 }
 
@@ -180,4 +181,43 @@ test('batch move and delete put the original version in the atomic write filter'
 		assert.equal(result.failed[0].expected_updated_at, version);
 		assert.deepEqual(writes.pop(), { _id: 'selected', host_id: 'host', in_trash: { $ne: true }, updatedAt: new Date(version) });
 	}
+});
+
+test('1,500 reviewed emails use 60 serial delete requests and advance past failed rows', async (t) => {
+	const rows = Array.from({ length: 1500 }, (_, i) => ({ _id: String(i + 1).padStart(24, '0'), updatedAt: new Date(version) }));
+	const chain = (docs) => ({ select() { return this; }, sort() { return this; }, limit(n) { assert.equal(n, 25); return chain(docs.slice(0, n)); }, lean: async () => docs });
+	t.mock.method(Email, 'countDocuments', async () => rows.length);
+	t.mock.method(Email, 'findOne', () => chain(rows.at(-1)));
+	t.mock.method(Email, 'find', ({ _id }) => chain(rows.filter((row) => row._id <= _id.$lte && (!_id.$gt || row._id > _id.$gt))));
+	const body = { ...await review('emails'), visible_ids: [], paged: true };
+	const run = (selection, operation) => processBatch('host', 'emails', selection, operation, true, 'delete');
+	let active = 0;
+	let peak = 0;
+	const seen = [];
+	const remove = async (id, expected) => {
+		assert.equal(expected, version);
+		peak = Math.max(peak, ++active);
+		await Promise.resolve();
+		active--;
+		seen.push(id);
+		return id === rows[24]._id ? null : { _id: id };
+	};
+	for (let page = 1; page <= 60; page++) {
+		const result = await run(body, remove);
+		assert.equal(result.failed_count, page === 1 ? 1 : 0);
+		assert.equal(result.success_count + result.failed_count, 25);
+		assert.equal(result.next_cursor === null, page === 60);
+		body.cursor = result.next_cursor;
+		if (page === 1) {
+			await assert.rejects(run({ ...body, cursor: body.cursor.replace('.1475.', '.1476.') }, assert.fail), { status: 400 });
+			await assert.rejects(run({ ...body, paged: false }, assert.fail), { status: 400 });
+			const missing = rows.splice(25);
+			const final = await run(body, assert.fail);
+			assert.equal(final.failed_count, 1475);
+			assert.equal(final.next_cursor, null);
+			rows.push(...missing);
+		}
+	}
+	assert.deepEqual(seen, rows.map(({ _id }) => _id));
+	assert.equal(peak, 1);
 });

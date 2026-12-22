@@ -1024,7 +1024,6 @@ export async function deleteEmail(host_id, emailId, ctx = {}) {
 	if (email) {
 		await indexEmailNow(host_id, email, emailIndexOptions(ctx));
 		await emitEmailCreatedOrUpdated(host_id, 'email:updated', email);
-		emitToTenant(host_id, 'counts:refresh');
 		invalidateGraphCache(host_id).catch(() => {});
 		if (ctx.user_id) audit.log({ action: 'delete', resource: 'email', resource_id: emailId, host_id, ...ctx });
 	}

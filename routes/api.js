@@ -819,7 +819,13 @@ function batchToken(hostId, type, project, selectedAt, count) {
 	return crypto.createHmac('sha256', config.sessionSecret).update(JSON.stringify(['batch', String(hostId), type, project, selectedAt, count])).digest('hex');
 }
 
-export async function* resolveBatchIds(host_id, type, body, requireVersions = false) {
+function deleteCursor(token, after, ceiling, remaining) {
+	const payload = `${after}.${ceiling}.${remaining}`;
+	const signature = crypto.createHmac('sha256', config.sessionSecret).update(`delete:${token}:${payload}`).digest('hex');
+	return `${payload}.${signature}`;
+}
+
+export async function* resolveBatchIds(host_id, type, body, requireVersions = false, paging) {
 	const invalid = (message) => Object.assign(new Error(message), { status: 400 });
 	if (body.all !== undefined && typeof body.all !== 'boolean') throw invalid('all must be a boolean');
 	if (body.all !== true) {
@@ -838,22 +844,42 @@ export async function* resolveBatchIds(host_id, type, body, requireVersions = fa
 	const signature = batchToken(host_id, type, filterProject, selected_at, count);
 	if (!crypto.timingSafeEqual(Buffer.from(selection_token), Buffer.from(signature))) throw invalid('Invalid batch selection. Select the items again.');
 	const Model = BATCH_MODELS[type];
-	if (await Model.countDocuments(query) !== count) throw Object.assign(new Error('The selected items changed. Review the selection again.'), { status: 409 });
-	const ceiling = await Model.findOne(query).select('_id').sort({ _id: -1 }).lean();
-	if (!ceiling) return;
-	let after;
+	let after, ceiling;
+	if (paging && body.cursor !== undefined) {
+		const cursor = typeof body.cursor === 'string' && /^([a-f0-9]{24})\.([a-f0-9]{24})\.([1-9]\d{0,15})\.[a-f0-9]{64}$/.exec(body.cursor);
+		if (!cursor || !crypto.timingSafeEqual(Buffer.from(body.cursor), Buffer.from(deleteCursor(signature, cursor[1], cursor[2], cursor[3])))) throw invalid('Invalid delete cursor. Select the items again.');
+		after = cursor[1];
+		ceiling = cursor[2];
+		paging.remaining = Number(cursor[3]);
+	} else {
+		if (await Model.countDocuments(query) !== count) throw Object.assign(new Error('The selected items changed. Review the selection again.'), { status: 409 });
+		ceiling = (await Model.findOne(query).select('_id').sort({ _id: -1 }).lean())?._id;
+		if (!ceiling) return;
+	}
 	for (;;) {
-		const docs = await Model.find({ ...query, _id: { $lte: ceiling._id, ...(after ? { $gt: after } : {}) } }).select('_id updatedAt').sort({ _id: 1 }).limit(100).lean();
+		const limit = paging ? Math.min(25, paging.remaining) : 100;
+		const docs = await Model.find({ ...query, _id: { $lte: ceiling, ...(after ? { $gt: after } : {}) } }).select('_id updatedAt').sort({ _id: 1 }).limit(limit).lean();
 		if (!docs.length) return;
 		yield docs.map((doc) => ({ id: String(doc._id), version: doc.updatedAt.toISOString() }));
 		after = docs.at(-1)._id;
+		if (paging) {
+			paging.remaining -= docs.length;
+			if (paging.remaining && docs.length === limit && String(after) !== String(ceiling)) paging.next_cursor = deleteCursor(signature, after, ceiling, paging.remaining);
+			return;
+		}
 	}
 }
 
-export async function processBatch(hostId, type, body, operation, requireVersions = false) {
+export async function processBatch(hostId, type, body, operation, requireVersions = false, action) {
+	const emailDelete = type === 'emails' && action === 'delete';
+	const paged = emailDelete && body.all === true && body.paged === true;
+	if (!paged && (body.paged !== undefined || body.cursor !== undefined)) throw Object.assign(new Error('Pagination requires a select-all email deletion'), { status: 400 });
+	const paging = paged ? { remaining: body.count, next_cursor: null } : null;
+	// Email delete transactions update the same tenant revision and can remove shared thread links.
+	const concurrency = emailDelete ? 1 : 5;
 	const visible = body.visible_ids === undefined ? null : new Set(Array.isArray(body.visible_ids) ? body.visible_ids.map(String) : []);
 	if (body.visible_ids !== undefined && (!Array.isArray(body.visible_ids) || visible.size > 1000)) throw Object.assign(new Error('visible_ids must contain at most 1000 unique IDs'), { status: 400 });
-	let pages = resolveBatchIds(hostId, type, body, requireVersions);
+	let pages = resolveBatchIds(hostId, type, body, requireVersions, paging);
 	if (!visible) {
 		const selected = [];
 		for await (const page of pages) {
@@ -870,8 +896,8 @@ export async function processBatch(hostId, type, body, operation, requireVersion
 	let failed_count = 0;
 	let warning_count = 0;
 	for await (const page of pages) {
-		for (let offset = 0; offset < page.length; offset += 5) {
-			await Promise.all(page.slice(offset, offset + 5).map(async ({ id, version }) => {
+		for (let offset = 0; offset < page.length; offset += concurrency) {
+			await Promise.all(page.slice(offset, offset + concurrency).map(async ({ id, version }) => {
 				try {
 					const item = await operation(id, version);
 					if (!item) throw new Error('Item not found or changed');
@@ -891,8 +917,10 @@ export async function processBatch(hostId, type, body, operation, requireVersion
 	}
 	failed.push(...hiddenFailures.slice(0, 1000 - failed.length));
 	// Records that changed during keyset pagination no longer match the reviewed selection.
-	if (body.all === true) failed_count = Math.max(failed_count, body.count - success_count);
-	return { outcomes, failed, success_ids: outcomes.map(({ id }) => id), success_count, failed_count, failures_truncated: failed_count > failed.length, warnings, warning_count };
+	if (paging) {
+		if (!paging.next_cursor) failed_count += paging.remaining;
+	} else if (body.all === true) failed_count = Math.max(failed_count, body.count - success_count);
+	return { ...(paging && { next_cursor: paging.next_cursor }), outcomes, failed, success_ids: outcomes.map(({ id }) => id), success_count, failed_count, failures_truncated: failed_count > failed.length, warnings, warning_count };
 }
 
 export async function copyBatchItem(type, userId, hostId, id, project, ctx) {
@@ -929,7 +957,7 @@ router.post('/batch/delete', async (req, res) => {
 		}
 
 		const deleteFn = { notes: noteService.deleteNote, memories: memoryService.deleteMemory, urls: urlService.deleteUrl, emails: emailIngestService.deleteEmail }[type];
-		const result = await processBatch(req.host_id, type, req.body, (id, version) => deleteFn(req.host_id, id, { ...auditCtx(req), expected_updated_at: version }), true);
+		const result = await processBatch(req.host_id, type, req.body, (id, version) => deleteFn(req.host_id, id, { ...auditCtx(req), expected_updated_at: version }), true, 'delete');
 		for (const outcome of result.outcomes) outcome.event = `${{ notes: 'note', memories: 'memory', urls: 'url', emails: 'email' }[type]}:deleted`;
 		const deleted = result.success_count;
 		res.json({ message: `${deleted} items deleted`, deleted, ...result, deleted_ids: result.success_ids });

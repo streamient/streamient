@@ -264,7 +264,7 @@
 		async open(input) {
 			if (busy) return;
 			pending = input;
-			await navigateTo('/search');
+			if (await navigateTo('/search') === false) pending = null;
 		},
 		mount() {
 			root = document.getElementById('search-page');

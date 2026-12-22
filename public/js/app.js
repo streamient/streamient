@@ -57,7 +57,7 @@ async function api(method, path, body) {
 // (pageshow bfcache handler removed — SPA handles navigation)
 
 // SweetAlert2 confirm helper
-async function confirmAction(title, text) {
+async function confirmAction(title, text, confirmButtonText = 'Yes, do it', cancelButtonText = 'Cancel') {
 	const { Swal } = await import('/static/js/vendor.js');
 	const result = await Swal.fire({
 		title,
@@ -65,7 +65,8 @@ async function confirmAction(title, text) {
 		icon: 'warning',
 		showCancelButton: true,
 		confirmButtonColor: '#d33',
-		confirmButtonText: 'Yes, do it',
+		confirmButtonText,
+		cancelButtonText,
 	});
 	return result.isConfirmed;
 }
@@ -167,16 +168,14 @@ async function loadProjects() {
 			// Clicking project name -> SPA navigate to dashboard
 			el.addEventListener('click', (e) => {
 				if (e.target.closest('a')) return;
-				setActiveProject(el.dataset.id);
-				navigateTo('/dashboard');
+				navigateTo('/dashboard', { projectId: el.dataset.id });
 			});
 
 			// Intercept section links (Notes, Memories, URLs, Emails) — SPA navigate with project context
 			el.querySelectorAll('.project-item-section a').forEach((link) => {
 				link.addEventListener('click', (e) => {
 					e.preventDefault();
-					setActiveProject(el.dataset.id);
-					navigateTo(link.getAttribute('href'));
+					navigateTo(link.getAttribute('href'), { projectId: el.dataset.id });
 				});
 			});
 
@@ -338,13 +337,15 @@ document.getElementById('new-project-btn')?.addEventListener('click', async () =
 });
 
 // Logout
-function logout() {
+async function logout() {
+	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return;
 	fetch('/logout', { method: 'POST' }).then(() => (window.location.href = '/login'));
 }
 
 // ── SPA Router ──
 
 var __currentRoute = null;
+var __spaIndex = history.state?.spaIndex || 0;
 var __isNavigating = false;
 
 var ROUTES = {
@@ -878,6 +879,8 @@ async function navigateTo(path, opts) {
 		return;
 	}
 	if (__isNavigating) return;
+	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
+	if (opts.projectId) setActiveProject(opts.projectId);
 	if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
 	__isNavigating = true;
 	syncLayoutForPath(path);
@@ -906,7 +909,7 @@ async function navigateTo(path, opts) {
 		if (!opts.popstate) {
 			var qs = '';
 			if (currentProjectId) qs = '?g=' + JSURL.stringify({ project_id: currentProjectId });
-			history.pushState({ spaPath: path }, '', path + qs);
+			history.pushState({ spaPath: path, spaIndex: ++__spaIndex }, '', path + qs);
 		}
 		window.streamientTracking?.pageview(path);
 	} catch (err) {
@@ -922,33 +925,40 @@ async function navigateTo(path, opts) {
 window.navigateTo = navigateTo;
 
 // Popstate for back/forward
-window.addEventListener('popstate', function (e) {
+var confirmingTraversal = false;
+window.addEventListener('popstate', async function (e) {
 	var state = e.state;
 	if (state && state.productNewsReturn && state.spaPath === __currentRoute) return;
 	if (state && state.spaPath) {
-		// Restore project context from URL
-		var params = new URLSearchParams(window.location.search);
-		var g = params.get('g');
-		if (g) {
-			var parsed = JSURL.tryParse(g, {});
-			if (parsed.project_id) {
-				currentProjectId = parsed.project_id;
-				document.querySelectorAll('.project-item').forEach(function (el) {
-					el.classList.toggle('active', el.dataset.id === currentProjectId);
-				});
+		// Returning to the current entry after a cancelled Back or Forward must not unmount it.
+		if (state.spaIndex === __spaIndex && state.spaPath === __currentRoute) return;
+		if (confirmingTraversal) return;
+		if (window.__sections?.batch?.confirmLeave) {
+			confirmingTraversal = true;
+			try {
+				var leave = await window.__sections.batch.confirmLeave();
+				// Back or Forward may have moved again while the prompt was open.
+				state = history.state;
+				if (!state?.spaPath || state.spaIndex === __spaIndex) return;
+				if (!leave) return history.go(state.spaIndex == null ? 1 : __spaIndex - state.spaIndex);
+			} finally {
+				confirmingTraversal = false;
 			}
 		}
-		navigateTo(state.spaPath, { popstate: true });
+		var g = new URLSearchParams(window.location.search).get('g');
+		__spaIndex = state.spaIndex || 0;
+		navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
 	}
 });
 
 // Global link interception for SPA routes
-document.addEventListener('click', function (e) {
+document.addEventListener('click', async function (e) {
 	var accountSwitchLink = e.target.closest('.account-switch-link');
 	if (accountSwitchLink) {
 		e.preventDefault();
 		var tenantId = accountSwitchLink.dataset.tenantId;
 		if (!tenantId) return;
+		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return;
 		api('POST', '/account/switch', { tenant_id: tenantId })
 			.then(function () {
 				window.location.href = '/dashboard';
@@ -972,22 +982,8 @@ document.addEventListener('click', function (e) {
 			openSettingsModal(pathname);
 			return;
 		}
-		// Extract g param if present
-		var qIdx = href.indexOf('?');
-		if (qIdx !== -1) {
-			var params = new URLSearchParams(href.slice(qIdx));
-			var g = params.get('g');
-			if (g) {
-				var parsed = JSURL.tryParse(g, {});
-				if (parsed.project_id) {
-					currentProjectId = parsed.project_id;
-					document.querySelectorAll('.project-item').forEach(function (el) {
-						el.classList.toggle('active', el.dataset.id === currentProjectId);
-					});
-				}
-			}
-		}
-		navigateTo(pathname);
+		var g = new URL(link.href).searchParams.get('g');
+		navigateTo(pathname, { projectId: g && JSURL.tryParse(g, {}).project_id });
 	}
 });
 
@@ -1065,7 +1061,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 		history.replaceState({ productNewsDirect: true }, '');
 		mountCurrent('/dashboard');
 	} else if (ROUTES[path]) {
-		history.replaceState({ spaPath: path }, '');
+		history.replaceState({ spaPath: path, spaIndex: __spaIndex }, '');
 		mountCurrent(path);
 	}
 
@@ -1159,6 +1155,8 @@ const [refreshCounts, loadTrashCount] = (() => {
 			timer = setTimeout(read, Math.max(300, retryAt - Date.now()));
 		}
 		async function read() {
+			// The batch-done event schedules both counters after the last page.
+			if (document.getElementById('batch-delete-progress')?.classList.contains('d-none') === false) return;
 			if (Date.now() < retryAt) return schedule();
 			running = true;
 			dirty = false;

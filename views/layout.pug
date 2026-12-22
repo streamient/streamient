@@ -541,6 +541,7 @@ html(lang="en")
 		if impersonating
 			script.
 				document.getElementById('exit-impersonation')?.addEventListener('click', async () => {
+					if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return;
 					const res = await fetch('/api/v1/admin/exit-impersonation', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
 					const data = await res.json();
 					if (data.ok) window.location.href = data.redirect;

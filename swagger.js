@@ -27,6 +27,10 @@ function batchRequest(action) {
         filterProject: { type: 'string', description: 'Pass the same source project used to count items.' },
         ...batchSelection,
     };
+    if (action === 'delete') {
+        properties.paged = { type: 'boolean', description: 'For all selected emails, process up to 25 at a time. Keep the original selection fields on every request.' };
+        properties.cursor = { type: 'string', description: 'Pass next_cursor from the preceding page. Omit on the first request.' };
+    }
     if (action !== 'delete') properties.project = { type: 'string', description: 'Destination project ID' };
     const oneOf = [
         { required: action === 'copy' ? ['ids'] : ['ids', 'expected_updated_at'], properties: { all: { type: 'boolean', enum: [false] } } },
@@ -1752,7 +1756,7 @@ const swaggerSpec = {
                 responses: {
                     400: { description: 'Invalid selection or missing record versions' },
                     409: { description: 'Refresh the selection and review it again before retrying.' },
-                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, deleted_ids: { type: 'array', items: { type: 'string' }, description: 'Successfully deleted URL IDs, when type is urls.' } } } } } },
+                    200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' }, deleted: { type: 'integer' }, success_count: { type: 'integer' }, failed_count: { type: 'integer' }, next_cursor: { type: 'string', nullable: true, description: 'For paged email deletions, null when finished.' }, deleted_ids: { type: 'array', items: { type: 'string' }, description: 'IDs moved to Trash within the requested visible IDs.' } } } } } },
                 },
             },
         },

@@ -57,9 +57,10 @@
 				}
 				Promise.resolve(loadResult).catch(function (err) {
 					console.error(err);
-				}).then(function () {
+					return false;
+				}).then(function (loaded) {
 					loading = false;
-					if (!destroyed && canLoad() && sentinelNearRoot()) requestLoad();
+					if (loaded !== false && !destroyed && canLoad() && sentinelNearRoot()) requestLoad();
 				});
 			});
 		}

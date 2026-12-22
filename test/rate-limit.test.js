@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import express from 'express';
 import { MemoryStore } from 'express-rate-limit';
 
+import { getCache } from '../modules/cache.js';
 import { ApiClient } from '../apps/mcp/lib/api-client.js';
 import * as ApiRateLimit from '../middleware/rate_limit.js';
 import * as McpRateLimit from '../modules/mcp_rate_limit.js';
@@ -141,6 +142,13 @@ afterEach(() => {
 	}
 });
 
+function useFixedRateWindow(t) {
+	// The shared store counts by calendar minute. Keep these requests in one local window.
+	const now = Date.now();
+	t.mock.method(Date, 'now', () => now);
+	t.mock.method(getCache(), 'increment', async () => null);
+}
+
 describe('API rate-limit helpers', () => {
 	it('requires env config and reads compose-provided values', () => {
 		assert.throws(() => ApiRateLimit.getConfig(), /missing required env 'API_RATE_LIMIT_ENABLED'/);
@@ -192,7 +200,8 @@ describe('API rate-limit helpers', () => {
 		assert.equal(userKey.includes('user-1'), false);
 	});
 
-	it('puts random bearer tokens from one IP in the same bucket', async () => {
+	it('puts random bearer tokens from one IP in the same bucket', async (t) => {
+		useFixedRateWindow(t);
 		setEnv({ ...API_RATE_LIMIT_ENV, API_RATE_LIMIT_GENERAL_PER_MINUTE: '2' });
 		const app = express();
 		app.use('/api/v1', ...ApiRateLimit.createApiLimiters(), (_req, res) => res.json({ success: true }));
@@ -254,7 +263,8 @@ describe('API rate-limit helpers', () => {
 		assert.equal(ApiRateLimit.isObsidianSyncApi(request({ method: 'GET', originalUrl: '/api/v1/projects' })), false);
 	});
 
-	it('isolates Obsidian sync traffic from general and upload buckets', async () => {
+	it('isolates Obsidian sync traffic from general and upload buckets', async (t) => {
+		useFixedRateWindow(t);
 		setEnv({ ...API_RATE_LIMIT_ENV, API_RATE_LIMIT_GENERAL_PER_MINUTE: '1', API_RATE_LIMIT_OBSIDIAN_PER_MINUTE: '2', API_RATE_LIMIT_UPLOAD_PER_MINUTE: '1' });
 		const app = express();
 		app.use('/api/v1', ...ApiRateLimit.createApiLimiters(), (_req, res) => res.json({ success: true }));
@@ -262,7 +272,7 @@ describe('API rate-limit helpers', () => {
 		try {
 			const { port } = server.address();
 			const base = `http://127.0.0.1:${port}/api/v1`;
-			// Unauthenticated callers are keyed by IP and the store may be a shared Memcached, so give each bucket a fresh client IP.
+			// Unauthenticated callers are keyed by IP and give each bucket a fresh client IP.
 			const runIp = (n) => `198.51.${Math.floor(Math.random() * 250)}.${n}`;
 			const obsidianHeaders = { authorization: 'Bearer obsidian-read-token', 'cf-connecting-ip': runIp(1) };
 			assert.equal((await fetch(`${base}/obsidian/files/file-1/content`, { headers: obsidianHeaders })).status, 200);

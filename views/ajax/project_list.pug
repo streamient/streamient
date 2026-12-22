@@ -10,7 +10,7 @@ each p in projects
 				span.project-color(style=`background:${p.color}`)
 				span.project-item-name #{p.name}
 				if !streamient_demo_mode
-					button.project-settings-gear(type="button" title="Open project" onclick=`event.stopPropagation(); setActiveProject('${p._id}'); navigateTo('/dashboard')`)
+					button.project-settings-gear(type="button" title="Open project" onclick=`event.stopPropagation(); navigateTo('/dashboard', { projectId: '${p._id}' })`)
 						!= icon('moreHoriz')
 			.d-flex.align-items-center.py-1.pe-3.bg-hover-light.project-item-section.position-relative
 				a.stretched-link(href="/notes")
