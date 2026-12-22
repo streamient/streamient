@@ -90,7 +90,7 @@ test('the app router tracks committed SPA views including same-route navigation 
 	const { js, window } = mockApp();
 	Object.assign(js, {
 		ROUTES: { '/notes': { title: 'Notes', partial: '/ajax/section/notes' }, '/search': { title: 'Search', partial: '/ajax/section/search' } },
-		__isNavigating: false,
+		__isNavigating: false, __spaIndex: 0,
 		currentProjectId: null,
 		demoFetchOptions() {},
 		executeScripts() {},

@@ -78,7 +78,7 @@ describe('chat result navigation', () => {
 		const context = vm.createContext({
 			ROUTES: { '/memories': { title: 'Memories', partial: '/ajax/section/memories' } },
 			JSURL: { stringify() { return ''; } },
-			__isNavigating: false,
+			__isNavigating: false, __spaIndex: 0,
 			currentProjectId: null,
 			document: { getElementById() { return page; }, title: '' },
 			executeScripts() { events.push('scripts'); },
@@ -103,4 +103,29 @@ describe('chat result navigation', () => {
 		assert.equal(page.innerHTML, '<section>Memories</section>');
 		assert.equal(context.window.location.href, undefined);
 	});
+});
+
+it('keeps the email project and restores browser history when deletion continues', async () => {
+	const source = read('public/js/app.js');
+	const moves = [];
+	let popstate;
+	const context = vm.createContext({
+		__spaIndex: 2, __currentRoute: '/emails', __isNavigating: false,
+		ROUTES: { '/notes': {}, '/emails': {} },
+		URLSearchParams, JSURL: { tryParse: () => ({ project_id: 'other' }) },
+		isStreamientDemoMode: () => false, isSettingsPath: () => false,
+		setActiveProject: () => assert.fail('changed project'),
+		history: { go: delta => moves.push(delta) },
+		window: {
+			location: { search: '?g=other' },
+			addEventListener: (name, listener) => { if (name === 'popstate') popstate = listener; },
+			__sections: { batch: { confirmLeave: async () => false } },
+		},
+	});
+	vm.runInContext(source.slice(source.indexOf('async function navigateTo('), source.indexOf('// Global link interception')), context);
+	for (const spaIndex of [1, 3]) {
+		await popstate({ state: { spaPath: '/notes', spaIndex } });
+		await popstate({ state: { spaPath: '/emails', spaIndex: 2 } });
+	}
+	assert.deepEqual(moves, [1, -1]);
 });

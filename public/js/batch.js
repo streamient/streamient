@@ -233,6 +233,28 @@
 		(result.outcomes || []).forEach(function (outcome) { window.dispatchEvent(new CustomEvent(outcome.event, { detail: outcome.item })); });
 	}
 
+	async function sendDeletePage(request, page) {
+		for (var retry = 0; ; retry++) {
+			if (request.leaving) await request.leaving;
+			if (!current(request)) return;
+			updateDeleteProgress(request, request.meter.value);
+			try {
+				return await api('POST', '/batch/delete', page);
+			} catch (err) {
+				// Only a rate-limit rejection guarantees this page was never processed.
+				if (err.status !== 429 || retry >= 2 || !current(request)) throw err;
+				var delay = Number(err.retryAfter) * 1000 || Date.parse(err.retryAfter) - Date.now();
+				if (!(delay > 0)) delay = 1000 * 2 ** retry;
+				request.label.textContent += ' · Retrying in ' + Math.ceil(delay / 1000) + 's';
+				await new Promise(function (resolve) {
+					var timer = setTimeout(resolve, delay);
+					request.cancelWait = function () { clearTimeout(timer); resolve(); };
+				});
+				request.cancelWait = null;
+			}
+		}
+	}
+
 	async function submitBatch(action, request, extra) {
 		var body = buildBatchBody(extra);
 		var path = '/batch/' + action;
@@ -252,7 +274,7 @@
 			}
 			var result;
 			try {
-				result = await api('POST', path, page);
+				result = request.progress ? await sendDeletePage(request, page) : await api('POST', path, page);
 			} catch (err) {
 				if (request.progress) {
 					total.interrupted = err.message + '. Confirmed ' + total.success_count + ' of ' + request.count + ' deleted. Check Trash before retrying.';
@@ -313,10 +335,33 @@
 		request.label.textContent = deleted + ' of ' + request.count + ' deleted';
 	}
 
+	function warnBeforeUnload(event) {
+		event.preventDefault();
+		event.returnValue = true;
+	}
+
+	async function confirmLeave() {
+		var request = pendingDelete;
+		if (request.leaving) return false;
+		request.leaving = confirmAction('Stop deleting emails?', request.meter.value + ' of ' + request.count + ' deleted. The current batch may still finish. Leaving stops the remaining batches.', 'Stop and leave', 'Keep deleting');
+		try {
+			if (!await request.leaving) return false;
+			if (pendingDelete !== request) return false;
+			resetBatch();
+			window.dispatchEvent(new CustomEvent('batch-done'));
+			return true;
+		} finally {
+			request.leaving = null;
+		}
+	}
+
 	function finishDelete(request) {
 		if (pendingDelete !== request) return;
 		pendingDelete = null;
 		if (request.progress) {
+			delete window.__sections.batch.confirmLeave;
+			window.removeEventListener('beforeunload', warnBeforeUnload);
+			request.cancelWait?.();
 			request.progress.classList.add('d-none');
 			selectAllCb.disabled = false;
 			updateBatchBar();
@@ -331,6 +376,8 @@
 		var request = snapshot();
 		pendingDelete = request;
 		if (batchType === 'emails') {
+			window.__sections.batch.confirmLeave = confirmLeave;
+			window.addEventListener('beforeunload', warnBeforeUnload);
 			request.count = getActionCount();
 			request.progress = document.getElementById('batch-delete-progress');
 			request.meter = document.getElementById('batch-delete-meter');
@@ -345,6 +392,7 @@
 		batchDeleteBtn.setAttribute('aria-busy', 'true');
 		try {
 			var result = await submitBatch('delete', request);
+			if (request.leaving) await request.leaving;
 			if (current(request)) applyBatchResult(result, 'delete');
 		} catch (err) { if (current(request)) showError(err.message || 'Batch deletion failed'); }
 		finally { finishDelete(request); }
@@ -458,6 +506,7 @@
 	}
 
 	function unmount() {
+		selectAllCb?.removeEventListener('change', onSelectAllChange);
 		window.removeEventListener('project-changed', resetBatch);
 		window.removeEventListener('search-project-changed', resetBatch);
 		resetBatch();

@@ -21,6 +21,10 @@ In **Emails**, select the messages you want to remove. **Select all** checks the
 
 Choose **Delete** and keep the page open. The progress bar shows how many emails Streamient has moved to Trash out of the total you selected. It updates after each batch of up to 25 emails.
 
+If Streamient reaches a request limit, the progress bar shows how long it will wait before trying that batch again. It retries up to twice.
+
+If you navigate away, choose **Keep deleting** to stay on the page or **Stop and leave** to stop sending more batches. The current batch may still finish. Emails already moved to Trash stay there.
+
 If the connection drops, the last batch may still finish. Check the email list and Trash before you try again.
 
 ## What Streamient Keeps
