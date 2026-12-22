@@ -925,16 +925,29 @@ async function navigateTo(path, opts) {
 window.navigateTo = navigateTo;
 
 // Popstate for back/forward
+var confirmingTraversal = false;
 window.addEventListener('popstate', async function (e) {
 	var state = e.state;
 	if (state && state.productNewsReturn && state.spaPath === __currentRoute) return;
 	if (state && state.spaPath) {
 		// Returning to the current entry after a cancelled Back or Forward must not unmount it.
 		if (state.spaIndex === __spaIndex && state.spaPath === __currentRoute) return;
+		if (confirmingTraversal) return;
+		if (window.__sections?.batch?.confirmLeave) {
+			confirmingTraversal = true;
+			try {
+				var leave = await window.__sections.batch.confirmLeave();
+				// Back or Forward may have moved again while the prompt was open.
+				state = history.state;
+				if (!state?.spaPath || state.spaIndex === __spaIndex) return;
+				if (!leave) return history.go(state.spaIndex == null ? 1 : __spaIndex - state.spaIndex);
+			} finally {
+				confirmingTraversal = false;
+			}
+		}
 		var g = new URLSearchParams(window.location.search).get('g');
-		var changed = await navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
-		if (changed === false) history.go(state.spaIndex == null ? 1 : __spaIndex - state.spaIndex);
-		else __spaIndex = state.spaIndex || 0;
+		__spaIndex = state.spaIndex || 0;
+		navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
 	}
 });
 

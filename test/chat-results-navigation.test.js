@@ -124,8 +124,19 @@ it('keeps the email project and restores browser history when deletion continues
 	});
 	vm.runInContext(source.slice(source.indexOf('async function navigateTo('), source.indexOf('// Global link interception')), context);
 	for (const spaIndex of [1, 3]) {
-		await popstate({ state: { spaPath: '/notes', spaIndex } });
+		context.history.state = { spaPath: '/notes', spaIndex };
+		await popstate({ state: context.history.state });
 		await popstate({ state: { spaPath: '/emails', spaIndex: 2 } });
 	}
 	assert.deepEqual(moves, [1, -1]);
+	let decide;
+	context.window.__sections.batch.confirmLeave = () => new Promise(resolve => { decide = resolve; });
+	context.history.state = { spaPath: '/notes', spaIndex: 1 };
+	const first = popstate({ state: context.history.state });
+	context.history.state = { spaPath: '/dashboard', spaIndex: 0 };
+	await popstate({ state: context.history.state });
+	context.navigateTo = path => moves.push(path);
+	decide(true);
+	await first;
+	assert.deepEqual(moves, [1, -1, '/dashboard']);
 });
