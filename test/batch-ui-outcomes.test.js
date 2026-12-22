@@ -62,7 +62,7 @@ it('reports complete failure counts and truncated retry details honestly', () =>
 	assert.match(errors[0], /2 saved item\(s\) have Obsidian sync pending/);
 });
 
-function batchHarness(size = 1) {
+function batchHarness(size = 1, type = 'notes') {
 	const controls = {};
 	const requests = [];
 	const events = [];
@@ -76,12 +76,12 @@ function batchHarness(size = 1) {
 			querySelectorAll: selector => selector.includes(':checked') ? rows.filter(cb => cb.checked) : rows,
 			addEventListener() {}, removeEventListener() {},
 			getElementById(id) {
-				return controls[id] ||= { dataset: { type: 'notes' }, classList: { add() {}, remove() {} }, querySelector(selector) { return controls[selector] ||= { classList: this.classList }; }, setAttribute() {}, removeAttribute() {}, addEventListener(name, handler) { this[name] = handler; } };
+				return controls[id] ||= { dataset: { type }, classList: { add() {}, remove() {} }, querySelector(selector) { return controls[selector] ||= { classList: this.classList }; }, setAttribute() {}, removeAttribute() {}, addEventListener(name, handler) { this[name] = handler; } };
 			},
 		},
 		currentProjectId: 'source', URLSearchParams,
 		CustomEvent: class {}, showSuccess() {}, showError: message => events.push(message),
-		api: (method, path, data) => new Promise(resolve => requests.push({ method, path, data, resolve })),
+		api: (method, path, data) => new Promise((resolve, reject) => requests.push({ method, path, data, resolve, reject })),
 	});
 	const source = readFileSync(new URL('../public/js/batch.js', import.meta.url), 'utf8').replace('window.__sections.batch = { mount: mount, unmount: unmount };', 'window.testBatch = { mount, unmount, applyBatchResult, buildBatchBody, getSelected, onDocChange };');
 	vm.runInContext(source, context);
@@ -182,4 +182,48 @@ it('requests explicit outcomes in bounded groups and retains failures from earli
 	requests[2].resolve({ success_count: 1, failed: [] });
 	await pending;
 	assert.deepEqual(Array.from(ui.getSelected()), ['23']);
+});
+
+it('counts confirmed email deletions across explicit pages even as live rows disappear', async () => {
+	const { controls, requests, rows, ui } = batchHarness(51, 'emails');
+	const all = controls['select-all-cb'];
+	all.checked = true;
+	const counting = all.change();
+	requests[0].resolve({ count: 51 });
+	await counting;
+	const pending = controls['batch-delete-btn'].click();
+	assert.equal(controls['batch-delete-count'].textContent, '0 of 51 deleted');
+	assert.equal(controls['batch-delete-meter'].max, 51);
+	assert.equal(requests[1].data.ids.length, 50);
+	rows.splice(1, 49);
+	requests[1].resolve({ success_count: 49, failed: [{ id: '0', error: 'Conflict' }] });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(controls['batch-delete-count'].textContent, '49 of 51 deleted');
+	assert.equal(controls['batch-delete-meter'].value, 49);
+	assert.deepEqual(Object.keys(requests[2].data.expected_updated_at), ['50']);
+	requests[2].resolve({ success_count: 1, failed: [] });
+	await pending;
+	assert.equal(controls['batch-delete-meter'].value, 50);
+	assert.deepEqual(Array.from(ui.getSelected()), ['0']);
+	assert.equal(all.disabled, false);
+});
+
+it('continues the reviewed email selection by cursor and reports confirmed progress on interruption', async () => {
+	const { controls, requests, events } = batchHarness(1, 'emails');
+	const all = controls['select-all-cb'];
+	all.checked = true;
+	const counting = all.change();
+	requests[0].resolve({ count: 1500, selected_at: '2026-03-01T00:00:00Z', selection_token: 'reviewed' });
+	await counting;
+	controls['select-all-records-banner'].click({ target: { id: 'select-all-records-link' }, preventDefault() {} });
+	const pending = controls['batch-delete-btn'].click();
+	assert.equal(requests[1].data.paged, true);
+	assert.equal(requests[1].data.cursor, undefined);
+	requests[1].resolve({ success_count: 50, failed: [], next_cursor: 'next' });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual({ ...requests[2].data }, { ...requests[1].data, cursor: 'next' });
+	requests[2].reject(new Error('Gateway timeout'));
+	await pending;
+	assert.match(events.at(-1), /Confirmed 50 of 1500 deleted/);
+	assert.equal(requests.length, 3);
 });

@@ -7,6 +7,10 @@
 			.form-check.mb-2
 				input.form-check-input#select-all-cb(type="checkbox")
 				label.form-check-label.small(for="select-all-cb") Select all
+			#batch-delete-progress.batch-floating-bar.d-none
+				.batch-floating-inner.d-flex.flex-column.align-items-center
+					label.batch-floating-count.mb-0#batch-delete-count(for="batch-delete-meter" role="status")
+					progress.w-100#batch-delete-meter(value="0")
 			#batch-actions.batch-floating-bar.d-none
 				.batch-floating-inner
 					.d-flex.align-items-center.gap-3
@@ -14,13 +18,13 @@
 						.d-flex.align-items-center.gap-2
 							button.btn.btn-sm#batch-delete-btn
 								!= icon('delete', 'me-1')
-								| Delete
+								span Delete
 							button.btn.btn-sm#batch-move-btn
 								!= icon('drive_file_move', 'me-1')
-								| Move
+								span Move
 							button.btn.btn-sm#batch-copy-btn
 								!= icon('copy', 'me-1')
-								| Copy
+								span Copy
 						include ../batch_banner
 					button.btn.btn-sm.batch-floating-close#batch-dismiss-btn(type="button")
 						!= icon('close')

@@ -53,7 +53,7 @@
 	}
 
 	function updateBatchBar() {
-		if (!batchActions) return;
+		if (!batchActions || pendingDelete?.progress) return;
 		var all = getAllCheckboxes();
 		var checked = 0;
 		all.forEach(function (cb) {
@@ -200,6 +200,11 @@
 			: e.target.closest('.batch-cb-wrap')?.querySelector('.batch-cb');
 
 		if (!cb) return;
+		if (pendingDelete?.progress) {
+			e.preventDefault();
+			e.stopPropagation();
+			return;
+		}
 		if (e.target.closest('.batch-cb-wrap')) e.stopPropagation();
 		if (e.target !== cb) {
 			e.preventDefault();
@@ -231,28 +236,48 @@
 	async function submitBatch(action, request, extra) {
 		var body = buildBatchBody(extra);
 		var path = '/batch/' + action;
-		if (body.all || body.ids.length <= 1000) return api('POST', path, body);
+		var size = request.progress ? 50 : 1000;
+		if (!request.progress && (body.all || body.ids.length <= size)) return api('POST', path, body);
 
-		// Ask for every explicit outcome, even when the selected rows span several responses.
-		var total = { success_count: 0, failed: [], warning_count: 0 };
-		for (var offset = 0; offset < body.ids.length; offset += 1000) {
-			var ids = body.ids.slice(offset, offset + 1000);
-			var expected = Object.fromEntries(ids.map(function (id) { return [id, body.expected_updated_at[id]]; }));
+		var total = { success_count: 0, failed: [], failed_count: 0, warning_count: 0 };
+		var cursor;
+		for (var offset = 0; offset < (body.count || body.ids.length); offset += size) {
+			var page = { ...body };
+			if (body.all) {
+				page.paged = true;
+				if (cursor) page.cursor = cursor;
+			} else {
+				page.ids = page.visible_ids = body.ids.slice(offset, offset + size);
+				page.expected_updated_at = Object.fromEntries(page.ids.map(function (id) { return [id, body.expected_updated_at[id]]; }));
+			}
 			var result;
 			try {
-				result = await api('POST', path, { ...body, ids: ids, visible_ids: ids, expected_updated_at: expected });
+				result = await api('POST', path, page);
 			} catch (err) {
-				if (!offset) throw err;
-				// The last request may have committed. Do not offer an automatic duplicate copy.
-				total.interrupted = 'Batch interrupted. Review the remaining items before retrying.';
+				if (request.progress) {
+					total.interrupted = err.message + '. Confirmed ' + total.success_count + ' of ' + request.count + ' deleted. Check Trash before retrying.';
+				} else {
+					if (!offset) throw err;
+					total.interrupted = 'Batch interrupted. Review the remaining items before retrying.';
+				}
 				break;
 			}
 			if (!current(request)) return;
 			dispatchOutcomes(result);
 			total.success_count += result.success_count;
 			total.warning_count += result.warning_count || 0;
+			total.failed_count += result.failed_count ?? result.failed.length;
 			total.failed.push(...result.failed);
+			if (request.progress) updateDeleteProgress(request, total.success_count);
+			if (body.all) {
+				cursor = result.next_cursor;
+				if (!cursor) break;
+			}
 		}
+		if (request.progress && !total.interrupted && total.success_count + total.failed_count < request.count) {
+			total.interrupted = 'The selection changed. Review the remaining emails.';
+		}
+		total.failures_truncated = total.failed_count > total.failed.length;
 		return total;
 	}
 
@@ -283,9 +308,19 @@
 		return !failedCount && !result.interrupted;
 	}
 
+	function updateDeleteProgress(request, deleted) {
+		request.meter.value = deleted;
+		request.label.textContent = deleted + ' of ' + request.count + ' deleted';
+	}
+
 	function finishDelete(request) {
 		if (pendingDelete !== request) return;
 		pendingDelete = null;
+		if (request.progress) {
+			request.progress.classList.add('d-none');
+			selectAllCb.disabled = false;
+			updateBatchBar();
+		}
 		batchDeleteBtn.disabled = false;
 		batchDeleteBtn.removeAttribute('aria-busy');
 	}
@@ -295,6 +330,17 @@
 		revision++;
 		var request = snapshot();
 		pendingDelete = request;
+		if (batchType === 'emails') {
+			request.count = getActionCount();
+			request.progress = document.getElementById('batch-delete-progress');
+			request.meter = document.getElementById('batch-delete-meter');
+			request.label = document.getElementById('batch-delete-count');
+			request.meter.max = request.count;
+			updateDeleteProgress(request, 0);
+			selectAllCb.disabled = true;
+			batchActions.classList.add('d-none');
+			request.progress.classList.remove('d-none');
+		}
 		batchDeleteBtn.disabled = true;
 		batchDeleteBtn.setAttribute('aria-busy', 'true');
 		try {
