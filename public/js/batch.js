@@ -236,7 +236,7 @@
 	async function submitBatch(action, request, extra) {
 		var body = buildBatchBody(extra);
 		var path = '/batch/' + action;
-		var size = request.progress ? 50 : 1000;
+		var size = request.progress ? 25 : 1000;
 		if (!request.progress && (body.all || body.ids.length <= size)) return api('POST', path, body);
 
 		var total = { success_count: 0, failed: [], failed_count: 0, warning_count: 0 };

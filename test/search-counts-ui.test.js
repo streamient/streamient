@@ -31,6 +31,19 @@ class CountsHarness {
 }
 
 describe('incremental sidebar counts', () => {
+	it('defers sidebar reads during email deletion and resumes after the batch', async () => {
+		const harness = new CountsHarness();
+		let hidden = false;
+		harness.context.document.getElementById = id => id === 'batch-delete-progress' ? { classList: { contains: () => hidden } } : null;
+		await harness.start();
+		assert.equal(harness.requests.length, 0);
+		hidden = true;
+		const read = harness.start();
+		assert.equal(harness.requests.length, 1);
+		harness.requests[0].resolve({});
+		await read;
+	});
+
 	it('ignores an older response even while a newer refresh is still debouncing', async () => {
 		const ui = new CountsHarness();
 		const first = ui.start();

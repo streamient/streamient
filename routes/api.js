@@ -857,7 +857,7 @@ export async function* resolveBatchIds(host_id, type, body, requireVersions = fa
 		if (!ceiling) return;
 	}
 	for (;;) {
-		const limit = paging ? Math.min(50, paging.remaining) : 100;
+		const limit = paging ? Math.min(25, paging.remaining) : 100;
 		const docs = await Model.find({ ...query, _id: { $lte: ceiling, ...(after ? { $gt: after } : {}) } }).select('_id updatedAt').sort({ _id: 1 }).limit(limit).lean();
 		if (!docs.length) return;
 		yield docs.map((doc) => ({ id: String(doc._id), version: doc.updatedAt.toISOString() }));

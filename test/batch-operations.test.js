@@ -183,9 +183,9 @@ test('batch move and delete put the original version in the atomic write filter'
 	}
 });
 
-test('1,500 reviewed emails use 30 serial delete requests and advance past failed rows', async (t) => {
+test('1,500 reviewed emails use 60 serial delete requests and advance past failed rows', async (t) => {
 	const rows = Array.from({ length: 1500 }, (_, i) => ({ _id: String(i + 1).padStart(24, '0'), updatedAt: new Date(version) }));
-	const chain = (docs) => ({ select() { return this; }, sort() { return this; }, limit(n) { assert.equal(n, 50); return chain(docs.slice(0, n)); }, lean: async () => docs });
+	const chain = (docs) => ({ select() { return this; }, sort() { return this; }, limit(n) { assert.equal(n, 25); return chain(docs.slice(0, n)); }, lean: async () => docs });
 	t.mock.method(Email, 'countDocuments', async () => rows.length);
 	t.mock.method(Email, 'findOne', () => chain(rows.at(-1)));
 	t.mock.method(Email, 'find', ({ _id }) => chain(rows.filter((row) => row._id <= _id.$lte && (!_id.$gt || row._id > _id.$gt))));
@@ -200,20 +200,20 @@ test('1,500 reviewed emails use 30 serial delete requests and advance past faile
 		await Promise.resolve();
 		active--;
 		seen.push(id);
-		return id === rows[49]._id ? null : { _id: id };
+		return id === rows[24]._id ? null : { _id: id };
 	};
-	for (let page = 1; page <= 30; page++) {
+	for (let page = 1; page <= 60; page++) {
 		const result = await run(body, remove);
 		assert.equal(result.failed_count, page === 1 ? 1 : 0);
-		assert.equal(result.success_count + result.failed_count, 50);
-		assert.equal(result.next_cursor === null, page === 30);
+		assert.equal(result.success_count + result.failed_count, 25);
+		assert.equal(result.next_cursor === null, page === 60);
 		body.cursor = result.next_cursor;
 		if (page === 1) {
-			await assert.rejects(run({ ...body, cursor: body.cursor.replace('.1450.', '.1451.') }, assert.fail), { status: 400 });
+			await assert.rejects(run({ ...body, cursor: body.cursor.replace('.1475.', '.1476.') }, assert.fail), { status: 400 });
 			await assert.rejects(run({ ...body, paged: false }, assert.fail), { status: 400 });
-			const missing = rows.splice(50);
+			const missing = rows.splice(25);
 			const final = await run(body, assert.fail);
-			assert.equal(final.failed_count, 1450);
+			assert.equal(final.failed_count, 1475);
 			assert.equal(final.next_cursor, null);
 			rows.push(...missing);
 		}

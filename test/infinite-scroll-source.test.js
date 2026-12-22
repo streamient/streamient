@@ -1,12 +1,28 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 
 function read(path) {
 	return fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 }
 
 describe('record infinite scroll wiring', () => {
+	it('does not continuously retry a failed page while the sentinel is visible', async () => {
+		const frames = [];
+		const window = { requestAnimationFrame: fn => frames.push(fn), addEventListener() {} };
+		const sentinel = { isConnected: true, getBoundingClientRect: () => ({ top: 0, bottom: 1 }), setAttribute() {} };
+		vm.runInNewContext(read('public/js/infinite_scroll.js'), { window, document: { createElement: () => sentinel } });
+		const scroll = window.kkInfiniteScroll.create({ root: window, insertAfter: { parentNode: { insertBefore() {} } }, onLoadMore: async () => false });
+		window.innerHeight = 500;
+		scroll.kick();
+		frames.shift()();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(frames.length, 0);
+		scroll.kick();
+		assert.equal(frames.length, 1);
+	});
+
 	it('loads the shared helper before record section scripts', () => {
 		const layout = read('views/layout.pug');
 		const helperIndex = layout.indexOf('/js/infinite_scroll.js');

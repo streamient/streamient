@@ -1159,6 +1159,8 @@ const [refreshCounts, loadTrashCount] = (() => {
 			timer = setTimeout(read, Math.max(300, retryAt - Date.now()));
 		}
 		async function read() {
+			// The batch-done event schedules both counters after the last page.
+			if (document.getElementById('batch-delete-progress')?.classList.contains('d-none') === false) return;
 			if (Date.now() < retryAt) return schedule();
 			running = true;
 			dirty = false;

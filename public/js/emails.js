@@ -72,6 +72,7 @@
 			appended = emails.length > 0;
 		} catch (err) {
 			if (seq === loadSeq) showError('Failed to load more emails: ' + (err.message || 'Unknown error'));
+			return false;
 		} finally {
 			if (seq === loadSeq) {
 				loadingMore = false;
@@ -89,7 +90,7 @@
 			root: root,
 			insertAfter: listEl,
 			sentinelClass: 'emails-scroll-sentinel',
-			canLoad: function () { return Boolean(listEl) && !loadingMore && hasMore; },
+			canLoad: function () { return Boolean(listEl) && !loadingMore && hasMore && !document.getElementById('batch-delete-btn')?.disabled; },
 			onLoadMore: loadMore,
 		});
 	}
@@ -100,6 +101,7 @@
 		itemUpdater = window.StreamientListItems.create({ list: listEl, type: 'email', endpoint: 'emails', bind: bindEmailItem, sortField: 'createdAt' });
 
 		addWindowListener('project-changed', loadEmails);
+		addWindowListener('batch-done', () => infiniteScroll?.kick());
 		addWindowListener('item-modal-deleted', onModalDeleted);
 		addWindowListener('email:created', itemUpdater.update);
 		addWindowListener('email:updated', itemUpdater.update);

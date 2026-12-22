@@ -19,7 +19,7 @@ For raw messages without a Message-ID, Streamient compares the original message 
 
 In **Emails**, select the messages you want to remove. **Select all** checks the messages on the page. If the project has more messages, use the link that shows the full count to select them all.
 
-Choose **Delete** and keep the page open. The progress bar shows how many emails Streamient has moved to Trash out of the total you selected. It updates after each batch of up to 50 emails.
+Choose **Delete** and keep the page open. The progress bar shows how many emails Streamient has moved to Trash out of the total you selected. It updates after each batch of up to 25 emails.
 
 If the connection drops, the last batch may still finish. Check the email list and Trash before you try again.
 

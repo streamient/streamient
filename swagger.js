@@ -28,7 +28,7 @@ function batchRequest(action) {
         ...batchSelection,
     };
     if (action === 'delete') {
-        properties.paged = { type: 'boolean', description: 'For all selected emails, process up to 50 at a time. Keep the original selection fields on every request.' };
+        properties.paged = { type: 'boolean', description: 'For all selected emails, process up to 25 at a time. Keep the original selection fields on every request.' };
         properties.cursor = { type: 'string', description: 'Pass next_cursor from the preceding page. Omit on the first request.' };
     }
     if (action !== 'delete') properties.project = { type: 'string', description: 'Destination project ID' };

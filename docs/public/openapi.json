@@ -6588,7 +6588,7 @@
                   },
                   "paged": {
                     "type": "boolean",
-                    "description": "For all selected emails, process up to 50 at a time. Keep the original selection fields on every request."
+                    "description": "For all selected emails, process up to 25 at a time. Keep the original selection fields on every request."
                   },
                   "cursor": {
                     "type": "string",
