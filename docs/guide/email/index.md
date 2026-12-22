@@ -15,6 +15,14 @@ If an MCP retry finds the message in Trash, you get `409 email_in_trash`. Restor
 
 For raw messages without a Message-ID, Streamient compares the original message bytes. Changing those bytes can produce a new message.
 
+## Move multiple emails to Trash
+
+In **Emails**, select the messages you want to remove. **Select all** checks the messages on the page. If the project has more messages, use the link that shows the full count to select them all.
+
+Choose **Delete** and keep the page open. The progress bar shows how many emails Streamient has moved to Trash out of the total you selected. It updates after each batch of up to 50 emails.
+
+If the connection drops, the last batch may still finish. Check the email list and Trash before you try again.
+
 ## What Streamient Keeps
 
 - Project-scoped email ingest by forwarding address, browser extension, API, or MCP.

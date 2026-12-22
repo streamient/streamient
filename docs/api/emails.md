@@ -51,6 +51,18 @@ or:
 }
 ```
 
+## Move a large selection to Trash
+
+For specific emails, send up to 50 IDs at a time to `POST /api/v1/batch/delete`. Include `type: "emails"`, `ids` and an `expected_updated_at` map keyed by ID.
+
+To select all emails in a project, call `GET /api/v1/batch/count?type=emails&project=PROJECT_ID`. Review the count before deleting.
+
+1. Send `type: "emails"`, `all: true`, `paged: true`, `filterProject` and the returned `count`, `selected_at` and `selection_token` to `POST /api/v1/batch/delete`. Use the same project ID. Set `visible_ids` to an empty array if you only need counts.
+2. Add each response's `success_count` to the number moved to Trash. Check `failed_count` separately.
+3. If the response includes a nonempty `next_cursor`, send it as `cursor` with the same selection. Each request processes up to 50 emails. Stop when `next_cursor` is null.
+
+If a response is lost, review the remaining emails before starting a new selection.
+
 ## Search
 
 Use `POST /api/v1/emails/search` for Typesense search over subject, participants, body text, and attachment text.

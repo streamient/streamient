@@ -6585,6 +6585,14 @@
                   "selection_token": {
                     "type": "string",
                     "description": "Copy this value and the matching count and timestamp from GET /batch/count."
+                  },
+                  "paged": {
+                    "type": "boolean",
+                    "description": "For all selected emails, process up to 50 at a time. Keep the original selection fields on every request."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Pass next_cursor from the preceding page. Omit on the first request."
                   }
                 },
                 "required": [
@@ -6645,12 +6653,23 @@
                     "deleted": {
                       "type": "integer"
                     },
+                    "success_count": {
+                      "type": "integer"
+                    },
+                    "failed_count": {
+                      "type": "integer"
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "For paged email deletions, null when finished."
+                    },
                     "deleted_ids": {
                       "type": "array",
                       "items": {
                         "type": "string"
                       },
-                      "description": "Successfully deleted URL IDs, when type is urls."
+                      "description": "IDs moved to Trash within the requested visible IDs."
                     }
                   }
                 }
