@@ -72,6 +72,7 @@ export default defineConfig({
                         { text: 'Import', link: '/guide/import' },
                         { text: 'Git Sync', link: '/guide/git-sync' },
 						{ text: 'Obsidian Sync', link: '/guide/obsidian-sync' },
+                        { text: 'OpenClaw', link: '/guide/openclaw' },
                         { text: 'Settings', link: '/guide/settings' },
                     ],
                 },
