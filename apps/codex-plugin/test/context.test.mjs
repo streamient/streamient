@@ -897,3 +897,55 @@ test('backup policy recall keeps the shorter mixed path and prose match', async 
 		assert.deepEqual(fx.calls.slice(before + 1), [{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }]);
 	}
 });
+
+for (const [collection, tool] of [['notes', 'read_note'], ['memory', 'read_memory']]) {
+	const details = 'Details. '.repeat(33);
+	const rightEdge = (padding, tail, prefix = details) => `${prefix}Releases ${'x'.repeat(padding)} review${tail}`;
+	for (const [label, content, offset, promotes, includeHasMore = true] of [
+		['right fragment', rightEdge(87, 'ers are informed.'), 0, false],
+		['86-character padding', rightEdge(86, 'ers are informed.'), 0, false],
+		['88-character padding', rightEdge(88, 'ers are informed.'), 0, false],
+		['true end at the read limit', rightEdge(87, ''), 0, true],
+		['true end after a nonzero offset', 'x'.repeat(81) + rightEdge(87, ''), 81, true],
+		['right whitespace', rightEdge(86, '\tare informed.'), 0, true],
+		['right punctuation', rightEdge(86, ', then inform the team.'), 0, true],
+		['right fragment after astral characters using total_chars', rightEdge(87, 'ers are informed.', '🧭etails. '.repeat(33)), 0, false, false],
+		['left fragment', `${'x'.repeat(81)}review releases at dawn. ${details}`, 81, false],
+		['left whitespace', `${'x'.repeat(81)}\treview releases at dawn. ${details}`, 81, true],
+		['left punctuation', `${'x'.repeat(81)}/review releases at dawn. ${details}`, 81, true],
+		['true start', `review releases at dawn. ${details}`, 0, true]
+	]) {
+		test(`derived ${collection} coverage handles ${label}`, async t => {
+			const fx = fixture(t);
+			fx.config.repositories[fx.cwd].topicMode = 'derived';
+			writeJson(fx.configPath, fx.config);
+			const third = '3'.repeat(24);
+			const friday = 'Releases ship on Fridays.';
+			const sources = {
+				[first]: `Review releases every month. ${'Details. '.repeat(15)}`,
+				[second]: `${friday} ${'Details. '.repeat(15)}`,
+				[third]: content
+			};
+			fx.handle(({ name, arguments: args }) => {
+				if (name === 'search_knowledge') return reply({ [collection]: { hits: [
+					hit(first, atlas, args.query), hit(second, atlas, args.query), { ...hit(third, atlas, args.query), match_offset: offset + 80 }
+				] } });
+				const characters = Array.from(sources[args.id]);
+				const end = args.offset + args.limit;
+				return reply({
+					...record(args.id, atlas, characters.slice(args.offset, end).join('')),
+					offset: args.offset, total_chars: characters.length, ...(includeHasMore ? { has_more: end < characters.length } : {})
+				});
+			});
+
+			const rows = delivered(await fx.submit(fx.event('What is the review release decision?')));
+			assert.deepEqual(rows.map(row => row.id), [first, promotes ? third : second]);
+			if (!promotes) assert.ok(rows[1].excerpt.startsWith(friday));
+			assert.deepEqual(fx.calls.map(({ name }) => name), ['search_knowledge', tool, tool, tool]);
+			assert.equal(fx.calls[0].arguments.query, 'review release');
+			assert.deepEqual(fx.calls.slice(1).map(({ arguments: args }) => args), [
+				{ id: first, offset: 0, limit: 400 }, { id: second, offset: 0, limit: 400 }, { id: third, offset, limit: 400 }
+			]);
+		});
+	}
+}

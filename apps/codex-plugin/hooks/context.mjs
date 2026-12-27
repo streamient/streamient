@@ -123,7 +123,8 @@ function relevance(topic, derived) {
 	};
 }
 
-function snippet(text, { anchor, matches }) {
+function snippet({ text_content: raw, offset, total_chars, has_more }, { anchor, matches }) {
+	const text = normalize(raw);
 	const hits = matches?.(text);
 	const match = anchor(text, hits);
 	if (!match || match.index < 0) return;
@@ -158,8 +159,15 @@ function snippet(text, { anchor, matches }) {
 	const trimmed = trimmedStart.trimEnd();
 	const excerptStart = start + excerpt.length - trimmedStart.length;
 	const excerptEnd = excerptStart + trimmed.length;
-	// Count only source tokens that survived both excerpt boundaries.
-	const coverage = hits ? new Set(hits.filter(hit => hit.index >= excerptStart && hit.end <= excerptEnd).map(hit => hit.term)).size : 0;
+	let coverage = 0;
+	if (hits) {
+		// Check raw edges before normalization can trim a delimiter.
+		const leftFragment = offset > 0 ? /^[a-z-]+/i.exec(raw)?.[0].length ?? 0 : 0;
+		const rightFragment = /[a-z-]/i.test(raw.at(-1) ?? '') && (has_more === true || Array.from(raw).length < total_chars - offset);
+		const coverageStart = Math.max(excerptStart, leftFragment);
+		const coverageEnd = Math.min(excerptEnd, text.length - Number(rightFragment));
+		coverage = new Set(hits.filter(hit => hit.index >= coverageStart && hit.end <= coverageEnd).map(hit => hit.term)).size;
+	}
 	if (trimmed) return { excerpt: trimmed, coverage };
 }
 
@@ -191,7 +199,7 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 			changed < Date.now() - freshness || changed > Date.now() || record.offset !== offset ||
 			!Number.isSafeInteger(record.total_chars) || record.total_chars <= offset || typeof record.text_content !== 'string' ||
 			record.text_content.length > 800) return;
-		const result = snippet(normalize(record.text_content), relevant);
+		const result = snippet(record, relevant);
 		if (result) return { type, recordId, ...result };
 	}));
 	const rows = checked.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
