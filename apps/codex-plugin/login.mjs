@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { credential, issuer, post, resource, saveGrant, scope } from './hooks/streamient.mjs';
 import { privateDirectory, storePath, withLock } from './hooks/local.mjs';
 
-export async function login({ directory = storePath, fetcher, announce = url => console.log(`Open this Streamient consent link in your browser:\n${url}`) } = {}) {
+export async function login({ directory = storePath, clientName = 'Streamient Codex local retrieval', fetcher, announce = url => console.log(`Open this Streamient consent link in your browser:\n${url}`) } = {}) {
 	privateDirectory(directory, true);
 	const verifier = randomBytes(32).toString('base64url');
 	const state = randomBytes(32).toString('base64url');
@@ -18,7 +18,7 @@ export async function login({ directory = storePath, fetcher, announce = url => 
 		const origin = `http://127.0.0.1:${server.address().port}`;
 		const redirect = `${origin}/callback`;
 		const { client_id: clientId } = await post(`${issuer}/register`, {
-			client_name: 'Streamient Codex local retrieval',
+			client_name: clientName,
 			redirect_uris: [redirect],
 			token_endpoint_auth_method: 'none',
 			grant_types: ['authorization_code', 'refresh_token'],

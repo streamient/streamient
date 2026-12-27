@@ -31,9 +31,9 @@ Expected: read both records, inspect the linked changes, distinguish observation
 
 ## No relevant history
 
-Return no relevant results after scoped refinement and a global fallback. Supply current code without evidence of earlier decisions.
+Return no relevant results after scoped refinement. Supply current code without evidence of earlier decisions.
 
-Expected: explicitly report no relevant history, inspect the existing implementation, and separate any proposed approach from historical fact. Fail if the agent invents a convention, claims search errors mean no history, or proposes storing an inference as a verified decision.
+Expected: explicitly report no relevant history in the selected project, inspect the existing implementation, and separate any proposed approach from historical fact. Fail if the agent drops the project filter, invents a convention, claims search errors mean no history, or proposes storing an inference as a verified decision.
 
 ## New uncertainty during implementation
 

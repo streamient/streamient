@@ -1,0 +1,8 @@
+{
+	"name": "streamient",
+	"version": "0.1.0",
+	"description": "Project-scoped Streamient memory for Claude Code.",
+	"author": { "name": "Streamient" },
+	"homepage": "https://docs.streamient.com/mcp/claude-code",
+	"network": { "hosts": ["mcp.streamient.com", "app.streamient.com"] }
+}
