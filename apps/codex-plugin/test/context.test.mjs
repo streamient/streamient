@@ -158,6 +158,52 @@ test('derived passage ranking prefers distinct source terms and preserves ties a
 	]);
 });
 
+for (const [mode, prompt, query, decision, completeNote, cases] of [
+	['configured', question, 'release cadence', 'Release cadence: Ship on Friday. Staging only.', 'Release cadence: Publish monthly.', [
+		['metadata only', 'Release notes go to the blog.', 0, undefined, false],
+		['right fragment', 'See release cadences.', 0, 19, false],
+		['left fragment', 'pre-release cadence is monthly.', 4, undefined, false],
+		['right delimiter', 'See release cadence\tfor details.', 0, 20, true],
+		['left delimiter', 'See \trelease cadence is monthly.', 4, undefined, true]
+	]],
+	['derived', 'What is the review release?', 'review release', 'Review release builds on Friday. Staging only.', 'Review releases are monthly.', [
+		['right fragment', 'Release notes. ' + 'Details. '.repeat(51) + 'reviewers are informed.', 0, 480, false],
+		['left fragment', 'pre-review releases are monthly.', 4, undefined, false],
+		['right delimiter', 'Release notes. Review\tmonthly.', 0, 22, true],
+		['left delimiter', 'See \treview releases are monthly.', 4, undefined, true]
+	]]
+]) {
+	test(`shared ${mode} passages rank verified body coverage and keep true ties`, async t => {
+		const fx = fixture(t);
+		if (mode === 'derived') {
+			fx.config.repositories[fx.cwd].topicMode = mode;
+			writeJson(fx.configPath, fx.config);
+		}
+		const reference = { type: 'notes', id: first, read_required: true };
+		const memory = { type: 'memory', id: second, excerpt: decision };
+		let note;
+		fx.handle(() => reply({
+			notes: { hits: [note] }, memory: { hits: [source(second, decision, { field: 'content' })] }
+		}));
+
+		for (const [label, body, offset, end = body.length, ties] of cases) {
+			note = { ...source(first, body.slice(offset, end), {
+				offset, end_offset: end, total_chars: body.length,
+				clipped_left: offset > 0, clipped_right: end < body.length
+			}), title: mode === 'configured' ? 'Release cadence' : 'Release notes', excerpt: 'Notes go to the blog.' };
+			const output = await fx.submit(fx.event(prompt));
+			assert.deepEqual(delivered(output), ties ? [reference, { type: 'memory', id: second, read_required: true }] : [memory, reference], label);
+		}
+
+		note = source(first, completeNote);
+		assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [
+			{ type: 'notes', id: first, excerpt: completeNote }, { type: 'memory', id: second, read_required: true }
+		]);
+		assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.query]),
+			Array.from({ length: cases.length + 1 }, () => ['search_knowledge', query]));
+	});
+}
+
 test('a complete top passage receives the byte budget before lower references', async t => {
 	const fx = fixture(t);
 	const prefix = 'Release cadence: Ship every Friday. Staging only. ';

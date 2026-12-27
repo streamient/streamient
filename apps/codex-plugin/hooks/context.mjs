@@ -16,6 +16,8 @@ const excerptLimit = 105;
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const collections = { notes: 'read_note', memory: 'read_memory' };
 const pathSeparator = /[\\/]/;
+const leftWordEdge = /^[a-z-]+/i;
+const rightWordEdge = /[a-z-]+$/i;
 const explicitPath = /(?:^|[\s"'`(])(?:~|\.{1,2})\/[\w.-]+(?:\/[\w.-]+)*/g;
 
 function updateState(path, action) {
@@ -99,14 +101,18 @@ function passageEvidence({ type, recordId, hit }, relevant) {
 		!Number.isSafeInteger(source.offset) || source.offset < 0 || !Number.isSafeInteger(source.total_chars) ||
 		source.end_offset !== source.offset + Array.from(source.text).length || source.end_offset > source.total_chars ||
 		source.clipped_left !== (source.offset > 0) || source.clipped_right !== (source.end_offset < source.total_chars)) return;
-	const text = normalize(source.text);
-	const coverage = relevant.coverage(text);
+	// Test raw edges before normalization trims an actual delimiter.
+	let text = source.text;
+	if (source.clipped_left) text = text.replace(leftWordEdge, '');
+	if (source.clipped_right) text = text.replace(rightWordEdge, '');
+	const coverage = relevant.coverage(normalize(text));
 	const matched = coverage >= relevant.minimum;
 	const title = typeof hit.title === 'string' ? hit.title : '';
 	const preview = typeof hit.excerpt === 'string' ? hit.excerpt : '';
 	if (!matched && relevant.coverage(normalize(`${title} ${preview}`)) < relevant.minimum) return;
 	const excerpt = !source.clipped_left && !source.clipped_right && matched ? source.text : undefined;
-	return { type, recordId, excerpt, coverage };
+	const ambiguous = text !== source.text && relevant.coverage(normalize(source.text)) > coverage;
+	return { type, recordId, excerpt, coverage, ambiguous };
 }
 
 function relevance(topic, derived) {
@@ -164,8 +170,8 @@ function snippet({ text_content: raw, offset, total_chars, has_more }, { anchor,
 	const text = normalize(raw);
 	const hits = matches?.(text);
 	// Check raw edges before normalization can trim a delimiter.
-	const leftFragment = hits && offset > 0 ? /^[a-z-]+/i.exec(raw)?.[0].length ?? 0 : 0;
-	const rightFragment = hits !== undefined && /[a-z-]/i.test(raw.at(-1) ?? '') && (has_more === true || Array.from(raw).length < total_chars - offset);
+	const leftFragment = hits && offset > 0 ? leftWordEdge.exec(raw)?.[0].length ?? 0 : 0;
+	const rightFragment = hits !== undefined && rightWordEdge.test(raw.at(-1) ?? '') && (has_more === true || Array.from(raw).length < total_chars - offset);
 	const readableEnd = text.length - Number(rightFragment);
 	const complete = ({ index, end }) => index >= leftFragment && end <= readableEnd;
 	const match = anchor(text, hits, complete);
@@ -231,8 +237,19 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 	}
 	if (passages) {
 		const rows = candidates.map(candidate => passageEvidence(candidate, relevant)).filter(Boolean);
-		if (derived) rows.sort((left, right) => right.coverage - left.coverage);
-		return evidence(projectId, rows, true);
+		const ranked = [];
+		while (rows.length) {
+			const blocked = new Set();
+			let best = 0;
+			for (const [index, row] of rows.entries()) {
+				if (blocked.has(row.type)) continue;
+				if (row.coverage > rows[best].coverage) best = index;
+				// A possible match at a clipped edge keeps later hits from the same source behind it.
+				if (row.ambiguous) blocked.add(row.type);
+			}
+			ranked.push(rows.splice(best, 1)[0]);
+		}
+		return evidence(projectId, ranked, true);
 	}
 	const checked = await Promise.allSettled(candidates.map(async ({ type, tool, recordId, offset }) => {
 		const record = await call(grant, tool, { id: recordId, offset, limit: 400 }, signal, fetcher);
