@@ -87,44 +87,45 @@ function relevance(topic, derived) {
 	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].map(match => ({
 		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length
 	})).filter(match => terms.has(match.term));
-	const coverage = text => new Set(matches(text).map(match => match.term)).size;
 	return {
-		anchor: text => {
+		matches,
+		anchor: (text, sourceMatches) => {
 			const paths = [...text.matchAll(explicitPath)];
-			const hits = matches(text).map(hit => ({ ...hit, prose: !(
+			const hits = sourceMatches.map(hit => ({ ...hit, prose: !(
 				pathSeparator.test(text.charAt(hit.index - 1) + text.charAt(hit.end)) &&
 				paths.some(path => hit.index >= path.index && hit.end <= path.index + path[0].length)
 			) }));
 			let best;
 			for (const [position, { index }] of hits.entries()) {
 				const seen = new Set();
-				let span = 0, proseCount = 0;
+				let span = 0, hasProse = false, pathOnly = true;
 				for (let next = position; next < hits.length; next++) {
 					const { term, end, prose } = hits[next];
 					if (end - index > excerptLimit) break;
+					hasProse ||= prose;
 					if (seen.has(term)) continue;
 					const bytes = Buffer.byteLength(text.slice(index, end));
 					if (bytes > excerptLimit) break;
 					seen.add(term);
-					if (prose) proseCount++;
+					pathOnly = !hasProse;
 					span = bytes;
 					if (seen.size === terms.size) break;
 				}
 				const betterTie = best && seen.size === best.count &&
-					(proseCount > best.proseCount || (proseCount === best.proseCount && seen.size > 1 && span < best.span));
+					((best.pathOnly && !pathOnly) || (pathOnly === best.pathOnly && seen.size > 1 && span < best.span));
 				if (seen.size >= minimum && (!best || seen.size > best.count || betterTie)) {
-					best = { index, count: seen.size, span, proseCount };
+					best = { index, count: seen.size, span, pathOnly };
 				}
 			}
 			return best;
 		},
-		coverage,
-		enough: text => coverage(text) >= minimum
+		enough: text => new Set(matches(text).map(match => match.term)).size >= minimum
 	};
 }
 
-function snippet(text, { anchor }) {
-	const match = anchor(text);
+function snippet(text, { anchor, matches }) {
+	const hits = matches?.(text);
+	const match = anchor(text, hits);
 	if (!match || match.index < 0) return;
 	const { index, prefixBytes, span } = match;
 	let start = index;
@@ -153,7 +154,13 @@ function snippet(text, { anchor }) {
 		if (Buffer.byteLength(excerpt + character) > excerptLimit) break;
 		excerpt += character;
 	}
-	return excerpt.toWellFormed().trim();
+	const trimmedStart = excerpt.toWellFormed().trimStart();
+	const trimmed = trimmedStart.trimEnd();
+	const excerptStart = start + excerpt.length - trimmedStart.length;
+	const excerptEnd = excerptStart + trimmed.length;
+	// Count only source tokens that survived both excerpt boundaries.
+	const coverage = hits ? new Set(hits.filter(hit => hit.index >= excerptStart && hit.end <= excerptEnd).map(hit => hit.term)).size : 0;
+	if (trimmed) return { excerpt: trimmed, coverage };
 }
 
 async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, current) {
@@ -184,8 +191,8 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 			changed < Date.now() - freshness || changed > Date.now() || record.offset !== offset ||
 			!Number.isSafeInteger(record.total_chars) || record.total_chars <= offset || typeof record.text_content !== 'string' ||
 			record.text_content.length > 800) return;
-		const excerpt = snippet(normalize(record.text_content), relevant);
-		if (excerpt) return { type, recordId, excerpt, coverage: relevant.coverage?.(excerpt) ?? 0 };
+		const result = snippet(normalize(record.text_content), relevant);
+		if (result) return { type, recordId, ...result };
 	}));
 	const rows = checked.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
 	if (derived) rows.sort((left, right) => right.coverage - left.coverage);

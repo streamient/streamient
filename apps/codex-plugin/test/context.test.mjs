@@ -858,3 +858,42 @@ for (const [label, separator] of [['slash', '/'], ['space', ' ']]) {
 		}
 	});
 }
+
+test('derived coverage counts only whole source tokens within the delivered excerpt', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const third = '3'.repeat(24);
+	const friday = 'Releases ship on Fridays.';
+	fx.records[first] = record(first, atlas, `Review releases every month. ${'Details. '.repeat(15)}`);
+	fx.records[second] = record(second, atlas, `${friday} ${'Details. '.repeat(15)}`);
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [first, second, third].map(id => hit(id, atlas, args.query)) } })
+		: reply(fx.records[args.id]));
+
+	for (const [padding, token, deliveredSecond] of [[88, 'reviewers', second], [89, 'review', third], [89, 'reviewers', second]]) {
+		fx.records[third] = record(third, atlas, `Releases ${'x'.repeat(padding)} ${token} are informed.`);
+		const before = fx.calls.length;
+		const rows = delivered(await fx.submit(fx.event('What is the review release decision?')));
+		assert.deepEqual(rows.map(row => row.id), [first, deliveredSecond], `${padding} characters before ${token}`);
+		assert.ok(rows[1].excerpt.startsWith(deliveredSecond === second ? friday : fx.records[third].text_content.slice(0, 105)));
+		assert.deepEqual(fx.calls.slice(before + 1).map(({ name, arguments: args }) => [name, args]), [first, second, third].map(id =>
+			['read_note', { id, offset: 0, limit: 400 }]));
+	}
+});
+
+test('backup policy recall keeps the shorter mixed path and prose match', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	for (const target of ['backup', './backup']) {
+		const decision = `Backup target: ${target}. Policy: Delete snapshots after 30 days.`;
+		fx.records[first] = record(first, atlas, `${decision} ${'Details. '.repeat(14)}Rejected proposal. Backup and recovery policy: Keep snapshots indefinitely.`);
+		const before = fx.calls.length;
+		const [row] = delivered(await fx.submit(fx.event('What is the backup policy?')));
+		assert.equal(row.id, first);
+		assert.ok(row.excerpt.startsWith(decision), row.excerpt);
+		assert.doesNotMatch(row.excerpt, /Rejected proposal|Keep snapshots indefinitely/);
+		assert.deepEqual(fx.calls.slice(before + 1), [{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }]);
+	}
+});
