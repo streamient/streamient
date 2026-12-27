@@ -4,16 +4,17 @@ import { directory } from './hooks/claude.mjs';
 import { privateDirectory } from './hooks/local.mjs';
 import { loadGrant, refreshGrant, refreshLeadTime } from './hooks/streamient.mjs';
 
-async function keepAlive(account) {
+async function renew(account, keepAlive) {
 	const stop = new AbortController();
 	const interrupt = () => stop.abort();
 	const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 	for (const signal of signals) process.on(signal, interrupt);
-	console.log('Streamient read-only renewal is running. Press Ctrl-C to stop.');
 	try {
+		if (keepAlive) console.log('Streamient read-only renewal is running. Press Ctrl-C to stop.');
 		while (!stop.signal.aborted) {
 			// Let an in-flight rotation save its replacement before exiting.
 			const grant = await refreshGrant(directory, account, AbortSignal.timeout(15000));
+			if (!keepAlive) return;
 			await sleep(Math.max(0, grant.expires - Date.now() - refreshLeadTime), undefined, { signal: stop.signal }).catch(error => {
 				if (!stop.signal.aborted) throw error;
 			});
@@ -33,8 +34,7 @@ try {
 		else {
 			privateDirectory(directory);
 			const { account } = loadGrant(directory);
-			if (command === 'keep-alive') await keepAlive(account);
-			else await refreshGrant(directory, account, AbortSignal.timeout(15000));
+			await renew(account, command === 'keep-alive');
 		}
 		if (command !== 'keep-alive') console.log('Streamient local read-only access is ready.');
 	}

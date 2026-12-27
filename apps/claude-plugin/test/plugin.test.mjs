@@ -306,6 +306,57 @@ test('Claude No  memory clears recall and checkpoint follow-ups', async t => {
 	assert.equal(fx.calls.length, 1);
 });
 
+test('a verified decision matched by key takes precedence on submit, resume and compact', async t => {
+	const fx = await fixture(t);
+	const text = 'Release cadence: review on Friday.';
+	const note = passage(atlas);
+	Object.assign(note.source_passage, { text, end_offset: text.length, total_chars: text.length });
+	const decision = current(atlas);
+	Object.assign(decision.current, { title: 'Weekly review day', content: 'Review on Thursday.' });
+	fx.handle(({ name }) => name === 'search_knowledge' ? {
+		notes: { hits: [note] },
+		memory: { hits: [{ id: decisionId, project_id: atlas, decision_key: key, decision_version: 1 }] }
+	} : decision);
+	for (const event of [fx.prompt(), fx.session('resume'), fx.session('compact')]) {
+		const added = context(await fx.submit(event), event.hook_event_name);
+		assert.match(added, /Verified current decisions take precedence over notes/);
+		assert.deepEqual(JSON.parse(added.split('\n')[1]), { type: 'decision', id: decisionId, key, version: 1, read_required: true });
+		assert.doesNotMatch(added, /Friday/);
+	}
+	assert.deepEqual(fx.calls.filter(call => call.name === 'read_decision').map(call => call.arguments),
+		Array.from({ length: 3 }, () => ({ project_id: atlas, key })));
+});
+
+test('packed one-shot renewal saves the rotated grant and releases its lock after SIGINT', async t => {
+	const fx = await fixture(t);
+	const preload = join(fx.home, 'interrupted renewal.mjs');
+	const grantPath = join(fx.home, '.config', 'streamient-claude', 'grant.json');
+	const next = grant();
+	next.pair.refresh_token = 'y'.repeat(43);
+	fx.write('grant', grant(Math.floor(Date.now() / 1000) - 1));
+	writeFileSync(preload, `
+		import assert from 'node:assert/strict';
+		import { existsSync } from 'node:fs';
+		import { setTimeout as sleep } from 'node:timers/promises';
+		globalThis.fetch = async (url, options) => {
+			assert.equal(url, ${JSON.stringify(issuer + '/token')});
+			assert.equal(JSON.parse(options.body).refresh_token, 'x'.repeat(43));
+			assert.equal(existsSync(${JSON.stringify(grantPath + '.lock')}), true);
+			process.kill(process.pid, 'SIGINT');
+			await sleep(20);
+			return Response.json(${JSON.stringify(next.pair)});
+		};
+	`);
+	const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(fx.cache, 'setup.mjs'), 'renew'], {
+		env: { PATH: process.env.PATH, HOME: fx.home }, encoding: 'utf8', timeout: 2000
+	});
+	assert.ifError(result.error);
+	assert.equal(result.signal, null);
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(JSON.parse(readFileSync(grantPath, 'utf8')), next);
+	assert.equal(existsSync(grantPath + '.lock'), false);
+});
+
 test('packed keep-alive waits for renewal, serializes rotation and saves a response before stopping', async t => {
 	const fx = await fixture(t);
 	const preload = join(fx.home, 'renewal.mjs');

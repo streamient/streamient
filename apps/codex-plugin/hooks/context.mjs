@@ -275,7 +275,7 @@ async function retrieve(grant, { projectId, topic, derived, checkpointResume }, 
 		if (decision?.id !== hit.id || decision.project_id !== projectId || decision.key !== hit.decision_key || decision.state !== 'active' ||
 			decision.version !== hit.decision_version || decision.current?.version !== decision.version || !recentRevision(decision.current.at) ||
 			typeof decision.current.title !== 'string' || typeof decision.current.content !== 'string' ||
-			relevant.coverage(`${decision.current.title} ${decision.current.content}`) < relevant.minimum) return;
+			relevant.coverage(`${decision.key} ${decision.key.replace(/[._-]+/g, ' ')} ${decision.current.title} ${decision.current.content}`) < relevant.minimum) return;
 		return { type: 'decision', recordId: decision.id, decision: { key: decision.key, version: decision.version } };
 	}));
 	const decisionRows = checkedDecisions.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
