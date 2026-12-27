@@ -19,6 +19,7 @@ import { getMarkdownContent } from '../services/obsidian_sync_service.js';
 import { extractText } from '../services/import_service.js';
 import { detectFileType } from '../modules/file_detect.js';
 import { changeDecision, readDecision, readDecisionHistory, readDecisionMemory } from '../services/decision_service.js';
+import { findTaskCheckpoint, setTaskCheckpoint } from '../services/task_checkpoint_service.js';
 import { isDecisionRef } from '../modules/decision_search.js';
 import * as memoryService from '../services/memory_service.js';
 import * as urlService from '../services/url_service.js';
@@ -233,7 +234,7 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {
@@ -457,6 +458,22 @@ for (const [method, path, revoke] of [['put', '/decisions/:key', false], ['post'
 		res.json({ decision });
 	});
 }
+
+// ---- Task checkpoints ----
+
+router.use('/checkpoints', requireOAuthScopes('mcp:read'), function requireFullCheckpointProfile(req, res, next) {
+	if (req.mcpAppRestricted) return res.status(403).json({ error: 'Checkpoint tools require the full MCP profile', code: 'restricted_profile' });
+	next();
+});
+
+router.get('/checkpoints', async (req, res) => {
+	res.json(await findTaskCheckpoint(req.host_id, req.query.project_id, req.query));
+});
+
+router.put('/checkpoints/:taskKey', requireOAuthScopes('mcp:write'), async (req, res) => {
+	const receipt = await setTaskCheckpoint(req.host_id, req.query.project_id, req.params.taskKey, req.body);
+	res.json({ receipt });
+});
 
 // ---- Memory ----
 

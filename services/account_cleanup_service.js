@@ -20,6 +20,7 @@ import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { McpWriteReceipt } from '../model/mcp_write_receipt.js';
 import { Decision } from '../model/decision.js';
+import { TaskCheckpoint } from '../model/task_checkpoint.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { CrawlState } from '../model/crawl_state.js';
@@ -54,7 +55,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('account-cleanup');
 
-export const HOST_SCOPED_MODELS = { Note, Memory, Decision, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
+export const HOST_SCOPED_MODELS = { Note, Memory, Decision, TaskCheckpoint, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
 
 const TENANT_COLLECTION_TYPES = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 

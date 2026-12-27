@@ -1414,3 +1414,32 @@ test('recognized replays cannot borrow a later topic and repeated refusals still
 	assert.equal(await fx.submit(compact), undefined);
 	assert.equal(fx.calls.length, 5);
 });
+
+test('named multi-project resume and compaction direct the model to scoped MCP without any hook request', async t => {
+	const fx = fixture(t);
+	const prompt = 'Continue the Helpmonks and Razuna migration';
+	const event = fx.event(prompt, { session_id: 'isolated-resume-thread' });
+	const compact = fx.event(null, { session_id: event.session_id, hook_event_name: 'SessionStart', source: 'compact' });
+	const output = await fx.submit(event);
+	const { additionalContext } = output.hookSpecificOutput;
+	assert.match(additionalContext, /each explicitly named project separately/);
+	assert.match(additionalContext, /current checkpoint and decisions/);
+	assert.match(additionalContext, /verify live state and approval boundaries/);
+	assert.ok(Buffer.byteLength(additionalContext) <= 600);
+	assert.ok(!additionalContext.includes('Helpmonks') && !additionalContext.includes('Razuna'));
+	assert.deepEqual(modelRequest(prompt, [], output).input.map(item => item.role), ['developer', 'user']);
+	assert.equal((await fx.submit(compact)).hookSpecificOutput.additionalContext, additionalContext);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(await fx.submit(event), undefined);
+
+	await fx.submit(fx.event(prompt, { session_id: event.session_id }));
+	assert.equal(await fx.submit(fx.event('No memory. ' + prompt, { session_id: event.session_id })), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(await fx.submit(fx.event(prompt, { attachments: [{}] })), undefined);
+	assert.equal(await fx.submit(fx.event(prompt, { agent_id: 'hidden-agent' })), undefined);
+	assert.deepEqual(fx.calls, []);
+
+	const plugin = JSON.parse(readFileSync(new URL('../.mcp.json', import.meta.url), 'utf8')).mcpServers.streamient;
+	for (const name of ['list_projects', 'read_checkpoint', 'read_decision', 'set_checkpoint']) assert.ok(plugin.enabled_tools.includes(name));
+	assert.equal(plugin.default_tools_approval_mode, 'prompt');
+});

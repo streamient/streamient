@@ -3,6 +3,7 @@ const knownCodes = new Map([
 	['search_changed', 'Search results changed or a page was incomplete. Discard prior pages and restart the search from page 1.'],
 	['invalid_cursor', 'The search cursor is invalid or expired. Restart from page 1.'],
 	['invalid_attachment_window', 'Enable include_attachment_text and check attachment_offset and attachment_limit.'],
+	['checkpoint_conflict', 'Checkpoint changed. Call read_checkpoint and reconcile before retrying.'],
 	['decision_conflict', 'Decision changed or the transition is unavailable. Call read_decision before retrying.'],
 	['decision_history_full', 'Decision history reached its storage limit.'],
 	['stale_record', 'Record changed. Read it again and check its latest updated_at before editing or deleting.'],

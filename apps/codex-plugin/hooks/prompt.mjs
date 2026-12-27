@@ -42,6 +42,11 @@ function deriveInstruction(prompt) {
 	if (terms.every(term => subjects.has(term))) return terms.join(' ');
 }
 
+export function isTaskResume(prompt) {
+	return typeof prompt === 'string' && /^(?:please )?(?:continue|resume|pick up) (?:the )?[a-z][a-z -]{1,119}[.!?]?$/i.test(prompt.trim()) &&
+		!sensitive.test(prompt) && !refusal.test(prompt);
+}
+
 export function choose(prompt, repository, retained) {
 	const shared = repository.shared === true;
 	const blocked = shared || (retained?.scope !== undefined && retained.scope !== repository.defaultProject) ? { scope: null } : {};

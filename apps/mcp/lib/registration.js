@@ -62,11 +62,11 @@ export function directToolOptions(body, toolProfile, version) {
 	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return version >= 4 ? { ...baseline, retrievalVersion: version } : baseline;
 }
 
-function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, retrievalVersion }) {
+function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, checkpointFeatureEnabled = false, retrievalVersion }) {
 	if (!Object.values(MCP_TOOL_PROFILES).includes(toolProfile)) throw new Error('Invalid tool profile');
-	const key = (toolProfile === MCP_TOOL_PROFILES.APP ? [toolProfile, retrievalVersion] : [toolProfile, retrievalVersion, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled)]).join(':');
+	const key = (toolProfile === MCP_TOOL_PROFILES.APP ? [toolProfile, retrievalVersion] : [toolProfile, retrievalVersion, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled), Boolean(checkpointFeatureEnabled)]).join(':');
 	if (!definitions.has(key)) {
-		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled, retrievalVersion });
+		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled, checkpointFeatureEnabled, retrievalVersion });
 		const entries = Object.entries(tools).map(([name, { handler, inputSchema, outputSchema, _meta, ...metadata }]) => {
 			const securitySchemes = [{ type: 'oauth2', scopes: getRequiredScopesForTool(name) }];
 			const config = { ...metadata, inputSchema: z.strictObject(inputSchema), outputSchema: z.object(outputSchema), _meta: { ..._meta, securitySchemes } };

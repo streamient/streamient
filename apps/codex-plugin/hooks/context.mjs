@@ -3,7 +3,7 @@ import { opendirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gitRoot, hash, privateDirectory, readJson, storePath, withLock, writeJson } from './local.mjs';
-import { choose, stem } from './prompt.mjs';
+import { choose, isTaskResume, stem } from './prompt.mjs';
 import { call, loadGrant, refreshGrant } from './streamient.mjs';
 
 const lifetime = 30 * 60 * 1000;
@@ -13,6 +13,7 @@ const eventId = /^[\w-]{1,100}$/;
 const inputLimit = 32768;
 const envelopeLimit = 65536;
 const excerptLimit = 105;
+const checkpointHint = 'Use the Streamient project memory skill to resume this task. Through the connected MCP, resolve each explicitly named project separately, read its current checkpoint and decisions, and verify live state and approval boundaries before acting. Honor memory opt-out.';
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const collections = { notes: 'read_note', memory: 'read_memory' };
 const pathSeparator = /[\\/]/;
@@ -342,14 +343,15 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 				return;
 			}
 			if (!prompt) {
-				if (!prior?.topic || !prior.delivered || prior.replayed) return;
+				if (!prior?.delivered || (!prior.topic && !prior.checkpointResume) || prior.replayed) return;
 				const attempt = randomUUID();
-				const { scope, topic, projectId, derived } = prior;
-				return { state: { ...prior, replayed: true, attempt }, value: { scope, topic, projectId, derived, attempt } };
+				const { scope, topic, projectId, derived, checkpointResume } = prior;
+				return { state: { ...prior, replayed: true, attempt }, value: { scope, topic, projectId, derived, checkpointResume, attempt } };
 			}
 			// Skip events from hosts that do expose attachments or multi-part input.
 			const multipart = event.attachments?.length || event.images?.length || event.items?.length;
-			const { replayable, ...selection } = choose(multipart ? undefined : event.prompt, repository, prior);
+			const checkpointResume = !multipart && isTaskResume(event.prompt);
+			const { replayable, ...selection } = checkpointResume ? { replayable: true, scope: null, checkpointResume } : choose(multipart ? undefined : event.prompt, repository, prior);
 			const recent = (previous?.recent ?? []).filter(([, expires]) => expires > now);
 			let search = false;
 			let key;
@@ -366,15 +368,18 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 			}
 			const attempt = randomUUID();
 			const state = { binding, attempt, key, expires: now + lifetime, recent: recent.slice(-32), ...selection };
-			return { state, value: search ? { ...selection, attempt } : undefined };
+			return { state, value: search || checkpointResume ? { ...selection, attempt } : undefined };
 		});
 		if (!selected || !beforeDeadline()) return;
 		const current = () => beforeDeadline() && !signal.aborted && readJson(path).attempt === selected.attempt &&
 			loadGrant(directory).account === account && hash(JSON.stringify(readJson(configPath))) === configHash;
 		signal.throwIfAborted();
-		const grant = await refreshGrant(directory, account, signal, fetcher);
-		if (!current()) return;
-		const additionalContext = await retrieve(grant, selected, signal, fetcher, current);
+		let additionalContext = checkpointHint;
+		if (!selected.checkpointResume) {
+			const grant = await refreshGrant(directory, account, signal, fetcher);
+			if (!current()) return;
+			additionalContext = await retrieve(grant, selected, signal, fetcher, current);
+		}
 		if (!additionalContext || !beforeDeadline() || signal.aborted) return;
 
 		return await updateState(path, previous => {

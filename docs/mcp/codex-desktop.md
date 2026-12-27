@@ -1,6 +1,6 @@
 ---
 title: Streamient Plugin for Codex Desktop
-description: "Install Streamient in Codex Desktop, enable automatic project recall, and use scoped searches and approved saves."
+description: "Install Streamient in Codex Desktop, enable automatic project recall, resume tasks from checkpoints, and use scoped searches and approved saves."
 ---
 
 # Streamient Plugin for Codex Desktop
@@ -92,6 +92,14 @@ enabled = false
 ```
 
 For a manual search, ask Codex to search Streamient in a named project. For a save, explicitly authorize the content and destination. Sign in to the Streamient MCP connection with the intended account and approve **Read knowledge** and **Modify knowledge** if offered. Decline unexpected permissions. Invoke the bundled `streamient-memory` skill. The save receipt should contain both the record ID and project ID. A pending search index can delay rediscovery. Use the receipt ID to verify the saved item.
+
+## Resume a task in a new thread
+
+Ask Codex to continue the named work. For example, in a test setup with two projects, ask **Continue the Helpmonks and Razuna migration**. The bundled skill can resolve each project through the existing full MCP connection, find the task by phrase, and read each matching checkpoint and its current decisions separately. You can omit IDs. If multiple tasks could match, clarify the task before continuing. Confirm the live branch, changes, test results and approval boundaries before acting.
+
+The opted-in hook can provide a short local hint on a natural resume request and replay that hint once after compaction of that turn. The hint contains no saved content and makes no network request. The skill can use the connected MCP when the hook is ineligible. After compaction, Codex should reread the checkpoint and referenced decisions for the active task. Say **No memory** to opt out of Streamient for that turn.
+
+Ask the coordinator to save a [task checkpoint](./tools#task-checkpoints) in a named project if you want a durable handoff. It can save at a milestone, handoff, approval pause, or completion with your authorization. During read-only planning, explicitly authorize a checkpoint-only save or keep the handoff in chat. Keep secrets and transcripts out. Check the receipt for the project, key, ID, and version.
 
 ## Check, troubleshoot, or remove
 
