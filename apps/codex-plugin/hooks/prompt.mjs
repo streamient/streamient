@@ -72,7 +72,7 @@ export function choose(prompt, repository, retained) {
 	}
 	const project = projects[scope];
 	const selection = { scope, projectId: project.id };
-	const missed = shared || explicit ? blocked : selection;
+	const missed = shared ? blocked : selection;
 	const normalized = words(prompt).join(' ');
 	const topics = Array.isArray(project.topics) ? project.topics.filter(value => typeof value === 'string' && topicPhrase.test(value)) : [];
 	if (continuing) {

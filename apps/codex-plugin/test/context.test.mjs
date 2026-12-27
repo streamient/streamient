@@ -466,6 +466,37 @@ test('ordinary non-selection retains Beacon without recalling an unsafe topic or
 	}
 });
 
+for (const topicMode of ['configured', 'derived']) {
+	test(`an explicit topic miss keeps Beacon and clears stale follow-ups in ordinary ${topicMode} mode`, async t => {
+		const fx = fixture(t);
+		fx.config.repositories[fx.cwd].topicMode = topicMode;
+		writeJson(fx.configPath, fx.config);
+		assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+		const before = fx.calls.length;
+		assert.equal(await fx.submit(fx.event('In beacon, review the homepage')), undefined);
+		assert.equal(await fx.submit(fx.event('Why?')), undefined);
+		assert.equal(fx.calls.length, before);
+		assert.equal(delivered(await fx.submit(fx.event('What is our release cadence?')))[0].id, second);
+		assert.equal(fx.calls[before].arguments.project_id, beacon);
+	});
+}
+
+test('an explicit topic miss blocks shared scope and clears stale follow-ups', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	repository.topicMode = 'derived';
+	repository.shared = true;
+	delete repository.defaultProject;
+	writeJson(fx.configPath, fx.config);
+	assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+	const before = fx.calls.length;
+	assert.equal(await fx.submit(fx.event('In beacon, review the homepage')), undefined);
+	assert.equal(readJson(join(fx.directory, 'sessions', hash('synthetic-thread'))).scope, null);
+	assert.equal(await fx.submit(fx.event('Why?')), undefined);
+	assert.equal(await fx.submit(fx.event('What is our release cadence?')), undefined);
+	assert.equal(fx.calls.length, before);
+});
+
 test('new steering back to a searched project commits its scope without replaying either search', async t => {
 	const fx = fixture(t);
 	const atlasTurn = fx.event(`In atlas, ${question}`);
