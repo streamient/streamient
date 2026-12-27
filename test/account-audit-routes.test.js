@@ -117,13 +117,13 @@ test('TOTP confirmation only enables the exact secret that was verified', async 
 test('pending signup cleanup failure after commit still sends notifications and signs the owner in', async () => {
 	const calls = [];
 	const route = handler('auth.js', 'async function cleanupPendingSignups', '// ---- Login ----', {
-		asString: String,
+		asString: String, signupLimiter: null, requireAuth: null, regenerateSession: async () => {}, initializeSignupBilling: async () => calls.push('billing'),
 		PendingSignup: {
 			findOne: async () => ({ _id: 'signup', email: 'owner@example.com' }),
 			deleteMany: async () => { calls.push('cleanup'); throw new Error('cleanup failed'); },
 		},
 		User: { findOne: async () => null },
-		provisionSignupAccount: async () => { calls.push('commit'); return { user: { _id: 'user' }, tenant: { _id: 'tenant', host_id: 'host' } }; },
+		provisionSignupAccount: async () => { calls.push('commit'); return { user: { _id: 'user', tenant: 'tenant', host_id: 'host' }, tenant: { _id: 'tenant', host_id: 'host' } }; },
 		ensureCollections: async () => {},
 		enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
 		sendSignupNotificationEmail: async () => calls.push('notification'),
@@ -135,5 +135,5 @@ test('pending signup cleanup failure after commit still sends notifications and 
 	const res = response();
 	await route({ body: { token: 'token' }, isHosted: true }, res);
 	assert.equal(res.location, '/dashboard');
-	assert.deepEqual(calls, ['commit', 'cleanup', 'sequence', 'notification', 'welcome', 'session', 'login']);
+	assert.deepEqual(calls, ['commit', 'session', 'login', 'cleanup', 'billing', 'sequence', 'notification', 'welcome']);
 });

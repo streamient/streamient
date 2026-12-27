@@ -76,6 +76,8 @@ describe('account provisioning', () => {
 			transaction: async (callback) => callback('session-1'),
 		});
 
+		assert.equal(result.user.is_verified, true);
+		assert.equal(result.user.verification_expires_at, undefined);
 		assert.equal(result.user.host_id, 'host-1');
 		assert.equal(result.user.tenant, 'tenant-1');
 		assert.equal(calls.find((call) => call[0] === 'tenant.create')[3].limit_projects, 3);
@@ -130,6 +132,22 @@ describe('account provisioning', () => {
 		assert.equal(rolledBack, true);
 	});
 
+	it('marks public accounts active with a fixed 24-hour confirmation window', async () => {
+		const { user } = await provisionSignupAccount({ email: 'owner@example.com', name: 'Owner' }, {
+			verificationToken: 'secret',
+			userModel: { create: async ([data]) => [{ ...data, _id: 'user', save: async () => {} }] },
+			tenantMemberModel: { create: async () => [] },
+			createTenant: async () => ({ _id: 'tenant', host_id: 'host' }),
+			createDefaultProject: async () => {},
+			transaction: async (callback) => callback('session'),
+		});
+		assert.equal(user.is_verified, false);
+		assert.equal(user.is_active, true);
+		assert.equal(user.verification_token, 'secret');
+		assert.ok(Math.abs(user.verification_expires_at - user.verification_sent_at - 86400000) < 100);
+		assert.ok(user.password.length >= 24);
+	});
+
 	it('public signup always provisions Free defaults', async () => {
 		let provisioned;
 		await provisionSignupAccount({
@@ -142,8 +160,6 @@ describe('account provisioning', () => {
 				provisioned = input;
 				return { user: { email: input.owner_email }, tenant: { host_id: 'host-1' } };
 			},
-			ensureStripeCustomer: async () => null,
-			ensureFreeSubscription: async () => null,
 		});
 		assert.equal(provisioned.plan, 'free');
 		assert.equal(provisioned.limit_projects, 1);

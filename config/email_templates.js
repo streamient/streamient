@@ -2,9 +2,9 @@ const emailTemplates = {
 	verification: {
 		subject: 'Confirm your Streamient account',
 		html: `<p>Hi {{name}},</p>
-<p>Thanks for signing up for Streamient! Please confirm your email address by clicking the link below:</p>
+<p>Confirm your email address to keep access to Streamient.</p>
 <p><a href="{{url}}">Confirm your account</a></p>
-<p>This link expires in 24 hours. If you did not create an account, you can safely ignore this email.</p>
+<p>The link expires 24 hours after signup. After that, sign in with a magic link to restore access. If you did not sign up, ignore this email.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },

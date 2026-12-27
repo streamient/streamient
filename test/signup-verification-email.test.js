@@ -1,108 +1,168 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import nodemailer from 'nodemailer';
 import config from '../config.js';
-import authRoutes from '../routes/auth.js';
-import { sendVerificationEmail } from '../services/email_service.js';
-import { User } from '../model/user.js';
-import { PendingSignup } from '../model/pending_signup.js';
+import { sendVerificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { SystemSetting } from '../model/system_setting.js';
+import { User } from '../model/user.js';
+import { MagicLink } from '../model/magic_link.js';
+import { verifyMagicLink } from '../services/magic_link_service.js';
+import { deactivateExpiredSignups } from '../modules/scheduler.js';
+import { listAccessibleTenantsForUser } from '../modules/tenancy.js';
 
-it('sends the signup name in the confirmation greeting with the saved verification token', async (t) => {
-	const name = 'Chrome QA A&B <tag> \" $&';
-	const email = 'signup-greeting@example.invalid';
-	let pending;
+const source = readFileSync(new URL('../routes/auth.js', import.meta.url), 'utf8');
+const email = 'owner@example.invalid';
+const name = 'Chrome QA A&B <tag> " $&';
+const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; }, set() {}, render(_view, data) { this.body = data; }, redirect(url) { this.location = url; } });
+const query = (value) => ({ select() { return this; }, lean: async () => value });
+
+function routes(send = sendVerificationEmail) {
+	const handlers = {};
+	const calls = [];
+	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
+	const dependencies = {
+		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, fn) => { handlers['GET ' + path] = fn; } },
+		signupLimiter: null, requireAuth: null, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
+		provisionSignupAccount: async (input, options) => {
+			assert.deepEqual(Object.keys(input), ['name', 'email']);
+			user.verification_token = options.verificationToken;
+			return { user, tenant: { _id: user.tenant, host_id: user.host_id } };
+		},
+		ensureCollections: async () => {}, applyTenantContextToSession: (session, tenant) => Object.assign(session, tenant),
+		regenerateSession: async (req) => { req.session = {}; }, recordSuccessfulLogin: async () => {}, hydrateSessionForUser: async (req, owner) => { req.session.userId = owner._id; },
+		initializeSignupBilling: async () => calls.push('billing'), enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
+		sendSignupNotificationEmail: async () => calls.push('notification'), sendWelcomeEmail: async () => calls.push('welcome'),
+		sendVerificationEmail: send, wasEmailAccepted, PendingSignup: { deleteMany: async () => {} },
+		disconnectMemberSockets: async () => calls.push('disconnect'), User, verifyMagicLink,
+	};
+	runInNewContext(source.slice(source.indexOf('async function cleanupPendingSignups'), source.indexOf('// ---- Login ----')) + source.slice(source.indexOf("router.post('/magic'"), source.indexOf("router.all('/magic'")), dependencies);
+	return { handlers, user, calls };
+}
+
+it('signs in immediately, sends a named confirmation and verifies once by POST, including across browsers', async t => {
 	let message;
 	const originalSmtp = config.smtp;
 	config.smtp = { servers: [{ name: 'signup-greeting-test', host: 'smtp.example.invalid', port: 1025, from: 'test@example.invalid' }] };
 	t.after(() => { config.smtp = originalSmtp; });
-	t.mock.method(User, 'findOne', async () => null);
-	t.mock.method(PendingSignup, 'deleteMany', async () => ({}));
-	t.mock.method(PendingSignup, 'create', async (data) => { pending = data; return data; });
 	t.mock.method(SystemSetting, 'findOne', async () => null);
-	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail: async (data) => { message = data; return { accepted: [data.to] }; } }));
-	const handler = authRoutes.stack.find((layer) => layer.route?.path === '/signup').route.stack[0].handle;
-	const response = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
-	await handler({ body: { email, name } }, response);
-	assert.equal(response.statusCode, 200);
-	assert.equal(pending.name, name);
+	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail: async data => { message = data; return { accepted: [data.to] }; } }));
+	const { handlers, user, calls } = routes();
+	const req = { body: { email, name, password: 'ignored' }, session: { prior: true }, isHosted: true };
+	const res = response();
+	await handlers['/signup'](req, res);
+	assert.equal(res.body.redirect_to, '/dashboard');
+	assert.equal(req.session.signupExpiresAt, +user.verification_expires_at);
+	assert.equal(req.session.userId, user._id);
+	assert.equal(req.session.prior, undefined);
+	assert.deepEqual(calls, []);
 	assert.equal(message.to, email);
 	assert.equal(message.subject, 'Confirm your Streamient account');
 	assert.ok(message.html.includes('<p>Hi Chrome QA A&amp;B &lt;tag&gt; &quot; $&amp;,</p>'));
-	assert.equal(message.html.includes('<tag>'), false);
-	assert.ok(message.html.includes(`${config.appUrl.replace(/\/$/, '')}/verify?token=${encodeURIComponent(pending.token)}`));
-	assert.equal(message.html.includes('{{name}}'), false);
+	const token = message.html.match(/verify\?token=([^"]+)/)[1];
+	assert.ok(!message.html.includes(user.verification_token));
+	t.mock.method(User, 'findOne', () => query(user));
+	let claimed = false;
+	const claim = t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
+		assert.equal(filter.verification_token, user.verification_token);
+		assert.equal(filter.email, email);
+		assert.ok(filter.verification_expires_at.$gt < user.verification_expires_at);
+		assert.equal(update.$unset.verification_token, 1);
+		if (claimed) return query(null);
+		claimed = true;
+		return query({ ...user, is_verified: true, verification_expires_at: undefined });
+	});
+	await handlers['GET /verify']({ query: { token } }, res);
+	assert.equal(res.body.token, token);
+	assert.equal(claim.mock.callCount(), 0);
+	const verify = { body: { token }, session: { prior: true }, isHosted: true };
+	await handlers['/verify'](verify, res);
+	assert.equal(res.location, '/dashboard');
+	assert.equal(verify.session.prior, undefined);
+	assert.equal(verify.session.userId, user._id);
+	await handlers['/verify'](verify, res);
+	assert.ok(res.body.error);
+	assert.deepEqual(calls, ['disconnect', 'billing', 'sequence', 'notification', 'welcome']);
 	t.mock.method(SystemSetting, 'findOne', async ({ key }) => key.endsWith('.subject') ? { value: 'Confirm {{name}}' } : null);
 	await sendVerificationEmail(email, 'token +/&?', name, 'https://signup.example.invalid/');
-	assert.equal(message.subject, `Confirm ${name}`);
+	assert.equal(message.subject, 'Confirm ' + name);
 	assert.ok(message.html.includes('https://signup.example.invalid/verify?token=token%20%2B%2F%26%3F'));
 });
 
-function signupFixture(t, sendMail) {
-	const email = 'owner@example.invalid';
-	const originalSmtp = config.smtp;
-	config.smtp = { servers: [{ name: t.name, host: 'smtp.example.invalid', port: 1025, from: 'test@example.invalid' }] };
-	t.after(() => { config.smtp = originalSmtp; });
-	t.mock.method(User, 'findOne', async () => null);
-	t.mock.method(SystemSetting, 'findOne', async () => null);
-	t.mock.method(nodemailer, 'createTransport', () => ({ sendMail }));
-	const pending = new Map();
-	let id = 0;
-	t.mock.method(PendingSignup, 'create', async (data) => {
-		const record = { ...data, _id: ++id, createdAt: new Date(1) };
-		pending.set(id, record);
-		return record;
+it('keeps access after delivery failure and claims resends without changing the deadline or link', async t => {
+	const tokens = [];
+	const { handlers, user } = routes(async (_email, token) => {
+		tokens.push(token);
+		if (tokens.length === 1) throw Error('offline');
+		return { accepted: [email] };
 	});
-	t.mock.method(PendingSignup, 'deleteMany', async (filter) => {
-		if (filter._id) return pending.delete(filter._id);
-		for (const row of pending.values()) {
-			if (filter.email !== row.email) continue;
-			if (!filter.$or || row.createdAt < filter.$or[0].createdAt.$lt || (+row.createdAt === +filter.$or[1].createdAt && row._id < filter.$or[1]._id.$lt)) pending.delete(row._id);
-		}
+	const req = { body: { email, name }, authMethod: 'session', userId: user._id };
+	const res = response();
+	await handlers['/signup'](req, res);
+	assert.equal(res.body.redirect_to, '/dashboard');
+	assert.equal(req.session.signupDeliveryFailed, true);
+	let sent = new Date();
+	t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
+		assert.equal(filter._id, user._id);
+		assert.equal(filter.verification_expires_at.$gt - filter.verification_sent_at.$lte, 60000);
+		assert.deepEqual(Object.keys(update.$set), ['verification_sent_at']);
+		return query(sent <= filter.verification_sent_at.$lte ? user : null);
 	});
-	const handler = authRoutes.stack.find((layer) => layer.route?.path === '/signup').route.stack[0].handle;
-	const signup = async (name) => {
-		const response = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
-		await handler({ body: { email, name } }, response);
-		return response;
-	};
-	return { signup, pending };
-}
-
-it('keeps the original signup and credentials on insert failure, SMTP rejection or unknown delivery', async (t) => {
-	const deliveries = [{ accepted: ['owner@example.invalid'] }, { accepted: [], rejected: ['owner@example.invalid'] }, { accepted: ['owner@example.invalid'], rejected: ['other'] }, undefined, new Error('SMTP failed')];
-	const { signup, pending } = signupFixture(t, async () => {
-		const result = deliveries.shift();
-		if (result instanceof Error) throw result;
-		return result;
-	});
-	assert.equal((await signup('Original')).statusCode, 200);
-	const original = { ...pending.get(1) };
-	for (let i = 0; i < 4; i++) {
-		const res = await signup('Replacement');
-		assert.equal(res.statusCode, 503);
-		assert.ok(res.body.error);
-		assert.deepEqual([...pending.values()], [original]);
-	}
-	t.mock.method(PendingSignup, 'create', async () => { throw new Error('insert failed'); });
-	assert.equal((await signup('Failed insert')).statusCode, 500);
-	assert.deepEqual([...pending.values()], [original]);
+	await handlers['/api/v1/signup/resend'](req, res);
+	assert.equal(res.statusCode, 429);
+	sent = new Date(0);
+	await handlers['/api/v1/signup/resend'](req, response());
+	assert.equal(req.session.signupDeliveryFailed, false);
+	assert.equal(tokens.length, 2);
+	assert.equal(tokens[0], tokens[1]);
 });
 
-it('a late SMTP result cannot remove the newer accepted signup', async (t) => {
-	const started = Promise.withResolvers();
-	const delayed = Promise.withResolvers();
-	const { signup, pending } = signupFixture(t, async ({ to, html }) => {
-		if (html.includes('Delayed')) {
-			started.resolve();
-			await delayed.promise;
-		}
-		return { accepted: [to] };
+it('denies expired sessions before cleanup, deactivates only unconfirmed signups and permits only those to recover by magic link', async t => {
+	const now = new Date();
+	const { handlers, user, calls } = routes();
+	const cleanup = t.mock.method(User, 'updateMany', async () => {});
+	await deactivateExpiredSignups(now);
+	const [filter, update] = cleanup.mock.calls[0].arguments;
+	assert.deepEqual(filter, { is_active: true, is_verified: false, verification_expires_at: { $lte: now } });
+	assert.deepEqual(update.$set, { is_active: false, verification_deactivated: true });
+	const lookup = t.mock.method(User, 'findOneAndUpdate', () => query(null));
+	assert.deepEqual(await listAccessibleTenantsForUser(user._id, +now), []);
+	assert.equal(lookup.mock.callCount(), 0);
+	await listAccessibleTenantsForUser(user._id, +user.verification_expires_at);
+	assert.equal(+lookup.mock.calls[0].arguments[0].verification_expires_at, +user.verification_expires_at);
+	await listAccessibleTenantsForUser(user._id);
+	assert.equal(lookup.mock.calls[1].arguments[0].verification_expires_at, null);
+	t.mock.method(MagicLink, 'verify', async () => ({ user: user._id, email }));
+	t.mock.method(User, 'findById', async () => user);
+	user.is_active = false;
+	user.verification_expires_at = now;
+	assert.equal(await verifyMagicLink('magic'), null);
+	user.verification_deactivated = true;
+	t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
+		assert.equal(filter.is_verified, false);
+		assert.equal(filter.email, email);
+		assert.equal(update.$set.is_active, true);
+		assert.equal(update.$unset.verification_deactivated, 1);
+		return query({ ...user, is_verified: true, is_active: true });
 	});
-	const first = signup('Delayed');
-	await started.promise;
-	assert.equal((await signup('Newest')).statusCode, 200);
-	delayed.resolve();
-	assert.equal((await first).statusCode, 200);
-	assert.deepEqual([...pending.values()].map((item) => item.name), ['Newest']);
+	const res = response();
+	await handlers['/magic']({ body: { token: 'magic' }, isHosted: true }, res);
+	assert.equal(res.location, '/dashboard');
+	assert.deepEqual(calls, ['disconnect', 'billing', 'sequence', 'notification', 'welcome']);
+});
+
+it('denies sensitive routes before direct session handlers, while leaving workspace routes and existing users alone', async () => {
+	const app = Router();
+	const entry = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+	runInNewContext(entry.slice(entry.indexOf("app.use(['/oauth/authorize'"), entry.indexOf("app.use((req, res, next) => {\n\tif (hasStreamientDemoSessionEntry")), { app });
+	for (const url of ['/api/v1/notes', '/reset-password', '/passkey/register/verify', '/2fa/setup', '/oauth/authorize', '/api/v1/ToKeNs', '/api/v1/team/members', '/api/v1/account/deletion', '/api/v1/mobile/profile', '/api/v1/profile', '/api/v1/projects/abc/git-repos']) {
+		for (const pending of [false, true]) {
+			const req = { method: 'POST', url, session: pending ? { signupExpiresAt: Date.now() + 86400000 } : {} };
+			const result = await new Promise((resolve, reject) => app.handle(req, { status: code => ({ json: () => resolve(code) }), redirect: resolve }, err => err ? reject(err) : resolve('pass')));
+			assert.equal(result, pending && url !== '/api/v1/notes' ? (url === '/oauth/authorize' ? '/dashboard' : 403) : 'pass', url);
+		}
+	}
 });

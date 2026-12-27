@@ -52,6 +52,9 @@ const userSchema = new mongoose.Schema(
 		is_active: { type: Boolean, default: false },
 		is_verified: { type: Boolean, default: false },
 		verification_token: { type: String, select: false },
+		verification_expires_at: { type: Date, index: true, sparse: true },
+		verification_sent_at: { type: Date, select: false },
+		verification_deactivated: Boolean,
 		// Password reset
 		password_reset_token: { type: String, select: false },
 		password_reset_expires: { type: Date, select: false },
@@ -73,7 +76,7 @@ const userSchema = new mongoose.Schema(
 		stripe_subscription_event_at: { type: Number, select: false },
 		subscription_status: {
 			type: String,
-			enum: ['incomplete', 'trialing', 'trial_expired', 'active', 'past_due', 'canceled', 'unpaid'],
+			enum: ['incomplete', 'incomplete_expired', 'paused', 'trialing', 'trial_expired', 'active', 'past_due', 'canceled', 'unpaid'],
 			default: 'incomplete',
 		},
 		trial_source: { type: String, enum: ['no_card', 'stripe', null], default: null },

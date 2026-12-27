@@ -67,7 +67,12 @@ export async function provisionAccount(input, options = {}) {
 				email: data.owner_email,
 				password: data.password,
 				name: data.owner_name,
-				is_verified: true,
+				is_verified: !options.verificationToken,
+				...(options.verificationToken && {
+					verification_token: options.verificationToken,
+					verification_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+					verification_sent_at: new Date(),
+				}),
 				is_active: true,
 			}], { session });
 
@@ -99,7 +104,7 @@ export async function provisionAccount(input, options = {}) {
 export async function provisionSignupAccount(pendingSignup, options = {}) {
 	const defaults = resolvePlanTenantLimits('free');
 	const provision = options.provisionAccount || provisionAccount;
-	const { user, tenant } = await provision({
+	return provision({
 		name: pendingSignup.name,
 		owner_name: pendingSignup.name,
 		owner_email: pendingSignup.email,
@@ -107,7 +112,9 @@ export async function provisionSignupAccount(pendingSignup, options = {}) {
 		plan: 'free',
 		...defaults,
 	}, options);
+}
 
+export async function initializeSignupBilling(user, tenant, options = {}) {
 	const ensureStripeCustomer = options.ensureStripeCustomer || ensureStripeCustomerForAccountHolder;
 	const ensureFreeSubscription = options.ensureFreeSubscription || ensureFreeSubscriptionForAccountHolder;
 	try {
@@ -116,5 +123,4 @@ export async function provisionSignupAccount(pendingSignup, options = {}) {
 	} catch (err) {
 		console.error('Stripe customer/free subscription setup failed during signup:', err);
 	}
-	return { user, tenant };
 }

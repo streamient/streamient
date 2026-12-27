@@ -39,10 +39,15 @@ export async function requireAuth(req, res, next) {
 		}
 		req.userId = req.session.userId;
 		req.authMethod = 'session';
+		if (req.session.signupDeliveryFailed) res.locals.signupDeliveryFailed = true;
 		const preferredTenantId = req.whiteLabelHostId ? null : req.session.tenantId;
 		const preferredHostId = req.whiteLabelHostId || req.session.host_id;
 		const ok = await applyTenantContext(req, req.userId, preferredTenantId, preferredHostId, true);
 		if (!ok) {
+			if (req.session.signupExpiresAt) {
+				if (req.originalUrl.startsWith('/api/')) return res.status(401).json({ error: 'Sign in with a magic link to confirm your email address.' });
+				return res.redirect('/login?confirmation=required');
+			}
 			if (!req.originalUrl.startsWith('/api/') && req.accepts('html')) {
 				return res.status(403).render('auth/login', { error: 'Your account does not have access to any active teams yet.' });
 			}
@@ -149,8 +154,8 @@ export function generateToken(userId, host_id, tenantId = null) {
 	return jwt.sign({ userId, host_id, tenantId }, config.jwtSecret, { expiresIn: '7d' });
 }
 
-export function generateSocketToken(userId, host_id, tenantId = null, sessionId = null) {
-	return jwt.sign({ userId, host_id, tenantId, ...(sessionId ? { sid: publicSessionId(sessionId) } : {}) }, config.jwtSecret, { expiresIn: SOCKET_TOKEN_EXPIRES_IN_SECONDS, audience: 'streamient-socket' });
+export function generateSocketToken(userId, host_id, tenantId = null, sessionId = null, signupExpiresAt) {
+	return jwt.sign({ userId, host_id, tenantId, signupExpiresAt, ...(sessionId ? { sid: publicSessionId(sessionId) } : {}) }, config.jwtSecret, { expiresIn: SOCKET_TOKEN_EXPIRES_IN_SECONDS, audience: 'streamient-socket' });
 }
 
 

@@ -5,16 +5,15 @@ block head
 
 block body
 	if process.env.ENABLE_SIGNUP === "true"
-		#signup-result
 		form#signup-form
 			h1.h2.mb-2 Create your account
-			p.text-muted.mb-5 Start using Streamient.
+			p.text-muted.mb-5 Start now. Confirm your email within 24 hours to keep access.
 			.mb-3
 				label.form-label(for="name") Name
-				input.form-control.form-control-sm#name(type="text" name="name" required autofocus)
+				input.form-control.form-control-sm#name(type="text" name="name" autocomplete="name" maxlength="200" required autofocus)
 			.mb-4
 				label.form-label(for="email") Email
-				input.form-control.form-control-sm#email(type="email" name="email" required)
+				input.form-control.form-control-sm#email(type="email" name="email" autocomplete="email" maxlength="254" required)
 			button.btn.btn-primary.btn-sm.w-100(type="submit") Sign Up
 			.mt-5.text-center
 				a(href="/login") Already have an account?

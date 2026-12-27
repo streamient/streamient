@@ -227,6 +227,15 @@ app.use((req, res, next) => {
 
 app.use(resolveTenant);
 
+// Some account and OAuth endpoints use the session directly, before requireAuth.
+app.use(['/oauth/authorize', '/reset-password', '/passkey/register', '/2fa/setup', '/2fa/confirm', '/profile/email-confirm',
+	'/api/v1/account', '/api/v1/team', '/api/v1/profile', '/api/v1/oauth', '/api/v1/tokens', '/api/v1/2fa', '/api/v1/passkeys',
+	'/api/v1/sessions', '/api/v1/settings', '/api/v1/export', '/api/v1/mobile', '/api/v1/obsidian', '/api/v1/git-repos', '/api/v1/projects/:id/git-repos'], (req, res, next) => {
+	if (!req.session.signupExpiresAt) return next();
+	if (req.baseUrl.toLowerCase() === '/oauth/authorize') return res.redirect('/dashboard');
+	return res.status(403).json({ code: 'confirmation_required', error: 'Confirm your email address before using this feature.' });
+});
+
 app.use((req, res, next) => {
 	if (hasStreamientDemoSessionEntry(req)) req.managaniSkip = true;
 	next();

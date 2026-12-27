@@ -137,6 +137,10 @@ export async function runProductUpdateSync(sync = syncProductUpdates) {
 	}
 }
 
+export async function deactivateExpiredSignups(now = new Date()) {
+	return User.updateMany({ is_active: true, is_verified: false, verification_expires_at: { $lte: now } }, { $set: { is_active: false, verification_deactivated: true }, $unset: { verification_token: 1 } });
+}
+
 /**
  * Schedule crawl reindexing for due URLs every 10 minutes.
  * Check trial reminders and expiry hourly.
@@ -144,6 +148,10 @@ export async function runProductUpdateSync(sync = syncProductUpdates) {
  * Schedule spam/trash email retention cleanup daily.
  */
 export function startScheduler() {
+	new Cron('* * * * *', async () => {
+		try { await deactivateExpiredSignups(); }
+		catch (err) { log.error({ err }, 'Signup deactivation failed'); }
+	});
 	new Cron('*/30 * * * * *', () => recoverAccountDeletions().catch((error) => console.error('Account deletion recovery failed:', error.message)));
 	void runProductUpdateSync();
 	new Cron('*/15 * * * *', () => runProductUpdateSync());

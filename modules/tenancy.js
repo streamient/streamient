@@ -238,8 +238,10 @@ export async function ensureOwnerMembershipForUser(userOrId) {
 	} finally { await release(); }
 }
 
-export async function listAccessibleTenantsForUser(userId) {
-	const user = await leanTenantQuery(User.findOneAndUpdate({ _id: userId, is_active: { $ne: false } }, { $set: { is_active: true } }, { timestamps: false, returnDocument: 'after' }).select('tenant host_id is_active'));
+export async function listAccessibleTenantsForUser(userId, signupExpiresAt = null) {
+	// Provisional sessions and socket tokens must stop working on confirmation, even before expiry.
+	if (signupExpiresAt && signupExpiresAt <= Date.now()) return [];
+	const user = await leanTenantQuery(User.findOneAndUpdate({ _id: userId, is_active: { $ne: false }, verification_expires_at: signupExpiresAt ? new Date(signupExpiresAt) : null }, { $set: { is_active: true } }, { timestamps: false, returnDocument: 'after' }).select('tenant host_id is_active'));
 	if (!user || user.is_active === false) return [];
 
 	if (user.tenant && user.host_id) {
@@ -258,8 +260,8 @@ export async function listAccessibleTenantsForUser(userId) {
 		});
 }
 
-export async function resolveActiveTenantContext(userId, preferredTenantId = null, preferredHostId = null) {
-	const accessibleTenants = await listAccessibleTenantsForUser(userId);
+export async function resolveActiveTenantContext(userId, preferredTenantId = null, preferredHostId = null, signupExpiresAt = null) {
+	const accessibleTenants = await listAccessibleTenantsForUser(userId, signupExpiresAt);
 	const activeTenant = pickActiveTenantContext(accessibleTenants, preferredTenantId, preferredHostId);
 
 	if (!activeTenant) {
@@ -294,7 +296,7 @@ export function applyTenantContextToSession(session, activeTenant) {
 }
 
 export async function initializeSessionTenant(session, userId, preferredTenantId = null, preferredHostId = null) {
-	const context = await resolveActiveTenantContext(userId, preferredTenantId, preferredHostId);
+	const context = await resolveActiveTenantContext(userId, preferredTenantId, preferredHostId, session?.signupExpiresAt);
 	applyTenantContextToSession(session, context.activeTenant);
 	return context;
 }

@@ -8,14 +8,14 @@ block body
 		h1.h2.mb-2 Confirm account
 		.alert.alert-danger= error
 		.mt-4
-			a(href="/signup") Sign up again
+			a(href="/login") Sign in with a magic link
 	else
 		h1.h2.mb-2 Confirm your account
-		p.text-muted.mb-5 Activate your Streamient account.
+		p.text-muted.mb-5 Confirm your email address to keep access to your Streamient account.
 		form(method="POST" action="/verify")
 			input(type="hidden" name="_csrf" value=csrf_token)
 			input(type="hidden" name="token" value=token)
-			button.btn.btn-primary.btn-sm.w-100(type="submit") Yes, activate my account
+			button.btn.btn-primary.btn-sm.w-100(type="submit") Confirm my email
 
 block scripts
 	script(src=`/static/v-${v}/js/vendor.js` type="module")

@@ -16,6 +16,8 @@ document.addEventListener('DOMContentLoaded', () => {
 			const name = signupForm.querySelector('#name').value.trim();
 			const email = signupForm.querySelector('#email').value.trim();
 			if (!name || !email) return;
+			const submit = signupForm.querySelector('button[type=submit]');
+			submit.disabled = true;
 
 			try {
 				const res = await fetch('/signup', {
@@ -44,11 +46,11 @@ document.addEventListener('DOMContentLoaded', () => {
 					return;
 				}
 
-				signupForm.classList.add('d-none');
-				const html = await fetch('/ajax/signup-success').then(r => r.text());
-				document.getElementById('signup-result').innerHTML = html;
+				window.location.assign(data.redirect_to);
 			} catch (err) {
 				Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+			} finally {
+				submit.disabled = false;
 			}
 		});
 	}

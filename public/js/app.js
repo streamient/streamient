@@ -1042,6 +1042,30 @@ function initMobileBetaModal() {
 
 document.addEventListener('DOMContentLoaded', async () => {
 	initThemeToggle();
+	const resend = document.getElementById('resend-verification');
+	if (resend) {
+		const deadline = document.querySelector('#signup-verification time');
+		const expires = new Date(deadline.dateTime);
+		deadline.textContent = expires.toLocaleString();
+		setTimeout(() => {
+			document.getElementById('signup-confirm-pending').hidden = true;
+			resend.hidden = true;
+			document.getElementById('signup-confirm-expired').hidden = false;
+		}, Math.max(0, expires - Date.now()));
+		resend.addEventListener('click', async () => {
+			resend.disabled = true;
+			try {
+				const result = await api('POST', '/signup/resend');
+				if (!result) return;
+				document.getElementById('signup-delivery-failed')?.remove();
+				showSuccess(result.message);
+			} catch (err) {
+				showError(err.message);
+			} finally {
+				resend.disabled = false;
+			}
+		});
+	}
 	if (!isStreamientDemoMode()) initMobileBetaModal();
 	const params = new URLSearchParams(window.location.search);
 	const g = params.get('g');
