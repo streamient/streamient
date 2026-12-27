@@ -21,7 +21,7 @@ See [current pricing](https://streamient.com/pricing/) or open **Settings > Subs
 | API access | Included | Unlimited calls |
 | Two-way Git and Obsidian sync, scoped tokens, white-labeling and SLA | — | Included |
 
-After 3 years, Unlimited renews at the standard monthly price in effect at that time. The current standard price is $99. The 3-year period starts with your first paid subscription and continues if you cancel and rejoin.
+After 3 years, Unlimited renews at the standard monthly price in effect at that time. The current standard price is $99. The 3-year period starts with your first paid subscription. If you switch to Free or cancel, the original end date still applies when you rejoin.
 
 ## Daily AI limits
 

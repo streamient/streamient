@@ -25,7 +25,8 @@ h2.h4.mb-4 Subscription
 					td= account_limits.limit_ai_workflows_per_day || 'Unlimited'
 
 		if user && user.verification_expires_at
-			p Confirm your email address to manage your subscription.
+			p.subscription-confirmation(role="status") Confirm your email address to manage your subscription.
+			button.btn.btn-sm.btn-outline-primary.retry-subscription(type="button" hidden) Retry loading subscription
 		else if !can_manage_billing
 			p Only the workspace owner can manage billing.
 		else if has_managed_subscription

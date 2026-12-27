@@ -93,14 +93,20 @@ describe('chat result navigation', () => {
 			mountCurrent() { events.push('mount'); },
 			openSettingsModal() {},
 			redirectToLogin() {},
+			setActiveProject(id) { events.push(id); },
 			syncLayoutForPath() {},
 			unmountCurrent() { events.push('unmount'); },
 			window: { dismissChatResults() { events.push('dismiss'); }, location: {} },
 		});
 		vm.runInContext(navigateSource, context);
-		await vm.runInContext("navigateTo('/memories')", context);
-		assert.deepEqual(events, ['dismiss', 'unmount', 'fetch', 'scripts', 'mount', 'history']);
+		await vm.runInContext("navigateTo('/memories', { projectId: 'A' })", context);
+		assert.deepEqual(events, ['dismiss', 'fetch', 'unmount', 'A', 'scripts', 'mount', 'history']);
 		assert.equal(page.innerHTML, '<section>Memories</section>');
+		events.length = 0;
+		context.fetch = async () => { throw Object.assign(new Error('Session changed'), { code: 'signup_reauth' }); };
+		await vm.runInContext("navigateTo('/memories', { projectId: 'B' })", context);
+		assert.deepEqual(events, ['dismiss']);
+		assert.equal(page.style.opacity, '');
 		assert.equal(context.window.location.href, undefined);
 	});
 });

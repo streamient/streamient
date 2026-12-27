@@ -96,4 +96,16 @@ describe('browser CSRF protection', () => {
 		assert.equal(calls[2][1].body, form);
 		assert.equal(calls[2][1].headers.has('Content-Type'), false);
 	});
+	it('discards a stale login redirect without replaying a write or hiding current failures', async () => {
+		const meta = { content: token };
+		const login = { redirected: true, url: 'https://s.n.lan/login' };
+		let calls = 0;
+		const window = { location: new URL('https://s.n.lan/notes'), fetch: async () => { calls++; return login; } };
+		vm.runInNewContext(fs.readFileSync(new URL('../public/js/csrf.js', import.meta.url), 'utf8'), { window, document: { querySelector: () => meta }, URL, Request, Headers });
+		const write = window.fetch('/api/v1/notes', { method: 'POST' });
+		meta.content = 'confirmed';
+		await assert.rejects(write, { code: 'signup_reauth' });
+		assert.equal(calls, 1);
+		assert.equal(await window.fetch('/api/v1/trash/count'), login);
+	});
 });

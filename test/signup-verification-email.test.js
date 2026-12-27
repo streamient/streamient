@@ -192,14 +192,21 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 		'signup-confirm-pending': {}, 'signup-confirm-expired': { hidden: true }, 'resend-verification': { addEventListener() {} },
 	};
 	const events = { addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener: name => { delete listeners[name]; } };
-	const document = { ...events, getElementById: id => nodes[id], querySelector: selector => selector === '.modal.show' ? null : selector.endsWith(' time') ? { dateTime: new Date() } : token, querySelectorAll: () => [field] };
+	const panels = [];
+	const document = { ...events, getElementById: id => nodes[id], querySelector: selector => selector === '.modal.show' ? null : selector.endsWith(' time') ? { dateTime: new Date() } : token, querySelectorAll: selector => selector === '.subscription-panel' ? panels : [field] };
 	const socket = { auth: {}, connect() { this.connected = true; } };
 	const location = { href: 'https://example.test/notes', origin: 'https://example.test' };
 	let session = new Response('', { status: 401 });
 	const writes = [];
+	const late = Promise.withResolvers();
+	const billing = Promise.withResolvers();
+	let billingRequests = 0;
 	const context = {
 		...events, document, location, __host_id: 'host', __user_id: 'user', __kkSocket: socket, URL, Headers, Request, clearTimeout, setTimeout() {},
+		AbortSignal, ROUTES: { '/settings/subscription': { partial: '/billing-panel' } },
 		fetch: async (url, options) => {
+			if (url.endsWith('/trash/count')) return late.promise;
+			if (url === '/billing-panel') return ++billingRequests === 1 ? billing.promise : new Response('Upgrade');
 			if (options.method === 'POST') writes.push(options.headers.get('X-CSRF-Token'));
 			return url.endsWith('/signup/session') ? session : new Response('', { status: 401 });
 		},
@@ -218,22 +225,34 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	assert.equal(token.content, 'old');
 	await assert.rejects(context.fetch('/api/v1/notes', { method: 'POST' }), { code: 'signup_reauth' });
 	assert.deepEqual(writes, []);
-	const panel = nodes['subscription-panel'] = { isConnected: true, replaceChildren(content) { this.content = content; } };
-	context.ROUTES = { '/settings/subscription': { partial: '/billing-panel' } };
+	for (const hidden of [false, false, true]) {
+		const retry = { hidden: true };
+		panels.push({ isConnected: true, closest: () => hidden, retry, querySelector: selector => selector === '.retry-subscription' ? retry : {}, replaceChildren(content) { this.content = content; } });
+	}
 	context.DOMParser = class {
-		parseFromString(html) { return { getElementById: id => id === 'subscription-panel' && { childNodes: [html] } }; }
+		parseFromString(html) { return { querySelector: () => ({ querySelector: () => null, cloneNode: () => ({ childNodes: [html] }) }) }; }
 	};
-	context.executeScripts = target => { assert.equal(target, panel); };
-	const fetch = context.fetch;
-	context.fetch = (url, options) => url === '/billing-panel' ? new Response('Upgrade') : fetch(url, options);
+	context.executeScripts = target => { assert.ok(panels.includes(target)); };
+	const oldCount = context.api('GET', '/trash/count');
 	session = Response.json(confirmed);
 	listeners.focus();
 	await context.fetch('/api/v1/notes', { method: 'POST' });
-	assert.equal(panel.content, 'Upgrade');
+	late.resolve(new Response('', { status: 401 }));
+	await assert.rejects(oldCount, { code: 'signup_reauth' });
+	assert.equal(location.href, 'https://example.test/notes');
 	assert.deepEqual(writes, ['new']);
 	assert.equal(field.value, 'new');
 	assert.equal(socket.connected, true);
 	assert.equal(socket.auth.token, 'socket');
 	assert.equal(nodes['signup-verification'], undefined);
 	assert.equal(listeners.focus, undefined);
+	assert.equal(billingRequests, 1);
+	billing.resolve(new Response('', { status: 503 }));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(panels.map(panel => panel.retry.hidden), [false, false, true]);
+	await panels[1].retry.onclick();
+	assert.equal(billingRequests, 2);
+	assert.deepEqual(panels.map(panel => panel.content), ['Upgrade', 'Upgrade', undefined]);
+	await context.api('GET', '/counts');
+	assert.equal(location.href, '/login');
 });

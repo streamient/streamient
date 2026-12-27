@@ -855,6 +855,7 @@ async function openSettingsModal(path) {
 	bodyEl.innerHTML = renderSettingsLoading();
 	Modal.getOrCreateInstance(modalEl, { backdrop: 'static', keyboard: false }).show();
 
+	const pending = path === '/settings/subscription' && document.getElementById('signup-verification');
 	try {
 		var res = await fetch(route.partial);
 		if (isLoginRedirect(res)) return redirectToLogin();
@@ -862,12 +863,14 @@ async function openSettingsModal(path) {
 
 		var html = await res.text();
 		if (requestVersion !== __settingsRequestVersion) return;
+		if (pending && !pending.isConnected) return openSettingsModal(path);
 		bodyEl.innerHTML = html;
 		makeAvatar.refresh(bodyEl);
 		executeScripts(bodyEl);
 		window.streamientTracking?.settingsView(path, bodyEl);
 	} catch (err) {
 		if (requestVersion !== __settingsRequestVersion) return;
+		if (pending && !pending.isConnected) return openSettingsModal(path);
 		console.error('Settings modal error:', err);
 		bodyEl.innerHTML = '<div class="alert alert-danger mb-0">Failed to load settings.</div>';
 	}
@@ -889,14 +892,10 @@ async function navigateTo(path, opts) {
 	}
 	if (__isNavigating) return;
 	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
-	if (opts.projectId) setActiveProject(opts.projectId);
 	if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
 	__isNavigating = true;
-	syncLayoutForPath(path);
 
 	try {
-		unmountCurrent();
-
 		var pageContent = document.getElementById('page-content');
 		pageContent.style.opacity = '0.5';
 
@@ -906,6 +905,9 @@ async function navigateTo(path, opts) {
 		if (!res.ok) throw new Error('Failed to load section');
 
 		var html = await res.text();
+		unmountCurrent();
+		if (opts.projectId) setActiveProject(opts.projectId);
+		syncLayoutForPath(path);
 		pageContent.innerHTML = html;
 		makeAvatar.refresh(pageContent);
 		pageContent.style.opacity = '';
@@ -922,9 +924,10 @@ async function navigateTo(path, opts) {
 		}
 		window.streamientTracking?.pageview(path);
 	} catch (err) {
-		console.error('Navigation error:', err);
 		var pc = document.getElementById('page-content');
 		if (pc) pc.style.opacity = '';
+		if (err.code === 'signup_reauth') return;
+		console.error('Navigation error:', err);
 		window.location.href = path;
 	} finally {
 		__isNavigating = false;
@@ -1058,6 +1061,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 		deadline.textContent = expires.toLocaleString();
 		const banner = document.getElementById('signup-verification');
 		const token = document.querySelector('meta[name="csrf-token"]');
+		const refreshBilling = async () => {
+			const panels = [...document.querySelectorAll('.subscription-panel')].filter(panel => panel.querySelector('.subscription-confirmation') && !panel.closest('.modal:not(.show)'));
+			if (!panels.length) return;
+			for (const panel of panels) {
+				panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Loading your subscription…';
+				panel.querySelector('.retry-subscription').hidden = true;
+			}
+			try {
+				const response = await fetch(ROUTES['/settings/subscription'].partial, { signal: AbortSignal.timeout(15000) });
+				const updated = response.ok && new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('.subscription-panel');
+				if (!updated || updated.querySelector('.subscription-confirmation')) throw new Error('Subscription unavailable');
+				for (const panel of panels) {
+					if (!panel.isConnected || panel.closest('.modal:not(.show)')) continue;
+					panel.replaceChildren(...updated.cloneNode(true).childNodes);
+					executeScripts(panel);
+				}
+			} catch {
+				for (const panel of panels) {
+					const retry = panel.querySelector('.retry-subscription');
+					if (!retry) continue;
+					panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Could not load your subscription.';
+					retry.hidden = false;
+					retry.onclick = refreshBilling;
+				}
+			}
+		};
 		// Confirmation replaces the browser session. Never carry a draft into a different workspace.
 		const refresh = async () => {
 			const session = await api('GET', '/signup/session');
@@ -1070,20 +1099,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 				window.__kkSocket.auth.token = session.socket_token;
 				window.__kkSocket.connect();
 			}
-			const panel = document.getElementById('subscription-panel');
-			if (panel) {
-				const response = await fetch(ROUTES['/settings/subscription'].partial);
-				const updated = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('subscription-panel');
-				if (!response.ok || !updated) throw new Error('Could not refresh subscription settings.');
-				if (panel.isConnected) {
-					panel.replaceChildren(...updated.childNodes);
-					executeScripts(panel);
-				}
-			}
 			clearTimeout(timer);
 			window.removeEventListener('focus', checkSession);
 			document.removeEventListener('visibilitychange', checkSession);
 			banner.remove();
+			void refreshBilling();
 		};
 		const checkSession = () => {
 			if (document.hidden || token.signupRefresh) return;
