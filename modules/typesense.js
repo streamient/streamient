@@ -2813,30 +2813,27 @@ async function _updateConversationModel(modelId, fields) {
 	return resp.json();
 }
 
-// Typesense loads follow-up history by conversation_id. Only reuse a thread
-// after verifying its owner in the shared history collection.
-async function ownedConversationId(hostId, userId, conversationId) {
-	if (!conversationId) return null;
+// A single owner-filtered lookup supplies both thread identity and retrieval context.
+export async function readConversationContext(hostId, userId, conversationId) {
 	const filter_by = conversationFilter(hostId, userId, conversationId);
 	const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
 	try {
-		const result = await withTypesenseResilience('check conversation owner', async () => validateSearchPage(await documents.search({
-			q: '*', query_by: 'conversation_id', filter_by, include_fields: 'conversation_id', per_page: 1,
+		const result = await withTypesenseResilience('read latest conversation turn', async () => validateSearchPage(await documents.search({
+			q: '*', query_by: 'conversation_id', filter_by, sort_by: 'timestamp:desc,_seq_id:desc', include_fields: 'role,message', per_page: 1,
 		}), 1));
-		return result.found ? conversationId : null;
+		const latest = result.hits[0]?.document;
+		return latest ? { conversationId, decisionContext: latest.role === 'assistant' ? parseConversationAnswer(latest.message).decisionContext : undefined } : null;
 	} catch (err) {
 		if (err.httpStatus !== 404) throw err;
-		await ensureConversationModel(hostId, userId, { force: true });
 		return null;
 	}
 }
 
 // Analysis uses the chat model directly. Write the same history pair as a
 // Typesense conversation only once the whole answer is available.
-export async function prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope }) {
-	if (conversationId) assertValidConversationId(conversationId);
+export async function prepareAnalysisTurn(hostId, userId, query, { conversationContext, llmScope }) {
 	await ensureConversationModel(hostId, userId, { llmScope });
-	const id = await ownedConversationId(hostId, userId, conversationId) || randomUUID();
+	const id = conversationContext?.conversationId || randomUUID();
 	const model_id = getConversationModelId(hostId, userId, llmScope);
 	return {
 		conversationId: id,
@@ -2886,23 +2883,6 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const convoModelId = getConversationModelId(hostId, userId, llmScope);
 	const { conversationId, projectId, perPage = 10, includeEmails = true } = options;
 	const filters = SearchFilters.parse(options.filters || { project_id: projectId });
-	if (options.resolveCurrent) {
-		const current = await options.resolveCurrent(filters, async () => {
-			if (!conversationId) return null;
-			const filter_by = conversationFilter(hostId, userId, conversationId);
-			try {
-				const result = await withTypesenseResilience('read latest conversation turn', async () => validateSearchPage(await ts.collections(CONVERSATION_STORE_COLLECTION).documents().search({
-					q: '*', query_by: 'conversation_id', filter_by, sort_by: 'timestamp:desc,_seq_id:desc', include_fields: 'role,message', per_page: 1,
-				}), 1));
-				const latest = result.hits[0]?.document;
-				return latest?.role === 'assistant' ? parseConversationAnswer(latest.message).decisionContext : null;
-			} catch (err) {
-				if (err.httpStatus !== 404) throw err;
-				return null;
-			}
-		});
-		if (current) return { current };
-	}
 
 	// Build per-collection search requests — embedding-only makes every param
 	// identical across collections, so only the collection name varies here.
@@ -2930,7 +2910,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};
-	if (await ownedConversationId(hostId, userId, conversationId)) searchParams.conversation_id = conversationId;
+	const context = options.conversationContext === undefined && conversationId ? await readConversationContext(hostId, userId, conversationId) : options.conversationContext;
+	if (context) searchParams.conversation_id = context.conversationId;
 
 	function isInvalidConversationIdError(err) {
 		const message = err?.message || '';
