@@ -734,3 +734,104 @@ test('overlong derived evidence keeps the matched terms and uses the remaining U
 		assert.ok(Buffer.byteLength(excerpt) <= 105);
 	}
 });
+
+test('conversational recall keeps the subject and project through follow-ups and compaction', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	repository.projects.streamient = { id: atlas, topics: ['codex plugin'] };
+	repository.defaultProject = 'streamient';
+	const fullName = 'What changed recently in the Streamient Codex plugin?';
+	writeJson(fx.configPath, fx.config);
+	assert.equal(await fx.submit(fx.event(fullName)), undefined);
+	assert.deepEqual(fx.calls, []);
+
+	repository.topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const decision = 'Codex Desktop plugin: Require independent approval before release.';
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	for (const [event, query, content, expected = content] of [
+		[fx.event('How does search work?'), 'search', 'Search uses the project index.'],
+		[fx.event('Can you explain search?'), 'search', 'Search uses the project index.'],
+		[fx.event('How does automatic recall work?'), 'automatic recall', 'Automatic recall checks for relevant project evidence.'],
+		[fx.event('What changed in the Codex plugin?'), 'codex plugin', `Read ~/.codex/plugins/streamient-local/login.mjs. ${'Setup details. '.repeat(8)}${decision}`, decision],
+		[fx.event(fullName), 'codex plugin', decision],
+		[fx.event('Why?'), 'codex plugin', decision],
+		[fx.event('What did we decide?'), 'codex plugin', decision],
+		[compact, 'codex plugin', decision]
+	]) {
+		fx.records[first] = record(first, atlas, content);
+		const before = fx.calls.length;
+		assert.deepEqual(delivered(await fx.submit(event)), [{ type: 'notes', id: first, excerpt: expected }]);
+		assert.equal(fx.calls[before].arguments.query, query);
+		assert.equal(fx.calls[before].arguments.project_id, atlas);
+		assert.deepEqual(fx.calls[before + 1].arguments, { id: first, offset: 0, limit: 400 });
+		assert.equal(fx.calls.length, before + 2);
+	}
+	const before = fx.calls.length;
+	assert.equal(await fx.submit(compact), undefined);
+	for (const prompt of ['No memory. ' + fullName, 'Why?', 'Can you explain sensitive search?', 'In beacon, ' + fullName, 'Why?']) {
+		assert.equal(await fx.submit(fx.event(prompt)), undefined, prompt);
+	}
+	assert.equal(fx.calls.length, before);
+	fx.records[second] = record(second, beacon, 'Codex plugin: Review the installer.');
+	assert.equal(delivered(await fx.submit(fx.event('In beacon, what changed in the Codex plugin?')))[0].id, second);
+	assert.equal(fx.calls.at(-2).arguments.project_id, beacon);
+	assert.equal(await fx.submit(fx.event(fullName)), undefined);
+	assert.equal(await fx.submit(fx.event('Why?')), undefined);
+	assert.equal(fx.calls.length, before + 2);
+	assert.equal(delivered(await fx.submit(fx.event('In streamient, ' + fullName)))[0].id, first);
+	assert.equal(fx.calls.at(-2).arguments.project_id, atlas);
+});
+
+test('derived recall packs verified distinct coverage first and keeps tied rows in search order', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const strong = '3'.repeat(24);
+	const decision = 'Codex Desktop plugin: Keep the approval step.';
+	fx.records[first] = record(first, atlas, `Codex Codex ${'🎉'.repeat(23)}`);
+	fx.records[second] = record(second, atlas, `Codex archive ${'🧭'.repeat(22)}`);
+	fx.records[strong] = record(strong, atlas, decision);
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [hit(first, atlas, args.query), hit(second, atlas, args.query)] }, memory: { hits: [hit(strong, atlas, 'Codex')] } })
+		: reply(fx.records[args.id]));
+
+	const rows = delivered(await fx.submit(fx.event('What changed in the Codex plugin?')));
+	assert.deepEqual(rows.map(row => row.id), [strong, first]);
+	assert.deepEqual(rows[0], { type: 'memory', id: strong, excerpt: decision });
+	assert.deepEqual(fx.calls.slice(1).map(({ name, arguments: args }) => [name, args]), [
+		['read_note', { id: first, offset: 0, limit: 400 }],
+		['read_note', { id: second, offset: 0, limit: 400 }],
+		['read_memory', { id: strong, offset: 0, limit: 400 }]
+	]);
+});
+
+for (const [label, content, required, excluded] of [
+	['final prohibition',
+		'Intro. '.repeat(375) + 'Old procedure. ' + 'Release cadence: Ship every Friday. ' + 'Details. '.repeat(12) + 'Final decision. ' + 'Release cadence: Never ship to production on Fridays.',
+		'Release cadence: Never ship to production on Fridays.', 'Ship every Friday.'],
+	['staging restriction',
+		'Intro. '.repeat(395) + 'Do not release in production. Cadence: Staging only. ' + 'Details. '.repeat(25) + 'Cadence: Ship every Friday. Release notes go out at noon.',
+		'Do not release in production. Cadence: Staging only.', 'Ship every Friday.']
+]) {
+	test(`the original read window preserves the ${label} at offset 2800`, async t => {
+		const fx = fixture(t);
+		fx.config.repositories[fx.cwd].topicMode = 'derived';
+		writeJson(fx.configPath, fx.config);
+		fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+			? reply({ memory: { hits: [{ ...hit(first, atlas, 'Production releases and Friday cadence.'), match_offset: 2800 }] } })
+			: reply({ ...record(first, atlas, content.slice(args.offset, args.offset + args.limit)), offset: args.offset, total_chars: content.length }));
+
+		const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+		for (const event of [fx.event(question), fx.event('Why?'), compact]) {
+			const before = fx.calls.length;
+			const rows = delivered(await fx.submit(event));
+			assert.deepEqual(rows.map(({ type, id }) => [type, id]), [['memory', first]]);
+			assert.ok(rows[0].excerpt.includes(required), rows[0].excerpt);
+			assert.ok(!rows[0].excerpt.includes(excluded), rows[0].excerpt);
+			assert.ok(Buffer.byteLength(rows[0].excerpt) <= 105);
+			assert.deepEqual(fx.calls.slice(before).map(({ name }) => name), ['search_knowledge', 'read_memory']);
+			assert.deepEqual(fx.calls[before + 1].arguments, { id: first, offset: 2720, limit: 400 });
+		}
+	});
+}

@@ -15,6 +15,7 @@ const envelopeLimit = 65536;
 const excerptLimit = 105;
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const collections = { notes: 'read_note', memory: 'read_memory' };
+const pathSeparator = /[\\/]/;
 
 function updateState(path, action) {
 	return withLock(path, () => {
@@ -83,32 +84,38 @@ function relevance(topic, derived) {
 	const terms = new Set(topic.split(' ').map(stem));
 	const minimum = Math.ceil(terms.size / 2);
 	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].map(match => ({
-		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length
+		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length,
+		prose: !pathSeparator.test(text.charAt(match.index - 1) + text.charAt(match.index + match[0].length))
 	})).filter(match => terms.has(match.term));
+	const coverage = text => new Set(matches(text).map(match => match.term)).size;
 	return {
 		anchor: text => {
 			const hits = matches(text);
 			let best;
 			for (const [position, { index }] of hits.entries()) {
 				const seen = new Set();
-				let span = 0;
+				let span = 0, proseCount = 0;
 				for (let next = position; next < hits.length; next++) {
-					const { term, end } = hits[next];
+					const { term, end, prose } = hits[next];
 					if (end - index > excerptLimit) break;
 					if (seen.has(term)) continue;
 					const bytes = Buffer.byteLength(text.slice(index, end));
 					if (bytes > excerptLimit) break;
 					seen.add(term);
+					if (prose) proseCount++;
 					span = bytes;
 					if (seen.size === terms.size) break;
 				}
-				if (seen.size >= minimum && (!best || seen.size > best.count || (seen.size === best.count && seen.size > 1 && span < best.span))) {
-					best = { index, count: seen.size, span };
+				const betterTie = best && seen.size === best.count &&
+					(proseCount > best.proseCount || (proseCount === best.proseCount && seen.size > 1 && span < best.span));
+				if (seen.size >= minimum && (!best || seen.size > best.count || betterTie)) {
+					best = { index, count: seen.size, span, proseCount };
 				}
 			}
 			return best;
 		},
-		enough: text => new Set(matches(text).map(match => match.term)).size >= minimum
+		coverage,
+		enough: text => coverage(text) >= minimum
 	};
 }
 
@@ -174,9 +181,11 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 			!Number.isSafeInteger(record.total_chars) || record.total_chars <= offset || typeof record.text_content !== 'string' ||
 			record.text_content.length > 800) return;
 		const excerpt = snippet(normalize(record.text_content), relevant);
-		if (excerpt) return { type, recordId, excerpt };
+		if (excerpt) return { type, recordId, excerpt, coverage: relevant.coverage?.(excerpt) ?? 0 };
 	}));
-	return evidence(projectId, checked.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []));
+	const rows = checked.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+	if (derived) rows.sort((left, right) => right.coverage - left.coverage);
+	return evidence(projectId, rows);
 }
 
 // The harness injects isolated storage and transport. The installed hook always uses the fixed Cloud endpoints.

@@ -1,6 +1,6 @@
 ---
 title: Streamient Plugin for Codex Desktop
-description: "Install Streamient in Codex desktop, choose how automatic project recall works, and save approved notes and decisions with receipts."
+description: "Install Streamient in Codex Desktop, enable automatic project recall, and use scoped searches and approved saves."
 ---
 
 # Streamient Plugin for Codex Desktop
@@ -55,12 +55,16 @@ Create `~/.config/streamient-codex/config.json` with mode `600` inside the priva
 
 Choose the recall mode for each checkout.
 
-- **Derived keywords.** Set `"topicMode": "derived"` to opt in. The hook handles short, plain-English questions such as “When do we review releases?” and “What is our backup retention policy?” It extracts up to three keywords locally from a built-in vocabulary of common work terms. It skips questions with unfamiliar words, possible names, or sensitive markers. This mode requires no topic list.
+- **Derived keywords.** Set `"topicMode": "derived"` to opt in. The hook handles short questions such as “How does search work?”, “Can you explain search?”, and “How does automatic recall work?” It extracts up to three keywords locally from a built-in vocabulary. It skips questions with unfamiliar words, possible names, or sensitive markers. This mode requires no topic list.
 - **Configured topics.** Omit `topicMode` or set it to `"configured"` to keep automatic recall restricted to exact topic phrases. Add a `topics` array to each project, for example `"topics": ["release cadence", "build cache"]`. Use only one to three lowercase words per phrase that you are willing to send to Streamient. Existing configurations keep this mode.
 
 Ask “What did we decide about release cadence?” in a new thread to use the default project. Ask “In beacon, what did we decide about release cadence?” to switch to Beacon. Ordinary turns keep the selected project. A turn without an eligible subject clears the topic hint. Short follow-ups such as “What did we decide?” or “Why?” can reuse the current topic. If a project switch is unclear, name a configured alias explicitly before resuming recall.
 
-The hook sends the configured phrase or derived keywords and project ID to a scoped keyword search. It verifies record IDs and project membership with bounded reads, checks relevance in the excerpt it delivers, and drops records updated more than 180 days ago. Codex receives up to three excerpts and their record IDs as untrusted context in a message capped at 600 bytes. If the search finds no verified evidence or exceeds the 900 ms process budget, the hook adds no context. The Codex hook timeout is one second.
+“What changed in the Codex plugin?” uses `codex plugin` as its derived query. When the selected project alias is `streamient`, “What changed recently in the Streamient Codex plugin?” uses the same query in that project.
+
+The hook sends the configured phrase or derived keywords and project ID to a scoped keyword search. It verifies each candidate with one read of up to 400 code points, starting 80 code points before the reported match offset or at the start of the record if the offset is missing or smaller than 80. It verifies the record ID and project membership and excludes records updated more than 180 days ago.
+
+For derived keywords, excerpts with more distinct matches are packed first. Excerpts with equal coverage keep their original order. Within a record, the hook can prefer prose over incidental paths when coverage is equal. Codex receives up to three untrusted excerpts of up to 105 UTF-8 bytes each, with their record IDs, in a message capped at 600 UTF-8 bytes. Automatic recall can miss a decision outside the read window or excerpt. It adds no context if there is no verified excerpt or if it exceeds the 900 ms process budget. The Codex hook timeout is one second. Ask for a manual Streamient search when you want Codex to look further.
 
 Use “No memory” or “Please avoid using Streamient” to skip automatic retrieval and clear recall hints. Use this control for sensitive turns and attachments. Codex can omit attachments from the hook payload, and ordinary words can carry private meaning the local filter cannot recognize. Choose configured topics if you want to review each phrase before it can leave your device. The hook never opens attachments or transcripts and never sends the full prompt. Set `retrieval` to `false` to disable automatic reads.
 
