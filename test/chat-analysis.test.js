@@ -5,6 +5,7 @@ import config from '../config.js';
 import { getCache } from '../modules/cache.js';
 import { accountWork } from '../modules/tenancy.js';
 import { getTypesenseClient, getConversationMessages } from '../modules/typesense.js';
+import { Decision } from '../model/decision.js';
 import { aiChatSearch, processChat, processChatStream } from '../services/ai_chat_service.js';
 
 const args = { hostId: 'host', userId: 'user', projectId: '507f1f77bcf86cd799439011', query: 'Analyze my tax emails' };
@@ -145,6 +146,7 @@ test('mixed email records preserve both excerpts and recover a lost store withou
 
 test('legacy chat includes vault paths and matching attachments using the analysis context format', async (t) => {
 	const state = fixture(t);
+	t.mock.method(Decision, 'aggregate', async () => [{ count: [], rows: [] }]);
 	state.email = { text_content: 'Body evidence ' + 'b'.repeat(1000), match_field: 'attachment_text_content' };
 	await aiChatSearch(args.hostId, args.query);
 	const context = state.prompts[0][0].content;

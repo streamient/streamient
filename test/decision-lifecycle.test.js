@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import mongoose from '../model/mongoose.js';
-import { accountWork } from '../modules/tenancy.js';
+import { accountWork, Tenant } from '../modules/tenancy.js';
 import { Decision } from '../model/decision.js';
 import { Project } from '../model/project.js';
 import { changeDecision, readDecision, readDecisionHistory, readDecisionMemory } from '../services/decision_service.js';
@@ -32,6 +32,12 @@ test('one version wins and revoked choices remain accessible only from explicit 
 	};
 	t.mock.method(projectWork, 'acquire', async (hostId, projectId) => ({ projectId: authorize(hostId, projectId), publish: (callback) => callback('synthetic-session'), release: async () => {} }));
 	t.mock.method(Project, 'findOneAndUpdate', ({ host_id, _id }) => query({ _id: authorize(host_id, _id) }));
+	t.mock.method(Tenant, 'updateOne', async ({ host_id }, { $set }, { session }) => {
+		assert.ok([host, 'other-tenant'].includes(host_id));
+		assert.ok($set.index_revision);
+		assert.equal(session, 'synthetic-session');
+		return { matchedCount: 1 };
+	});
 	t.mock.method(Decision, 'init', async () => {});
 	t.mock.method(Decision, 'create', async ([row], options) => {
 		assert.equal(options.session, 'synthetic-session');
@@ -185,6 +191,9 @@ test('isolated MongoDB enforces the key index, CAS, and current-only search', { 
 	await Promise.all([Decision.init(), Project.init()]);
 	const defaultProject = await Project.create({ host_id: host, name: 'Default', is_default: true, owner });
 	const change = (expected, day) => changeDecision(host, owner, undefined, key, choice(expected, day));
+	await assert.rejects(change(0, 'Friday'), { status: 403, code: 'account_unavailable' });
+	assert.equal(await Decision.countDocuments({ host_id: host, project: defaultProject._id, key }), 0);
+	await Tenant.create({ host_id: host, name: 'Synthetic Decisions', owner });
 	for (const [version, day] of [[0, 'Friday'], [1, 'Tuesday']]) {
 		const outcomes = await Promise.allSettled([change(version, day), change(version, day)]);
 		assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
