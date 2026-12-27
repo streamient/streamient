@@ -835,3 +835,26 @@ for (const [label, content, required, excluded] of [
 		}
 	});
 }
+
+for (const [label, separator] of [['slash', '/'], ['space', ' ']]) {
+	test(`backup policy recall preserves the decision with a ${label} through follow-ups and compaction`, async t => {
+		const fx = fixture(t);
+		fx.config.repositories[fx.cwd].topicMode = 'derived';
+		writeJson(fx.configPath, fx.config);
+		const decision = `Backup${separator}restore policy: Delete snapshots after 30 days.`;
+		fx.records[first] = record(first, atlas, `${decision} ${'Details. '.repeat(14)}Rejected proposal. Backup and recovery policy: Keep snapshots indefinitely.`);
+		const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+		for (const event of [fx.event('What is the backup policy?'), fx.event('Why?'), fx.event('What did we decide?'), compact]) {
+			const before = fx.calls.length;
+			const [row] = delivered(await fx.submit(event));
+			assert.deepEqual([row.type, row.id], ['notes', first]);
+			assert.ok(row.excerpt.startsWith(decision), row.excerpt);
+			assert.doesNotMatch(row.excerpt, /Rejected proposal|Keep snapshots indefinitely/);
+			assert.ok(Buffer.byteLength(row.excerpt) <= 105);
+			assert.deepEqual(fx.calls.slice(before), [
+				{ name: 'search_knowledge', arguments: { query: 'backup policy', project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+				{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }
+			]);
+		}
+	});
+}

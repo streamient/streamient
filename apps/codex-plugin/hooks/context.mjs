@@ -16,6 +16,7 @@ const excerptLimit = 105;
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const collections = { notes: 'read_note', memory: 'read_memory' };
 const pathSeparator = /[\\/]/;
+const explicitPath = /(?:^|[\s"'`(])(?:~|\.{1,2})\/[\w.-]+(?:\/[\w.-]+)*/g;
 
 function updateState(path, action) {
 	return withLock(path, () => {
@@ -84,13 +85,16 @@ function relevance(topic, derived) {
 	const terms = new Set(topic.split(' ').map(stem));
 	const minimum = Math.ceil(terms.size / 2);
 	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].map(match => ({
-		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length,
-		prose: !pathSeparator.test(text.charAt(match.index - 1) + text.charAt(match.index + match[0].length))
+		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length
 	})).filter(match => terms.has(match.term));
 	const coverage = text => new Set(matches(text).map(match => match.term)).size;
 	return {
 		anchor: text => {
-			const hits = matches(text);
+			const paths = [...text.matchAll(explicitPath)];
+			const hits = matches(text).map(hit => ({ ...hit, prose: !(
+				pathSeparator.test(text.charAt(hit.index - 1) + text.charAt(hit.end)) &&
+				paths.some(path => hit.index >= path.index && hit.end <= path.index + path[0].length)
+			) }));
 			let best;
 			for (const [position, { index }] of hits.entries()) {
 				const seen = new Set();
