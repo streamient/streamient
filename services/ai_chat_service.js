@@ -412,10 +412,12 @@ async function handleAnalysis({ hostId, userId, query, conversationContext, proj
 		await turn.save(answer, decisionContext);
 	}
 
-	if (stream) return { stream: streamAnswer(), results, action: null, conversationId: turn.conversationId, displayIn: results.length ? 'panel' : 'chat' };
+	// An empty decision follow-up dismisses the previous results panel.
+	const displayIn = results.length || previousRefs?.length ? 'panel' : 'chat';
+	if (stream) return { stream: streamAnswer(), results, action: null, conversationId: turn.conversationId, displayIn };
 	signal?.throwIfAborted();
 	await turn.save(response, decisionContext);
-	return { answer: response, results, action: null, conversationId: turn.conversationId, displayIn: results.length ? 'panel' : 'chat' };
+	return { answer: response, results, action: null, conversationId: turn.conversationId, displayIn };
 }
 
 // ────────────────────────────────────────────────────────────────────
