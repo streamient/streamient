@@ -8,6 +8,7 @@ import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
 import { User, toSafeUser } from '../model/user.js';
 import { getProjectCounts } from './project_service.js';
+import { isDecisionRef } from '../modules/decision_search.js';
 import { quickSearchKnowledge } from './quick_search_service.js';
 
 const MODEL_BY_TYPE = { notes: Note, memories: Memory, urls: Url, emails: Email };
@@ -120,7 +121,7 @@ export function normalizeSearchReference(item = {}) {
 	const type = sourceType === 'pages' ? 'urls' : normalizeType(sourceType);
 	if (!ALL_TYPES.includes(type)) return null;
 	const id = String(sourceType === 'pages' ? item.parent_url_id || '' : item.source_id || item.id || '');
-	if (!id) return null;
+	if (!id || isDecisionRef(id)) return null;
 	const title = type === 'emails' ? item.subject || item.title || '(No subject)' : item.title || item.url || 'Untitled';
 	const excerpt = compact(item.excerpt || item.text_content || item.content || item.description, 260, (type === 'memories' && Boolean(item.excerpt || !item.text_content)) || (!item.excerpt && !item.text_content && Boolean(item.content)));
 	return {
@@ -274,7 +275,7 @@ export async function searchRecords(host_id, query, options = {}) {
 	if (!types.length) return { results: [], found: 0 };
 	const limit = Math.min(Math.max(Number.parseInt(options.limit, 10) || 50, 1), 50);
 	const searchTypes = types.map((type) => type === 'memories' ? 'memory' : type);
-	const result = await quickSearchKnowledge(host_id, query, { projectId: options.projectId, includeEmails: options.includeEmails !== false, types: searchTypes, perPage: limit, limit });
+	const result = await quickSearchKnowledge(host_id, query, { projectId: options.projectId, includeEmails: options.includeEmails !== false, types: searchTypes, perPage: limit, limit, includeDecisions: false });
 	const results = result.results.map(normalizeSearchReference).filter(Boolean);
 	return { results, found: results.length };
 }

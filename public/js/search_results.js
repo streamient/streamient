@@ -5,6 +5,7 @@
 	let page = 1;
 	let pages = 1;
 	let total = 0;
+	let readOnlyTotal = 0;
 	let generation = 0;
 	let busy = false;
 	let loading;
@@ -46,16 +47,20 @@
 		root.querySelector('#search-actions').classList.toggle('d-none', !selected.size);
 		root.querySelector('#search-total').textContent = total + ' matching records';
 		const selectAll = root.querySelector('#search-select-all');
-		selectAll.checked = selected.size > 0 && selected.size >= total;
-		selectAll.indeterminate = selected.size > 0 && selected.size < total;
-		selectAll.disabled = busy || selectingAll || !total;
+		const selectable = total - readOnlyTotal;
+		selectAll.checked = selected.size > 0 && selected.size >= selectable;
+		selectAll.indeterminate = selected.size > 0 && selected.size < selectable;
+		selectAll.disabled = busy || selectingAll || !selectable;
 		selectAll.setAttribute('aria-busy', String(selectingAll));
 		root.querySelector('#search-page-number').textContent = 'Page ' + page + ' of ' + pages;
 		root.querySelector('#search-prev').disabled = loading?.button.id === 'search-prev' || page <= 1;
 		root.querySelector('#search-next').disabled = loading?.button.id === 'search-next' || page >= pages;
 		root.querySelector('#search-empty').classList.toggle('d-none', rows.size > 0);
 		root.querySelectorAll('[data-search-action]').forEach((button) => { button.disabled = busy || !!loading || selectingAll || !selected.size; });
-		root.querySelectorAll('.search-result').forEach((row) => { row.querySelector('.search-select').checked = selected.has(row.dataset.searchKey); });
+		root.querySelectorAll('.search-result').forEach((row) => {
+			const checkbox = row.querySelector('.search-select');
+			if (checkbox) checkbox.checked = selected.has(row.dataset.searchKey);
+		});
 	};
 	const applyItem = (outcome, { sequence, epoch = generation, mutation = false } = {}) => {
 		if (!root || epoch !== generation) return;
@@ -74,7 +79,10 @@
 		if (!outcome.removed && removed && revision <= previous) return;
 		const known = revisions.has(key) || rows.has(key) || selected.has(key);
 		if (outcome.removed) {
-			if (!removed && known) total = Math.max(0, total - 1);
+			if (!removed && known) {
+				total = Math.max(0, total - 1);
+				if (outcome.id.startsWith('decision-')) readOnlyTotal = Math.max(0, readOnlyTotal - 1);
+			}
 			if (revision || previous) revisions.set(key, revision || previous);
 			tombstones.add(key);
 			selected.delete(key);
@@ -92,7 +100,10 @@
 				rows.set(key, outcome.item);
 				if (active) next.querySelector(active.includes('search-select') ? '.search-select' : '.search-open')?.focus({ preventScroll: true });
 			}
-			if (removed || !known) total++;
+			if (removed || !known) {
+				total++;
+				if (outcome.item.decision_key) readOnlyTotal++;
+			}
 			tombstones.delete(key);
 			revisions.set(key, revision);
 			if (mutation || selected.get(key)?.version !== revision) selected.delete(key);
@@ -156,6 +167,7 @@
 			page = data.page;
 			pages = data.pages;
 			total = data.total;
+			readOnlyTotal = total - (data.selectable_total ?? total);
 			rows.clear();
 			for (const item of data.items) {
 				const key = keyOf(item);
@@ -301,6 +313,7 @@
 				const end = keys.indexOf(key);
 				const range = event.shiftKey && start !== -1 ? keys.slice(Math.min(start, end), Math.max(start, end) + 1) : [key];
 				for (const recordKey of range) {
+					if (rows.get(recordKey)?.decision_key) continue;
 					if (event.target.checked) selected.set(recordKey, rows.get(recordKey));
 					else selected.delete(recordKey);
 				}

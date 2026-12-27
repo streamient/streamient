@@ -36,6 +36,8 @@ For this filtered request, a search with no matches returns the following respon
 
 This endpoint searches notes, memories, URLs, emails, crawled pages, and vault files. Queries without tags, types, or a page number retain semantic search. Filtered and paginated text searches use text matching; filter-only searches of notes, memories, URLs, and emails read stored records, including records awaiting indexing. Memory search also returns current [versioned decisions](/api/memories#versioned-decisions) from MongoDB by literal terms and tags.
 
+Decisions are read-only in web search. Use the decision endpoints to change a choice. Mobile search omits decision records. AI Chat uses the current choice for decision follow-ups within the authorized search scope.
+
 - `project_id` limits results to one project. Omit it to search all projects in the current account.
 - `tags` requires exact membership of every requested tag. A record tagged `typerelay`, `api`, and `debugging` matches `tags: ["typerelay"]`. Text mentions and similar tag names do not match.
 - `types` matches any listed type. Use `type:note,memory,url,email` in either search input, or send an array such as `types: ["notes", "memory"]`. Singular aliases normalize to `notes`, `memory`, `urls`, and `emails`; existing `pages` and `vault_files` filters remain supported. Inline and array values merge and deduplicate. Empty or unknown values inside a type filter return HTTP 400; an omitted or empty array leaves types unrestricted.
@@ -60,7 +62,7 @@ To request compact results through REST, send `options.mcp` to `POST /api/v1/sea
 }
 ```
 
-This request searches two indexes and returns up to three hits in total. `keyword` skips embeddings. Use `semantic` for related concepts. Compact searches read the index, including for tag-only queries. If a write returns `search_pending: true`, read the saved record by ID until it appears in search.
+This request searches two collections and returns up to three hits in total. A decision change invalidates an outstanding capped-search cursor. Restart the search from the first page after a search change. `keyword` skips embeddings. Use `semantic` for related concepts. Compact searches use the index for ordinary records, including for tag-only queries. If a write returns `search_pending: true`, read the saved record by ID until it appears in search.
 
 - Use a nonempty `types` array or omit it. An inline type can narrow the selection. A conflicting inline type returns HTTP 400.
 - Check `results` and each collection's `has_more`. When the response includes `next_cursor`, send it as `cursor` in the next request and omit `page`. Keep the same account, user, filters, query, mode and limits.

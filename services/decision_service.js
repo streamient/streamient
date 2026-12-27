@@ -1,5 +1,6 @@
 import { Decision } from '../model/decision.js';
 import mongoose from '../model/mongoose.js';
+import { invalidateMcpCursors } from '../modules/typesense.js';
 import { sanitizeText } from '../modules/text_sanitize.js';
 import { acquireProjectWrite, requireActiveProject } from './project_service.js';
 
@@ -40,14 +41,15 @@ export async function changeDecision(host_id, userId, projectId, key, data, { re
 		await Decision.init();
 		const scope = { host_id, project: write.projectId, key };
 		const decision = await write.publish(async (session) => {
-			if (expected === 0) return (await Decision.create([{ ...scope, current, version: 1 }], { session }))[0];
 			const archived = { $mergeObjects: ['$current', { state: revoke ? 'revoked' : 'superseded', ended_by: new mongoose.Types.ObjectId(userId), ended_at: now }] };
-			return Decision.findOneAndUpdate({ ...scope, version: expected, ...(revoke ? { current: { $ne: null } } : {}) }, [
+			const persisted = expected === 0 ? (await Decision.create([{ ...scope, current, version: 1 }], { session }))[0] : await Decision.findOneAndUpdate({ ...scope, version: expected, ...(revoke ? { current: { $ne: null } } : {}) }, [
 				{ $set: {
 					history: { $cond: [{ $ne: ['$current', null] }, { $concatArrays: ['$history', [archived]] }, '$history'] },
 					current: { $literal: current }, version: expected + 1, updatedAt: now,
 				} },
 			], { session, updatePipeline: true, timestamps: false, returnDocument: 'after' }).lean();
+			if (persisted && !(await invalidateMcpCursors(host_id, session)).matchedCount) throw Object.assign(new Error('Account access is unavailable'), { status: 403, code: 'account_unavailable' });
+			return persisted;
 		});
 		if (decision) return response(decision);
 	} catch (err) {

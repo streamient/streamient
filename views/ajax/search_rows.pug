@@ -1,10 +1,11 @@
 each item in items
 	article.card.mb-3.search-result(data-search-key=`${item.type}:${item.id}` data-search-version=item.version)
 		.card-body.p-3.d-flex.align-items-center
-			input.form-check-input.h-20px.w-30px.me-3.cursor-pointer.search-select(type="checkbox" aria-label=`Select ${item.title}` data-search-id=item.id)
+			if !item.decision_key
+				input.form-check-input.h-20px.w-30px.me-3.cursor-pointer.search-select(type="checkbox" aria-label=`Select ${item.title}` data-search-id=item.id)
 			.flex-grow-1.overflow-hidden
 				.d-flex.align-items-center.flex-wrap.mb-1
-					span.badge.me-2= item.type
+					span.badge.me-2= item.decision_key ? 'Decision' : item.type
 					button.btn.btn-link.p-0.text-start.text-break.cursor-pointer.search-open(type="button")= item.title
 				.small.text-muted.mb-1
 					span.me-3= item.project_name || 'Deleted project'
