@@ -86,7 +86,7 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 			subscriptions: {
 				list: async (params) => {
 					calls.list.push(params);
-					return { data: existing };
+					return { data: existing, has_more: false };
 				},
 				create: async (params, { idempotencyKey } = {}) => {
 					calls.create.push({ params, idempotencyKey });
@@ -113,6 +113,9 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 				if (Array.isArray(update)) {
 					matched = !state.stripe_subscription_id || !filter.$or[1].subscription_status.$nin.includes(state.subscription_status);
 					if (matched && !state.stripe_free_subscription_id) state.stripe_free_subscription_attempt ??= update[0].$set.stripe_free_subscription_attempt.$cond[2].$ifNull[1].$literal;
+				} else if (filter['stripe_free_subscription_attempt.key']) {
+					matched = filter['stripe_free_subscription_attempt.key'] === state.stripe_free_subscription_attempt?.key && !state.stripe_free_subscription_id;
+					if (matched) Object.assign(state, update.$set);
 				} else {
 					matched = filter.$or[0]['stripe_free_subscription_attempt.key'] === state.stripe_free_subscription_attempt?.key || filter.$or[1].stripe_free_subscription_id === state.stripe_free_subscription_id;
 					if (matched) {
@@ -143,6 +146,36 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 		assert.deepEqual([...new Set(ids)], ['sub_free_1']);
 		assert.equal(await ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel }), 'sub_free_1');
 		assert.equal(stripe.calls.list.length, 8);
+	});
+
+	it('validates a corrected price before reserving and recovers a legacy wrong-price request once', async () => {
+		const stripe = makeStripe();
+		const userModel = makeUserModel();
+		const ensure = () => ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel });
+		stripe.prices.retrieve = id => monthlyPrices(id === 'wrong' ? 4900 : 0).retrieve(id);
+		config.stripe.freePriceId = 'wrong';
+		await assert.rejects(ensure(), /Invalid Streamient/);
+		assert.equal(userModel.updates.length, 0);
+		userModel.state.stripe_free_subscription_attempt = { key: 'wrong-price-key', params: buildFreeSubscriptionParams(owner.stripe_customer_id, owner) };
+		config.stripe.freePriceId = 'price_free';
+		await Promise.all([ensure(), ensure()]);
+		assert.equal(stripe.remote.size, 1);
+		assert.notEqual(stripe.calls.create[0].idempotencyKey, 'wrong-price-key');
+		assert.equal(stripe.calls.create[0].params.items[0].price, 'price_free');
+		assert.equal(userModel.state.stripe_free_subscription_id, 'sub_free_1');
+	});
+
+	it('preserves an unresolved previous request if a remote subscription could already exist', async () => {
+		const stripe = makeStripe({ existing: [{ id: 'old', status: 'active', customer: 'host-1', items: { data: [{ price: { id: 'old', unit_amount: 0 } }] } }] });
+		const userModel = makeUserModel();
+		userModel.state.stripe_free_subscription_attempt = { key: 'old-key', params: { customer: 'host-1', items: [{ price: 'old' }] } };
+		await assert.rejects(ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel }), /mismatch/);
+		assert.equal(stripe.calls.list.length, 0);
+		stripe.prices.retrieve = id => monthlyPrices(id === 'old' ? 4900 : 0).retrieve(id);
+		await assert.rejects(ensureFreeSubscriptionForAccountHolder({ ...owner }, null, { stripe, userModel }), /mismatch/);
+		assert.equal(stripe.calls.list.length, 1);
+		assert.equal(userModel.state.stripe_free_subscription_attempt.key, 'old-key');
+		assert.equal(stripe.calls.create.length, 0);
 	});
 
 	it('retries a lost response using the same key and original parameters', async () => {

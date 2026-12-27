@@ -30,6 +30,7 @@ export function isMonthlyPrice(price) {
 export async function checkCloudPrice(client, id, cents) {
 	const price = await client.prices.retrieve(id);
 	if (!price.active || !isMonthlyPrice(price) || price.unit_amount !== cents) throw new Error('Invalid Streamient monthly price configuration');
+	return price;
 }
 
 export function getStripe() {

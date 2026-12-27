@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { acquireTenantWork, assertTenantAvailable } from '../modules/tenancy.js';
-import { checkCloudPrice, getStripe, introEnd, isStandardPrice, standardPrice } from '../modules/stripe.js';
+import { checkCloudPrice, getStripe, introEnd, isMonthlyPrice, isStandardPrice, standardPrice } from '../modules/stripe.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
@@ -102,9 +102,8 @@ function stripeId(reference) {
 	return typeof reference === 'string' ? reference : reference?.id;
 }
 
-function matchesOwner(metadata, user) {
-	const owner = metadata?.streamient_user_id || metadata?.kumbukum_user_id;
-	return (!owner || owner === String(user._id)) && (!metadata?.host_id || metadata.host_id === user.host_id);
+export function matchesOwner(metadata, user) {
+	return (!metadata?.streamient_user_id || metadata.streamient_user_id === String(user._id)) && (!metadata?.kumbukum_user_id || metadata.kumbukum_user_id === String(user._id)) && (!metadata?.host_id || metadata.host_id === user.host_id);
 }
 
 function ownsCheckout(session, user) {
@@ -248,10 +247,12 @@ export async function ensureFreeSubscriptionForAccountHolder(user, tenant = null
 		const userModel = options.userModel || User;
 		const owner = { _id: user._id, stripe_customer_id: customerId };
 		const candidate = { key: randomUUID(), params: buildFreeSubscriptionParams(customerId, user, tenant) };
+		await checkCloudPrice(stripe, candidate.params.items[0].price, 0);
+		const eligible = { ...owner, $or: [{ stripe_subscription_id: null }, { subscription_status: { $nin: entitledStatuses } }] };
 		// Reserve before listing. Concurrent callers and retries share the exact Stripe request.
 		const pending = { $ifNull: ['$stripe_free_subscription_attempt', { $literal: candidate }] };
 		const reserved = await userModel.findOneAndUpdate(
-			{ ...owner, $or: [{ stripe_subscription_id: null }, { subscription_status: { $nin: entitledStatuses } }] },
+			eligible,
 			[{ $set: { stripe_free_subscription_attempt: { $cond: ['$stripe_free_subscription_id', '$$REMOVE', pending] } } }],
 			{ new: true, updatePipeline: true },
 		).select('+stripe_free_subscription_attempt +stripe_free_subscription_id').lean();
@@ -260,12 +261,23 @@ export async function ensureFreeSubscriptionForAccountHolder(user, tenant = null
 			user.stripe_free_subscription_id = reserved.stripe_free_subscription_id;
 			return user.stripe_free_subscription_id;
 		}
-		const attempt = reserved.stripe_free_subscription_attempt;
-		if (attempt.params.customer !== customerId || attempt.params.items[0].price !== config.stripe.freePriceId) throw new Error('Stripe customer account mismatch');
+		let attempt = reserved.stripe_free_subscription_attempt;
+		if (attempt.params.customer !== customerId) throw new Error('Stripe customer account mismatch');
+		if (attempt.params.items[0].price !== candidate.params.items[0].price) {
+			// Legacy requests reserved before price validation. A valid old price may still have a request in flight.
+			const previous = await stripe.prices.retrieve(attempt.params.items[0].price).catch(error => {
+				if (error.code !== 'resource_missing') throw error;
+			});
+			if (previous?.active && isMonthlyPrice(previous) && previous.unit_amount === 0) throw new Error('Stripe tracking subscription mismatch');
+			const subscriptions = await listDeletionBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
+			if (subscriptions.some(sub => !terminalStatuses.includes(sub.status) && !isOwnedTracking(sub, user))) throw new Error('Stripe tracking subscription mismatch');
+			const replaced = await userModel.findOneAndUpdate({ ...eligible, stripe_free_subscription_id: null, 'stripe_free_subscription_attempt.key': attempt.key }, { $set: { stripe_free_subscription_attempt: candidate } }, { new: true }).select('+stripe_free_subscription_attempt').lean();
+			if (!replaced) return null;
+			attempt = replaced.stripe_free_subscription_attempt;
+		}
 		const existing = await stripe.subscriptions.list({ customer: customerId, price: attempt.params.items[0].price, status: 'active', limit: 1 });
 		const tracking = existing.data[0];
 		if (tracking && !isOwnedTracking(tracking, user)) throw new Error('Stripe tracking subscription mismatch');
-		if (!tracking) await checkCloudPrice(stripe, config.stripe.freePriceId, 0);
 		const subscription = tracking || await stripe.subscriptions.create(attempt.params, { idempotencyKey: attempt.key });
 
 		// Retire only this attempt. A delayed response must never restore a canceled subscription.
@@ -374,9 +386,9 @@ export async function applySubscriptionToUser(userId, subscription, stripeCustom
 		applyCheckoutSubscriptionPlan(userId, subscription, stripeCustomerId, { userModel, tenantModel: options.tenantModel || Tenant, session }));
 }
 
-export function buildCheckoutSessionParams(user, customerId, priceId) {
+export function buildCheckoutSessionParams(user, customerId, priceId, offerEnd = user.stripe_intro_ends_at) {
 	const metadata = { streamient_user_id: String(user._id), host_id: user.host_id };
-	if (user.stripe_intro_ends_at) metadata.streamient_intro_end = String(user.stripe_intro_ends_at);
+	if (offerEnd) metadata.streamient_intro_end = String(offerEnd);
 	return {
 		customer: customerId,
 		mode: 'subscription',
@@ -548,6 +560,25 @@ function isOwnedTracking(subscription, user) {
 	return stripeId(subscription.customer) === user.stripe_customer_id && isDeletionTrackingSubscription(subscription) && matchesOwner(subscription.metadata, user);
 }
 
+// The portal exposes every subscription. Reject incompatible history before accepting payment.
+function checkBillingHistory(subscriptions, user, product, paid) {
+	let firstStart;
+	for (const sub of subscriptions) {
+		if (sub === paid || isOwnedTracking(sub, user)) continue;
+		if (!matchesOwner(sub.metadata, user)) throw billingConflict();
+		if (!terminalStatuses.includes(sub.status)) {
+			if (!paid && hasProPrice(sub.items)) throw billingConflict('You have an existing subscription. Refresh billing or contact support.');
+			throw billingConflict();
+		}
+		const price = sub.items?.data?.[0]?.price;
+		if (stripeId(sub.customer) !== user.stripe_customer_id || sub.items?.has_more || sub.items?.data?.length !== 1 || !price) throw billingConflict();
+		const linkedLegacy = sub.metadata?.host_id && (sub.metadata.streamient_user_id || sub.metadata.kumbukum_user_id);
+		if (!hasProPrice(sub.items) && !(product && stripeId(price.product) === product) && !linkedLegacy) throw billingConflict();
+		if (sub.status === 'canceled' && price.unit_amount > 0 && sub.start_date > 0 && (!firstStart || sub.start_date < firstStart)) firstStart = sub.start_date;
+	}
+	return firstStart;
+}
+
 export async function createCheckoutSession(user, options = {}) {
 	const intro = resolveCheckoutPriceId();
 	if (!intro || intro === config.stripe.freePriceId) throw new Error('Invalid Stripe Pro price configuration');
@@ -556,30 +587,28 @@ export async function createCheckoutSession(user, options = {}) {
 	const release = userModel === User ? await acquireTenantWork(options.tenant?.host_id || user.host_id) : null;
 	try {
 		const stripe = options.stripe || getStripe();
-		const offerExpired = user.stripe_intro_ends_at && user.stripe_intro_ends_at <= Date.now() / 1000;
-		const priceId = offerExpired ? (await standardPrice(stripe, (await stripe.prices.retrieve(intro)).product)).id : intro;
+		const price = user.stripe_intro_ends_at && user.stripe_intro_ends_at <= Date.now() / 1000 ? await stripe.prices.retrieve(intro) : await checkCloudPrice(stripe, intro, 4900);
 		const customerId = await ensureStripeCustomerForAccountHolder(user, options.tenant, { stripe, userModel });
 		for (let retry = 0; retry < 2; retry++) {
 			const subscriptions = await listDeletionBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
-			for (const subscription of subscriptions) {
-				if (terminalStatuses.includes(subscription.status) || isOwnedTracking(subscription, user)) continue;
-				if (!hasProPrice(subscription.items) || !matchesOwner(subscription.metadata, user)) throw billingConflict();
-				throw billingConflict('You have an existing subscription. Refresh billing or contact support.');
-			}
+			const firstStart = checkBillingHistory(subscriptions, user, stripeId(price.product));
+			const offerEnd = user.stripe_intro_ends_at || (firstStart && introEnd(firstStart));
+			const priceId = offerEnd && offerEnd <= Date.now() / 1000 ? (await standardPrice(stripe, stripeId(price.product))).id : intro;
 			const sessions = await listDeletionBillingObjects(stripe.checkout.sessions, { customer: customerId, status: 'open' });
 			const open = sessions.filter((session) => ownsCheckout(session, user));
 			if (open.length > 1) throw billingConflict('Multiple open checkout sessions require billing support.');
 			const now = Math.floor(Date.now() / 1000);
-			const candidate = { key: randomUUID(), session_id: open[0]?.id, params: { ...buildCheckoutSessionParams(user, customerId, priceId), expires_at: now + 3600 } };
+			const candidate = { key: randomUUID(), session_id: open[0]?.id, params: { ...buildCheckoutSessionParams(user, customerId, priceId, offerEnd), expires_at: now + 3600 } };
 			// Concurrent requests must use the same reservation and exact Stripe parameters.
-			const reserved = await userModel.findOneAndUpdate({ _id: user._id, stripe_customer_id: customerId, $or: [{ stripe_subscription_id: null }, { subscription_status: { $in: terminalStatuses } }] }, [{ $set: { stripe_checkout_attempt: { $ifNull: ['$stripe_checkout_attempt', { $literal: candidate }] } } }], { new: true, updatePipeline: true }).select('+stripe_checkout_attempt').lean();
+			const fields = { stripe_checkout_attempt: { $ifNull: ['$stripe_checkout_attempt', { $literal: candidate }] } };
+			if (offerEnd && !user.stripe_intro_ends_at) fields.stripe_intro_ends_at = { $ifNull: ['$stripe_intro_ends_at', offerEnd] };
+			const reserved = await userModel.findOneAndUpdate({ _id: user._id, stripe_customer_id: customerId, $or: [{ stripe_subscription_id: null }, { subscription_status: { $in: terminalStatuses } }] }, [{ $set: fields }], { new: true, updatePipeline: true }).select('+stripe_checkout_attempt').lean();
 			if (!reserved) throw billingConflict('Billing changed. Refresh your subscription settings.');
 			const attempt = reserved.stripe_checkout_attempt;
 			const filter = { _id: user._id, 'stripe_checkout_attempt.key': attempt.key };
 			let sessionId = attempt.session_id || open[0]?.id;
 			if (!sessionId && attempt.params.expires_at > now + 1800) {
 				if (!ownsCheckout(attempt.params, user) || attempt.params.line_items[0]?.price !== priceId) throw billingConflict();
-				if (!offerExpired) await checkCloudPrice(stripe, priceId, 4900);
 				const created = await stripe.checkout.sessions.create(attempt.params, { idempotencyKey: attempt.key });
 				sessionId = created.id;
 				await userModel.updateOne(filter, { $set: { 'stripe_checkout_attempt.session_id': sessionId } });
@@ -612,12 +641,7 @@ export async function createPortalSession(user, options = {}) {
 		const paid = subscriptions.find((subscription) => subscription.id === user.stripe_subscription_id);
 		// The portal exposes the whole customer. Never open it for a different product.
 		if (!paid || terminalStatuses.includes(paid.status) || stripeId(paid.customer) !== user.stripe_customer_id || !matchesOwner(paid.metadata, user) || isFreePriceSubscription(paid) || paid.items?.has_more || paid.items?.data?.length !== 1 || !(paid.items.data[0].price?.unit_amount > 0)) throw billingConflict();
-		const product = stripeId(paid.items.data[0].price.product);
-		for (const sub of subscriptions) {
-			if (sub === paid || isOwnedTracking(sub, user)) continue;
-			const sameProduct = product && !sub.items?.has_more && sub.items?.data?.length === 1 && stripeId(sub.items.data[0].price?.product) === product;
-			if (!terminalStatuses.includes(sub.status) || stripeId(sub.customer) !== user.stripe_customer_id || !matchesOwner(sub.metadata, user) || (!hasProPrice(sub.items) && !sameProduct)) throw billingConflict();
-		}
+		checkBillingHistory(subscriptions, user, stripeId(paid.items.data[0].price.product), paid);
 		return (await stripe.billingPortal.sessions.create(buildPortalSessionParams(user))).url;
 	} finally { if (release) await release(); }
 }

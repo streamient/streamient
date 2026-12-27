@@ -3,7 +3,7 @@ import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import { getStripe, isMonthlyPrice, introEnd, standardPrice } from '../modules/stripe.js';
 import { createLogger } from '../modules/logger.js';
-import { ensureStripeCustomerForAccountHolder, ensureFreeSubscriptionForAccountHolder, isDeletionTrackingSubscription } from './billing_service.js';
+import { ensureStripeCustomerForAccountHolder, ensureFreeSubscriptionForAccountHolder, isDeletionTrackingSubscription, matchesOwner } from './billing_service.js';
 
 const log = createLogger('billing-maintenance');
 const week = 7 * 86400;
@@ -24,15 +24,17 @@ export async function restoreFreeTracking(user, tenant, stripe) {
 
 // Stripe bills the replacement monthly price at the next renewal. Never prorate the last introductory month.
 export async function renewIntroPrice(subscription, stripe, now) {
-	const { host_id, streamient_user_id } = subscription.metadata || {};
 	const item = subscription.items?.data?.[0];
-	if (!host_id || !streamient_user_id || subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at || subscription.schedule || subscription.pending_update || subscription.pause_collection) return;
+	if (!subscription.customer || !subscription.id || subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at || subscription.schedule || subscription.pending_update || subscription.pause_collection) return;
 	if (subscription.items?.has_more || subscription.items?.data?.length !== 1 || item.quantity !== 1 || !isMonthlyPrice(item.price) || item.price.id !== config.stripe.proPriceId || item.price.unit_amount !== 4900) return;
 	const renewal = item.current_period_end || subscription.current_period_end;
-	const anniversary = Number(subscription.metadata.streamient_intro_end) || introEnd(subscription.start_date);
-	if (!(renewal > now && renewal <= now + week && renewal >= anniversary)) return;
-	const owner = await User.exists({ _id: streamient_user_id, host_id, stripe_customer_id: subscription.customer, stripe_subscription_id: subscription.id, subscription_status: 'active' });
-	if (!owner || !await Tenant.exists({ host_id, owner: owner._id, plan: 'pro', is_active: true, 'deletion.requested_at': null })) return;
+	if (!(renewal > now && renewal <= now + week)) return;
+	// Legacy Checkout put ownership on the session only. Match both stored Stripe IDs before using local dates.
+	const userId = subscription.metadata?.streamient_user_id || subscription.metadata?.kumbukum_user_id;
+	const owner = await User.findOne({ ...(userId && { _id: userId }), stripe_customer_id: subscription.customer, stripe_subscription_id: subscription.id, subscription_status: 'active' }).select('host_id +stripe_intro_ends_at').lean();
+	if (!owner?.host_id || !matchesOwner(subscription.metadata, owner)) return;
+	const anniversary = owner.stripe_intro_ends_at || Number(subscription.metadata?.streamient_intro_end) || introEnd(subscription.start_date);
+	if (!(renewal >= anniversary) || !await Tenant.exists({ host_id: owner.host_id, owner: owner._id, plan: 'pro', is_active: true, 'deletion.requested_at': null })) return;
 	const price = await standardPrice(stripe, item.price.product);
 	await stripe.subscriptions.update(subscription.id, { items: [{ id: item.id, price: price.id, quantity: 1 }], proration_behavior: 'none' }, { idempotencyKey: 'streamient-renew-' + subscription.id + '-' + renewal });
 }

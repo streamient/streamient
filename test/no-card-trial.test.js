@@ -505,7 +505,7 @@ it('checkout rejects a remote past-due subscription before creating a session', 
 	const original = config.stripe.proPriceId;
 	config.stripe.proPriceId = 'price_pro';
 	try {
-		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
+		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { prices: monthlyPrices(4900), subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
 	} finally { config.stripe.proPriceId = original; }
 });
 
