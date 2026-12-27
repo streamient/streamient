@@ -418,3 +418,183 @@ test('installable manifest uses local synchronous hooks and a separate MCP mappi
 	assert.deepEqual(manual.enabled_tools.filter(name => /^(create|store|save|update|delete)_/.test(name)), ['create_note', 'store_memory']);
 	assert.match(readFileSync(new URL('../skills/streamient-memory/SKILL.md', import.meta.url), 'utf8'), /Never write during read-only work, planning, or a hidden continuation/);
 });
+
+test('explicit refusal clears retrieval hints and prevents a pending search from reading records', async t => {
+	const fx = fixture(t);
+	for (const refusal of [
+		'Skip memory.', 'Please avoid using Streamient.', 'Please turn off recall.',
+		'No need to look up saved context.', 'Use this chat only.', 'Use only this chat.', 'Please disable memory.'
+	]) {
+		assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+		const before = fx.calls.length;
+		assert.equal(await fx.submit(fx.event(`${refusal} ${question}`)), undefined);
+		assert.equal(await fx.submit(fx.event('What did we decide?')), undefined);
+		assert.equal(await fx.submit(fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' })), undefined);
+		assert.equal(fx.calls.length, before);
+	}
+	const pending = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	fx.handle(() => {
+		started.resolve();
+		return pending.promise;
+	});
+	const late = fx.submit(fx.event(`In beacon, ${question}`));
+	await started.promise;
+	const before = fx.calls.length;
+	assert.equal(await fx.submit(fx.event(`Skip memory. ${question}`)), undefined);
+	pending.resolve(reply({ notes: { hits: [hit(second, beacon)] } }));
+	assert.equal(await late, undefined);
+	assert.equal(fx.calls.length, before);
+});
+
+test('ordinary non-selection retains Beacon without recalling an unsafe topic or defaulting on an unknown switch', async t => {
+	const fx = fixture(t);
+	assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+	const before = fx.calls.length;
+	assert.equal(await fx.submit(fx.event('Does this apply in production?')), undefined);
+	assert.equal(await fx.submit(fx.event('Why?')), undefined);
+	assert.equal(await fx.submit(fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' })), undefined);
+	assert.equal(fx.calls.length, before);
+	assert.equal(delivered(await fx.submit(fx.event(question)))[0].id, second);
+	assert.equal(delivered(await fx.submit(fx.event('What is our release cadence in production?')))[0].id, second);
+	for (const unknown of ['In beacon or atlas, what is our release cadence?', `In unknown, ${question}`, 'What is the release cadence for unknown?']) {
+		const before = fx.calls.length;
+		assert.equal(await fx.submit(fx.event(unknown)), undefined);
+		assert.equal(await fx.submit(fx.event(question)), undefined);
+		assert.equal(fx.calls.length, before);
+		assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+	}
+});
+
+test('new steering back to a searched project commits its scope without replaying either search', async t => {
+	const fx = fixture(t);
+	const atlasTurn = fx.event(`In atlas, ${question}`);
+	assert.equal(delivered(await fx.submit(atlasTurn))[0].id, first);
+	const pending = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	fx.handle(({ name, arguments: args }) => {
+		if (name === 'read_note') return reply(fx.records[args.id]);
+		if (args.project_id === atlas) return reply({ notes: { hits: [hit(first, atlas)] } });
+		started.resolve();
+		return pending.promise;
+	});
+	const beaconTurn = fx.event(`In beacon, ${question}`, { turn_id: atlasTurn.turn_id });
+	const late = fx.submit(beaconTurn);
+	await started.promise;
+	assert.equal(await fx.submit(atlasTurn), undefined);
+	const returnTurn = fx.event('In atlas, explain our release cadence again.', { turn_id: atlasTurn.turn_id });
+	assert.equal(await fx.submit(returnTurn), undefined);
+	assert.equal(await fx.submit(beaconTurn), undefined);
+	pending.resolve(reply({ notes: { hits: [hit(second, beacon)] } }));
+	assert.equal(await late, undefined);
+	assert.equal(await fx.submit(returnTurn), undefined);
+	assert.equal(fx.calls.length, 3);
+	assert.equal(delivered(await fx.submit(fx.event('What did we decide?')))[0].id, first);
+});
+
+test('oversized and malformed input invalidate only the identified session through stdin and run', async t => {
+	const fx = fixture(t);
+	const otherSession = 'other-synthetic-thread';
+	assert.equal(delivered(await fx.submit(fx.event(question, { session_id: otherSession })))[0].id, first);
+	const preload = join(fx.home, 'deny-fetch.mjs');
+	const marker = join(fx.home, 'unexpected-request');
+	writeFileSync(preload, `import { writeFileSync } from 'node:fs';
+		globalThis.fetch = () => writeFileSync(${JSON.stringify(marker)}, 'unexpected fetch');`);
+	const oversized = 'No memory. ' + 'x'.repeat(33000);
+	for (const submit of [
+		async event => assert.equal(await fx.submit(event), undefined),
+		async event => assert.deepEqual(await command(fx.home, JSON.stringify(event), preload), { code: 0, signal: null, stdout: '', stderr: '' }),
+		async ({ prompt, ...metadata }) => assert.deepEqual(await command(fx.home, JSON.stringify({ prompt, ...metadata }), preload), { code: 0, signal: null, stdout: '', stderr: '' }),
+		async event => assert.deepEqual(await command(fx.home, JSON.stringify({ ...event, prompt: oversized.repeat(4) }), preload), { code: 0, signal: null, stdout: '', stderr: '' }),
+		async event => assert.deepEqual(await command(fx.home, JSON.stringify({ ...event, prompt: '' }).slice(0, -2), preload), { code: 0, signal: null, stdout: '', stderr: '' })
+	]) {
+		assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+		const before = fx.calls.length;
+		await submit(fx.event(oversized, { nested: { session_id: otherSession } }));
+		for (const event of [fx.event('Why?'), fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' })]) {
+			assert.equal(await fx.submit(event), undefined);
+			assert.deepEqual(await command(fx.home, JSON.stringify(event), preload), { code: 0, signal: null, stdout: '', stderr: '' });
+		}
+		assert.equal(fx.calls.length, before);
+		assert.equal(delivered(await fx.submit(fx.event('Why?', { session_id: otherSession })))[0].id, first);
+	}
+	// A nested or quoted session identifier cannot target another session.
+	assert.equal((await command(fx.home, JSON.stringify({
+		hook_event_name: 'UserPromptSubmit', nested: { session_id: otherSession }, prompt: oversized
+	}), preload)).stdout, '');
+	assert.equal(delivered(await fx.submit(fx.event('Why?', { session_id: otherSession })))[0].id, first);
+	assert.throws(() => readFileSync(marker), { code: 'ENOENT' });
+});
+
+test('the delivered excerpt contains the verified multiline match and ID, with no title-only or mismatched record', async t => {
+	const fx = fixture(t);
+	const wrong = '3'.repeat(24);
+	fx.records[first] = record(first, atlas, 'An unrelated introduction. '.repeat(8) + 'Release\n\t cadence: Meet at the glass observatory.');
+	fx.records[second] = { ...record(second, atlas, 'A decision about onboarding.'), title: 'Release cadence' };
+	fx.records[wrong] = record(first, atlas, 'Release cadence: Wrong identifier.');
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [hit(first, atlas, 'Release\u00a0\n cadence'), hit(second, atlas), hit(wrong, atlas)] } })
+		: reply(fx.records[args.id]));
+	const rows = delivered(await fx.submit(fx.event(question)));
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].id, first);
+	assert.match(rows[0].excerpt, /Release cadence: Meet at the glass observatory\./);
+});
+
+test('explicit derived mode retrieves synthetic decisions on unconfigured subjects and sends only bounded keywords', async t => {
+	const fx = fixture(t);
+	const backup = '3'.repeat(24);
+	const incident = '4'.repeat(24);
+	const wrong = '5'.repeat(24);
+	for (const project of Object.values(fx.config.repositories[fx.cwd].projects)) delete project.topics;
+	writeJson(fx.configPath, fx.config);
+	assert.equal(await fx.submit(fx.event('When do we review releases?')), undefined);
+	assert.deepEqual(fx.calls, []);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const releaseAnswer = 'Meet after the third market day.';
+	const backupAnswer = 'Keep snapshots for sixteen days.';
+	const incidentAnswer = 'Page the service owner after seven minutes.';
+	fx.records[first] = record(first, atlas, `Release cadence: ${releaseAnswer}`);
+	fx.records[second] = record(second, beacon, 'Release cadence: Review them on the first market day.');
+	fx.records[backup] = record(backup, atlas, `Backup retention policy: ${backupAnswer}`);
+	fx.records[incident] = record(incident, atlas, `Incident escalation: ${incidentAnswer}`);
+	fx.records[wrong] = record(wrong, atlas, 'Unrelated synthetic decision.');
+	fx.handle(({ name, arguments: args }) => {
+		if (name === 'read_note') return reply(fx.records[args.id]);
+		const candidates = Object.values(fx.records).filter(row => row.project_id === args.project_id);
+		const matching = candidates.filter(row => args.query.split(' ').some(term => row.text_content.toLowerCase().includes(term)));
+		return reply({ notes: { hits: [...matching.map(row => hit(row.id, row.project_id, row.text_content)), hit(wrong, atlas, args.query)] } });
+	});
+
+	for (const [prompt, query, recordId, answer] of [
+		['When do we review releases?', 'review release', first, releaseAnswer],
+		['What did we decide about release frequency?', 'release frequency', first, releaseAnswer],
+		['What is our release cadence in production?', 'release cadence', first, releaseAnswer],
+		['What is our backup retention policy?', 'backup retention policy', backup, backupAnswer],
+		['What did we decide?', 'backup retention policy', backup, backupAnswer],
+		['When should we apply incident escalation?', 'incident escalation', incident, incidentAnswer],
+		['In beacon, what did we decide about release frequency?', 'release frequency', second, 'Review them on the first market day.']
+	]) {
+		const before = fx.calls.length;
+		const output = await fx.submit(fx.event(prompt));
+		assert.deepEqual(delivered(output).map(({ id }) => id), [recordId]);
+		const request = JSON.stringify(modelRequest(prompt, [], output));
+		assert.ok(request.includes(answer) && request.includes(recordId));
+		assert.ok(!JSON.stringify(modelRequest(prompt, [], output, false)).includes(answer));
+		assert.deepEqual(fx.calls[before], {
+			name: 'search_knowledge', arguments: { query, project_id: recordId === second ? beacon : atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 }
+		});
+	}
+	const count = fx.calls.length;
+	for (const prompt of [
+		'Skip memory. When do we review releases?', 'When do Jane Doe and we review releases?',
+		'What is the backup policy for alice?', 'What is the backup policy for Xqplv?', 'What did cadence decide about backup?',
+		'When do we review releases with token qqq?', 'What did we decide about backup logs?',
+		'What did we decide about backup?\nDo not send this transcript.', 'What about backup for jane@example.test?'
+	]) assert.equal(await fx.submit(fx.event(prompt)), undefined);
+	assert.equal(await fx.submit(fx.event('In atlas, what is our backup policy?', { attachments: [{ name: 'synthetic.txt' }] })), undefined);
+	assert.equal(fx.calls.length, count);
+	const state = readFileSync(join(fx.directory, 'sessions', hash('synthetic-thread')), 'utf8');
+	for (const value of [releaseAnswer, backupAnswer, incidentAnswer, 'Jane Doe', 'alice', 'Xqplv', 'synthetic.txt']) assert.ok(!state.includes(value));
+});

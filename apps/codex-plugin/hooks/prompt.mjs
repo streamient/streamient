@@ -1,0 +1,63 @@
+const id = /^[a-f0-9]{24}$/;
+const alias = /^[a-z][a-z-]{0,31}$/;
+const topicPhrase = /^[a-z][a-z-]{1,23}( [a-z][a-z-]{1,23}){0,2}$/;
+const followUp = /^(?:why(?: that choice)?|how so|what about that|what did we decide|what was (?:the|our) decision|tell me more|please elaborate|and why|continue|go on)[?.!]?$/i;
+const sensitive = /\b(?:no[- ](?:memory|streamient|recall|lookup|search|mcp|saved context)|memory off|opt out|off the record|forget|ignore|without|do not|don['’]t|never|private|confidential|sensitive|secrets?|credentials?|passwords?|tokens?|api key|customer|patient|medical|ssn|credit card|passport|personal data|salary|attachments?|transcripts?)\b/i;
+const refusal = /\b(?:(?:skip|avoid|disable|bypass|stop|turn off|exclude|omit|refrain from|no need to)\b[^.!?]*\b(?:memory|streamient|recall|lookup|search|mcp|saved context|prior context)\b|(?:memory|streamient|recall|lookup|search|mcp)\s+(?:is\s+)?(?:off|disabled|unnecessary|not (?:needed|required))\b|(?:this chat|this prompt|this message|current context)\s+(?:only|alone)\b|(?:use|answer from|rely on) only (?:this|the current) (?:chat|prompt|message|context)\b)/i;
+
+const questionStart = /^(?:what|when|why|how|which|where|do|does|did|is|are|can|could|should|have|has|will|would|were|was) /i;
+const qualifiers = 'production staging development testing practice general';
+const unrecognizedQualifier = new RegExp(`\\bin (?!(?:${qualifiers.replaceAll(' ', '|')})\\b)`);
+const glue = new Set(`a about after again agree agreed also an and any apply are as at be before by can choice choose could decide decided decision decisions did do does during each for from had handle has have how i if in into is it its keep manage may me more most much of on or our perform please previously really run same set should so some still than that the their them there these they this those to under up use used using usually was we were what when where which why will with would you your ${qualifiers}`.split(' '));
+// A local vocabulary of common work subjects. Unknown words can be names or private identifiers.
+const subjects = new Set(`access accounting alert allocation approval archive audit automation backup billing branch budget build cache cadence calendar capacity catalog change checklist cleanup client code collaboration communication compliance configuration connection contract cost coverage database deadline debug delivery dependency deploy deployment design documentation downtime encryption endpoint environment escalation estimate event export feedback frequency governance guide handoff hosting import incident indexing infrastructure integration inventory iteration latency launch licensing lifecycle load logging maintenance merge migration monitoring notification onboarding operation ownership package pagination payment performance permission pipeline planning policy priority procedure process provisioning quality quota rate recovery refresh reliability release replication reporting retention retry review roadmap rollback routing schedule scheduling search security service setup sharing shipping signup storage support sync template tenancy test timeout tooling training upgrade usage validation version workflow`.split(' '));
+
+function words(text) {
+	return text.toLowerCase().match(/[a-z][a-z-]*/g) ?? [];
+}
+
+export function stem(word) {
+	if (subjects.has(word) || !word.endsWith('s')) return word;
+	return [word.slice(0, -1), word.replace(/ies$/, 'y'), word.replace(/es$/, '')].find(form => subjects.has(form)) ?? word;
+}
+
+function derive(prompt) {
+	if (!questionStart.test(prompt) || !/^[A-Za-z][a-z ,]+\?$/.test(prompt) ||
+		/\b(?:logs?|logging output|trace|stack|dump|payload|message body|email|file contents|named|called)\b/i.test(prompt) ||
+		/\b(?:did|does) (?!we\b|you\b)\w+ (?:decide|agree|choose)\b/i.test(prompt)) return;
+	const terms = [...new Set(words(prompt).filter(word => !glue.has(word)).map(stem))];
+	if (terms.length && terms.length <= 3 && terms.every(word => subjects.has(word))) return terms.join(' ');
+}
+
+export function choose(prompt, repository, retained) {
+	const blocked = retained?.scope !== undefined && retained.scope !== repository.defaultProject ? { scope: null } : {};
+	if (typeof prompt !== 'string' || prompt.length > 240 || !/^[a-z ,.?!'-]{2,240}$/i.test(prompt) ||
+		sensitive.test(prompt) || refusal.test(prompt)) return blocked;
+
+	prompt = prompt.trim();
+	const projects = repository.projects ?? {};
+	const explicit = /^(?:in|regarding|for) ([a-z-]+), +/i.exec(prompt);
+	if (explicit) prompt = prompt.slice(explicit[0].length);
+	const scope = explicit ? explicit[1].toLowerCase() : retained?.scope === null ? null : retained?.scope ?? repository.defaultProject;
+	if (!alias.test(scope ?? '') || !Object.hasOwn(projects, scope) || !id.test(projects[scope]?.id ?? '')) return blocked;
+	if (/^(?:in|regarding|for)\b/i.test(prompt) || /\b(?:regarding|projects?|workspaces?|accounts?|switch to|across|both|scope)\b/i.test(prompt) ||
+		words(prompt).some(word => Object.hasOwn(projects, word))) return blocked;
+
+	const project = projects[scope];
+	const selection = { scope, projectId: project.id };
+	const mode = repository.topicMode ?? 'configured';
+	if (mode !== 'configured' && mode !== 'derived') return blocked;
+	const derived = mode === 'derived';
+	const normalized = words(prompt).join(' ');
+	const topics = Array.isArray(project.topics) ? project.topics.filter(value => typeof value === 'string' && topicPhrase.test(value)) : [];
+	if (followUp.test(prompt)) {
+		if (retained?.scope === scope && retained.topic && (derived || topics.includes(retained.topic))) return { ...selection, topic: retained.topic, derived };
+		return selection;
+	}
+	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return selection;
+	const matches = [...new Set(topics.filter(topic => ` ${normalized} `.includes(` ${topic} `)))];
+	const suffix = /\bfor ([a-z-]+)$/.exec(normalized);
+	if (!derived && suffix && !qualifiers.split(' ').includes(suffix[1]) && !matches.includes(suffix[1])) return blocked;
+	const topic = derived ? derive(prompt) : matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
+	return topic ? { ...selection, topic, derived } : selection;
+}
