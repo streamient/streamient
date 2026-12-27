@@ -83,7 +83,7 @@ describe('MCP SSE transport — /messages parsed body', () => {
 
 		it('lists tools through a POST to /messages', async () => {
 			const { tools } = await client.listTools();
-			assert.equal(tools.length, 46);
+			assert.equal(tools.length, 50);
 		});
 
 		it('runs a tool call through /messages', async () => {

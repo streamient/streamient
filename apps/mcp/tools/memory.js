@@ -3,6 +3,52 @@ import { slimChatResults } from './search-results.js';
 import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, compactWrite, mcpIndexedWrite, mcpJson, writeResponseSchema } from './output.js';
 import { MCP_EXPECTED_UPDATED_AT, MCP_CREATE_KEY, MCP_OPTIONAL_WINDOW, textWindow, MCP_RETRIEVAL_VERSION, deleteRecord, mcpSearchTool } from './retrieval.js';
 
+const decisionInput = {
+  key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/),
+  project_id: z.string().regex(/^[a-f0-9]{24}$/).optional().describe('Omit for the default project'),
+};
+
+function decisionTools(api, defaultProjectId) {
+  const path = ({ key, project_id, offset, limit }, suffix = '') => {
+    const params = new URLSearchParams();
+    const project = project_id || defaultProjectId;
+    if (project) params.set('project_id', project);
+    if (offset !== undefined) params.set('offset', offset);
+    if (limit !== undefined) params.set('limit', limit);
+    return '/decisions/' + key + suffix + (params.size ? '?' + params : '');
+  };
+  return {
+    read_decision: {
+      description: 'Read a decision by key, including its version and current state.',
+      annotations: READ_ONLY,
+      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+      inputSchema: decisionInput,
+      handler: async (args) => mcpJson((await api.get(path(args))).decision),
+    },
+    read_decision_history: {
+      description: 'Explicitly read current, superseded and revoked choices for a decision key.',
+      annotations: READ_ONLY,
+      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+      inputSchema: { ...decisionInput, offset: z.number().int().min(0).max(2147483647).optional(), limit: z.number().int().min(1).max(100).optional() },
+      handler: async (args) => mcpJson((await api.get(path(args, '/history'))).decision),
+    },
+    set_decision: {
+      description: 'Declare or explicitly replace the current choice for a key. Use expected_version 0 for a new key.',
+      annotations: OVERWRITE_INTERNAL,
+      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+      inputSchema: { ...decisionInput, expected_version: z.number().int().min(0), title: z.string().min(1).max(300), content: z.string().min(1).max(16000), tags: z.array(z.string().min(1).max(200)).max(30).optional() },
+      handler: async ({ key, project_id, ...data }) => mcpJson((await api.put(path({ key, project_id }), data)).decision),
+    },
+    revoke_decision: {
+      description: 'Revoke the current choice for a key. Earlier choices stay in history.',
+      annotations: OVERWRITE_INTERNAL,
+      outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+      inputSchema: { ...decisionInput, expected_version: z.number().int().min(1) },
+      handler: async ({ expected_version, ...args }) => mcpJson((await api.post(path(args, '/revoke'), { expected_version })).decision),
+    },
+  };
+}
+
 const BROAD_CHAT_ACTION = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
 
 /**
@@ -13,8 +59,9 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
 
   const compact = retrievalVersion >= 4;
   return {
+    ...decisionTools(api, defaultProjectId),
     store_memory: {
-      description: 'Store a decision, lesson or context',
+      description: 'Store a lesson or other unversioned context',
       annotations: WRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
@@ -44,7 +91,7 @@ export function memoryTools(api, defaultProjectId, retrievalVersion = MCP_RETRIE
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
         ...(retrievalVersion >= 5 ? MCP_OPTIONAL_WINDOW : {}),
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        id: z.string().regex(/^(?:decision-)?[a-f0-9]{24}$/, 'Expected a memory or decision ID'),
       },
       handler: async (args) => {
         const { memory } = await api.get(`/memories/${args.id}?mcp=true${textWindow(args)}`);

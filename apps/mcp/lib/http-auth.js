@@ -125,6 +125,7 @@ export function authenticateHttpRequest(req) {
 					host_id: tokenClaims.host_id,
 					clientId: tokenClaims.client_id,
 					scopes: tokenClaims.scope,
+					appRestricted: isMcpAppResource(tokenClaims.aud) || req.path?.replace(/\/+$/, '') === '/mcp/app',
 				}),
 			},
 		};

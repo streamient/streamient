@@ -5,7 +5,7 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 # MCP Tools Reference
 
-The full profile lists 46 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
+The full profile lists 50 tools when email and Git sync are enabled. The public app profile lists 12. Read successful results in `structuredContent.data`.
 
 Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Version 5 adds bounded note, memory and email reads, retry keys, guarded deletes and email list cursors. Reconnect after a server upgrade to refresh the tool list.
 
@@ -141,7 +141,7 @@ Returns lean hits with metadata and a bounded `excerpt`; use `read_note` for ful
 ## Memories
 
 ### `store_memory`
-Store a new memory — persist conversation context, decisions, or learnings.
+Save conversation context or a lesson. Use `set_decision` when a topic needs one current choice and version history.
 
 | Parameter    | Type   | Required | Description                   |
 | ------------ | ------ | -------- | ----------------------------- |
@@ -523,3 +523,29 @@ Check `status` for `in_progress`, `success` or `failed`. Review `summary` for co
 | Parameter | Type   | Required |
 | --------- | ------ | -------- |
 | `id`      | string | yes      |
+
+## Versioned decisions
+
+Use these tools on the full MCP endpoint when a topic has one authoritative choice.
+
+Omit `project_id` to use the default project. Start with `expected_version: 0`, then pass the version returned by a fresh read. On conflict, read the key again and verify the intended change. Revocation clears the current choice. A new choice requires its own explicit write.
+
+`recall_memory`, `search_memory` and `search_knowledge` return current decisions as memory hits. Follow a hit with `read_memory`. The restricted ChatGPT profile supports active decision recall through its existing memory tools. The explicit decision tools require the full profile.
+
+See the [Decisions REST reference](/api/memories#versioned-decisions) for a replacement and revocation example.
+
+### `set_decision`
+
+Declare or replace a choice. Pass `key`, `expected_version`, `title`, `content` and optional `tags`.
+
+### `read_decision`
+
+Pass `key` to read the current choice and version.
+
+### `revoke_decision`
+
+Pass `key` and `expected_version` to revoke the current choice.
+
+### `read_decision_history`
+
+Pass `key` to read superseded and revoked choices. Follow `next_offset` using `offset`. Optionally set `limit` from 1 to 100.

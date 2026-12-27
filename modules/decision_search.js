@@ -1,0 +1,39 @@
+import { Decision } from '../model/decision.js';
+import mongoose from '../model/mongoose.js';
+
+export const isDecisionRef = (value) => typeof value === 'string' && /^decision-[a-f0-9]{24}$/.test(value);
+export const isIndexedDecision = ({ id, source_id }) => isDecisionRef(source_id) || /^decision-[a-f0-9]{24}(?:_chunk_\d+)?$/.test(id);
+
+export async function searchDecisions(host_id, { query, project_id, tags = [], excludeProjectId, decisionId } = {}, offset, limit) {
+	if ([project_id, excludeProjectId].some((id) => id && !mongoose.isObjectIdOrHexString(id))) return { found: 0, hits: [] };
+	const project = project_id ? new mongoose.Types.ObjectId(project_id) : excludeProjectId ? { $ne: new mongoose.Types.ObjectId(excludeProjectId) } : undefined;
+	const match = { host_id, current: { $ne: null }, ...(project ? { project } : {}), ...(tags.length ? { 'current.tags': { $all: tags } } : {}), ...(decisionId ? { _id: new mongoose.Types.ObjectId(decisionId) } : {}) };
+	if (query && query !== '*') {
+		// Match literal terms in the current choice only. Cap user input before building predicates.
+		const terms = query.slice(0, 512).trim().split(/\s+/).filter(Boolean).slice(0, 16);
+		match.$and = terms.map((term) => {
+			const pattern = { $regex: RegExp.escape(term), $options: 'i' };
+			return { $or: [{ key: pattern }, { 'current.title': pattern }, { 'current.content': pattern }, { 'current.tags': pattern }] };
+		});
+		if (!terms.length) delete match.$and;
+	}
+	const [result] = await Decision.aggregate([
+		{ $match: match },
+		{ $project: { project: 1, key: 1, current: 1, version: 1, updatedAt: 1 } },
+		{ $sort: { updatedAt: -1, _id: -1 } },
+		{ $facet: { count: [{ $count: 'total' }], rows: limit ? [{ $skip: offset }, { $limit: limit }] : [{ $match: { _id: null } }] } },
+	]);
+	const found = result?.count[0]?.total ?? 0;
+	const hits = (result?.rows || []).map((row) => {
+		const id = 'decision-' + row._id;
+		const { title, content, tags } = row.current;
+		return { document: { id, source_id: id, project_id: String(row.project), title, content, tags, updated_at: Math.floor(row.updatedAt.getTime() / 1000), decision_key: row.key, decision_version: row.version } };
+	});
+	return { found, hits };
+}
+
+export function mergeDecisionHits(decisions, legacy, limit) {
+	if (!decisions.found) return legacy;
+	const { grouped_hits, ...result } = legacy;
+	return { ...result, found: (legacy.found || 0) + decisions.found, hits: [...decisions.hits, ...(legacy.hits || [])].slice(0, limit) };
+}

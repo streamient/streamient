@@ -7,6 +7,7 @@ import * as memoryService from './memory_service.js';
 import * as urlService from './url_service.js';
 import * as emailIngestService from './email_ingest_service.js';
 import { listProjects, getProjectCounts } from './project_service.js';
+import { Decision } from '../model/decision.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
 import { createLogger } from '../modules/logger.js';
 
@@ -562,7 +563,7 @@ async function findMoveCandidates({ hostId, query, searchProjectId, excludeProje
 	if (searchProjectId && String(searchProjectId).trim().toLowerCase() === excludeProjectId) return { items: [], total: 0 };
 	// Use Mongo-backed rows so the preview carries the exact version reviewed by the user.
 	const types = itemType ? [itemType] : [...MOVABLE_ITEM_TYPES];
-	return new SearchResults(hostId, { includeEmails, excludeProjectId }).list({ query, project_id: searchProjectId }, types);
+	return new SearchResults(hostId, { includeEmails, excludeProjectId, decisionSearch: null }).list({ query, project_id: searchProjectId }, types);
 }
 
 const MOVE_GUIDANCE = 'This conversation cannot move previous results. Open Search in the Streamient web app, select the records and choose Move.';
@@ -686,7 +687,11 @@ export async function handleAction({ hostId, userId, query, conversationId, proj
 // ────────────────────────────────────────────────────────────────────
 
 async function handleConversation({ hostId, userId, query, conversationId, projectId, includeEmails = true, llmScope = 'global', signal }) {
-	// Use the conversation model for context-aware follow-up
+	// Stored answers can quote an older decision. For tenants using decisions,
+	// build a fresh turn from current sources instead of replaying those answers.
+	if (await Decision.exists({ host_id: hostId })) {
+		return handleAnalysis({ hostId, userId, query, conversationId, projectId, intent: {}, includeEmails, llmScope, signal });
+	}
 	const { results, conversation, action } = await conversationSearch(hostId, userId, query, {
 		conversationId,
 		projectId,
@@ -727,8 +732,8 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
  * @returns {object} Raw Typesense results keyed by type
  */
 export async function searchKnowledge(hostId, query, options = {}) {
-	const { projectId, perPage = 5, includeEmails = true, include_fields, exclude_fields } = options;
-	return searchAll(hostId, query, { projectId, perPage, includeEmails, include_fields, exclude_fields, strict: true });
+	const { projectId, perPage = 5, includeEmails = true, include_fields, exclude_fields, includeDecisions } = options;
+	return searchAll(hostId, query, { projectId, perPage, includeEmails, include_fields, exclude_fields, includeDecisions, strict: true });
 }
 
 // ────────────────────────────────────────────────────────────────────

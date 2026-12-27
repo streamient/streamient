@@ -9,7 +9,7 @@ import { noteTools } from '../../apps/mcp/tools/notes.js';
 import { applyToolProfile, MCP_TOOL_PROFILES } from '../../apps/mcp/tools/profile.js';
 import { projectTools } from '../../apps/mcp/tools/projects.js';
 import { urlTools } from '../../apps/mcp/tools/urls.js';
-import { buildProtectedResourceMetadata, getDefaultScopesForRequestPath, getMcpAppEndpointUrl, getMcpEndpointUrl, getRequiredScopesForTool, hasRequiredScopes, signMcpAccessToken } from '../../modules/oauth.js';
+import { buildProtectedResourceMetadata, getDefaultScopesForRequestPath, getMcpAppEndpointUrl, getMcpEndpointUrl, getRequiredScopesForTool, hasRequiredScopes, signMcpAccessToken, verifyMcpBridgeToken } from '../../modules/oauth.js';
 import {
 	authenticateHttpRequest,
 	buildUnauthorizedResponse,
@@ -275,6 +275,10 @@ describe('MCP HTTP auth helper', () => {
 		assert.equal(isAppRestrictedToken({ mode: 'oauth', tokenClaims: { aud: getMcpEndpointUrl() } }), false);
 		assert.equal(isAppRestrictedToken({ mode: 'legacy', apiAuth: 'pat-1' }), false);
 		assert.equal(isAppRestrictedToken(null), false);
+		const token = signMcpAccessToken({ userId: 'user-1', tenantId: 'tenant-1', host_id: 'host-1', clientId: 'client-1', scopes: ['mcp:read', 'mcp:write'], audience: getMcpAppEndpointUrl() });
+		const bridge = authenticateHttpRequest({ path: '/mcp', headers: { authorization: 'Bearer ' + token } });
+		assert.equal(bridge.ok, true);
+		assert.equal(verifyMcpBridgeToken(bridge.apiAuth.token).mcp_app_restricted, true);
 	});
 });
 

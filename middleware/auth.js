@@ -74,6 +74,7 @@ export async function requireAuth(req, res, next) {
 				payload = verifyMcpBridgeToken(token);
 				req.authMethod = 'mcp-bridge';
 				req.mcpClientId = payload.client_id;
+				req.mcpAppRestricted = payload.mcp_app_restricted === true;
 				req.oauthScopes = payload.scope || '';
 			} catch {
 				try {

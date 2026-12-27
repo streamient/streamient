@@ -86,6 +86,8 @@ export const MCP_TOOL_SCOPES = {
 	update_note: ['mcp:read', 'mcp:write'],
 	delete_note: ['mcp:read', 'mcp:write'],
 	store_memory: ['mcp:read', 'mcp:write'],
+	set_decision: ['mcp:read', 'mcp:write'],
+	revoke_decision: ['mcp:read', 'mcp:write'],
 	update_memory: ['mcp:read', 'mcp:write'],
 	delete_memory: ['mcp:read', 'mcp:write'],
 	save_url: ['mcp:read', 'mcp:write'],
@@ -300,7 +302,7 @@ export function signMcpAccessToken({ userId, tenantId, host_id, clientId, client
 	}, '10m');
 }
 
-export function signMcpBridgeToken({ userId, tenantId, host_id, clientId, scopes }) {
+export function signMcpBridgeToken({ userId, tenantId, host_id, clientId, scopes, appRestricted }) {
 	const scope = scopeString(scopes);
 	return signToken({
 		iss: getMcpBaseUrl(),
@@ -312,6 +314,7 @@ export function signMcpBridgeToken({ userId, tenantId, host_id, clientId, scopes
 		scope,
 		jti: crypto.randomUUID(),
 		mcp_bridge: true,
+		...(appRestricted ? { mcp_app_restricted: true } : {}),
 	}, '60s');
 }
 

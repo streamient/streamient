@@ -34,7 +34,7 @@ For this filtered request, a search with no matches returns the following respon
 }
 ```
 
-This endpoint searches notes, memories, URLs, emails, crawled pages, and vault files. Queries without tags, types, or a page number retain semantic search. Filtered and paginated text searches use text matching; filter-only searches of notes, memories, URLs, and emails read stored records, including records awaiting indexing.
+This endpoint searches notes, memories, URLs, emails, crawled pages, and vault files. Queries without tags, types, or a page number retain semantic search. Filtered and paginated text searches use text matching; filter-only searches of notes, memories, URLs, and emails read stored records, including records awaiting indexing. Memory search also returns current [versioned decisions](/api/memories#versioned-decisions) from MongoDB by literal terms and tags.
 
 - `project_id` limits results to one project. Omit it to search all projects in the current account.
 - `tags` requires exact membership of every requested tag. A record tagged `typerelay`, `api`, and `debugging` matches `tags: ["typerelay"]`. Text mentions and similar tag names do not match.

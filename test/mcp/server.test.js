@@ -45,9 +45,10 @@ describe('MCP Server — Streamable HTTP transport', () => {
     });
 
     describe('tools/list', () => {
-        it('should list all 46 tools', async () => {
+        it('should list all 50 tools', async () => {
             const { tools } = await client.listTools();
-            assert.equal(tools.length, 46);
+            assert.equal(tools.length, 50);
+            for (const name of ['set_decision', 'revoke_decision', 'read_decision', 'read_decision_history']) assert.ok(tools.some((tool) => tool.name === name));
         });
 
         it('should list the app-profile tools at /mcp/app', async () => {

@@ -3,6 +3,7 @@ import { attachItemHtml } from '../modules/item_html.js';
 import { requireActiveProject, acquireProjectWrite } from './project_service.js';
 import { Memory } from '../model/memory.js';
 import mongoose, { textWindowProjection } from '../model/mongoose.js';
+import { mergeDecisionHits, searchDecisions } from '../modules/decision_search.js';
 import { searchCollection, removeDocument } from '../modules/typesense.js';
 import { emitToTenant } from '../modules/socket.js';
 import { trashSyncedItem } from './trash_service.js';
@@ -149,11 +150,17 @@ export async function deleteMemory(host_id, memoryId, ctx = {}) {
 	return ctx.compact ? item : attachItemHtml('memory', item);
 }
 
-export async function recallMemory(host_id, query, options = {}) {
-	return searchCollection(host_id, 'memory', query, {
-		queryBy: 'embedding',
-		...options,
-	});
+export async function recallMemory(host_id, query, { decisionFilters, ...options } = {}) {
+	const search = { queryBy: 'embedding', ...options };
+	if (!decisionFilters) return searchCollection(host_id, 'memory', query, search);
+	const limit = Math.min(250, Math.max(1, Math.floor(Number(options.perPage) || 10)));
+	const page = Math.max(1, Math.floor(Number(options.page) || 1));
+	const offset = (page - 1) * limit;
+	const decisions = await searchDecisions(host_id, decisionFilters, offset, limit);
+	if (!decisions.found) return searchCollection(host_id, 'memory', query, search);
+	const remaining = limit - decisions.hits.length;
+	const legacy = await searchCollection(host_id, 'memory', query, { ...search, paginate: true, offset: Math.max(0, offset - decisions.found), perPage: remaining || 1 });
+	return mergeDecisionHits(decisions, { ...legacy, page }, limit);
 }
 
 export async function suggestMemoryTags(host_id, options = {}) {

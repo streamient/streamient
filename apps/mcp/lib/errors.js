@@ -3,6 +3,8 @@ const knownCodes = new Map([
 	['search_changed', 'Search results changed or a page was incomplete. Discard prior pages and restart the search from page 1.'],
 	['invalid_cursor', 'The search cursor is invalid or expired. Restart from page 1.'],
 	['invalid_attachment_window', 'Enable include_attachment_text and check attachment_offset and attachment_limit.'],
+	['decision_conflict', 'Decision changed or the transition is unavailable. Call read_decision before retrying.'],
+	['decision_history_full', 'Decision history reached its storage limit.'],
 	['stale_record', 'Record changed. Read it again and check its latest updated_at before editing or deleting.'],
 	['email_in_trash', 'Email already in Trash. Restore it in Streamient before retrying.'],
 	['email_already_exists', 'Email already stored. Use search_emails or list_emails to find the existing message.'],

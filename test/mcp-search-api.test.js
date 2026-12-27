@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import router from '../routes/api.js';
@@ -14,6 +15,7 @@ const types = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 const project = '507f1f77bcf86cd799439011';
 
 function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
+	t.mock.method(Decision, 'aggregate', async () => []);
 	const ts = getTypesenseClient();
 	let revision;
 	const get = t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ index_revision: revision }) }) }));
