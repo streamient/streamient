@@ -88,11 +88,10 @@ export function choose(prompt, repository, retained) {
 	}
 	const matches = [...new Set(topics.filter(topic => ` ${normalized} `.includes(` ${topic} `)))];
 	const configuredTopic = matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
-	const resume = !explicit && /\b(?:and|or)\b/i.test(subject) && taskResume.exec(subject)?.[1];
+	const resume = !derived && !explicit && /\b(?:and|or)\b/i.test(subject) && taskResume.exec(subject)?.[1];
 	if (resume) {
-		// Unknown terms may name projects missing from the local aliases.
-		const remaining = !derived && configuredTopic ? ` ${words(resume).join(' ')} `.replace(` ${configuredTopic} `, ' ') : resume;
-		if (words(remaining).some(word => !glue.has(word) && !subjects.has(stem(word)))) return blocked;
+		// A topic later in the resume may belong to projects absent from the local aliases.
+		if (!configuredTopic || !new RegExp(`^(?:the )?${configuredTopic}(?: (?:and|or) |$)`).test(words(resume).join(' '))) return blocked;
 	}
 	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return missed;
 	const suffix = /\bfor ([a-z-]+)$/.exec(normalized);
