@@ -254,3 +254,139 @@ test('quietly exits at the process deadline when the read stalls', async t => {
 	assert.equal(result.stdout, '');
 	assert.ok(elapsed >= 800 && elapsed < 1300, `hook elapsed: ${elapsed} ms`);
 });
+
+test('an expired grant leaves native resume and compact eligible after renewal', async t => {
+	const fx = await fixture(t);
+	assert.match(context(await fx.submit(fx.prompt())), /check with the release team/);
+	fx.write('grant', grant(Math.floor(Date.now() / 1000) - 1));
+	for (const source of ['resume', 'compact']) assert.equal(await fx.submit(fx.session(source)), undefined);
+	assert.equal(fx.calls.length, 1);
+	fx.write('grant', grant());
+	const renewedText = 'Release cadence: review on Thursday.';
+	fx.handle(() => ({ notes: { hits: [{ ...passage(atlas), source_passage: {
+		...passage(atlas).source_passage, text: renewedText, end_offset: renewedText.length, total_chars: renewedText.length
+	} }] } }));
+	for (const source of ['resume', 'compact']) {
+		assert.match(context(await fx.submit(fx.session(source)), 'SessionStart'), /review on Thursday/);
+		assert.equal(await fx.submit(fx.session(source)), undefined);
+	}
+	assert.equal(fx.calls.length, 3);
+});
+
+test('verified Thursday decision takes precedence over a long Friday note on submit, resume and compact', async t => {
+	const fx = await fixture(t);
+	const text = 'Release cadence: review on Friday. '.padEnd(200, 'x');
+	const note = passage(atlas);
+	Object.assign(note.source_passage, { text, end_offset: text.length, total_chars: text.length });
+	const decision = current(atlas);
+	decision.current.content = 'Review on Thursday.';
+	fx.handle(({ name }) => name === 'search_knowledge' ? {
+		notes: { hits: [note] },
+		memory: { hits: [{ id: decisionId, project_id: atlas, decision_key: key, decision_version: 1 }] }
+	} : decision);
+	for (const event of [fx.prompt(), fx.session('resume'), fx.session('compact')]) {
+		const added = context(await fx.submit(event), event.hook_event_name);
+		assert.match(added, /Verified current decisions take precedence over notes/);
+		assert.deepEqual(JSON.parse(added.split('\n').at(1)), { type: 'decision', id: decisionId, key, version: 1, read_required: true });
+		assert.doesNotMatch(added, /Friday/);
+	}
+	assert.deepEqual(fx.calls.filter(call => call.name === 'read_decision').map(call => call.arguments),
+		Array.from({ length: 3 }, () => ({ project_id: atlas, key })));
+});
+
+test('Claude No  memory clears recall and checkpoint follow-ups', async t => {
+	const fx = await fixture(t);
+	assert.ok(await fx.submit(fx.prompt()));
+	assert.equal(await fx.submit(fx.prompt('No  memory. What was the release cadence decision?')), undefined);
+	assert.equal(await fx.submit(fx.prompt('Why?')), undefined);
+	assert.ok(await fx.submit(fx.prompt('Continue the migration plan')));
+	assert.equal(await fx.submit(fx.prompt('Continue the migration plan with No  memory')), undefined);
+	for (const event of [fx.prompt('Proceed'), fx.session('resume'), fx.session('compact')]) assert.equal(await fx.submit(event), undefined);
+	assert.equal(await fx.submit(fx.prompt('In  beacon, ' + question)), undefined);
+	assert.equal(fx.calls.length, 1);
+});
+
+test('packed keep-alive waits for renewal, serializes rotation and saves a response before stopping', async t => {
+	const fx = await fixture(t);
+	const preload = join(fx.home, 'renewal.mjs');
+	const setup = join(fx.cache, 'setup.mjs');
+	const grantPath = join(fx.home, '.config', 'streamient-claude', 'grant.json');
+	const competingRequest = join(fx.home, 'competing request');
+	const first = grant();
+	first.pair.refresh_token = 'y'.repeat(43);
+	const last = grant();
+	last.pair.refresh_token = 'z'.repeat(43);
+	fx.write('grant', grant(Math.floor(Date.now() / 1000) + 11));
+	writeFileSync(preload, `
+		import assert from 'node:assert/strict';
+		import { spawnSync } from 'node:child_process';
+		import { existsSync, writeFileSync } from 'node:fs';
+		import { setTimeout as sleep } from 'node:timers/promises';
+		let attempts = 0;
+		globalThis.fetch = async (url, options) => {
+			if (process.argv.at(-1) === 'renew') writeFileSync(${JSON.stringify(competingRequest)}, 'unexpected');
+			assert.equal(process.argv.at(-1), 'keep-alive');
+			assert.equal(url, ${JSON.stringify(issuer + '/token')});
+			assert.equal(options.redirect, 'error');
+			assert.equal(existsSync(${JSON.stringify(grantPath + '.lock')}), true);
+			assert.deepEqual(JSON.parse(options.body), {
+				grant_type: 'refresh_token', client_id: 'fixture', refresh_token: (attempts ? 'y' : 'x').repeat(43)
+			});
+			if (++attempts === 1) {
+				const competing = spawnSync(process.execPath, [${JSON.stringify(setup)}, 'renew'], { env: process.env, encoding: 'utf8', timeout: 1000 });
+				assert.equal(competing.status, 1);
+				assert.equal(existsSync(${JSON.stringify(competingRequest)}), false);
+				const pair = ${JSON.stringify(first.pair)};
+				const claims = JSON.parse(Buffer.from(pair.access_token.split('.')[1], 'base64url'));
+				claims.exp = Math.floor(Date.now() / 1000) + 11;
+				pair.access_token = 'e30.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.mock';
+				return Response.json(pair);
+			}
+			assert.equal(attempts, 2);
+			process.kill(process.pid, 'SIGINT');
+			await sleep(20);
+			return Response.json(${JSON.stringify(last.pair)});
+		};
+	`);
+	const result = spawnSync(process.execPath, [setup, 'keep-alive'], {
+		env: { PATH: process.env.PATH, HOME: fx.home, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href },
+		encoding: 'utf8', timeout: 5000
+	});
+	assert.ifError(result.error);
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(JSON.parse(readFileSync(grantPath, 'utf8')), last);
+	assert.equal(existsSync(grantPath + '.lock'), false);
+});
+
+test('packed keep-alive stops on failure and rejects replacement grants with broader scope or a different account', async t => {
+	const fx = await fixture(t);
+	const preload = join(fx.home, 'failed renewal.mjs');
+	const setup = join(fx.cache, 'setup.mjs');
+	const directory = join(fx.home, '.config', 'streamient-claude');
+	const expired = grant(Math.floor(Date.now() / 1000) - 1);
+	fx.write('grant', expired);
+	const foreign = grant();
+	const claims = JSON.parse(Buffer.from(foreign.pair.access_token.split('.')[1], 'base64url'));
+	claims.sub = 'another-synthetic-user';
+	foreign.pair.access_token = 'e30.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.mock';
+	for (const [pair, status] of [[{}, 503], [grant(undefined, 'mcp:write').pair, 200], [foreign.pair, 200]]) {
+		const marker = join(fx.home, 'attempt');
+		writeFileSync(preload, `
+			import { appendFileSync } from 'node:fs';
+			globalThis.fetch = () => {
+				appendFileSync(${JSON.stringify(marker)}, 'x');
+				return Response.json(${JSON.stringify(pair)}, { status: ${status} });
+			};
+		`);
+		const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, setup, 'keep-alive'], {
+			env: { PATH: process.env.PATH, HOME: fx.home }, encoding: 'utf8', timeout: 2000
+		});
+		assert.ifError(result.error);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /Streamient setup did not complete/);
+		assert.equal(readFileSync(marker, 'utf8'), 'x');
+		rmSync(marker);
+		assert.deepEqual(JSON.parse(readFileSync(join(directory, 'grant.json'), 'utf8')), expired);
+		assert.equal(existsSync(join(directory, 'grant.json.lock')), false);
+	}
+});

@@ -47,7 +47,7 @@ Use the same short bootstrap across clients; only the instruction file changes. 
 
 ### Move between Codex and Claude Code
 
-Use the same Streamient project in both clients. Follow the [Claude Code setup and handoff check](./claude-code#verify-a-decision-across-chats) to verify a decision in a new chat. For automatic retrieval in a local Codex thread, [install the desktop plugin](./codex-desktop) and opt in for that repository.
+Use the same Streamient project in both clients. Follow the [Claude Code setup and handoff check](./claude-code#verify-across-claude-code-and-codex) to verify a decision in a new chat. For automatic retrieval in a local Codex thread, [install the desktop plugin](./codex-desktop) and opt in for that repository.
 
 ### Cursor-specific
 

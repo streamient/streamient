@@ -45,11 +45,10 @@ The skill can search scoped records, verify decisions, and open checkpoints on C
 
 ## Opt in to automatic recall
 
-Automatic recall uses a separate Streamient Cloud grant with **Read knowledge** access. Run the setup from your local package and open the consent link it prints. Verify the account and requested permission before approving it. The hook uses the resulting access token for reads. Renew it from your terminal when it expires, typically after 10 minutes. The hook never exchanges credentials or saves records.
+Automatic recall uses a separate Streamient Cloud grant with **Read knowledge** access. Run the setup from your local package and open the consent link it prints. Verify the account and requested permission before approving it. The hook uses the resulting access token for reads. Credential renewal runs separately from the hook.
 
 ```bash
 node "$HOME/Streamient Claude Plugins/plugin/setup.mjs" login
-node "$HOME/Streamient Claude Plugins/plugin/setup.mjs" renew
 ```
 
 Create `~/.config/streamient-claude/config.json` in the private directory created by setup. Give the file mode `600` and keep it outside Git, including dotfiles repositories. Use the canonical absolute root of each trusted Git checkout as a key. In that checkout, get the path with `cd "$(git rev-parse --show-toplevel)" && pwd -P`. Replace the example path and IDs.
@@ -74,22 +73,32 @@ Create `~/.config/streamient-claude/config.json` in the private directory create
 - **Configured topics.** Set `topicMode` to `configured` or omit it. Give each project a `topics` array such as `["release cadence", "build cache"]`. Include only one- to three-word lowercase phrases you are willing to send to Streamient.
 - **Shared checkouts.** Set `shared` to `true`, use `derived` mode, and omit `defaultProject`. Start a new task with one configured alias, for example **Beacon: check the release cadence**. For mixed-project work, name each project and ask Claude to use the MCP connection. The hook never searches multiple projects from one prompt.
 
+### Keep recall available during a session
+
+To opt in to renewal, run this command in a foreground terminal alongside Claude Code.
+
+```bash
+node "$HOME/Streamient Claude Plugins/plugin/setup.mjs" keep-alive
+```
+
+The command renews the same account's read-only grant shortly before the access token expires, typically every 10 minutes. Press Ctrl-C when your Claude session ends. If a renewal is in progress, the command lets it finish saving the replacement grant before it exits. Renewal stops on failure. For manual renewal, run the same command with `renew` in place of `keep-alive`. If the grant is revoked or can no longer be renewed, run `login` again.
+
 ### Privacy and limits
 
 The hook sends only the project ID and configured or derived terms for search, plus record IDs or decision keys for verification. It never sends the full prompt, opens attachments or transcripts, or sends Claude credentials. The independent Streamient read token authenticates the request. Use **No memory** for sensitive turns. This clears recall hints for the turn and its follow-ups. The filter skips recognized sensitive language, pasted wrappers, and reported attachments. Ordinary words can still carry private meaning, and Claude Code can dispatch synthetic turns through the same hook. Use configured topics or leave automatic recall off if you need tighter control.
 
-The hook runs within 900 ms and injects up to 600 UTF-8 bytes. Evidence is limited to recent scoped notes, memories, and verified decision references. Read the source and verify current decisions before acting. A miss, expired grant, or timeout leaves the turn running. Use a scoped MCP lookup if you need more evidence.
+The hook runs within 900 ms and injects up to 600 UTF-8 bytes. Evidence is limited to recent scoped notes, memories, and verified decision references. When the hook verifies a current decision, it shows the decision reference and omits note and memory excerpts. Read the source and verify current decisions before acting. A miss, expired grant, or timeout leaves the turn running. Use a scoped MCP lookup if you need more evidence.
 
-Local hints and turn fingerprints expire after 30 minutes of inactivity. They contain no prompt text or record bodies. A different checkout, account, or config invalidates the prior binding. On resume and after compaction, the hook can recheck the last delivered topic or repeat its checkpoint hint once per event type for that turn. A new or cleared session starts without hints. Leave automatic recall off where another hook already injects Streamient records. Keep existing workspace policy guards in place.
+Local hints and turn fingerprints expire after 30 minutes of inactivity. They contain no prompt text or record bodies. A different checkout, account, or config invalidates the prior binding. On resume and after compaction, the hook can recheck the last delivered topic or repeat its checkpoint hint once per event type for that turn. If the access token has expired, the topic stays eligible for the next resume or compaction after renewal, while the local hint is still valid. A new or cleared session starts without hints. Leave automatic recall off where another hook already injects Streamient records. Keep existing workspace policy guards in place.
 
 ## Verify across Claude Code and Codex
 
-Use a synthetic project and non-sensitive examples. Each client must be able to access the project by the same Streamient project ID.
+Use a synthetic project and non-sensitive examples. Each client must be able to access the project by the same Streamient project ID. Create, replace, or revoke decisions through a [full MCP connection](./setup#http-transport) with write permission and access to `set_decision` and `revoke_decision`. The Codex desktop plugin's bundled tool list includes `read_decision`. Use a full connection in the client that makes the changes.
 
-1. In Codex, explicitly authorize saving a test decision such as **In Atlas, set the release-cadence decision to “review on Thursday.”** Verify its project, key, record ID, and version.
+1. In the client with the full write-capable connection, explicitly authorize saving a test decision such as **In Atlas, set the release-cadence decision to “review on Thursday.”** Verify its project, key, record ID, and version. If you created it in Claude Code, use `read_decision` in Codex to verify the same record.
 2. Start a fresh Claude Code session in the configured checkout. Ask **What is our release cadence?** without naming the answer. Verify the cited decision with `read_decision`. Repeat against another configured project with a conflicting decision, then say **No memory** and ask **Why?** to verify that the hook stopped supplying project evidence. Use Claude Code's hook debug log to distinguish automatic context from a manual MCP read.
 3. Have the authorized coordinator save a [test checkpoint](./tools#task-checkpoints) for **Atlas migration** that references the decision and includes an approval boundary. Verify the project, task key, ID, and version. In a fresh session, ask **Continue the Atlas migration**. Claude should find and read the matching current checkpoint and its referenced decision in Atlas before taking action. To check the opposite direction, save the authorized checkpoint in Claude Code and resume it in [Codex](./codex-desktop).
-4. Explicitly authorize replacing or revoking the test decision. Resume or compact the Claude session. Verify that Claude checks the current version and state and treats the earlier choice as history. Confirm live work and approval before continuing. A checkpoint never grants approval.
+4. Through the full write-capable connection, explicitly authorize replacing or revoking the test decision. Read the current version before the change. Resume or compact the Claude session. Verify that Claude checks the current version and state and treats the earlier choice as history. Confirm live work and approval before continuing. A checkpoint never grants approval.
 
 ## Disable or remove
 

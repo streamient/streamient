@@ -4,6 +4,7 @@ import { hash, readJson, withLock, writeJson } from './local.mjs';
 export const resource = 'https://mcp.streamient.com/mcp';
 export const issuer = 'https://app.streamient.com/oauth';
 export const scope = 'mcp:read';
+export const refreshLeadTime = 10000;
 const protocol = '2025-06-18';
 
 export async function post(url, body, signal, headers = {}, fetcher = fetch) {
@@ -76,11 +77,11 @@ export async function call(grant, name, args, signal, fetcher) {
 export async function refreshGrant(directory, account, signal, fetcher) {
 	let grant = loadGrant(directory);
 	if (grant.account !== account) throw new Error('Account changed');
-	if (grant.expires > Date.now() + 10000) return grant;
+	if (grant.expires > Date.now() + refreshLeadTime) return grant;
 	return withLock(join(directory, 'grant.json'), async () => {
 		grant = loadGrant(directory);
 		if (grant.account !== account) throw new Error('Account changed');
-		if (grant.expires > Date.now() + 10000) return grant;
+		if (grant.expires > Date.now() + refreshLeadTime) return grant;
 		const pair = await post(`${issuer}/token`, {
 			grant_type: 'refresh_token', client_id: grant.clientId, refresh_token: grant.pair.refresh_token
 		}, signal, {}, fetcher);

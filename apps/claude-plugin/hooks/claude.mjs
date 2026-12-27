@@ -10,7 +10,8 @@ export function adapt(event) {
 	const { session_id, hook_event_name, cwd, agent_id, source, prompt_id, prompt, attachments, images, items } = event ?? {};
 	const common = { session_id, hook_event_name, cwd, agent_id };
 	if (hook_event_name === 'UserPromptSubmit') {
-		return { ...common, prompt, attachments, images, items, turn_id: prompt_id ?? randomUUID() };
+		const text = typeof prompt === 'string' ? prompt.replace(/\bno\s+memory\b/gi, 'No memory') : prompt;
+		return { ...common, prompt: text, attachments, images, items, turn_id: prompt_id ?? randomUUID() };
 	}
 	if (hook_event_name === 'SessionStart') return { ...common, source: source === 'startup' ? 'clear' : source };
 }
