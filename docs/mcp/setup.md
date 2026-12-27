@@ -231,6 +231,10 @@ Set `PROJECT-ID` (passed via `env` for stdio) or the `X-Project-Id` header (HTTP
 
 After the MCP server appears under **Cursor Settings → MCP**, configure **global User Rules** and optional **project rules** so Agent chats search and store memories consistently. See **[Cursor (IDE)](./cursor-ide)**.
 
+## Codex Desktop
+
+Use the [Codex Desktop guide](./codex-desktop) to install the local plugin, select a project and test automatic recall. The ChatGPT app is a separate connection.
+
 ## Claude Code
 
-For Claude Code, add the MCP server to `~/.claude/settings.json` (same JSON block as Claude Desktop above), then configure **hooks** for automatic search-before-work and store-after-work behavior. See **[Claude Code](./claude-code)**.
+Follow the [Claude Code guide](./claude-code) to connect with `claude mcp add`, sign in and check a saved decision in a new session. Hooks are optional.

@@ -68,6 +68,6 @@ Streamient MCP works with any MCP-compatible client, including:
 - **[Tools](./tools)** — the full reference for all 46 tools
 - **[Streamient CLI](/cli/)** — shell, script, CI, and coding-agent access
 - **[Codex Desktop](./codex-desktop)** — local plugin for scoped retrieval and approved saves
-- **[Claude Code](./claude-code)** — hooks for automatic search-before-work and store-after-work
+- **[Claude Code](./claude-code)** — connect MCP and check a saved decision across sessions
 - **[Cursor (IDE)](./cursor-ide)** — global User Rules and project rules
 - **[Agent configuration](./agents)** — the `AGENTS.md` / `CLAUDE.md` template
