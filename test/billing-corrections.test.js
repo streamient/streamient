@@ -337,21 +337,42 @@ test('Checkout and the portal accept the same verified history and refuse ambigu
  }
 });
 
-test('a canceled legacy Unlimited subscription without a stored deadline does not restart the offer', async t => {
- const old = config.stripe.proPriceId;
- t.after(() => { config.stripe.proPriceId = old; });
- config.stripe.proPriceId = 'price_pro';
- const fixture = checkoutFixture();
- const user = new User({ host_id: 'host', stripe_customer_id: 'cus_one', stripe_subscription_id: 'sub_old', subscription_status: 'canceled' });
+test('rejoining after cancellation or a portal downgrade keeps the original Unlimited deadline', async t => {
+ t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2025, 0, 1) });
+ const previous = { ...config.stripe };
+ Object.assign(config.stripe, { freePriceId: 'price_free', proPriceId: 'price_pro' });
+ t.after(() => Object.assign(config.stripe, previous));
  const intro = { ...await monthlyPrices(4900).retrieve('price_pro'), product: 'unlimited' };
  const standard = { ...intro, id: 'new', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
  const sub = { id: 'sub_old', status: 'canceled', customer: 'cus_one', start_date: Date.UTC(2019, 0, 1) / 1000, items: { data: [{ price: intro }] } };
- fixture.stripe.prices = { retrieve: async () => intro, list: async () => ({ data: [standard] }) };
- fixture.stripe.subscriptions.list = async () => ({ data: [sub], has_more: false });
- fixture.stripe.checkout.sessions.retrieve = async () => ({ ...checkout, metadata: { streamient_user_id: String(user._id), host_id: user.host_id }, status: 'open', line_items: { data: [{ price: standard }] }, url: 'standard' });
- assert.equal(await createCheckoutSession(user, fixture), 'standard');
- assert.equal(fixture.attempt.params.line_items[0].price, 'new');
- assert.equal(fixture.attempt.params.metadata.streamient_user_id, String(user._id));
- assert.equal(fixture.attempt.params.metadata.host_id, user.host_id);
- assert.equal(fixture.attempt.params.subscription_data.metadata.streamient_intro_end, String(Date.UTC(2022, 0, 1) / 1000));
+ const downgraded = { ...sub, status: 'active', items: { data: [{ price: { id: 'price_free', unit_amount: 0 } }] } };
+ const tracker = { ...downgraded, id: 'sub_signup', start_date: Date.UTC(2017, 0, 1) / 1000 };
+ const linked = { stripe_subscription_id: sub.id, subscription_status: 'canceled' };
+ const deadline = Date.UTC(2022, 0, 1) / 1000;
+ for (const [history, account, price, end] of [
+  [[sub], linked, standard, deadline],
+  [[downgraded], linked, standard, deadline],
+  [[{ ...downgraded, start_date: Date.UTC(2024, 0, 1) / 1000 }], linked, intro, Date.UTC(2027, 0, 1) / 1000],
+  [[tracker, { ...downgraded, status: 'canceled' }], linked, standard, deadline],
+  [[{ ...sub, id: 'earlier', start_date: Date.UTC(2018, 0, 1) / 1000 }, downgraded], linked, standard, Date.UTC(2021, 0, 1) / 1000],
+  [[downgraded], { ...linked, stripe_intro_ends_at: 100 }, standard, 100],
+  [[tracker], { stripe_free_subscription_id: tracker.id }, intro, undefined],
+ ]) {
+  const fixture = checkoutFixture();
+  const user = new User({ host_id: 'host', stripe_customer_id: 'cus_one', ...account });
+  const metadata = { streamient_user_id: String(user._id), host_id: user.host_id };
+  const reserve = t.mock.method(fixture.userModel, 'findOneAndUpdate');
+  fixture.stripe.prices = { retrieve: async () => intro, list: async () => ({ data: [standard] }) };
+  fixture.stripe.subscriptions.list = async () => ({ data: history, has_more: false });
+  fixture.stripe.checkout.sessions.retrieve = async () => {
+   assert.equal(fixture.attempt.params.line_items[0].price, price.id);
+   return { ...checkout, metadata, status: 'open', line_items: { data: [{ price }] }, url: 'checkout' };
+  };
+  assert.equal(await createCheckoutSession(user, fixture), 'checkout');
+  const fields = reserve.mock.calls[0].arguments[1][0].$set;
+  assert.deepEqual(fields.stripe_intro_ends_at, end && !account.stripe_intro_ends_at ? { $ifNull: ['$stripe_intro_ends_at', end] } : undefined);
+  const { params } = fixture.attempt;
+  assert.deepEqual(params.metadata, { ...metadata, ...(end && { streamient_intro_end: String(end) }) });
+  assert.deepEqual(params.subscription_data.metadata, params.metadata);
+ }
 });

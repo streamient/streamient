@@ -564,7 +564,13 @@ function isOwnedTracking(subscription, user) {
 function checkBillingHistory(subscriptions, user, product, paid) {
 	let firstStart;
 	for (const sub of subscriptions) {
-		if (sub === paid || isOwnedTracking(sub, user)) continue;
+		if (sub === paid) continue;
+		const earlier = sub.start_date > 0 && (!firstStart || sub.start_date < firstStart);
+		if (isOwnedTracking(sub, user)) {
+			// The portal can switch a paid subscription to Free in place. Signup trackers never hold the paid ID.
+			if (earlier && user.subscription_status === 'canceled' && sub.id && sub.id === user.stripe_subscription_id) firstStart = sub.start_date;
+			continue;
+		}
 		if (!matchesOwner(sub.metadata, user)) throw billingConflict();
 		if (!terminalStatuses.includes(sub.status)) {
 			if (!paid && hasProPrice(sub.items)) throw billingConflict('You have an existing subscription. Refresh billing or contact support.');
@@ -574,7 +580,7 @@ function checkBillingHistory(subscriptions, user, product, paid) {
 		if (stripeId(sub.customer) !== user.stripe_customer_id || sub.items?.has_more || sub.items?.data?.length !== 1 || !price) throw billingConflict();
 		const linkedLegacy = sub.metadata?.host_id && (sub.metadata.streamient_user_id || sub.metadata.kumbukum_user_id);
 		if (!hasProPrice(sub.items) && !(product && stripeId(price.product) === product) && !linkedLegacy) throw billingConflict();
-		if (sub.status === 'canceled' && price.unit_amount > 0 && sub.start_date > 0 && (!firstStart || sub.start_date < firstStart)) firstStart = sub.start_date;
+		if (earlier && sub.status === 'canceled' && price.unit_amount > 0) firstStart = sub.start_date;
 	}
 	return firstStart;
 }
