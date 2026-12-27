@@ -21,6 +21,15 @@ function handleDemoExpiredResponse(res) {
 
 // Redirect to login when session is expired
 function redirectToLogin() {
+	const recovery = document.getElementById('signup-confirm-expired');
+	if (recovery) {
+		document.getElementById('signup-confirm-pending').hidden = true;
+		document.getElementById('resend-verification').hidden = true;
+		recovery.hidden = false;
+		const token = document.querySelector('meta[name="csrf-token"]');
+		token.signupError = Object.assign(new Error('Keep this tab open. Sign in with a magic link in another tab, then return to save your draft.'), { code: 'signup_reauth' });
+		throw token.signupError;
+	}
 	window.location.href = '/login';
 }
 
@@ -1047,11 +1056,39 @@ document.addEventListener('DOMContentLoaded', async () => {
 		const deadline = document.querySelector('#signup-verification time');
 		const expires = new Date(deadline.dateTime);
 		deadline.textContent = expires.toLocaleString();
-		setTimeout(() => {
-			document.getElementById('signup-confirm-pending').hidden = true;
-			resend.hidden = true;
-			document.getElementById('signup-confirm-expired').hidden = false;
-		}, Math.max(0, expires - Date.now()));
+		const banner = document.getElementById('signup-verification');
+		const token = document.querySelector('meta[name="csrf-token"]');
+		// Confirmation replaces the browser session. Never carry a draft into a different workspace.
+		const refresh = async () => {
+			const session = await api('GET', '/signup/session');
+			if (session.pending) return;
+			if (session.user_id !== __user_id || session.host_id !== __host_id) return redirectToLogin();
+			delete token.signupError;
+			token.content = session.csrf_token;
+			document.querySelectorAll('input[name="_csrf"]').forEach(input => { input.value = token.content; });
+			if (window.__kkSocket) {
+				window.__kkSocket.auth.token = session.socket_token;
+				window.__kkSocket.connect();
+			}
+			clearTimeout(timer);
+			window.removeEventListener('focus', checkSession);
+			document.removeEventListener('visibilitychange', checkSession);
+			banner.remove();
+		};
+		const checkSession = () => {
+			if (document.hidden || token.signupRefresh) return;
+			token.signupRefresh = refresh().finally(() => { delete token.signupRefresh; });
+			token.signupRefresh.catch(async err => {
+				if (err.code !== 'signup_reauth') return console.error('Could not refresh signup status', err);
+				if (!document.querySelector('.modal.show')) return;
+				const { Swal } = await import('/static/js/vendor.js');
+				const result = await Swal.fire({ title: 'Sign in again', text: err.message, confirmButtonText: 'Open login', showCancelButton: true });
+				if (result.isConfirmed) window.open('/login?confirmation=required', '_blank', 'noopener');
+			});
+		};
+		const timer = setTimeout(checkSession, Math.max(0, expires - Date.now()));
+		window.addEventListener('focus', checkSession);
+		document.addEventListener('visibilitychange', checkSession);
 		resend.addEventListener('click', async () => {
 			resend.disabled = true;
 			try {
@@ -1159,8 +1196,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 	});
 
 	// ── Refresh counts when tab regains focus (catches events missed while backgrounded) ──
-	document.addEventListener('visibilitychange', () => {
+	document.addEventListener('visibilitychange', async () => {
 		if (document.visibilityState === 'visible') {
+			const refreshing = document.querySelector('meta[name="csrf-token"]').signupRefresh;
+			if (refreshing) {
+				try { await refreshing; } catch { return; }
+			}
 			refreshCounts();
 			loadTrashCount();
 		}
@@ -1190,6 +1231,7 @@ const [refreshCounts, loadTrashCount] = (() => {
 				errorShown = false;
 				retries = 0;
 			} catch (err) {
+				if (err.code === 'signup_reauth') return;
 				if (err.status === 429) {
 					const delay = Number(err.retryAfter) * 1000 || Date.parse(err.retryAfter) - Date.now();
 					retryAt = Math.max(retryAt, Date.now() + (delay > 0 ? delay : 1000 * 2 ** retries));

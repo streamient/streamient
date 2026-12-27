@@ -9,5 +9,5 @@ if user && user.verification_expires_at
 			span  to keep access.
 		button#resend-verification.btn.btn-sm.btn-warning(type="button") Resend email
 		span#signup-confirm-expired(hidden)
-			span The confirmation deadline has passed.
-			a.alert-link.ms-1(href="/login?confirmation=required") Sign in with a magic link to restore access.
+			span Keep this tab open to preserve your draft.
+			a.alert-link.ms-1(href="/login?confirmation=required" target="_blank" rel="noopener") Sign in with a magic link in another tab.

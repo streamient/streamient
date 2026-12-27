@@ -214,8 +214,7 @@ function initChat() {
 				return;
 			}
 			if (res.status === 401 || (res.redirected && new URL(res.url).pathname.startsWith('/login'))) {
-				window.location.href = '/login';
-				return;
+				return redirectToLogin();
 			}
 			if (res.status === 429) {
 				const data = await res.json().catch(() => null);

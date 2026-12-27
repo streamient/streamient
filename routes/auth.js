@@ -11,7 +11,7 @@ import { queryForSave } from '../model/mongoose.js';
 import { User, compareUserPassword, toSafeUser } from '../model/user.js';
 import { applyTenantContextToSession, initializeSessionTenant } from '../modules/tenancy.js';
 import { ensureCollections } from '../modules/typesense.js';
-import { generateToken, requireAuth } from '../middleware/auth.js';
+import { generateSocketToken, generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { buildHostedTrialFields } from '../services/billing_service.js';
@@ -187,6 +187,12 @@ router.post('/signup', signupLimiter, async (req, res) => {
 		log.error({ err }, 'Registration error');
 		res.status(500).json({ error: 'Registration failed' });
 	}
+});
+
+router.get('/api/v1/signup/session', requireAuth, (req, res) => {
+	if (req.authMethod !== 'session' || req.session.impersonating) return res.sendStatus(403);
+	if (req.session.signupExpiresAt) return res.json({ pending: true });
+	res.json({ user_id: req.userId, host_id: req.host_id, csrf_token: res.locals.csrf_token, socket_token: generateSocketToken(req.userId, req.host_id, req.tenantId, req.sessionID) });
 });
 
 router.post('/api/v1/signup/resend', requireAuth, async (req, res) => {
