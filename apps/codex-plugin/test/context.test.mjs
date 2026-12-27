@@ -204,6 +204,60 @@ for (const [mode, prompt, query, decision, completeNote, cases] of [
 	});
 }
 
+test('a cut keyword can preserve an earlier note on a possible coverage tie', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const prompt = 'What is the release schedule?';
+	const body = 'Release Friday. Staging only. Schedule';
+	const text = body.padStart(3101) + ' details. '.repeat(60);
+	const superseded = 'Release schedule: Monday. Superseded.';
+	const offset = 2620;
+	const end = 3100;
+	let note = {
+		...source(first, text.slice(offset, end), {
+			offset, end_offset: end, total_chars: text.length, clipped_left: true, clipped_right: true, position: 'approximate'
+		}),
+		excerpt: 'Release Friday. Staging only.', match_offset: 2800
+	};
+	fx.handle(({ name, arguments: args }) => {
+		assert.equal(name, 'search_knowledge');
+		assert.equal(args.query, 'release schedule');
+		return reply({ notes: { hits: [note, source(second, superseded)] } });
+	});
+	const references = [first, second].map(id => ({ type: 'notes', id, read_required: true }));
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), references);
+
+	const left = 'Schedule details. Release Friday. Staging only.';
+	note = source(first, left.slice(1), { offset: 1, end_offset: left.length, total_chars: left.length, clipped_left: true });
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), references);
+});
+
+test('one uncertain edge word cannot block a later note with two verified terms', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const prompt = 'What is the review release?';
+	const body = ' '.repeat(474) + 'reviewers are informed.';
+	const decision = 'Review release builds on Friday. Staging only.';
+	const third = '3'.repeat(24);
+	let note = { ...source(first, body.slice(0, 480), { total_chars: body.length, clipped_right: true }), title: 'Review release' };
+	fx.handle(({ name, arguments: args }) => {
+		assert.equal(name, 'search_knowledge');
+		assert.equal(args.query, 'review release');
+		return reply({ notes: { hits: [note, source(second, decision)] }, memory: { hits: [source(third, 'Release only.', { field: 'content' })] } });
+	});
+	const expected = [
+		{ type: 'notes', id: second, excerpt: decision },
+		{ type: 'memory', id: third, read_required: true },
+		{ type: 'notes', id: first, read_required: true }
+	];
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), expected);
+
+	note = { ...source(first, 'review', { offset: 4, end_offset: 10, total_chars: 13, clipped_left: true, clipped_right: true }), title: note.title };
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), expected);
+});
+
 test('a complete top passage receives the byte budget before lower references', async t => {
 	const fx = fixture(t);
 	const prefix = 'Release cadence: Ship every Friday. Staging only. ';

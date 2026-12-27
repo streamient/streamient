@@ -102,17 +102,20 @@ function passageEvidence({ type, recordId, hit }, relevant) {
 		source.end_offset !== source.offset + Array.from(source.text).length || source.end_offset > source.total_chars ||
 		source.clipped_left !== (source.offset > 0) || source.clipped_right !== (source.end_offset < source.total_chars)) return;
 	// Test raw edges before normalization trims an actual delimiter.
-	let text = source.text;
-	if (source.clipped_left) text = text.replace(leftWordEdge, '');
-	if (source.clipped_right) text = text.replace(rightWordEdge, '');
-	const coverage = relevant.coverage(normalize(text));
+	const left = (source.clipped_left && source.text.match(leftWordEdge)?.[0]) || '';
+	const right = (source.clipped_right && source.text.match(rightWordEdge)?.[0]) || '';
+	const text = normalize(source.text.slice(left.length, source.text.length - right.length));
+	const coverage = relevant.coverage(text);
 	const matched = coverage >= relevant.minimum;
 	const title = typeof hit.title === 'string' ? hit.title : '';
 	const preview = typeof hit.excerpt === 'string' ? hit.excerpt : '';
 	if (!matched && relevant.coverage(normalize(`${title} ${preview}`)) < relevant.minimum) return;
 	const excerpt = !source.clipped_left && !source.clipped_right && matched ? source.text : undefined;
-	const ambiguous = text !== source.text && relevant.coverage(normalize(source.text)) > coverage;
-	return { type, recordId, excerpt, coverage, ambiguous };
+	const possibleCoverage = left || right
+		? relevant.edgeCoverage?.(text, left.toLowerCase(), right.toLowerCase(), left.length + right.length > source.text.length)
+			?? relevant.coverage(normalize(source.text))
+		: coverage;
+	return { type, recordId, excerpt, coverage, possibleCoverage };
 }
 
 function relevance(topic, derived) {
@@ -122,6 +125,8 @@ function relevance(topic, derived) {
 	}
 	const terms = new Set(topic.split(' ').map(stem));
 	const minimum = Math.ceil(terms.size / 2);
+	// Only consider spellings accepted by the same stemmer used for verified coverage.
+	const forms = [...terms].map(term => [term, [term, term + 's', term + 'es', term.replace(/y$/, 'ies')].filter(form => stem(form) === term)]);
 	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].map(match => ({
 		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length
 	})).filter(match => terms.has(match.term));
@@ -130,6 +135,18 @@ function relevance(topic, derived) {
 		matches,
 		coverage,
 		minimum,
+		edgeCoverage: (text, left, right, sameWord) => {
+			const verified = new Set(matches(text).map(match => match.term));
+			const possible = new Set();
+			let edges = 0;
+			for (const [fragment, method] of sameWord ? [[left, 'includes']] : [[left, 'endsWith'], [right, 'startsWith']]) {
+				if (!fragment) continue;
+				const compatible = forms.filter(([term, spellings]) => !verified.has(term) && spellings.some(word => word[method](fragment)));
+				if (compatible.length) edges++;
+				for (const [term] of compatible) possible.add(term);
+			}
+			return verified.size + Math.min(edges, possible.size);
+		},
 		anchor: (text, sourceMatches, complete) => {
 			const paths = [...text.matchAll(explicitPath)];
 			const hits = sourceMatches.map(hit => ({ ...hit, prose: !(
@@ -239,13 +256,13 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 		const rows = candidates.map(candidate => passageEvidence(candidate, relevant)).filter(Boolean);
 		const ranked = [];
 		while (rows.length) {
-			const blocked = new Set();
+			const possibleByType = new Map();
 			let best = 0;
 			for (const [index, row] of rows.entries()) {
-				if (blocked.has(row.type)) continue;
+				const earlier = possibleByType.get(row.type) ?? -1;
+				if (earlier >= row.coverage) continue;
 				if (row.coverage > rows[best].coverage) best = index;
-				// A possible match at a clipped edge keeps later hits from the same source behind it.
-				if (row.ambiguous) blocked.add(row.type);
+				if (row.possibleCoverage > row.coverage) possibleByType.set(row.type, row.possibleCoverage);
 			}
 			ranked.push(rows.splice(best, 1)[0]);
 		}
