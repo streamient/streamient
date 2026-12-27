@@ -1,0 +1,62 @@
+h2.h4.mb-4 Subscription
+
+.card.mb-4
+	.card-body
+		- const status = billing_user?.subscription_status
+		h3.h5.card-title= is_trialing ? 'Unlimited trial' : plan === 'pro' ? 'Unlimited' : 'Free'
+		if has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
+			.alert.alert-warning.mb-3 Check your payment details to keep Unlimited features.
+		else if is_trialing
+			.alert.alert-info.mb-3= trial_ends_text + '. You’ll return to Free unless you upgrade.'
+
+		table.table.table-sm.mb-4
+			tbody
+				tr
+					th Projects
+					td= account_limits.limit_projects || 'Unlimited'
+				tr
+					th Users
+					td= account_limits.limit_users || 'Unlimited'
+				tr
+					th AI workflows per day
+					td= account_limits.limit_ai_workflows_per_day || 'Unlimited'
+
+		if user?.verification_expires_at
+			p Confirm your email address to manage your subscription.
+		else if !can_manage_billing
+			p Only the workspace owner can manage billing.
+		else if has_managed_subscription
+			a.btn.btn-primary.btn-sm(href="/billing/portal") Manage subscription
+		else if can_upgrade
+			.d-flex.flex-wrap.gap-2.align-items-center
+				if trial_available
+					form.mb-0(action="/billing/trial" method="post")
+						input(type="hidden" name="_csrf" value=csrf_token)
+						button.btn.btn-outline-primary.btn-sm(type="submit") Start 7-day Unlimited trial
+				a.btn.btn-primary.btn-sm(href="/billing/checkout?plan=pro") Upgrade to Unlimited for $49/month
+		else
+			p Contact support to change your plan.
+
+		.mt-4
+			h3.h6 Plans
+			.row.g-3
+				.col-md-6
+					.border.rounded.p-3.h-100
+						.fw-bold.mb-1 Free · $0/month
+						ul.small.mb-0.ps-3
+							li One project and unlimited users
+							li Built-in AI or your own API key
+							li Notes, memories, URLs and stored emails
+							li Knowledge graph, semantic search, mobile apps, browser extension and all MCP tools
+				.col-md-6
+					.border.rounded.p-3.h-100
+						.fw-bold.mb-1 Unlimited · $49/month
+						p.small.mb-2 For your first 3 years. Then the standard monthly price in effect at renewal, currently $99.
+						ul.small.mb-0.ps-3
+							li Everything in Free
+							li Unlimited projects, users, API calls and AI chat
+							li Advanced AI and two-way Git and Obsidian sync
+							li Scoped access tokens, white-labeling and an SLA
+		.mt-3.text-muted.fs-9 Streamient is made by Helpmonks LLC.
+
+include _account_deletion

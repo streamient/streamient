@@ -215,7 +215,7 @@ export async function updateSettings(hostId, payload = {}, { billingUser = null,
 
 	const updates = {};
 	if (Object.hasOwn(payload, 'dns_name_custom')) {
-		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Pro plan');
+		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
 		const domain = normalizeCustomDomain(payload.dns_name_custom, { allowEmpty: true });
 		const current = tenant.settings?.white_label || {};
 		if (domain !== (current.dns_name_custom || '')) {
@@ -259,7 +259,7 @@ async function assertAssetUploadAllowed(hostId, kind, billingUser, isHosted) {
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
 	if (assetConfig.proOnly) {
-		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, `${assetConfig.label} is available on the Pro plan`);
+		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, `${assetConfig.label} is available on the Unlimited plan`);
 	}
 	return tenant;
 }
@@ -383,7 +383,7 @@ async function updateDomainStatus(hostId, updates) {
 export async function verifyDomain(hostId, { billingUser = null, isHosted = false } = {}) {
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.white_label').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
-	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Pro plan');
+	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
 
 	const domain = normalizeCustomDomain(tenant.settings?.white_label?.dns_name_custom, { allowEmpty: false });
 	const dnsResult = await verifyCname(domain);
@@ -435,7 +435,7 @@ export async function verifyDomain(hostId, { billingUser = null, isHosted = fals
 export async function refreshDomain(hostId, { billingUser = null, isHosted = false } = {}) {
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.white_label').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
-	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Pro plan');
+	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
 
 	const customHostnameId = tenant.settings?.white_label?.cloudflare_custom_hostname_id || '';
 	if (!customHostnameId) {

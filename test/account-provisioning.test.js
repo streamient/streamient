@@ -30,7 +30,7 @@ describe('account provisioning', () => {
 		const normalized = normalizeAccountProvisioningInput(input);
 		assert.equal(normalized.owner_email, 'alice@example.com');
 		assert.equal(normalized.limit_projects, 1);
-		assert.equal(normalized.limit_users, 5);
+		assert.equal(normalized.limit_users, 0);
 		assert.equal(normalized.limit_ai_workflows_per_day, 25);
 		assert.ok(normalized.password.length >= 24);
 	});
@@ -147,7 +147,7 @@ describe('account provisioning', () => {
 		});
 		assert.equal(provisioned.plan, 'free');
 		assert.equal(provisioned.limit_projects, 1);
-		assert.equal(provisioned.limit_users, 5);
+		assert.equal(provisioned.limit_users, 0);
 		assert.equal(provisioned.limit_ai_workflows_per_day, 25);
 	});
 });

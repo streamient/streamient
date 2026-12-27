@@ -81,7 +81,7 @@ const emailTemplates = {
 		subject: 'Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>When your Pro trial ends, your workspace returns to Free. You keep your data. Choose Pro to continue using Pro features.</p>
+<p>When your Unlimited trial ends, your workspace returns to Free. You keep your data. Choose Unlimited to continue using Unlimited features.</p>
 <p><a href="{{subscriptionUrl}}">Manage your subscription</a></p>
 <p>If you have any questions, just reply to this email.</p>
 <p></p>`,
@@ -95,7 +95,7 @@ const emailTemplates = {
 		subject: 'Final reminder: Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
 <p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>Your workspace will return to Free unless you choose Pro. You can still access your account and keep your data.</p>
+<p>Your workspace will return to Free unless you choose Unlimited. You can still access your account and keep your data.</p>
 <p><a href="{{subscriptionUrl}}">Add billing</a></p>
 <p></p>`,
 		variables: [
@@ -107,8 +107,8 @@ const emailTemplates = {
 	trial_expired: {
 		subject: 'Your Streamient trial has ended',
 		html: `<p>Hi {{name}},</p>
-<p>Your Pro trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
-<p>You keep your workspace data. You can upgrade to Pro again at any time.</p>
+<p>Your Unlimited trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
+<p>You keep your workspace data. You can upgrade to Unlimited again at any time.</p>
 <p><a href="{{subscriptionUrl}}">Add billing</a></p>
 <p></p>`,
 		variables: [

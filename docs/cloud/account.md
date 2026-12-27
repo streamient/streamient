@@ -7,14 +7,13 @@ description: "Create and manage a Streamient Cloud account with email/password o
 
 ## Signup, invites, and login
 
-Create your Streamient Cloud account at [app.streamient.com](https://app.streamient.com). You can sign up with:
+[Sign up for Streamient Cloud](https://app.streamient.com/signup) with your name, email address and password. You can use your Free workspace right away. No credit card is required.
 
-- **Email & Password** — Standard registration
-- **Magic Link** — Passwordless login via email
+**Confirm your email within 24 hours.** Open the link in your email and confirm the address. Until you do, the workspace shows your deadline. Select **Resend email** if needed. You can request a message once a minute. The deadline stays the same.
 
-Open the confirmation link in your email and confirm your account. If a new signup attempt fails to send the email, you can still use your previous link until it expires. After confirmation, you can create projects, store knowledge, and connect AI tools.
+Confirm your address before inviting teammates, managing security, connecting apps or changing your subscription. If time runs out, Streamient deactivates your login and keeps your workspace data. Request a magic link on the sign-in page to confirm your address and regain access.
 
-On Streamient Cloud, new accounts start with a 7-day free trial after email confirmation. No credit card is required to start the trial.
+After confirmation, the workspace owner can start a [7-day Unlimited trial](./billing) without a card.
 
 Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
 

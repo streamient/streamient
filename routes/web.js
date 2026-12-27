@@ -5,10 +5,11 @@ import { User } from '../model/user.js';
 import { listProjects, getProject, getProjectCounts, getProjectDeleteState } from '../services/project_service.js';
 import { listGitRepos } from '../services/git_sync_service.js';
 import { listConnections as listObsidianConnections } from '../services/obsidian_sync_service.js';
-import { formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
+import { hasManagedSubscription } from '../services/billing_service.js';
+import { accountLimits, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
 import { serializeWhiteLabelSettings } from '../services/white_label_service.js';
 import { getCustomCode } from '../services/custom_code_service.js';
-import { isTenantLimitReached, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { isTenantLimitReached } from '../modules/tenant_limits.js';
 import managani from '../modules/managani.js';
 import { managaniPages } from '../modules/managani_pages.js';
 import config from '../config.js';
@@ -65,8 +66,7 @@ function requireRestrictedSettingsAccess(req, res, next) {
 }
 
 function isByoAiSettingsAccessEnabled(req) {
-	// All hosted plans can configure their own keys (Free is BYOK; Pro may
-	// override managed keys). Self-hosted uses env vars in production.
+	// All hosted plans support managed keys and BYOK.
 	return req.isHosted || config.env !== 'production';
 }
 
@@ -180,7 +180,7 @@ router.use(async (req, res, next) => {
 	res.locals.git_sync_enabled = proOnlyFeatureEnabled;
 	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUsePro: proOnlyFeatureEnabled });
 	res.locals.account_limits = is_hosted
-		? resolveStoredTenantLimits(tenant || {})
+		? accountLimits(tenant, billingUser)
 		: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 };
 	res.locals.can_create_project = !is_hosted || !isTenantLimitReached(res.locals.account_limits.limit_projects, projects.length);
 	res.locals.byo_ai_enabled = isByoAiSettingsAccessEnabled(req);
@@ -190,16 +190,16 @@ router.use(async (req, res, next) => {
 	res.locals.host_id = req.host_id;
 	res.locals.ws_url = config.wsUrl;
 	res.locals.user_id = req.userId;
-	res.locals.socket_token = generateSocketToken(req.userId, req.host_id, req.tenantId, req.sessionID);
+	res.locals.socket_token = generateSocketToken(req.userId, req.host_id, req.tenantId, req.sessionID, req.session.signupExpiresAt);
 	res.locals.impersonating = req.session.impersonating || false;
 	res.locals.impersonatingName = req.session.impersonatingName || '';
 	res.locals.is_hosted = is_hosted;
 	res.locals.is_trialing = is_hosted && billingUser?.subscription_status === 'trialing' && billingUser?.trial_source === 'no_card' && hasProductAccess(billingUser);
 	res.locals.trial_ends_text = res.locals.is_trialing ? formatTrialEndsIn(billingUser) : '';
-	// Free, never-trialed accounts can start the one-time in-app Pro trial.
-	const billingStatus = billingUser?.subscription_status || 'incomplete';
-	res.locals.trial_available = is_hosted && plan !== 'pro' && billingStatus === 'incomplete' && !billingUser?.trial_ends_at;
-	res.locals.can_upgrade = is_hosted && plan !== 'pro' && !res.locals.is_trialing;
+	res.locals.can_manage_billing = is_hosted && req.memberRole === 'owner' && !res.locals.impersonating && !user?.verification_expires_at && String(billingUser?._id) === String(req.userId);
+	res.locals.has_managed_subscription = hasManagedSubscription(billingUser);
+	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !res.locals.has_managed_subscription;
+	res.locals.trial_available = res.locals.can_upgrade && (billingUser?.subscription_status || 'incomplete') === 'incomplete' && !billingUser?.trial_ends_at && !billingUser?.stripe_subscription_id;
 	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/');
 	res.locals.custom_footer_code = customFooterCode;
 	res.locals.managani_pages = managaniPages;
@@ -215,8 +215,7 @@ router.use(async (req, res, next) => {
 router.use(productUpdatesRouter);
 
 // Note: Free is a permanent, fully-usable plan with managed AI included, so
-// there is no global subscription gate and no API-key onboarding gate. Pro-only
-// features (Email AI, Git Sync) are gated individually.
+// there is no global subscription gate and no API-key onboarding gate. Paid features (Git Sync and Obsidian sync) are gated individually.
 
 router.get('/dashboard', (req, res) => res.render('dashboard', { title: 'Dashboard' }));
 router.get('/notes', (req, res) => res.render('notes', { title: 'Notes' }));
@@ -335,7 +334,7 @@ router.get('/ajax/project-overview/:id', async (req, res) => {
 		const plan = tenant?.plan || 'free';
 		const proOnlyFeatureEnabled = hasProFeatureAccess(res.locals.billing_user, plan, req.isHosted);
 		const gitSyncEnabled = proOnlyFeatureEnabled;
-		const emailFeatureEnabled = proOnlyFeatureEnabled;
+		const emailFeatureEnabled = true;
 		const emailForwardDomain = String(config.emailForwardDomain || '').trim().replace(/^@+/, '');
 		const pc = counts[project._id.toString()] || { notes: 0, memory: 0, urls: 0, emails: 0 };
 		const deleteState = project.is_default ? { canDelete: false, blockers: [] } : await getProjectDeleteState(req.host_id, req.params.id).catch(() => ({ canDelete: false, blockers: [] }));

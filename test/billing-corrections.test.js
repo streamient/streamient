@@ -19,16 +19,17 @@ test('all email routes pass the mounted feature gate for Free, Pro, trial and se
  let state;
  mock.method(Tenant, 'findOne', () => ({ select() { return this; }, lean: async () => ({ plan: state.plan }) }));
  const app = express();
- app.use((req, res, next) => { Object.assign(req, state, { host_id: 'host' }); next(); }, group);
+ app.use((req, res, next) => { Object.assign(req, { authMethod: 'session' }, state, { host_id: 'host' }); next(); }, group);
  const server = app.listen(0, '127.0.0.1');
  await new Promise(resolve => server.once('listening', resolve));
  t.after(() => server.close());
  for (state of [
-  { plan: 'free', isHosted: true, expected: 403 },
+  { plan: 'free', isHosted: true, authMethod: 'mcp-bridge', oauthScopes: 'mcp:read', expected: 403 },
+  { plan: 'free', isHosted: true, expected: 204 },
   { plan: 'pro', isHosted: true, expected: 204 },
   { plan: 'free', isHosted: false, expected: 204 },
   { plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 86400000) }, expected: 204 },
-  { plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(0) }, expected: 403 },
+  { plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(0) }, expected: 204 },
  ]) for (const layer of routes) {
   const response = await fetch(`http://127.0.0.1:${server.address().port}${layer.route.path.replace(':id', 'example')}`, { method: Object.keys(layer.route.methods)[0].toUpperCase() });
   assert.equal(response.status, state.expected, layer.route.path);

@@ -1,8 +1,10 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { accountLimits } from '../services/subscription_access_service.js';
+import { SystemSetting } from '../model/system_setting.js';
 import mongoose from '../model/mongoose.js';
-import { Tenant, backfillTenantLimits } from '../modules/tenancy.js';
+import { Tenant, backfillTenantLimits, migrateFreeUserLimit } from '../modules/tenancy.js';
 import {
 	normalizeTenantLimit,
 	normalizeTenantLimits,
@@ -14,7 +16,7 @@ describe('stored tenant limits', () => {
 	it('resolves exact defaults for every plan', () => {
 		assert.deepEqual(resolvePlanTenantLimits('free'), {
 			limit_projects: 1,
-			limit_users: 5,
+			limit_users: 0,
 			limit_ai_workflows_per_day: 25,
 		});
 		assert.deepEqual(resolvePlanTenantLimits('pro'), {
@@ -22,6 +24,28 @@ describe('stored tenant limits', () => {
 			limit_users: 0,
 			limit_ai_workflows_per_day: 0,
 		});
+	});
+
+	it('lifts defaults only while a trial is active and retains custom limits', () => {
+		const tenant = { plan: 'free', limit_users: 8 };
+		const owner = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 60000) };
+		assert.deepEqual(accountLimits(tenant, owner), { limit_projects: 0, limit_users: 8, limit_ai_workflows_per_day: 0 });
+		owner.trial_ends_at = new Date(0);
+		assert.deepEqual(accountLimits(tenant, owner), resolveStoredTenantLimits(tenant));
+		assert.deepEqual(accountLimits(tenant, { subscription_status: 'active' }), resolveStoredTenantLimits(tenant));
+	});
+
+	it('migrates the former Free defaults once and leaves custom accounts alone', async (t) => {
+		let marker;
+		t.mock.method(SystemSetting, 'findOne', async () => marker);
+		t.mock.method(SystemSetting, 'findOneAndUpdate', async (_, update) => { marker = update.$set; });
+		const migrate = t.mock.method(Tenant, 'updateMany', async () => ({}));
+		await migrateFreeUserLimit();
+		await migrateFreeUserLimit();
+		assert.equal(migrate.mock.callCount(), 1);
+		assert.deepEqual(migrate.mock.calls[0].arguments.slice(0, 2), [
+			{ plan: 'free', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 }, { $set: { limit_users: 0 } },
+		]);
 	});
 
 	it('accepts whole numbers including zero and rejects invalid values', () => {
@@ -58,7 +82,7 @@ describe('stored tenant limits', () => {
 		const free = new Tenant({ host_id: new mongoose.Types.ObjectId().toString(), name: 'Free', owner, plan: 'free' });
 		const pro = new Tenant({ host_id: new mongoose.Types.ObjectId().toString(), name: 'Pro', owner, plan: 'pro' });
 		assert.equal(free.limit_projects, 1);
-		assert.equal(free.limit_users, 5);
+		assert.equal(free.limit_users, 0);
 		assert.equal(free.limit_ai_workflows_per_day, 25);
 		assert.equal(pro.limit_projects, 0);
 		assert.equal(pro.limit_users, 0);

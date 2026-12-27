@@ -48,17 +48,8 @@ if !project.is_default && !canDelete
 					.fs-3.fw-bold= pc.urls
 					.text-muted URLs
 	.col-md-3
-		if emailViewEnabled
-			a.text-decoration-none.project-section-link(href="/emails" data-project=project._id)
-				.card.h-100
-					.card-body.text-center
-						.fs-3.fw-bold= pc.emails
-						.text-muted Emails
-		else
-			.card.h-100.border-warning-subtle
+		a.text-decoration-none.project-section-link(href="/emails" data-project=project._id)
+			.card.h-100
 				.card-body.text-center
-					.fs-3.fw-bold.text-muted
-						!= icon('lock')
-					.text-muted.mb-2 Emails (Pro)
-					if is_hosted
-						a.btn.btn-sm.btn-outline-warning(href="/settings/subscription") Upgrade
+					.fs-3.fw-bold= pc.emails
+					.text-muted Emails

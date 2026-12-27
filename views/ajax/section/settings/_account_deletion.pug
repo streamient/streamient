@@ -1,4 +1,4 @@
-if member_role === 'owner' && !impersonating
+if member_role === 'owner' && !impersonating && !user?.verification_expires_at
 	.card.border-danger.mb-5#account-deletion
 		.card-body
 			h2.mb-3 Delete account

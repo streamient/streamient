@@ -77,6 +77,7 @@ export function isHostedHostname(hostname) {
 	// k.lan is the plain (self-hosted) dev. app.streamient.local is a legacy alias.
 	return normalized === 'app.streamient.local'
 		|| normalized === 'app.s.lan'
+		|| normalized === 's.n.lan'
 		|| normalized === 'app.s.mac.lan'
 		|| normalized.endsWith('streamient.com');
 }
@@ -265,7 +266,7 @@ const config = {
 	},
 
 	// Defaults for stored tenant limits. Runtime enforcement reads the tenant;
-	// changing plans never rewrites existing limits. 0 = unlimited.
+	// Stripe transitions replace plan defaults and retain custom limits. 0 = unlimited.
 	plans: {
 		free: { aiDaily: parseLimitEnv(process.env.FREE_AI_DAILY_LIMIT, 25) },
 		pro: { aiDaily: 0 },
@@ -273,7 +274,7 @@ const config = {
 
 	// Defaults for new tenants and missing-field backfills. 0 = unlimited.
 	planLimits: {
-		free: { projects: 1, users: 5 },
+		free: { projects: 1, users: 0 },
 		pro: { projects: 0, users: 0 },
 	},
 

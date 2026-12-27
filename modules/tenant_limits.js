@@ -47,6 +47,25 @@ export function resolveStoredTenantLimits(tenant = {}) {
 	return normalizeTenantLimits(tenant, resolvePlanTenantLimits(tenant.plan || 'free'));
 }
 
+// Snapshot Free overrides on the first upgrade. An explicit zero otherwise looks like a paid default on cancellation.
+export function planTransitionUpdate(plan) {
+	const free = resolvePlanTenantLimits('free');
+	const paid = resolvePlanTenantLimits('pro');
+	const changes = { plan };
+	const upgrading = plan === 'pro';
+	const wasPaid = { $eq: ['$plan', 'pro'] };
+	const previous = {};
+	for (const field of TENANT_LIMIT_FIELDS) {
+		const current = '$' + field;
+		previous[field] = { $ifNull: [current, free[field]] };
+		const restored = { $ifNull: ['$billing_free_limits.' + field, free[field]] };
+		const changed = upgrading ? { $cond: [{ $eq: [previous[field], free[field]] }, paid[field], current] } : { $cond: [{ $eq: [current, paid[field]] }, restored, current] };
+		changes[field] = { $cond: [wasPaid, upgrading ? current : changed, upgrading ? changed : current] };
+	}
+	changes.billing_free_limits = upgrading ? { $cond: [wasPaid, '$billing_free_limits', previous] } : '$$REMOVE';
+	return [{ $set: changes }];
+}
+
 export function isTenantLimitReached(limit, count) {
 	return Boolean(limit) && Number(count || 0) >= limit;
 }

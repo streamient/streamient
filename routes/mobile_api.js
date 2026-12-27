@@ -5,13 +5,11 @@ import { avatarStyleValues } from '../modules/avatar.js';
 import mongoose, { queryForSave } from '../model/mongoose.js';
 import { requireOAuthScopes, generateSocketToken, SOCKET_TOKEN_EXPIRES_IN_SECONDS, SOCKET_TOKEN_REFRESH_AFTER_SECONDS } from '../middleware/auth.js';
 import { createAiDailyLimiter } from '../middleware/rate_limit.js';
-import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { User } from '../model/user.js';
 import { isSupportedTimezone } from '../modules/timezones.js';
-import { hasProFeatureAccess } from '../services/subscription_access_service.js';
 import * as mobileService from '../services/mobile_service.js';
 import * as noteService from '../services/note_service.js';
 import * as urlService from '../services/url_service.js';
@@ -28,12 +26,6 @@ const aiDailyLimiter = createAiDailyLimiter();
 
 function auditCtx(req) {
 	return { user_id: req.userId, channel: 'mobile', token_label: req.tokenLabel, ip: req.ip, user_agent: req.headers['user-agent'] };
-}
-
-async function emailAccess(req) {
-	if (!req.isHosted) return true;
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
-	return hasProFeatureAccess(req.billingUser, tenant?.plan || 'free', req.isHosted);
 }
 
 async function ensureProject(req, projectId) {
@@ -58,9 +50,8 @@ function sendError(res, err, fallback = 'Request failed') {
 
 router.get('/bootstrap', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		const includeEmails = await emailAccess(req);
-		const bootstrap = await mobileService.bootstrap(req.userId, req.host_id, { includeEmails });
-		res.json({ ...bootstrap, email_forward_domain: includeEmails ? String(config.emailForwardDomain || '').trim().replace(/^@+/, '') : '' });
+		const bootstrap = await mobileService.bootstrap(req.userId, req.host_id);
+		res.json({ ...bootstrap, email_forward_domain: String(config.emailForwardDomain || '').trim().replace(/^@+/, '') });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile bootstrap error');
 		sendError(res, err, 'Bootstrap failed');
@@ -69,7 +60,7 @@ router.get('/bootstrap', requireOAuthScopes('knowledge:read'), async (req, res) 
 
 router.get('/projects', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json({ projects: await mobileService.listProjects(req.host_id, { includeEmails: await emailAccess(req) }) });
+		res.json({ projects: await mobileService.listProjects(req.host_id) });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile projects error');
 		sendError(res, err, 'Projects failed');
@@ -78,7 +69,7 @@ router.get('/projects', requireOAuthScopes('knowledge:read'), async (req, res) =
 
 router.get('/projects/counts', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json({ projects: await mobileService.listProjects(req.host_id, { includeEmails: await emailAccess(req) }) });
+		res.json({ projects: await mobileService.listProjects(req.host_id) });
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile project counts error');
 		sendError(res, err, 'Project counts failed');
@@ -87,7 +78,7 @@ router.get('/projects/counts', requireOAuthScopes('knowledge:read'), async (req,
 
 router.get('/records', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json(await mobileService.listRecords(req.host_id, { projectId: req.query.project_id, type: req.query.type, cursor: req.query.cursor, limit: req.query.limit, includeEmails: await emailAccess(req) }));
+		res.json(await mobileService.listRecords(req.host_id, { projectId: req.query.project_id, type: req.query.type, cursor: req.query.cursor, limit: req.query.limit }));
 	} catch (err) {
 		sendError(res, err, 'Records failed');
 	}
@@ -95,7 +86,7 @@ router.get('/records', requireOAuthScopes('knowledge:read'), async (req, res) =>
 
 router.get('/records/changes', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json(await mobileService.getChanges(req.host_id, { projectId: req.query.project_id, type: req.query.type, cursor: req.query.cursor, limit: req.query.limit, includeEmails: await emailAccess(req) }));
+		res.json(await mobileService.getChanges(req.host_id, { projectId: req.query.project_id, type: req.query.type, cursor: req.query.cursor, limit: req.query.limit }));
 	} catch (err) {
 		sendError(res, err, 'Changes failed');
 	}
@@ -103,7 +94,7 @@ router.get('/records/changes', requireOAuthScopes('knowledge:read'), async (req,
 
 router.post('/records/reconcile', requireOAuthScopes('knowledge:read'), async (req, res) => {
 	try {
-		res.json(await mobileService.reconcileRecords(req.host_id, req.body?.project_id, req.body?.keys, { includeEmails: await emailAccess(req) }));
+		res.json(await mobileService.reconcileRecords(req.host_id, req.body?.project_id, req.body?.keys));
 	} catch (err) {
 		sendError(res, err, 'Record reconciliation failed');
 	}
@@ -111,7 +102,7 @@ router.post('/records/reconcile', requireOAuthScopes('knowledge:read'), async (r
 
 router.get('/records/:type/:id', requireOAuthScopes('knowledge:read'), requireObjectId, async (req, res) => {
 	try {
-		const record = await mobileService.getRecord(req.host_id, req.params.type, req.params.id, { includeEmails: await emailAccess(req) });
+		const record = await mobileService.getRecord(req.host_id, req.params.type, req.params.id);
 		if (!record) return res.status(404).json({ error: 'Record not found' });
 		res.json({ record });
 	} catch (err) {
@@ -123,7 +114,7 @@ router.get('/search', requireOAuthScopes('knowledge:read'), async (req, res) => 
 	try {
 		const query = String(req.query.q || '').trim();
 		if (!query) return res.status(400).json({ error: 'q is required' });
-		res.json(await mobileService.searchRecords(req.host_id, query, { projectId: req.query.all_projects === 'true' ? null : req.query.project_id, type: req.query.type, includeEmails: await emailAccess(req), limit: req.query.limit }));
+		res.json(await mobileService.searchRecords(req.host_id, query, { projectId: req.query.all_projects === 'true' ? null : req.query.project_id, type: req.query.type, limit: req.query.limit }));
 	} catch (err) {
 		log.error({ err, host_id: req.host_id }, 'Mobile search error');
 		sendError(res, err, 'Search failed');
@@ -190,7 +181,6 @@ router.post('/urls', requireOAuthScopes('knowledge:write'), async (req, res) => 
 
 router.post('/emails', requireOAuthScopes('knowledge:write'), raw({ type: 'message/rfc822', limit: 20_000_000, inflate: false }), async (req, res) => {
 	try {
-		if (!await emailAccess(req)) return res.status(403).json({ error: 'Email import is unavailable on this account' });
 		const isEmailFile = req.is('message/rfc822');
 		if (!isEmailFile && !req.is('application/json')) return res.status(415).json({ error: 'Send an email file or its subject and body' });
 		const project = isEmailFile ? req.query.project_id : req.body?.project_id;
@@ -282,7 +272,7 @@ router.post('/chat/stream', requireOAuthScopes('ai:chat'), aiDailyLimiter, async
 			send('error', { error: 'query required' });
 			return res.end();
 		}
-		const { stream, answer, metadata } = await processChatStream({ signal: controller.signal, hostId: req.host_id, userId: req.userId, query, conversationId: req.body.conversation_id, projectId: req.body.all_projects ? null : req.body.project_id, contextResults: req.body.context_results || [], includeEmails: await emailAccess(req), allowActions: false, ctx: auditCtx(req) });
+		const { stream, answer, metadata } = await processChatStream({ signal: controller.signal, hostId: req.host_id, userId: req.userId, query, conversationId: req.body.conversation_id, projectId: req.body.all_projects ? null : req.body.project_id, contextResults: req.body.context_results || [], allowActions: false, ctx: auditCtx(req) });
 		if (stream) for await (const text of stream) { if (controller.signal.aborted) break; send('token', { text }); }
 		else if (answer) send('token', { text: answer });
 		send('done', { conversation_id: metadata.conversationId, results: (metadata.results || []).map(mobileService.normalizeSearchReference).filter(Boolean), action: null, display_in: metadata.displayIn });

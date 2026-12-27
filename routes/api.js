@@ -141,8 +141,7 @@ function sendWhiteLabelError(res, err, fallback = 'White-label settings failed')
 }
 
 function isByoAiSettingsAccessEnabled(req) {
-	// All hosted plans can configure their own keys (Free is BYOK; Pro may
-	// override managed keys). Self-hosted uses env vars in production.
+	// All hosted plans support managed keys and BYOK.
 	return req.isHosted || config.env !== 'production';
 }
 
@@ -155,7 +154,7 @@ async function requireByoAiAccess(req, res, next) {
 
 async function requireProjectQuota(req, res, next) {
 	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
-	const limits = effectiveResourceLimits(tenant, req.isHosted);
+	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
 	if (limits.projects) {
 		const count = await projectService.countActiveProjects(req.host_id);
 		if (isAtLimit(limits.projects, count)) {
@@ -171,7 +170,7 @@ async function requireProjectQuota(req, res, next) {
 
 async function requireUserQuota(req, res, next) {
 	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
-	const limits = effectiveResourceLimits(tenant, req.isHosted);
+	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
 	if (limits.users) {
 		const count = await teamService.countMembers(req.host_id);
 		if (isAtLimit(limits.users, count)) {
@@ -217,7 +216,7 @@ router.get('/projects/:id/settings', requireProjectSettingsAccess, async (req, r
 		project,
 		features: {
 			git_sync: proOnlyFeatureEnabled,
-			email_ingest: proOnlyFeatureEnabled,
+			email_ingest: getEmailFeatureAccess(req),
 			obsidian_sync: proOnlyFeatureEnabled,
 			obsidian_sync_configured: obsidianSyncConfigured,
 		},
@@ -234,7 +233,7 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), email_ingest: getEmailFeatureAccess(req), git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {
@@ -271,23 +270,19 @@ async function requireGitSyncAccess(req, res, next) {
 	const plan = tenant?.plan || 'free';
 	const enabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
 	if (!enabled) {
-		return res.status(403).json({ error: 'Git Sync is available on the Pro plan' });
+		return res.status(403).json({ error: 'Git Sync is available on the Unlimited plan' });
 	}
 	next();
 }
 
-async function getEmailFeatureAccess(req) {
-	if (req.authMethod === 'mcp-bridge' && !hasRequiredScopes(req.oauthScopes, ['mcp:email'])) return false;
-	const { host_id, billingUser: user, isHosted } = req;
-	if (!isHosted) return true;
-	const tenant = await Tenant.findOne({ host_id }).select('plan').lean();
-	return hasProFeatureAccess(user, tenant?.plan || 'free', isHosted);
+function getEmailFeatureAccess(req) {
+	return req.authMethod !== 'mcp-bridge' || hasRequiredScopes(req.oauthScopes, ['mcp:email']);
 }
 
-async function requireEmailFeatureAccess(req, res, next) {
-	const enabled = await getEmailFeatureAccess(req);
+function requireEmailFeatureAccess(req, res, next) {
+	const enabled = getEmailFeatureAccess(req);
 	if (!enabled) {
-		return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		return res.status(403).json({ error: 'Email access required' });
 	}
 	next();
 }
@@ -989,8 +984,8 @@ router.get('/batch/count', async (req, res) => {
 	try {
 		const { type, project } = req.query;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'valid type required' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		const selectedAt = new Date();
 		const count = await BATCH_MODELS[type].countDocuments(batchFilter(req.host_id, project, selectedAt));
@@ -1005,8 +1000,8 @@ router.post('/batch/delete', async (req, res) => {
 	try {
 		const { type } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 
 		const deleteFn = { notes: noteService.deleteNote, memories: memoryService.deleteMemory, urls: urlService.deleteUrl, emails: emailIngestService.deleteEmail }[type];
@@ -1024,8 +1019,8 @@ router.post('/batch/move', async (req, res) => {
 	try {
 		const { type, project } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		if (!project) return res.status(400).json({ error: 'project required' });
 
@@ -1046,8 +1041,8 @@ router.post('/batch/copy', async (req, res) => {
 	try {
 		const { type, project } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		if (!project) return res.status(400).json({ error: 'project required' });
 
@@ -1069,7 +1064,7 @@ router.post('/search/all', async (req, res) => {
 	try {
 		const query = req.body.query;
 		if (!query) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		// One batched multiSearch across collections instead of N serial calls.
 		const merged = await searchKnowledge(req.host_id, query, { perPage: 5, includeEmails: emailEnabled, includeDecisions: false });
@@ -1096,7 +1091,7 @@ router.post('/search/all', async (req, res) => {
 router.post('/resolve', async (req, res) => {
 	const ids = req.body.ids;
 	if (!ids?.length) return res.json({ items: [] });
-	const emailEnabled = await getEmailFeatureAccess(req);
+	const emailEnabled = getEmailFeatureAccess(req);
 
 	const [notes, memories, urls, emails] = await Promise.all([
 		Note.find({ _id: { $in: ids }, host_id: req.host_id }, 'title').lean(),
@@ -1182,7 +1177,7 @@ router.get('/graph', async (req, res) => {
 router.get('/counts', async (req, res) => {
 	res.setHeader('Cache-Control', 'no-store');
 	try {
-		const counts = await getProjectCounts(req.host_id, { includeEmails: await getEmailFeatureAccess(req) });
+		const counts = await getProjectCounts(req.host_id, { includeEmails: getEmailFeatureAccess(req) });
 		res.json(counts);
 	} catch (err) {
 		log.error({ err }, 'Counts error');
@@ -1375,7 +1370,7 @@ router.delete('/settings/white-label/assets/:kind', requireRestrictedSettingsAcc
 
 router.post(['/search/results', '/search/selection', '/search/actions', '/search/item'], async (req, res) => {
 	try {
-		const search = new SearchResults(req.host_id, { includeEmails: await getEmailFeatureAccess(req) });
+		const search = new SearchResults(req.host_id, { includeEmails: getEmailFeatureAccess(req) });
 		if (req.path === '/search/selection') return res.json({ items: await search.selection(req.body) });
 		let payload;
 		if (req.path === '/search/actions') payload = { outcomes: await search.apply(req.body, auditCtx(req)) };
@@ -1412,7 +1407,7 @@ router.post('/search/quick', async (req, res) => {
 		const query = String(req.body.query || '').trim();
 		const filters = SearchFilters.parse(req.body);
 		if (!query && !filters.tags.length && !filters.types) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 		if (filters.tags.length || filters.types) {
 			const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, per_page: 6 });
 			return res.json({ query, found: data.total, filters, results: data.items.slice(0, 12).map((item) => ({ ...item, label: item.type, subtitle: item.tags.join(', '), open_target: { kind: 'modal', type: item.type, id: item.id, project_id: item.project_id } })) });
@@ -1441,7 +1436,7 @@ router.post('/search/mcp', requireOAuthScopes('mcp:read'), async (req, res) => {
 	const type = req.body.type;
 	if (type !== undefined && !['notes', 'memory', 'urls', 'emails'].includes(type)) return res.status(400).json({ error: 'Invalid collection' });
 	const filters = SearchFilters.parse(req.body, { strictTypes: true, endpointType: type });
-	const includeEmails = (type === 'emails' || (!type && SearchFilters.includesType(filters, 'emails'))) && await getEmailFeatureAccess(req);
+	const includeEmails = (type === 'emails' || (!type && SearchFilters.includesType(filters, 'emails'))) && getEmailFeatureAccess(req);
 	if (type === 'emails' && !includeEmails) return res.status(403).json({ error: 'Email access required' });
 	return sendMcpSearch(req, res, { type, filters, includeEmails });
 });
@@ -1450,7 +1445,7 @@ router.post('/search/knowledge', requireOAuthScopes('mcp:read'), async (req, res
 	const filters = SearchFilters.parse(req.body);
 	const mcp = req.body.options?.mcp === true;
 	const canSearchEmail = !mcp || SearchFilters.includesType(filters, 'emails');
-	const emailEnabled = canSearchEmail && await getEmailFeatureAccess(req);
+	const emailEnabled = canSearchEmail && getEmailFeatureAccess(req);
 	if (mcp) return sendMcpSearch(req, res, { filters, includeEmails: emailEnabled });
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });
@@ -1483,7 +1478,7 @@ router.post('/chat', aiDailyLimiter, async (req, res) => {
 	try {
 		const { query, conversation_id, project_id, context_results } = req.body;
 		if (!query) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		const result = await processChat({
 			signal,
@@ -1539,7 +1534,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 			sendSSE('error', { error: 'query required' });
 			return res.end();
 		}
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		const { stream, answer, metadata } = await processChatStream({
 			signal,
@@ -1627,7 +1622,7 @@ router.post('/chat/search', aiDailyLimiter, async (req, res) => {
 	if (!query) return res.status(400).json({ error: 'query required' });
 	const signal = responseSignal(res);
 	try {
-		const includeEmails = await getEmailFeatureAccess(req);
+		const includeEmails = getEmailFeatureAccess(req);
 		const answer = await aiChatSearch(req.host_id, query, { stream: Boolean(stream), includeEmails, signal });
 		if (!stream) return res.json({ answer });
 

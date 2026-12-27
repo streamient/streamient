@@ -2,7 +2,7 @@ import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import { isTenantLimitReached, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name';
@@ -52,12 +52,23 @@ export function hasProFeatureAccess(user, plan, isHosted, now = new Date()) {
 	return user.subscription_status === 'trialing' && hasProductAccess(user, now);
 }
 
+// Trials temporarily lift plan defaults, without changing the owner's stored overrides.
+export function accountLimits(tenant, billingUser) {
+	const limits = resolveStoredTenantLimits(tenant || {});
+	if (tenant?.plan === 'free' && billingUser?.subscription_status === 'trialing' && hasProductAccess(billingUser)) {
+		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
+			if (limits[field] === value) limits[field] = 0;
+		}
+	}
+	return limits;
+}
+
 const UNLIMITED = { projects: 0, users: 0 };
 
 /** Stored tenant limits are authoritative for hosted accounts. Self-hosted is unlimited. */
-export function effectiveResourceLimits(tenant, isHosted) {
+export function effectiveResourceLimits(tenant, isHosted, billingUser) {
 	if (!isHosted) return UNLIMITED;
-	const stored = resolveStoredTenantLimits(tenant || {});
+	const stored = accountLimits(tenant, billingUser);
 	return {
 		projects: stored.limit_projects,
 		users: stored.limit_users,
@@ -72,7 +83,8 @@ export async function requireResourceQuota(host_id, resource, session) {
 	if (!session || !['projects', 'users'].includes(resource)) throw new Error('A transaction and valid resource are required for quota checks');
 	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true }).lean();
 	if (!tenant) throw new Error('Tenant not found');
-	const limit = effectiveResourceLimits(tenant, true)[resource];
+	const billingUser = tenant.plan === 'free' && tenant.owner && resource === 'projects' ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').session(session).lean() : null;
+	const limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
 	if (!limit) return;
 	const count = resource === 'projects'
 		? await Project.countDocuments({ host_id, is_active: true }).session(session).read('primary')

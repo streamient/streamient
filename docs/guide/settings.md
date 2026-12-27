@@ -30,7 +30,7 @@ When your administrator enables Managani, Streamient reports which feature and s
 
 Focusing or changing an eligible field reports its feature and section. The event excludes field values. Passwords, files, and credential fields, including newly generated API tokens, are excluded from field tracking. If the widget is still unavailable after 30 seconds, Streamient discards its pending events.
 
-On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Pro trial is reported as a trial with Pro access. Self-hosted installations omit hosted billing status.
+On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Unlimited trial is reported as a trial with Unlimited access. Self-hosted installations omit hosted billing status.
 
 ## Security
 

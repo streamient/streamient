@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getSetting, setSetting } from '../services/system_settings_service.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { TenantMember } from '../model/tenant_member.js';
@@ -28,6 +29,7 @@ const tenantSchema = new mongoose.Schema(
 		index_revision: { type: String, select: false },
 		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
+		billing_free_limits: { type: mongoose.Schema.Types.Mixed, select: false },
 		limit_projects: {
 			type: Number,
 			default: function () {
@@ -169,6 +171,13 @@ export async function backfillTenantLimits() {
 		}
 	}
 	return { migrated };
+}
+
+export async function migrateFreeUserLimit() {
+	const key = 'billing.unlimited_free_users_v1';
+	if (await getSetting(key)) return;
+	await Tenant.updateMany({ plan: 'free', ...resolvePlanTenantLimits('free'), limit_users: 5 }, { $set: { limit_users: 0 } }, { timestamps: false });
+	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
 }
 
 function mapAccessibleTenant(user, membership) {

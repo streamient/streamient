@@ -13,7 +13,7 @@ import { connectDB } from './db.js';
 import { setupSocketIO } from './modules/socket.js';
 import { initTypesense } from './modules/typesense.js';
 import { initCache } from './modules/cache.js';
-import { resolveTenant, backfillStarterPlan, backfillTenantLimits } from './modules/tenancy.js';
+import { resolveTenant, backfillStarterPlan, backfillTenantLimits, migrateFreeUserLimit } from './modules/tenancy.js';
 import { resolveRequestHosted } from './config.js';
 import { installIconLocals } from './modules/icons.js';
 import managani from './modules/managani.js';
@@ -294,6 +294,7 @@ async function start() {
 	await backfillTypesenseTrashFields();
 	await backfillStarterPlan();
 	await backfillTenantLimits();
+	if (SERVER_MODE === 'app' && config.isHosted) await migrateFreeUserLimit();
 	if (SERVER_MODE === 'app') await backfillProductUpdatesSeenAt();
 	await initCache();
 	if (SERVER_MODE === 'app') {

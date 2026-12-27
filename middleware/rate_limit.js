@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { getRateLimitStore } from '../modules/cache.js';
 import { Tenant } from '../modules/tenancy.js';
-import { resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { accountLimits } from '../services/subscription_access_service.js';
 import { createLogger } from '../modules/logger.js';
 import { hasStreamientDemoSessionEntry } from '../services/streamient_demo_service.js';
 import { isPublicAddress } from '../modules/public_url.js';
@@ -289,7 +289,7 @@ async function resolveRequestAiDailyLimit(request) {
 		.select('plan limit_ai_workflows_per_day')
 		.lean()
 		.then((tenant) => {
-			const limit = tenant ? resolveStoredTenantLimits(tenant).limit_ai_workflows_per_day : 0;
+			const limit = tenant ? accountLimits(tenant, request.billingUser).limit_ai_workflows_per_day : 0;
 			request.aiDailyLimit = limit;
 			return limit;
 		});

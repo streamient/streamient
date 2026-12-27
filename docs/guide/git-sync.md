@@ -8,7 +8,7 @@ description: "Synchronize Markdown notes, memories, and commit history between S
 Streamient can synchronize markdown files and read commit messages from Git repositories, keeping your notes, memories, and project history in sync with a version-controlled repo. By default a repo is **read-only** — content flows from the repo into Streamient and nothing is ever written back. Switch a repo to **read/write** to also push notes and memories back to the repo as commits.
 
 ::: info Availability
-Git Sync requires the **Pro** plan or a **self-hosted** (open-source) installation.
+Git Sync requires the **Unlimited** plan or a **self-hosted** (open-source) installation.
 :::
 
 ## How It Works

@@ -63,8 +63,8 @@ The MongoDB Socket.IO adapter stores events in the `socketio` collection and use
 | `WHITE_LABEL_ASSETS_DIR` | Persistent storage path for uploaded logos and favicons | No | `assets/white-label` |
 | `WHITE_LABEL_CNAME_TARGET` | CNAME target customers must point custom domains to | No | `APP_URL` hostname |
 | `WHITE_LABEL_ENFORCE_CUSTOM_DOMAINS` | Return 403 for unknown custom domains on hosted deployments | No | `true` in hosted production |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Custom Hostnames | Pro custom domains | — |
-| `CLOUDFLARE_ZONE_ID` | Cloudflare zone ID for Custom Hostnames | Pro custom domains | — |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Custom Hostnames | Unlimited custom domains | — |
+| `CLOUDFLARE_ZONE_ID` | Cloudflare zone ID for Custom Hostnames | Unlimited custom domains | — |
 
 ### Obsidian Sync
 
