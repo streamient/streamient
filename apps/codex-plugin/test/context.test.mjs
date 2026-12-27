@@ -1000,3 +1000,131 @@ test('derived review recall uses the original shorter span when the left edge sp
 		assert.deepEqual(fx.calls.slice(before + 1), [{ name: 'read_note', arguments: { id: first, offset, limit: 400 } }]);
 	}
 });
+
+test('simple instructions send only approved subjects and deliver verified evidence in derived mode', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	assert.equal(await fx.submit(fx.event('Check the deployment workflow')), undefined);
+	assert.deepEqual(fx.calls, []);
+	repository.topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+
+	for (const [prompt, query] of [
+		['Check the deployment workflow', 'deployment workflow'],
+		['Review the migration plan', 'migration plan'],
+		['Update the pricing page', 'pricing page'],
+		['Check the navigation', 'navigation']
+	]) {
+		const excerpt = `Use the blue fixture for ${query}.`;
+		fx.records[first] = record(first, atlas, excerpt);
+		const before = fx.calls.length;
+		assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [{ type: 'notes', id: first, excerpt }]);
+		assert.deepEqual(fx.calls.slice(before), [
+			{ name: 'search_knowledge', arguments: { query, project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+			{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }
+		]);
+	}
+	const count = fx.calls.length;
+	for (const prompt of [
+		'What is the pricing page?', 'Check the deployment workflow for Atlas',
+		'Update the pricing page and navigation', 'Update the pricing page, navigation',
+		'Review the migration plan in production', 'Review the migration plan in Qqq',
+		'Check the Billing workflow', 'Check the confidential deployment workflow'
+	]) assert.equal(await fx.submit(fx.event(prompt)), undefined, prompt);
+	assert.equal(await fx.submit(fx.event('Proceed')), undefined);
+	assert.equal(fx.calls.length, count);
+});
+
+test('shared derived recall requires opt-in, no default, and one configured prefix per new task', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	repository.topicMode = 'derived';
+	delete repository.defaultProject;
+	repository.projects = { helpmonks: { id: atlas }, razuna: { id: beacon } };
+	const pricing = fx.event('Helpmonks: update the pricing page');
+	const navigation = fx.event('For Razuna, review the navigation');
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	writeJson(fx.configPath, fx.config);
+	assert.equal(await fx.submit(pricing), undefined);
+	assert.equal(await fx.submit(navigation), undefined);
+	repository.shared = true;
+	repository.defaultProject = 'helpmonks';
+	writeJson(fx.configPath, fx.config);
+	assert.equal(await fx.submit(pricing), undefined);
+	delete repository.defaultProject;
+	writeJson(fx.configPath, fx.config);
+	assert.deepEqual(fx.calls, []);
+
+	fx.records[second] = record(second, beacon, 'Navigation: Use the green fixture.');
+	const expectEvidence = async (event, query, projectId, id) => {
+		const before = fx.calls.length;
+		assert.deepEqual(delivered(await fx.submit(event)), [{ type: 'notes', id, excerpt: fx.records[id].text_content }]);
+		assert.deepEqual(fx.calls.slice(before).map(({ arguments: args }) => args), [
+			{ query, project_id: projectId, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 },
+			{ id, offset: 0, limit: 400 }
+		]);
+	};
+	fx.records[first] = record(first, atlas, 'Release cadence: Use the blue fixture.');
+	await expectEvidence(fx.event('Helpmonks: what is our release cadence?'), 'release cadence', atlas, first);
+	fx.records[first] = record(first, atlas, 'Pricing page: Use the blue fixture.');
+	await expectEvidence(pricing, 'pricing page', atlas, first);
+	await expectEvidence(navigation, 'navigation', beacon, second);
+	await expectEvidence(fx.event('Proceed'), 'navigation', beacon, second);
+	await expectEvidence(compact, 'navigation', beacon, second);
+	assert.equal(await fx.submit(compact), undefined);
+
+	for (const prompt of [
+		'Update the pricing page', 'Helpmonks or Razuna: check the deployment workflow',
+		'Helpmonks: Razuna: check the navigation', 'For Unknown, review the navigation',
+		'Helpmonks: update the pricing page and navigation', 'Helpmonks: what about backup and release?',
+		'Helpmonks: review the unlisted material', 'Helpmonks: Proceed'
+	]) {
+		await expectEvidence(fx.event(navigation.prompt), 'navigation', beacon, second);
+		const count = fx.calls.length;
+		for (const rejected of [fx.event(prompt), fx.event('Proceed'), compact, fx.event('Check the navigation')]) {
+			assert.equal(await fx.submit(rejected), undefined, rejected.prompt);
+		}
+		assert.equal(fx.calls.length, count);
+	}
+});
+
+test('recognized replays cannot borrow a later topic and repeated refusals still clear in-flight recall', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	repository.topicMode = 'derived';
+	repository.shared = true;
+	delete repository.defaultProject;
+	writeJson(fx.configPath, fx.config);
+	fx.records[first] = record(first, atlas, 'Navigation: Use the blue fixture.');
+	fx.records[second] = record(second, beacon, 'Pricing page: Use the green fixture.');
+
+	const proceed = fx.event('Proceed');
+	const blocked = fx.event('Check the navigation');
+	const refusal = fx.event('Can you answer with memory turned off?');
+	const initial = fx.event('Atlas: check the navigation');
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	for (const event of [proceed, blocked, refusal]) assert.equal(await fx.submit(event), undefined);
+	assert.equal(delivered(await fx.submit(initial))[0].id, first);
+	assert.equal(await fx.submit(proceed), undefined);
+	assert.equal(await fx.submit(blocked), undefined);
+	assert.equal(delivered(await fx.submit(compact))[0].id, first);
+	assert.equal(fx.calls.length, 4);
+
+	const pending = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	fx.handle(() => {
+		started.resolve();
+		return pending.promise;
+	});
+	const steered = { ...initial, prompt: 'Beacon: update the pricing page' };
+	const late = fx.submit(steered);
+	await started.promise;
+	assert.equal(await fx.submit(initial), undefined);
+	assert.equal(await fx.submit(refusal), undefined);
+	pending.resolve(reply({ notes: { hits: [hit(second, beacon, 'pricing page')] } }));
+	assert.equal(await late, undefined);
+	assert.equal(await fx.submit(steered), undefined);
+	assert.equal(await fx.submit(fx.event('Proceed')), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 5);
+});

@@ -275,18 +275,20 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 			}
 			// Skip events from hosts that do expose attachments or multi-part input.
 			const multipart = event.attachments?.length || event.images?.length || event.items?.length;
-			const selection = choose(multipart ? undefined : event.prompt, repository, prior);
+			const { replayable, ...selection } = choose(multipart ? undefined : event.prompt, repository, prior);
 			const recent = (previous?.recent ?? []).filter(([, expires]) => expires > now);
 			let search = false;
 			let key;
-			if (selection.topic) {
-				// An exact replay leaves state alone. New steering still changes scope even when the search is deduplicated.
-				key = hash(JSON.stringify([binding, event.turn_id, selection.scope, selection.topic]));
+			if (selection.topic || replayable) {
+				// Remember recognized instructions and follow-ups even when they lack a usable scope.
 				const replay = hash(JSON.stringify([binding, event.turn_id, event.prompt]));
 				if (recent.some(([, , seen]) => seen === replay)) return;
-				search = !recent.some(([seen]) => seen === key);
-				recent.push([key, now + lifetime, replay]);
-				if (!search && prior?.key === key) return { state: { ...prior, expires: now + lifetime, recent: recent.slice(-32) } };
+				if (selection.topic) {
+					key = hash(JSON.stringify([binding, event.turn_id, selection.scope, selection.topic]));
+					search = !recent.some(([seen]) => seen === key);
+				}
+				recent.push([key ?? null, now + lifetime, replay]);
+				if (key && !search && prior?.key === key) return { state: { ...prior, expires: now + lifetime, recent: recent.slice(-32) } };
 			}
 			const attempt = randomUUID();
 			const state = { binding, attempt, key, expires: now + lifetime, recent: recent.slice(-32), ...selection };

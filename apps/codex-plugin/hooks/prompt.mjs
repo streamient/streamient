@@ -2,9 +2,11 @@ const id = /^[a-f0-9]{24}$/;
 const alias = /^[a-z][a-z-]{0,31}$/;
 const topicPhrase = /^[a-z][a-z-]{1,23}( [a-z][a-z-]{1,23}){0,2}$/;
 const streamientCodexPlugin = /\bStreamient (Codex plugins?)\b/gi;
-const followUp = /^(?:why(?: that choice)?|how so|what about that|what did we decide|what was (?:the|our) decision|tell me more|please elaborate|and why|continue|go on)[?.!]?$/i;
+const followUp = /^(?:why(?: that choice)?|how so|what about that|what did we decide|what was (?:the|our) decision|tell me more|please elaborate|and why|continue|go on|proceed)[?.!]?$/i;
+const instruction = /^(?:check|review|update) (?:the )?([a-z-]+(?: [a-z-]+){0,2})[.!]?$/i;
+const instructionPhrases = new Set(['migration plan', 'pricing page', 'navigation']);
 const sensitive = /\b(?:no[- ](?:memory|streamient|recall|lookup|search|mcp|saved context)|memory off|opt out|off the record|forget|ignore|without|do not|don['’]t|never|private|confidential|sensitive|secrets?|credentials?|passwords?|tokens?|api key|customer|patient|medical|ssn|credit card|passport|personal data|salary|attachments?|transcripts?)\b/i;
-const refusal = /\b(?:(?:skip|avoid|disable|bypass|stop|turn off|exclude|omit|refrain from|no need to)\b[^.!?]*\b(?:memory|streamient|recall|lookup|search|mcp|saved context|prior context)\b|(?:memory|streamient|recall|lookup|search|mcp)\s+(?:is\s+)?(?:off|disabled|unnecessary|not (?:needed|required))\b|(?:this chat|this prompt|this message|current context)\s+(?:only|alone)\b|(?:use|answer from|rely on) only (?:this|the current) (?:chat|prompt|message|context)\b)/i;
+const refusal = /\b(?:(?:skip|avoid|disable|bypass|stop|turn off|exclude|omit|refrain from|no need to)\b[^.!?]*\b(?:memory|streamient|recall|lookup|search|mcp|saved context|prior context)\b|(?:memory|streamient|recall|lookup|search|mcp)\s+(?:is\s+)?(?:(?:turned |switched )?off|disabled|unnecessary|not (?:needed|required))\b|(?:this chat|this prompt|this message|current context)\s+(?:only|alone)\b|(?:use|answer from|rely on) only (?:this|the current) (?:chat|prompt|message|context)\b)/i;
 
 const questionStart = /^(?:what|when|why|how|which|where|do|does|did|is|are|can|could|should|have|has|will|would|were|was) /i;
 const qualifiers = 'production staging development testing practice general';
@@ -32,36 +34,55 @@ function derive(prompt) {
 	if (terms.length && terms.length <= 3 && terms.every(word => subjects.has(word))) return terms.join(' ');
 }
 
+function deriveInstruction(prompt) {
+	const phrase = instruction.exec(prompt)?.[1];
+	if (!phrase) return;
+	if (instructionPhrases.has(phrase)) return phrase;
+	const terms = [...new Set(phrase.split(' ').map(stem))];
+	if (terms.every(term => subjects.has(term))) return terms.join(' ');
+}
+
 export function choose(prompt, repository, retained) {
-	const blocked = retained?.scope !== undefined && retained.scope !== repository.defaultProject ? { scope: null } : {};
-	if (typeof prompt !== 'string' || prompt.length > 240 || !/^[a-z ,.?!'-]{2,240}$/i.test(prompt) ||
+	const shared = repository.shared === true;
+	const blocked = shared || (retained?.scope !== undefined && retained.scope !== repository.defaultProject) ? { scope: null } : {};
+	if (typeof prompt !== 'string' || prompt.length > 240 || !/^[a-z ,.?!:'-]{2,240}$/i.test(prompt) ||
 		sensitive.test(prompt) || refusal.test(prompt)) return blocked;
+
+	const mode = repository.topicMode ?? 'configured';
+	const derived = mode === 'derived';
+	if (mode !== 'configured' && !derived) return blocked;
+	if (shared ? !derived || repository.defaultProject !== undefined : repository.defaultProject === undefined) return blocked;
 
 	prompt = prompt.trim();
 	const projects = repository.projects ?? {};
-	const explicit = /^(?:in|regarding|for) ([a-z-]+), +/i.exec(prompt);
+	const explicit = (shared && /^([a-z-]+): +/i.exec(prompt)) || /^(?:in|regarding|for) ([a-z-]+), +/i.exec(prompt);
 	if (explicit) prompt = prompt.slice(explicit[0].length);
-	const scope = explicit ? explicit[1].toLowerCase() : retained?.scope === null ? null : retained?.scope ?? repository.defaultProject;
-	if (!alias.test(scope ?? '') || !Object.hasOwn(projects, scope) || !id.test(projects[scope]?.id ?? '')) return blocked;
-	const mode = repository.topicMode ?? 'configured';
-	if (mode !== 'configured' && mode !== 'derived') return blocked;
-	const derived = mode === 'derived';
-	if (derived && scope === 'streamient') prompt = prompt.replace(streamientCodexPlugin, '$1');
-	if (/^(?:in|regarding|for)\b/i.test(prompt) || /\b(?:regarding|projects?|workspaces?|accounts?|switch to|across|both|scope)\b/i.test(prompt) ||
+	const continuing = followUp.test(prompt);
+	const inherited = retained?.scope === undefined ? repository.defaultProject : retained.scope;
+	const scope = explicit ? explicit[1].toLowerCase() : !shared || continuing ? inherited : undefined;
+	if (derived && scope === 'streamient' && questionStart.test(prompt)) prompt = prompt.replace(streamientCodexPlugin, '$1');
+	if (prompt.includes(':') || /^(?:in|regarding|for)\b/i.test(prompt) || /\b(?:regarding|projects?|workspaces?|accounts?|switch to|across|both|scope)\b/i.test(prompt) ||
+		(shared && !continuing && /,|\b(?:and|or)\b/i.test(prompt)) ||
 		words(prompt).some(word => Object.hasOwn(projects, word))) return blocked;
 
+	const action = derived && deriveInstruction(prompt);
+	const replayable = Boolean(action || continuing);
+	if (!alias.test(scope ?? '') || !Object.hasOwn(projects, scope) || !id.test(projects[scope]?.id ?? '')) {
+		return explicit ? blocked : { ...blocked, replayable };
+	}
 	const project = projects[scope];
 	const selection = { scope, projectId: project.id };
+	const missed = shared || explicit ? blocked : selection;
 	const normalized = words(prompt).join(' ');
 	const topics = Array.isArray(project.topics) ? project.topics.filter(value => typeof value === 'string' && topicPhrase.test(value)) : [];
-	if (followUp.test(prompt)) {
+	if (continuing) {
 		if (retained?.scope === scope && retained.topic && (derived || topics.includes(retained.topic))) return { ...selection, topic: retained.topic, derived };
-		return selection;
+		return { ...missed, replayable };
 	}
-	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return selection;
+	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return missed;
 	const matches = [...new Set(topics.filter(topic => ` ${normalized} `.includes(` ${topic} `)))];
 	const suffix = /\bfor ([a-z-]+)$/.exec(normalized);
 	if (!derived && suffix && !qualifiers.split(' ').includes(suffix[1]) && !matches.includes(suffix[1])) return blocked;
-	const topic = derived ? derive(prompt) : matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
-	return topic ? { ...selection, topic, derived } : selection;
+	const topic = derived ? action || derive(prompt) : matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
+	return topic ? { ...selection, topic, derived } : missed;
 }
