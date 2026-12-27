@@ -15,7 +15,7 @@ You can confirm in another tab and return to your draft. You can save it even if
 
 Confirm your address before inviting teammates, managing security, connecting apps or changing your subscription. If time runs out, Streamient deactivates your login and keeps your workspace data. Request a magic link on the sign-in page to confirm your address and regain access.
 
-If **Settings > Subscription** is open when you confirm, the available plans update automatically. If they fail to load, select **Retry loading subscription**. The workspace owner can start a [7-day Unlimited trial](./billing) without a card.
+If **Settings > Subscription** is open or still loading when you confirm, the available plans update automatically. If they fail to load, select **Retry loading subscription**. The workspace owner can start a [7-day Unlimited trial](./billing) without a card.
 
 Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
 

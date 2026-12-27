@@ -25,7 +25,7 @@ If Streamient reaches a request limit, the progress bar shows how long it will w
 
 If you try to leave while deletion is in progress, Streamient asks whether to continue. This includes using **Back** or **Forward** to return to Settings. If you use either button while the question is open, your answer applies to the last page you chose.
 
-Choose **Keep deleting** to stay on Emails or **Stop and leave** to stop sending more batches. The current batch may still finish. Emails already moved to Trash stay there.
+Choose **Keep deleting** to stay on Emails. If a message could not be moved, it stays selected so you can retry. Choose **Stop and leave** to stop sending more batches. The current batch may still finish. Emails already moved to Trash stay there.
 
 If the connection drops, the last batch may still finish. Check the email list and Trash before you try again.
 

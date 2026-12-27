@@ -181,6 +181,47 @@ it('refreshes only a confirmed browser session and binds its socket to the repla
 	assert.deepEqual({ ...res.body }, { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: ['user', 'host', 'workspace', 'replacement'] });
 });
 
+it('refreshes a pending Subscription response restored by Back after confirmation in another tab', async () => {
+	const app = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+	const pending = Promise.withResolvers();
+	const token = { content: 'old' };
+	const retry = { hidden: true };
+	const panel = { isConnected: true, querySelector: selector => selector === '.retry-subscription' ? retry : {}, replaceChildren(content) { this.content = content; } };
+	const page = { style: {}, querySelectorAll: () => page.innerHTML ? [panel] : [] };
+	const nodes = { 'page-content': page, 'resend-verification': { addEventListener() {} }, 'signup-verification': { remove() { delete nodes['signup-verification']; } } };
+	let focus, loads = 0;
+	const context = {
+		__navigation: null, __user_id: 'u', __host_id: 'h', history: { state: { spaIndex: 0 } },
+		AbortController, AbortSignal, clearTimeout, setTimeout() {},
+		ROUTES: { '/settings/subscription': { partial: '/billing-panel' } },
+		isSettingsPath: () => true, addEventListener(name, fn) { if (name === 'focus') focus = fn; }, removeEventListener() {},
+		document: {
+			getElementById: id => nodes[id], querySelector: selector => selector.endsWith(' time') ? { dateTime: new Date() } : token,
+			querySelectorAll: page.querySelectorAll, addEventListener() {}, removeEventListener() {},
+		},
+		unmountCurrent() {}, syncLayoutForPath() {}, executeScripts() {}, mountCurrent() {}, makeAvatar: { refresh() {} },
+		DOMParser: class { parseFromString(html) { return { querySelector: () => ({ querySelector: () => null, cloneNode: () => ({ childNodes: [html] }) }) }; } },
+		fetch(url) {
+			if (url === '/api/v1/signup/session') return Response.json({ user_id: 'u', host_id: 'h', csrf_token: 'new' });
+			if (++loads === 1) return pending.promise;
+			return loads === 2 ? new Response('', { status: 503 }) : new Response('Upgrade');
+		},
+	};
+	context.window = context;
+	runInNewContext(app.slice(0, app.indexOf('// (pageshow')) + app.slice(app.indexOf('async function navigateTo('), app.indexOf('window.navigateTo = navigateTo;')) + app.slice(app.indexOf("const resend = document.getElementById('resend-verification')"), app.indexOf('if (!isStreamientDemoMode()) initMobileBetaModal()')), context);
+	const back = context.navigateTo('/settings/subscription', { popstate: true });
+	focus();
+	await token.signupRefresh;
+	assert.equal(token.content, 'new');
+	pending.resolve(new Response('Confirm email'));
+	await back;
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(retry.hidden, false);
+	await retry.onclick();
+	assert.equal(panel.content, 'Upgrade');
+	assert.equal(loads, 3);
+});
+
 it('keeps the original editor open on confirmation elsewhere and waits for the matching session before saving', async () => {
 	const app = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
 	const csrf = readFileSync(new URL('../public/js/csrf.js', import.meta.url), 'utf8');

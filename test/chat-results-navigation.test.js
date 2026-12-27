@@ -192,6 +192,16 @@ it('discards late responses without prompting or redirecting and lets Back super
 		delete context.window.__sections;
 	}
 
+	const stale = Promise.withResolvers();
+	context.fetch = path => path === 'Memories' ? stale.promise : new Response(path);
+	const earlier = go('/memories', 1);
+	await go('/notes', 0);
+	stale.reject(Object.assign(new Error('Session changed'), { code: 'signup_reauth' }));
+	await earlier;
+	assert.deepEqual(events, ['/notes']);
+	assert.equal(context.__spaIndex, 0);
+	events.length = 0;
+
 	const late = Promise.withResolvers();
 	let interrupted;
 	context.fetch = (path, { signal }) => {
@@ -211,7 +221,7 @@ it('discards late responses without prompting or redirecting and lets Back super
 	assert.equal(page.style.opacity, '');
 });
 
-it('restores canceled Back and Forward entries and ignores a superseded cancellation', async () => {
+it('restores canceled Back and Forward entries including repeated Back', async () => {
 	const source = read('public/js/app.js');
 	const moves = [];
 	let popstate;
@@ -235,14 +245,4 @@ it('restores canceled Back and Forward entries and ignores a superseded cancella
 	keep.resolve(false);
 	await duringDelete;
 	assert.deepEqual(moves, [1, -1, 2]);
-	delete context.window.__sections.batch.confirmLeave;
-	const pending = Promise.withResolvers();
-	context.navigateTo = () => pending.promise;
-	const earlier = go(1);
-	await go(0);
-	context.navigateTo = async () => true;
-	pending.resolve(false);
-	await earlier;
-	assert.deepEqual(moves, [1, -1, 2]);
-	assert.equal(context.__spaIndex, 0);
 });

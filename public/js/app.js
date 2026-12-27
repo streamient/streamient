@@ -929,6 +929,8 @@ async function navigateTo(path, opts) {
 
 		executeScripts(pageContent);
 		mountCurrent(path);
+		// Back can restore a pending Subscription response after another tab confirmed.
+		if (route.refreshBilling) void route.refreshBilling(pageContent);
 
 		document.title = route.title + ' — Streamient';
 
@@ -967,8 +969,8 @@ window.addEventListener('popstate', async function (e) {
 			const moved = await navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
 			const latest = history.state;
 			if (!latest?.spaPath || latest.spaIndex === __spaIndex) return;
-			// Keep deleting applies to every entry crossed while the prompt was open.
-			if (moved === false && (latest.spaIndex === state.spaIndex || window.__sections?.batch?.confirmLeave)) return history.go(latest.spaIndex == null ? 1 : __spaIndex - latest.spaIndex);
+			// Keep deleting still applies if the final batch has already removed its guard.
+			if (moved === false) return history.go(latest.spaIndex == null ? 1 : __spaIndex - latest.spaIndex);
 			if (latest.spaIndex === state.spaIndex) {
 				__spaIndex = state.spaIndex || 0;
 				return;
@@ -1078,8 +1080,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 		deadline.textContent = expires.toLocaleString();
 		const banner = document.getElementById('signup-verification');
 		const token = document.querySelector('meta[name="csrf-token"]');
-		const refreshBilling = async () => {
-			const panels = [...document.querySelectorAll('.subscription-panel')].filter(panel => !panel.inert && panel.querySelector('.subscription-confirmation'));
+		const refreshBilling = async (root = document) => {
+			const panels = [...root.querySelectorAll('.subscription-panel')].filter(panel => !panel.inert && panel.querySelector('.subscription-confirmation'));
 			if (!panels.length) return;
 			for (const panel of panels) {
 				panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Loading your subscription…';
@@ -1100,7 +1102,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 					if (!retry) continue;
 					panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Could not load your subscription.';
 					retry.hidden = false;
-					retry.onclick = refreshBilling;
+					retry.onclick = () => refreshBilling(root);
 				}
 			}
 		};
@@ -1120,6 +1122,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 			window.removeEventListener('focus', checkSession);
 			document.removeEventListener('visibilitychange', checkSession);
 			banner.remove();
+			ROUTES['/settings/subscription'].refreshBilling = refreshBilling;
 			void refreshBilling();
 		};
 		const checkSession = () => {
