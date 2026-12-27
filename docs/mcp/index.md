@@ -67,6 +67,7 @@ Streamient MCP works with any MCP-compatible client, including:
 - **[Setup & Authentication](./setup)** — connect your client with OAuth or a token
 - **[Tools](./tools)** — the full reference for all 46 tools
 - **[Streamient CLI](/cli/)** — shell, script, CI, and coding-agent access
+- **[Codex Desktop](./codex-desktop)** — local plugin for scoped retrieval and approved saves
 - **[Claude Code](./claude-code)** — hooks for automatic search-before-work and store-after-work
 - **[Cursor (IDE)](./cursor-ide)** — global User Rules and project rules
 - **[Agent configuration](./agents)** — the `AGENTS.md` / `CLAUDE.md` template

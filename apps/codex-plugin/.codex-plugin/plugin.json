@@ -1,0 +1,15 @@
+{
+	"name": "streamient",
+	"version": "0.1.0",
+	"description": "Project-scoped Streamient memory for local Codex sessions.",
+	"skills": "./skills/",
+	"hooks": "./hooks/hooks.json",
+	"mcpServers": "./.mcp.json",
+	"interface": {
+		"displayName": "Streamient",
+		"developerName": "Streamient",
+		"category": "Productivity",
+		"shortDescription": "Retrieve project memory and save approved decisions.",
+		"capabilities": ["Read", "Write"]
+	}
+}

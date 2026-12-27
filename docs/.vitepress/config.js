@@ -149,6 +149,7 @@ export default defineConfig({
                         { text: 'Tools', link: '/mcp/tools' },
                         { text: 'Agent Configuration', link: '/mcp/agents' },
                         { text: 'Retrieval Evaluation', link: '/mcp/retrieval-evaluation' },
+                        { text: 'Codex Desktop', link: '/mcp/codex-desktop' },
                         { text: 'Claude Code', link: '/mcp/claude-code' },
                         { text: 'Cursor (IDE)', link: '/mcp/cursor-ide' },
                     ],

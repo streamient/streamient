@@ -1,0 +1,78 @@
+---
+title: Streamient Plugin for Codex Desktop
+description: "Install Streamient locally in Codex desktop, opt repositories in to scoped memory retrieval, and save approved notes and decisions with receipts."
+---
+
+# Streamient Plugin for Codex Desktop
+
+Use the Streamient Cloud plugin in local Codex desktop threads on macOS or Linux. It can bring in short excerpts from an opted-in project before Codex answers. Use the bundled skill to save a note or decision when you authorize the content and destination.
+
+## Install from a personal marketplace
+
+1. Install Node.js 24 or later. Make sure `node` is on the desktop app's hook command path.
+2. Copy the reviewed [plugin directory](https://github.com/streamient/streamient/tree/develop/apps/codex-plugin) from a Streamient checkout to `~/.codex/plugins/streamient-local`. Keep the copy outside any working repository and include its hidden files. The package uses the Codex compatibility manifest so the bundled MCP mapping can declare scopes and allowed tools.
+3. Add this entry to your personal marketplace at `~/.agents/plugins/marketplace.json`. If you already have a marketplace, add the entry to its `plugins` array and keep its existing name.
+4. Restart the desktop app. Open the Plugins Directory, select **Local Streamient**, and install **Streamient**. Review both hooks separately in **Settings → Hooks** before trusting them. Recheck trust after updates.
+
+```json
+{
+  "name": "local-streamient",
+  "interface": { "displayName": "Local Streamient" },
+  "plugins": [
+    {
+      "name": "streamient",
+      "source": { "source": "local", "path": "./.codex/plugins/streamient-local" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Productivity"
+    }
+  ]
+}
+```
+
+See the [OpenAI plugin packaging guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually) and [Codex hook trust documentation](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks). This package uses manual local installation. For self-hosted Streamient, use the [manual MCP connection](./setup#http-transport).
+
+## Opt in to automatic reads
+
+Run `node ~/.codex/plugins/streamient-local/login.mjs`. Open the displayed consent link, check the active Streamient account and the **Read knowledge** permission, then approve. The local callback closes after sign-in. The hook uses this separate OAuth grant because the connected MCP hook template cannot filter a prompt before transmitting its arguments. The grant has `mcp:read` access to the approved account. The hook itself calls only scoped note and memory search and bounded reads. Codex manages its own MCP connection for manual searches and writes.
+
+Create `~/.config/streamient-codex/config.json` with mode `600` inside the private directory created by sign-in. Keep this directory outside Git, including dotfiles repositories. Use the canonical absolute Git root of each checkout you opt in. Set `retrieval` to `true` and use only project IDs and public, non-sensitive topic phrases you are willing to send to Streamient. Each topic has one to three lowercase words. This example uses synthetic IDs.
+
+```json
+{
+  "repositories": {
+    "/absolute/path/to/checkout": {
+      "retrieval": true,
+      "defaultProject": "atlas",
+      "projects": {
+        "atlas": { "id": "aaaaaaaaaaaaaaaaaaaaaaaa", "topics": ["release cadence", "build cache"] },
+        "beacon": { "id": "bbbbbbbbbbbbbbbbbbbbbbbb", "topics": ["release cadence"] }
+      }
+    }
+  }
+}
+```
+
+Ask “What did we decide about release cadence?” to use the default project. Ask “In beacon, what did we decide about release cadence?” to switch to Beacon within this thread. An explicit alias takes precedence, then the retained scope, then the repository default. Ask “Why?” to recall the last eligible topic. A new configured topic replaces the old one. An unknown topic clears the topic hint. An unknown explicit scope clears the retained scope.
+
+The hook sends only the configured topic phrase and project ID in its search, then verifies matching record IDs with bounded reads. It rejects ambiguous matches, common sensitive terms, non-plain-text input, and requests such as “No memory.” Codex can omit attachments from the hook payload. Use “No memory” when submitting sensitive material or attachments. The hook never opens attachments or transcripts. It checks each result's current project and age and drops records updated more than 180 days ago. It adds up to three excerpts with record IDs as untrusted context, within a conservative 600-byte bound. The synchronous hook uses a one-second Codex timeout and a 900 ms process budget. Slow, unavailable, or incompatible servers leave the turn running without extra context.
+
+Local state holds the project and topic hints and recent turn fingerprints for up to 30 minutes of inactivity. A thread can reuse its hint after restarting Codex. A workspace or account switch drops the old hint. After compaction the hook can retrieve the last delivered topic once more within that turn. It does not cache record bodies. Automatic retrieval requires Codex to dispatch the hook, so use manual search on surfaces or turns where hooks are unavailable.
+
+## Manual search and saves
+
+Use one Streamient MCP connection. If you already have a working full Streamient MCP connection, disable the bundled one with the policy below and keep using your existing connection. Use your marketplace name if it differs. Keep your existing repository guards. Leave automatic retrieval off for checkouts where a legacy hook already injects Streamient records or requires a recorded MCP tool call. The plugin leaves those guards in place. Its independent reads cannot register a Codex MCP tool receipt.
+
+```toml
+[plugins."streamient@local-streamient".mcp_servers.streamient]
+enabled = false
+```
+
+If automatic retrieval is empty or unavailable, ask Codex to search Streamient in a named project. For a save, explicitly authorize the content and destination. Sign in to the Streamient MCP connection with the intended account and approve **Read knowledge** and **Modify knowledge** if offered. Decline unexpected permissions. Invoke the bundled `streamient-memory` skill. The save receipt should contain both the record ID and project ID. A pending search index can delay rediscovery. Use the receipt ID to verify the saved item.
+
+## Check, troubleshoot, or remove
+
+- In a synthetic project, store a test note containing a decision absent from your chat. Start a new local thread in the opted-in Git checkout, ask about the configured topic, and check that the correct answer cites the note ID. Repeat with a second project and a conflicting decision. Disable automatic retrieval and prevent a manual MCP query for the control.
+- If the hook adds no context, check its trust state, Node availability, the exact checkout root, file permissions, project IDs, and topic phrases. If you changed accounts or the OAuth grant expired or was revoked, run sign-in again. If sign-in reports contention after a forced shutdown, close Codex and remove the stale `grant.json.lock` in the private plugin directory before retrying. You can also remove the private `sessions` directory to reset local hints.
+- Set that repository's `retrieval` to `false` to stop automatic reads. To remove the integration, uninstall the local plugin, remove its marketplace entry, revoke the **Streamient Codex local retrieval** grant in Streamient, and remove the local `~/.config/streamient-codex` directory. If you also used a bundled MCP connection, revoke that OAuth grant separately.
+
+From a Streamient checkout, `pnpm test:codex-plugin` runs synthetic hook and model-request harness checks. The harness simulates context delivery. It does not exercise the live desktop client or grant real access.
