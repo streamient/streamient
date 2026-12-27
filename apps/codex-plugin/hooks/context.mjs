@@ -13,6 +13,7 @@ const eventId = /^[\w-]{1,100}$/;
 const inputLimit = 32768;
 const envelopeLimit = 65536;
 const excerptLimit = 105;
+const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const collections = { notes: 'read_note', memory: 'read_memory' };
 
 function updateState(path, action) {
@@ -105,8 +106,7 @@ function relevance(topic, derived) {
 					best = { index, count: seen.size, span };
 				}
 			}
-			// Give the decision after a multi-term match the full remaining space.
-			if (best) return { index: best.index, prefixBytes: best.count > 1 ? 0 : 24 };
+			return best;
 		},
 		enough: text => new Set(matches(text).map(match => match.term)).size >= minimum
 	};
@@ -115,9 +115,28 @@ function relevance(topic, derived) {
 function snippet(text, { anchor }) {
 	const match = anchor(text);
 	if (!match || match.index < 0) return;
-	const { index, prefixBytes } = match;
-	const prefix = text.slice(Math.max(0, index - prefixBytes), index);
-	const start = Buffer.byteLength(prefix) <= prefixBytes ? index - prefix.length : index;
+	const { index, prefixBytes, span } = match;
+	let start = index;
+	if (span) {
+		let end = text.length;
+		for (const { index: boundary } of sentences.segment(text)) {
+			if (boundary <= index) start = boundary;
+			else if (Buffer.byteLength(text.slice(index, boundary)) >= span) {
+				end = boundary;
+				break;
+			}
+		}
+		// Use only the space left after the match and its continuation for preceding text.
+		let bytes = Buffer.byteLength(text.slice(start, end).trimEnd());
+		for (const character of text.slice(start, index)) {
+			if (bytes <= excerptLimit) break;
+			bytes -= Buffer.byteLength(character);
+			start += character.length;
+		}
+	} else {
+		const prefix = text.slice(Math.max(0, index - prefixBytes), index);
+		if (Buffer.byteLength(prefix) <= prefixBytes) start -= prefix.length;
+	}
 	let excerpt = '';
 	for (const character of text.slice(start)) {
 		if (Buffer.byteLength(excerpt + character) > excerptLimit) break;

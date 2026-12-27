@@ -691,3 +691,46 @@ test('derived evidence centers the strongest local subject match and delivers th
 		assert.deepEqual(fx.calls[before + 1].arguments, { id: first, offset: 0, limit: 400 });
 	}
 });
+
+for (const [prompt, decision, recordId] of [
+	['What is our release cadence in production?', 'Every Friday is our release cadence.', first],
+	['What is our backup retention policy?', 'Thirty days is our backup retention.', second]
+]) {
+	test(`derived evidence keeps the decision before the subject for ${prompt}`, async t => {
+		const fx = fixture(t);
+		fx.config.repositories[fx.cwd].topicMode = 'derived';
+		writeJson(fx.configPath, fx.config);
+		fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+			? reply({ notes: { hits: [hit(recordId, atlas, decision)] } })
+			: reply(fx.records[args.id]));
+		for (const intro of ['', 'The venue has spare chairs. ']) {
+			fx.records[recordId] = record(recordId, atlas, `${intro}${decision}`);
+			const output = await fx.submit(fx.event(prompt));
+			assert.deepEqual(delivered(output), [{ type: 'notes', id: recordId, excerpt: decision }]);
+			const request = JSON.stringify(modelRequest(prompt, [], output));
+			const withheld = JSON.stringify(modelRequest(prompt, [], output, false));
+			assert.ok(request.includes(decision) && request.includes(recordId));
+			assert.ok(!withheld.includes(decision) && !withheld.includes(recordId));
+		}
+	});
+}
+
+test('overlong derived evidence keeps the matched terms and uses the remaining UTF-8 bytes for the answer', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const prompt = 'What is our release cadence in production?';
+	const intro = 'After discussing the dates and reviewing the calendar, we agreed that '.repeat(2);
+	const subject = `Release ${'🎉'.repeat(20)} cadence`;
+	for (const [text, expected] of [
+		['The venue has spare chairs. Release cadence. Ship every Friday.', 'Release cadence. Ship every Friday.'],
+		[`${intro}release cadence is every Friday.`, 'release cadence is every Friday.'],
+		[`${subject}: ${'🎉'.repeat(20)}.`, `${subject}: 🎉`]
+	]) {
+		fx.records[first] = record(first, atlas, text);
+		const [{ excerpt }] = delivered(await fx.submit(fx.event(prompt)));
+		assert.equal(excerpt.slice(-expected.length), expected);
+		assert.ok(excerpt.isWellFormed());
+		assert.ok(Buffer.byteLength(excerpt) <= 105);
+	}
+});
