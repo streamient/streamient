@@ -24,6 +24,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	before(async () => {
 		api = createMockApi({
 			get: async (path) => {
+				if (path.startsWith('/decisions/')) return { decision: { version: 1 } };
 				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true') return { note: FIXTURES.note };
 				if (path === '/notes/507f1f77bcf86cd799439022?mcp=true&include_markdown=true') return { note: { ...FIXTURES.note, markdown_content: '---\ntitle: Original\n---\nBody' } };
 				if (path === '/git-repos/507f1f77bcf86cd799439066/status') return { status: 'idle', id: '507f1f77bcf86cd799439066' };
@@ -33,13 +34,14 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 				return {};
 			},
 			post: async (path, body) => {
+				if (path.startsWith('/decisions/')) return { decision: { version: 2 } };
 				if (path === '/memories?mcp=compact') return { memory: { ...FIXTURES.memory, title: body.title, content: body.content } };
 				if (path === '/search/knowledge') return { results: { notes: { hits: [{ id: '507f1f77bcf86cd799439022', title: 'Release decision' }], found: 4, page: 1 } }, next_cursor: 'next-results' };
 				if (path.endsWith('/git-repos')) return { repo: { _id: '507f1f77bcf86cd799439066', repo_url: body.repo_url } };
 				return {};
 			},
 			delete: async () => ({}),
-			put: async (_path, body) => ({ note: { ...FIXTURES.note, ...body } }),
+			put: async (path, body) => path.startsWith('/decisions/') ? { decision: { version: 1 } } : { note: { ...FIXTURES.note, ...body } },
 		});
 		server = await startTestServer(api, { authorize: (req) => req.headers.authorization === 'Token valid-cli-token' });
 	});
@@ -59,7 +61,7 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 	it('discovers the full catalog and runs note, memory, search, graph, and Git commands', async () => {
 		const tools = await run(['tools', 'list']);
 		assert.equal(tools.code, EXIT_CODES.SUCCESS);
-		assert.equal(JSON.parse(tools.stdout).length, 46);
+		assert.equal(JSON.parse(tools.stdout).length, 50);
 
 		const note = await run(['notes', 'read', '507f1f77bcf86cd799439022']);
 		assert.equal(note.code, EXIT_CODES.SUCCESS);
@@ -85,6 +87,43 @@ describe('Streamient CLI over Streamable HTTP MCP', () => {
 		const status = await run(['git', 'status', '507f1f77bcf86cd799439066']);
 		assert.equal(status.code, EXIT_CODES.SUCCESS);
 		assert.deepEqual(JSON.parse(status.stdout), { status: 'idle', id: '507f1f77bcf86cd799439066' });
+	});
+
+	it('runs scoped decision aliases and requires confirmation and versions for writes', async () => {
+		const key = 'release-choice';
+		const projectId = '507f1f77bcf86cd799439099';
+		const scope = `project_id=${projectId}`;
+		const set = ['decisions', 'set', key, '--project-id', projectId, '--title', 'Release choice', '--content', 'Ship the CLI'];
+		const revoke = ['decisions', 'revoke', key, '--project-id', projectId, '--expected-version', '1'];
+		const callCount = api.calls.length;
+
+		const missingVersion = await run([...set, '--yes']);
+		assert.equal(missingVersion.code, EXIT_CODES.USAGE);
+		assert.match(missingVersion.stderr, /MISSING_REQUIRED_ARGUMENT.*expected_version/);
+
+		set.push('--expected-version', '0');
+		for (const args of [set, revoke]) {
+			const blocked = await run(args);
+			assert.equal(blocked.code, EXIT_CODES.USAGE);
+			assert.match(blocked.stderr, /CONFIRMATION_REQUIRED/);
+		}
+		assert.equal(api.calls.length, callCount);
+
+		const created = await run([...set, '--yes']);
+		assert.equal(created.code, EXIT_CODES.SUCCESS, created.stderr);
+		assert.deepEqual(api.lastCall, { method: 'PUT', path: `/decisions/${key}?${scope}`, body: { expected_version: 0, title: 'Release choice', content: 'Ship the CLI' } });
+
+		const read = await run(['decisions', 'read', key]);
+		assert.equal(read.code, EXIT_CODES.SUCCESS, read.stderr);
+		assert.equal(api.lastCall.path, `/decisions/${key}?project_id=${FIXTURES.project._id}`);
+
+		const revoked = await run([...revoke, '--yes']);
+		assert.equal(revoked.code, EXIT_CODES.SUCCESS, revoked.stderr);
+		assert.deepEqual(api.lastCall, { method: 'POST', path: `/decisions/${key}/revoke?${scope}`, body: { expected_version: 1 } });
+
+		const history = await run(['decisions', 'read-history', key, '--project-id', projectId, '--offset', '2', '--limit', '5']);
+		assert.equal(history.code, EXIT_CODES.SUCCESS, history.stderr);
+		assert.equal(api.lastCall.path, `/decisions/${key}/history?${scope}&offset=2&limit=5`);
 	});
 
 	it('enforces and then executes destructive and Git confirmation', async () => {

@@ -25,6 +25,16 @@ export const COMMAND_GROUPS = [
 		],
 	},
 	{
+		name: 'decisions',
+		description: 'Set, read, and revoke versioned decisions',
+		commands: [
+			{ name: 'set', tool: 'set_decision', description: 'Declare or replace a decision', positionals: ['key'] },
+			{ name: 'read', tool: 'read_decision', description: 'Read the current decision', positionals: ['key'] },
+			{ name: 'revoke', tool: 'revoke_decision', description: 'Revoke the current decision', positionals: ['key'] },
+			{ name: 'read-history', tool: 'read_decision_history', description: 'Read the decision history', positionals: ['key'] },
+		],
+	},
+	{
 		name: 'knowledge',
 		description: 'Search all knowledge or use Streamient chat',
 		commands: [
