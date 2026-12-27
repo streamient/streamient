@@ -1414,3 +1414,176 @@ test('recognized replays cannot borrow a later topic and repeated refusals still
 	assert.equal(await fx.submit(compact), undefined);
 	assert.equal(fx.calls.length, 5);
 });
+
+test('named multi-project resume and compaction direct the model to scoped MCP without any hook request', async t => {
+	const fx = fixture(t);
+	const prompt = 'Continue the Helpmonks and Razuna migration';
+	const event = fx.event(prompt, { session_id: 'isolated-resume-thread' });
+	const compact = fx.event(null, { session_id: event.session_id, hook_event_name: 'SessionStart', source: 'compact' });
+	const output = await fx.submit(event);
+	const { additionalContext } = output.hookSpecificOutput;
+	assert.match(additionalContext, /each explicitly named project separately/);
+	assert.match(additionalContext, /current checkpoint and decisions/);
+	assert.match(additionalContext, /verify live state and approval boundaries/);
+	assert.ok(Buffer.byteLength(additionalContext) <= 600);
+	assert.ok(!additionalContext.includes('Helpmonks') && !additionalContext.includes('Razuna'));
+	assert.deepEqual(modelRequest(prompt, [], output).input.map(item => item.role), ['developer', 'user']);
+	assert.equal((await fx.submit(compact)).hookSpecificOutput.additionalContext, additionalContext);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(await fx.submit(event), undefined);
+
+	await fx.submit(fx.event(prompt, { session_id: event.session_id }));
+	assert.equal(await fx.submit(fx.event('No memory. ' + prompt, { session_id: event.session_id })), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(await fx.submit(fx.event(prompt, { attachments: [{}] })), undefined);
+	assert.equal(await fx.submit(fx.event(prompt, { agent_id: 'hidden-agent' })), undefined);
+	assert.deepEqual(fx.calls, []);
+
+	const plugin = JSON.parse(readFileSync(new URL('../.mcp.json', import.meta.url), 'utf8')).mcpServers.streamient;
+	for (const name of ['list_projects', 'read_checkpoint', 'read_decision', 'set_checkpoint']) assert.ok(plugin.enabled_tools.includes(name));
+	assert.equal(plugin.default_tools_approval_mode, 'prompt');
+});
+
+test('single-project resume preserves configured recall and follow-ups', async t => {
+	const fx = fixture(t);
+	const cache = '3'.repeat(24);
+	fx.records[cache] = record(cache, atlas, 'Build cache: Keep it for two days.');
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [hit(args.query === 'build cache' ? cache : first, atlas, args.query)] } })
+		: reply(fx.records[args.id]));
+	const resume = 'Continue the build cache';
+	const baseline = [];
+	for (const prompt of ['Review the build cache', 'Why?', question]) {
+		baseline.push((await fx.submit(fx.event(prompt, { session_id: 'baseline' }))).hookSpecificOutput.additionalContext);
+	}
+	const baselineCalls = fx.calls.splice(0);
+
+	const resumed = (await fx.submit(fx.event(resume))).hookSpecificOutput.additionalContext;
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	const beforeCompact = fx.calls.length;
+	assert.equal((await fx.submit(compact)).hookSpecificOutput.additionalContext, resumed);
+	assert.equal(await fx.submit(compact), undefined);
+	const compactCalls = fx.calls.splice(beforeCompact);
+	const why = await fx.submit(fx.event('Why?'));
+	const next = await fx.submit(fx.event(question));
+	assert.deepEqual(fx.calls, baselineCalls);
+	assert.deepEqual(compactCalls, baselineCalls.slice(0, 2));
+	assert.match(resumed, /current checkpoint and decisions/);
+	assert.ok(resumed.includes(baseline[0]));
+	assert.ok(Buffer.byteLength(resumed) <= 600);
+	assert.equal(why.hookSpecificOutput.additionalContext, baseline[1]);
+	assert.equal(next.hookSpecificOutput.additionalContext, baseline[2]);
+});
+
+test('an eligible resume keeps the checkpoint hint when scoped recall fails', async t => {
+	const fx = fixture(t);
+	fx.handle(() => new Response(null, { status: 503 }));
+	const output = await fx.submit(fx.event('Continue the build cache'));
+	assert.match(output.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+	assert.deepEqual(fx.calls.map(({ arguments: args }) => args.project_id), [atlas]);
+});
+
+test('a resume with multiple actions preserves scoped recall on later questions', async t => {
+	const fx = fixture(t);
+	fx.handle(() => reply({}));
+	const resume = await fx.submit(fx.event('Continue the build cache and run tests'));
+	assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+	await fx.submit(fx.event('What did we decide about release cadence?'));
+	await fx.submit(fx.event('What about the build cache?'));
+	assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+		['search_knowledge', atlas, 'build cache'],
+		['search_knowledge', atlas, 'release cadence'],
+		['search_knowledge', atlas, 'build cache']
+	]);
+});
+
+test('a configured leading task keeps baseline recall with arbitrary trailing actions', async t => {
+	const fx = fixture(t);
+	fx.handle(() => reply({}));
+	const prompts = ['What did we decide about release cadence?', 'What about the build cache?'];
+	for (const [index, action] of ['run unit tests', 'run all tests', 'reconcile artifacts'].entries()) {
+		const resume = await fx.submit(fx.event(`Continue the build cache and ${action}`, { session_id: `resume-${index}` }));
+		assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+		for (const prompt of prompts) await fx.submit(fx.event(prompt, { session_id: `resume-${index}` }));
+		assert.deepEqual(fx.calls.splice(0).map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+			['search_knowledge', atlas, 'build cache'],
+			['search_knowledge', atlas, 'release cadence'],
+			['search_knowledge', atlas, 'build cache']
+		]);
+	}
+
+	const mixed = await fx.submit(fx.event('Continue the build cache and update beacon'));
+	assert.match(mixed.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+	assert.equal(await fx.submit(fx.event('Continue the build cache and run unit tests without memory')), undefined);
+	assert.deepEqual(fx.calls, []);
+});
+
+test('a resume can recall a configured topic containing a conjunction', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].projects.atlas.topics.push('build and release');
+	writeJson(fx.configPath, fx.config);
+	fx.handle(() => reply({}));
+	await fx.submit(fx.event('Continue the build and release'));
+	assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+		['search_knowledge', atlas, 'build and release']
+	]);
+});
+
+test('a hint-only mixed-project resume blocks recall until explicitly scoped', async t => {
+	for (const mode of ['configured', 'derived']) {
+		for (const task of ['migration', 'build cache']) {
+			await t.test(`${mode}: ${task}`, async t => {
+				const fx = fixture(t);
+				fx.config.repositories[fx.cwd].topicMode = mode;
+				writeJson(fx.configPath, fx.config);
+
+				const resume = await fx.submit(fx.event(`Continue the Helpmonks and Razuna ${task}`));
+				assert.match(resume.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+				assert.equal(await fx.submit(fx.event('Why?')), undefined);
+				const next = await fx.submit(fx.event(question));
+				assert.deepEqual(fx.calls, []);
+				assert.equal(next, undefined);
+
+				assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+				assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id ?? args.id]), [
+					['search_knowledge', beacon], ['read_note', second]
+				]);
+			});
+		}
+	}
+});
+
+test('a mixed-project resume with a matching configured topic never searches the default project', async t => {
+	const fx = fixture(t);
+	const resume = await fx.submit(fx.event('Continue the Helpmonks and Razuna build cache'));
+	assert.match(resume.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+	assert.equal(await fx.submit(fx.event('Why?')), undefined);
+	assert.equal(await fx.submit(fx.event(question)), undefined);
+	assert.deepEqual(fx.calls, []);
+	assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+});
+
+test('a derived leading task preserves baseline follow-up searches without searching on resume', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	fx.handle(() => reply({}));
+	for (const action of ['and run unit tests', 'and run all tests', 'or run unit tests']) {
+		const session = { session_id: action.replaceAll(' ', '-') };
+		const resume = await fx.submit(fx.event(`Continue the build cache ${action}`, session));
+		assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+		assert.deepEqual(fx.calls, []);
+		await fx.submit(fx.event('What did we decide about release cadence?', session));
+		await fx.submit(fx.event('What about the build cache?', session));
+		assert.deepEqual(fx.calls.splice(0).map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+			['search_knowledge', atlas, 'release cadence'],
+			['search_knowledge', atlas, 'build cache']
+		]);
+	}
+
+	const mixed = await fx.submit(fx.event('Continue the build cache and update beacon'));
+	assert.match(mixed.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+	assert.equal(await fx.submit(fx.event(question)), undefined);
+	assert.equal(await fx.submit(fx.event('Continue the build cache and run unit tests without memory')), undefined);
+	assert.deepEqual(fx.calls, []);
+});

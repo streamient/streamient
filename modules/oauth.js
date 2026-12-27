@@ -86,6 +86,7 @@ export const MCP_TOOL_SCOPES = {
 	update_note: ['mcp:read', 'mcp:write'],
 	delete_note: ['mcp:read', 'mcp:write'],
 	store_memory: ['mcp:read', 'mcp:write'],
+	set_checkpoint: ['mcp:read', 'mcp:write'],
 	set_decision: ['mcp:read', 'mcp:write'],
 	revoke_decision: ['mcp:read', 'mcp:write'],
 	update_memory: ['mcp:read', 'mcp:write'],

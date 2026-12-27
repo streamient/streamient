@@ -1,3 +1,4 @@
+import { checkpointTools } from './checkpoints.js';
 import { emailTools } from './emails.js';
 import { gitSyncTools } from './git_sync.js';
 import { graphTools } from './graph.js';
@@ -18,12 +19,14 @@ export function createMcpToolCatalog(api, {
 	defaultProjectId,
 	emailFeatureEnabled = true,
 	gitSyncFeatureEnabled = true,
+	checkpointFeatureEnabled = false,
 	toolProfile = MCP_TOOL_PROFILES.FULL,
 	retrievalVersion = MCP_RETRIEVAL_VERSION,
 } = {}) {
 	const tools = {
 		...noteTools(api, defaultProjectId, retrievalVersion),
 		...memoryTools(api, defaultProjectId, retrievalVersion),
+		...(checkpointFeatureEnabled && toolProfile === MCP_TOOL_PROFILES.FULL ? checkpointTools(api) : {}),
 		...urlTools(api, defaultProjectId, retrievalVersion),
 		...(retrievalVersion >= 1 ? vaultFileTools(api) : {}),
 		...(emailFeatureEnabled ? emailTools(api, defaultProjectId, retrievalVersion) : {}),

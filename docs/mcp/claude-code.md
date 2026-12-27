@@ -1,6 +1,6 @@
 ---
 title: Claude Code and Streamient MCP
-description: "Connect Claude Code to Streamient over MCP, verify a saved decision in a new Codex or Claude session, and add optional reminders for project work."
+description: "Connect Claude Code to Streamient over MCP, resume tasks and verify current decisions across Claude Code and Codex sessions."
 ---
 
 # Claude Code and Streamient MCP
@@ -36,6 +36,16 @@ Start `claude` in the same directory. Open `/mcp`, select **streamient** and aut
 4. Compare the answer and ID with the original. If the answer is missing, check the account, project ID and read access. If `search_knowledge` is missing, check that you connected to `/mcp`, not the restricted ChatGPT app endpoint `/mcp/app`.
 
 This checks a requested lookup. To test automatic recall in Codex, follow the separate [Codex Desktop instructions](./codex-desktop) and ask about a configured topic without requesting a search. The Claude Code setup here uses MCP and optional reminders. It does not install the Codex plugin.
+
+## Resume a task with a checkpoint
+
+Use the same full Streamient MCP connection to pick up a checkpoint from Codex or Claude Code. No additional hook is required.
+
+1. In a synthetic project, ask the coordinator to save a [task checkpoint](./tools#task-checkpoints) with a recognizable title, verified work, an approval boundary, and a next step. Include the key of a test decision if the task relies on one. Verify the receipt's project, key, ID, and version.
+2. Start a fresh session with access to the same project. Ask **Continue the Atlas migration** without supplying IDs. Claude should resolve Atlas, find and read the matching current checkpoint, and read its referenced decisions in Atlas. If the task spans explicitly named projects, Claude should look up each project separately.
+3. Resume or compact the session after changing the test decision. Check that Claude rereads the current version before using it. A revoked choice is historical. Verify the live work and the user's current authorization before acting.
+
+Only the coordinator saves during an authorized milestone, handoff, approval pause, or completion. During read-only planning, a checkpoint write requires explicit checkpoint-only opt-in. Otherwise use a chat handoff. Keep secrets and transcripts out of shared records.
 
 ## Optional session reminder
 
