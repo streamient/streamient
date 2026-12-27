@@ -41,6 +41,10 @@ Streamient sends reminders 3 days and about 24 hours before the trial ends. If y
 
 Only the owner can manage billing in a signed-in browser session. If your plan is managed separately, contact support. Reopening an unfinished checkout reuses the existing payment session.
 
+If your payment takes time to clear, your workspace stays on its current plan until Stripe confirms payment. You can close Checkout and check **Settings > Subscription** later.
+
+If Streamient asks you to contact support before checkout, it could not match the billing history to your workspace. Resolve this before you try to upgrade again.
+
 ## Cancellation
 
 Select **Manage subscription** to switch to Free or cancel in Stripe. Unlimited stays active through the end of your paid billing period. Your workspace then returns to Free. Cancellation keeps your existing data. If you have reached the project limit, you can continue using your projects but cannot add another one until you are below the limit or upgrade again.

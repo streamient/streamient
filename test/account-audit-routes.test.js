@@ -76,6 +76,18 @@ test('only the paid Streamient checkout for this host owner can upgrade from the
 			call.mock.resetCalls();
 		}
 	}
+	// The browser may close while Stripe is still processing a delayed payment.
+	change = { checkout: { payment_status: 'unpaid' } };
+	type = 'checkout.session.completed';
+	await handleWebhook('', 'sig');
+	assert.equal(apply.mock.callCount(), 0);
+	assert.equal(cancel.mock.callCount(), 0);
+	change = {};
+	type = 'checkout.session.async_payment_succeeded';
+	await handleWebhook('', 'sig');
+	assert.equal(publish.mock.callCount(), 1);
+	assert.equal(publish.mock.calls[0].arguments[1][0].$set.plan, 'pro');
+	assert.equal(cancel.mock.callCount(), 1);
 });
 
 test('2FA setup cannot replace a secret enabled between lookup and update', async () => {

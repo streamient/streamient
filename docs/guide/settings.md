@@ -120,6 +120,12 @@ Some settings are available only to account owners and admins.
 
 Members can still create and manage projects, notes, memories, URLs, and MCP/API credentials inside the accounts they belong to.
 
+## AI provider keys
+
+Streamient Cloud uses managed AI until you save a provider key in **Settings > AI**. If you save only an OpenAI key, Streamient uses OpenAI for all AI requests. The same applies to Gemini. Your provider bills that usage, and your workspace limits still apply.
+
+Clear your last custom key to return to managed AI.
+
 ## Search Index
 
 Owners and admins can rebuild the search index from this section.

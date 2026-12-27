@@ -1229,7 +1229,7 @@ router.post('/reindex', requireRestrictedSettingsAccess, async (req, res) => {
 router.get('/settings/byo-ai', requireRestrictedSettingsAccess, requireByoAiAccess, async (req, res) => {
 	try {
 		const settings = await byoAiService.getByoAiSettings(req.host_id);
-		res.json({ settings: { ...settings, managed_ai: req.isHosted } });
+		res.json({ settings });
 	} catch (err) {
 		log.error({ err }, 'BYO AI settings read error');
 		res.status(500).json({ error: 'Failed to load BYO AI settings' });
@@ -1253,7 +1253,7 @@ router.post('/settings/byo-ai/verify', requireRestrictedSettingsAccess, requireB
 router.put('/settings/byo-ai', requireRestrictedSettingsAccess, requireByoAiAccess, async (req, res) => {
 	try {
 		const settings = await byoAiService.updateByoAiSettings(req.host_id, req.body || {});
-		res.json({ settings: { ...settings, managed_ai: req.isHosted } });
+		res.json({ settings });
 	} catch (err) {
 		log.error({ err }, 'BYO AI settings update error');
 		res.status(400).json({ error: err.message || 'Failed to update BYO AI settings' });

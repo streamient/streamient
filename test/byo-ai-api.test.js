@@ -157,12 +157,14 @@ describe('BYO AI API', () => {
 			assert.equal(saveJson.settings.global.openai_api_key.configured, true);
 			assert.equal(saveJson.settings.global.openai_api_key.masked, '********');
 			assert.equal(saveJson.settings.global.openai_api_key.value, undefined);
+			assert.equal(saveJson.settings.managed_ai, false);
 
 			const getResponse = await request(server, 'GET', '/settings/byo-ai');
 			const getJson = await getResponse.json();
 
 			assert.equal(getResponse.status, 200);
 			assert.equal(getJson.settings.global.openai_api_key.configured, true);
+			assert.equal(getJson.settings.managed_ai, false);
 		} finally {
 			await new Promise((resolve) => server.close(resolve));
 		}
@@ -197,6 +199,14 @@ describe('BYO AI API', () => {
 			assert.equal(json.settings.managed_ai, true);
 			const saved = await request(server, 'PUT', '/settings/byo-ai', { instructions: { global: 'Summarize' } });
 			assert.equal((await saved.json()).settings.managed_ai, true);
+			for (const field of ['openai_api_key', 'gemini_api_key']) {
+				const added = await request(server, 'PUT', '/settings/byo-ai', { global: { [field]: 'custom' } });
+				assert.equal((await added.json()).settings.managed_ai, false);
+				const loaded = await request(server, 'GET', '/settings/byo-ai');
+				assert.equal((await loaded.json()).settings.managed_ai, false);
+				const cleared = await request(server, 'PUT', '/settings/byo-ai', { global: { [field]: null } });
+				assert.equal((await cleared.json()).settings.managed_ai, true);
+			}
 		} finally {
 			await new Promise((resolve) => server.close(resolve));
 		}

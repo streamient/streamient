@@ -49,6 +49,7 @@ export function summarizeByoAiSettings(tenant) {
 			summary[scope][PROVIDER_FIELDS[provider]] = summarizeProvider(tenant, scope, provider);
 		}
 	}
+	summary.managed_ai = config.isHosted && !Object.values(summary.global).some(key => key.configured);
 	summary.instructions = {
 		global: tenant?.settings?.ai_instructions?.global || '',
 	};
@@ -221,7 +222,7 @@ export async function getStoredProviderKey(hostId, provider, scope = 'global') {
  *  - mode 'env'     — self-hosted install or no hostId: deployment env keys and
  *                     the global model config apply; plan is null.
  *  - mode 'byok'    — hosted tenant with at least one stored key: the tenant's
- *                     own (decrypted) keys are used — their cost, no daily cap,
+ *                     own (decrypted) keys are used, workspace limits still apply,
  *                     deployment-global model config applies.
  *  - mode 'managed' — hosted tenant on our platform keys: env keys plus the
  *                     plan's managed model matrix (config.llm.planModels);
