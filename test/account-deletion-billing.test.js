@@ -27,7 +27,8 @@ describe('account deletion Stripe gate', () => {
 	it('cancels tracking subscriptions and verifies again', async () => {
 		const options = fixture([structuredClone(free)]);
 		const expired = [];
-		options.stripe.checkout = { sessions: { list: async () => ({ data: [{ id: 'checkout-open' }], has_more: false }), expire: async (id) => expired.push(id) } };
+		const owned = { id: 'checkout-open', customer: host, mode: 'subscription', metadata: { streamient_user_id: tenant.owner }, line_items: paid.items };
+		options.stripe.checkout = { sessions: { list: async () => ({ data: [owned, { ...owned, id: 'foreign', metadata: {} }, { ...owned, id: 'other-price', line_items: free.items }], has_more: false }), expire: async (id) => expired.push(id) } };
 		assert.deepEqual((await cancelAccountTrackingSubscriptions(tenant, options)).tracking_ids, []);
 		assert.deepEqual(expired, ['checkout-open']);
 	});

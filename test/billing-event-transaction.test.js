@@ -26,6 +26,7 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 
 	const tenant = await Tenant.create({ owner: new mongoose.Types.ObjectId(), host_id: 'billing-host', name: 'Billing', plan: 'pro' });
 	const user = await User.create({
+		_id: tenant.owner,
 		email: 'billing@example.invalid',
 		name: 'Billing',
 		password: 'integration-only',
@@ -105,6 +106,7 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 
 	const tenant = await Tenant.create({ owner: new mongoose.Types.ObjectId(), host_id: 'checkout-host', name: 'Checkout', plan: 'pro' });
 	const user = await User.create({
+		_id: tenant.owner,
 		email: 'checkout@example.invalid',
 		name: 'Checkout',
 		password: 'integration-only',
@@ -115,18 +117,22 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 		subscription_status: 'active',
 	});
 
+	const oldPrice = config.stripe.proPriceId;
+	t.after(() => { config.stripe.proPriceId = oldPrice; });
+	config.stripe.proPriceId = 'price_pro';
+	const items = { data: [{ price: { id: 'price_pro' } }] };
 	// The terminal deletion commits first.
 	await runTransaction((session) => applySubscriptionPlanEvent({ id: 'sub_1', status: 'canceled', trial_end: null }, 500, { terminal: true, session }));
 
 	// A checkout apply resumes from an older "active" snapshot for the SAME id:
 	// it must not reactivate the canceled subscription and must not rewrite plan.
-	const ignored = await applySubscriptionToUser(user._id, { id: 'sub_1', status: 'active', trial_end: null });
+	const ignored = await applySubscriptionToUser(user._id, { items, id: 'sub_1', status: 'active', trial_end: null });
 	assert.equal(ignored, null);
 	assert.equal((await User.findById(user._id).select('+stripe_subscription_id').lean()).subscription_status, 'canceled');
 	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'free');
 
 	// A genuinely different subscription still applies over the canceled one.
-	const applied = await applySubscriptionToUser(user._id, { id: 'sub_2', status: 'active', trial_end: null });
+	const applied = await applySubscriptionToUser(user._id, { items, id: 'sub_2', status: 'active', trial_end: null });
 	assert.ok(applied);
 	const resubscribed = await User.findById(user._id).select('+stripe_subscription_id +stripe_subscription_event_at').lean();
 	assert.equal(resubscribed.subscription_status, 'active');

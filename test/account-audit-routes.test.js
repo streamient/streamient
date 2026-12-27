@@ -15,36 +15,66 @@ function response() {
 }
 const log = { error() {} };
 
-test('billing success only applies a completed checkout for the resolved host owner and its stored customer', async () => {
-	const owner = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_owner', subscription_status: 'incomplete' };
-	const checkout = { status: 'complete', mode: 'subscription', metadata: { streamient_user_id: 'owner' }, customer: 'cus_owner', subscription: 'sub_owner' };
-	const subscription = { id: 'sub_owner', customer: 'cus_owner', status: 'active' };
-	for (const change of [
+test('only the paid Streamient checkout for this host owner can upgrade from the return page or webhook', async (t) => {
+	const { default: router } = await import('../routes/billing.js');
+	const { default: config } = await import('../config.js');
+	const { default: mongoose } = await import('../model/mongoose.js');
+	const { User } = await import('../model/user.js');
+	const { Tenant } = await import('../modules/tenancy.js');
+	const { getStripe } = await import('../modules/stripe.js');
+	const { handleWebhook } = await import('../services/billing_service.js');
+	const { mockTenantWork } = await import('./helpers/tenant-work.js');
+	const original = { ...config.stripe };
+	const restore = mockTenantWork();
+	t.after(() => { t.mock.restoreAll(); restore(); Object.assign(config.stripe, original); });
+	Object.assign(config.stripe, { secretKey: 'sk_test_fixture', freePriceId: 'free', proPriceId: 'paid' });
+	const stripe = getStripe();
+	const owner = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_owner', stripe_free_subscription_id: 'sub_free', subscription_status: 'active' };
+	const checkout = { status: 'complete', mode: 'subscription', payment_status: 'paid', metadata: { streamient_user_id: 'owner', host_id: 'host' }, customer: 'cus_owner', subscription: 'sub_owner' };
+	const subscription = { id: 'sub_owner', customer: 'cus_owner', status: 'active', items: { data: [{ price: { id: 'paid' } }] } };
+	const route = router.stack.find(layer => layer.route?.path === '/billing/success').route.stack[0].handle;
+	let change;
+	let type;
+	const result = { select() { return this; }, lean: async () => owner };
+	t.mock.method(User, 'findById', () => result);
+	t.mock.method(User, 'findOne', () => result);
+	t.mock.method(mongoose.connection, 'startSession', async () => ({ withTransaction: fn => fn(), endSession: async () => {} }));
+	const apply = t.mock.method(User, 'findOneAndUpdate', () => result);
+	const publish = t.mock.method(Tenant, 'updateOne', async () => ({ matchedCount: 1 }));
+	t.mock.method(User, 'updateOne', async () => ({}));
+	t.mock.method(stripe.checkout.sessions, 'retrieve', async () => ({ ...checkout, ...change.checkout }));
+	t.mock.method(stripe.subscriptions, 'retrieve', async id => id === 'sub_free'
+		? { id, customer: owner.stripe_customer_id, items: { data: [{ price: { id: 'free', unit_amount: 0 } }] } }
+		: { ...subscription, ...change.subscription });
+	const cancel = t.mock.method(stripe.subscriptions, 'cancel', async () => {});
+	t.mock.method(stripe.webhooks, 'constructEvent', () => ({ type, data: { object: { ...checkout, ...change.checkout } } }));
+	for (change of [
 		{},
 		{ checkout: { metadata: { streamient_user_id: 'foreign' } } },
-		{ checkout: { metadata: { kumbukum_user_id: 'owner' } } },
+		{ checkout: { metadata: { streamient_user_id: 'owner', host_id: 'foreign' } } },
 		{ checkout: { customer: 'cus_foreign' } },
 		{ checkout: { customer: null } },
 		{ checkout: { status: 'open' } },
+		{ checkout: { payment_status: 'unpaid' } },
 		{ checkout: { mode: 'payment' } },
 		{ checkout: { subscription: null } },
+		{ subscription: { id: 'sub_foreign' } },
 		{ subscription: { customer: 'cus_foreign' } },
 		{ subscription: { customer: null } },
 		{ subscription: { status: 'incomplete' } },
-		{ owner: { host_id: 'foreign' } },
-		{ owner: { stripe_customer_id: null } },
+		{ subscription: { items: { data: [{ price: { id: 'another' } }] } } },
+		{ subscription: { metadata: { host_id: 'foreign' } } },
 	]) {
-		const applied = [];
-		const route = handler('billing.js', "router.get('/billing/success'", "router.get('/billing/cancel'", {
-			getBillingUserForHost: async (host, actor) => { assert.equal(host, 'host'); assert.equal(actor, 'member'); return { ...owner, ...change.owner }; },
-			importStripe: async () => ({ getStripe: () => ({ checkout: { sessions: { retrieve: async () => ({ ...checkout, ...change.checkout }) } }, subscriptions: { retrieve: async () => ({ ...subscription, ...change.subscription }) } }) }),
-			applySubscriptionToUser: async (...args) => applied.push(args), log,
-		});
 		const res = response();
-		await route({ host_id: 'host', userId: 'member', query: { session_id: 'input-id' } }, res);
+		await route({ billingUser: owner, query: { session_id: 'cs_test' } }, res);
 		assert.equal(res.location, '/dashboard');
-		assert.equal(applied.length, Object.keys(change).length ? 0 : 1, JSON.stringify(change));
-		if (applied.length) assert.deepEqual(applied[0], ['owner', subscription, 'cus_owner']);
+		for (type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) await handleWebhook('', 'sig');
+		const count = Object.keys(change).length ? 0 : 3;
+		for (const call of [apply, publish, cancel]) {
+			assert.equal(call.mock.callCount(), count, JSON.stringify(change));
+			if (call === cancel && count) assert.ok(call.mock.calls.every(c => c.arguments[0] === 'sub_free'));
+			call.mock.resetCalls();
+		}
 	}
 });
 

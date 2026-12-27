@@ -1,12 +1,11 @@
-import { getSubscriptionCancellationPortalStatus } from '../services/billing_service.js';
+import { getStripe } from '../modules/stripe.js';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../modules/tenancy.js';
-import { BILLING_SUBSCRIPTION_URL, applySubscriptionToUser, createCheckoutSession, createPortalSession, handleWebhook, resolveCheckoutPriceId, buildHostedTrialFields } from '../services/billing_service.js';
+import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook, resolveCheckoutPriceId, buildHostedTrialFields } from '../services/billing_service.js';
 import { getBillingUserForHost } from '../services/subscription_access_service.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import config from '../config.js';
 import express from 'express';
 import { createLogger } from '../modules/logger.js';
 import { STREAMIENT_DEMO_READ_ONLY_MESSAGE, getStreamientDemoSession } from '../services/streamient_demo_service.js';
@@ -48,7 +47,8 @@ billingWebhook.post(
             res.json({ received: true });
         } catch (err) {
             log.error({ err }, 'Stripe webhook error');
-            res.status(400).send(`Webhook Error: ${err.message}`);
+            if (err.type === 'StripeSignatureVerificationError') return res.status(400).send('Invalid Stripe signature');
+            res.status(500).send('Webhook processing failed');
         }
     },
 );
@@ -62,26 +62,35 @@ router.use('/billing', requireAuth, requireTenant, requireBrowserSession, requir
 	return res.status(409).json({ error: STREAMIENT_DEMO_READ_ONLY_MESSAGE, code: 'DEMO_READ_ONLY' });
 });
 
+router.use('/billing', async (req, res, next) => {
+	const user = await getBillingUserForHost(req.host_id);
+	if (!user || user.host_id !== req.host_id || String(user._id) !== String(req.userId)) return res.redirect('/login');
+	// Legacy accounts did not have a verification deadline.
+	if (user.verification_expires_at) return res.redirect('/dashboard');
+	req.billingUser = user;
+	return next();
+});
+
+function showBillingConflict(res, err) {
+	return res.status(409).render('billing/checkout_cancel', { title: 'Check your subscription', message: err.message, retry_url: '/settings/subscription' });
+}
+
 router.get('/billing/checkout', async (req, res) => {
     try {
-        const billingUser = await getBillingUserForHost(req.host_id, req.userId);
-        if (!billingUser) return res.redirect('/login');
-
-        // Paid or Stripe-trialing users already have a subscription.
-        if (['active', 'past_due', 'unpaid', 'paused'].includes(billingUser.subscription_status) || (billingUser.subscription_status === 'trialing' && billingUser.trial_source !== 'no_card')) {
-            return res.redirect('/dashboard');
-        }
+        const billingUser = req.billingUser;
+        if (hasManagedSubscription(billingUser)) return res.redirect('/settings/subscription');
 
         if (!resolveCheckoutPriceId()) {
             return res.status(500).render('billing/checkout_cancel', {
                 title: 'Billing Setup Missing',
-                message: 'Stripe price ID is not configured for the Pro plan.',
+                message: 'Checkout for Unlimited is unavailable. Please contact support.',
             });
         }
 
         const checkoutUrl = await createCheckoutSession(billingUser);
         res.redirect(checkoutUrl);
     } catch (err) {
+        if (err.code === 'billing_conflict') return showBillingConflict(res, err);
         log.error({ err, user_id: req.userId }, 'Checkout error');
         res.status(500).render('billing/checkout_cancel', {
             title: 'Checkout Error',
@@ -95,8 +104,7 @@ router.post('/billing/trial', async (req, res) => {
     try {
         if (!req.isHosted) return res.redirect('/settings/subscription');
 
-        const billingUser = await getBillingUserForHost(req.host_id, req.userId);
-        if (!billingUser) return res.redirect('/login');
+        const billingUser = req.billingUser;
 
         const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
         const status = billingUser.subscription_status || 'incomplete';
@@ -135,34 +143,16 @@ router.post('/billing/trial', async (req, res) => {
 });
 
 router.get('/billing/success', async (req, res) => {
-    // Stripe redirects here after successful checkout.
-    // First check if webhook already updated the status.
-    const billingUser = await getBillingUserForHost(req.host_id, req.userId);
-    if (billingUser && (['active', 'past_due', 'unpaid', 'paused'].includes(billingUser.subscription_status) || (billingUser.subscription_status === 'trialing' && billingUser.trial_source !== 'no_card'))) {
-        return res.redirect('/dashboard');
-    }
-
-    // Webhook may not have arrived yet (especially in dev) — retrieve session directly from Stripe.
-    const sessionId = req.query.session_id;
-    if (sessionId && billingUser) {
-        try {
-            const { getStripe } = await import('../modules/stripe.js');
-            const stripe = getStripe();
-            const session = await stripe.checkout.sessions.retrieve(sessionId);
-
-            if (session.status === 'complete' && session.mode === 'subscription' && session.metadata?.streamient_user_id === String(billingUser._id) && billingUser.host_id === req.host_id && billingUser.stripe_customer_id && session.customer === billingUser.stripe_customer_id && session.subscription) {
-                const subscription = await stripe.subscriptions.retrieve(session.subscription);
-                if (subscription.customer !== billingUser.stripe_customer_id || !['active', 'trialing'].includes(subscription.status)) return res.redirect('/dashboard');
-                await applySubscriptionToUser(billingUser._id, subscription, session.customer);
-                return res.redirect('/dashboard');
-            }
-        } catch (err) {
-            log.error({ err, user_id: req.userId, session_id: sessionId }, 'Billing success: failed to retrieve Stripe session');
-        }
-    }
-
-    // Last resort fallback — redirect to dashboard, webhook may still arrive
-    res.redirect('/dashboard');
+	const sessionId = req.query.session_id;
+	if (typeof sessionId === 'string' && sessionId.startsWith('cs_')) {
+		try {
+			const stripe = getStripe();
+			await fulfillCheckoutSession(req.billingUser, await stripe.checkout.sessions.retrieve(sessionId), stripe);
+		} catch (err) {
+			log.error({ err, user_id: req.userId }, 'Checkout return failed, awaiting Stripe webhook');
+		}
+	}
+	res.redirect('/dashboard');
 });
 
 router.get('/billing/cancel', async (req, res) => {
@@ -171,13 +161,14 @@ router.get('/billing/cancel', async (req, res) => {
 
 router.get('/billing/portal', async (req, res) => {
     try {
-        const billingUser = await getBillingUserForHost(req.host_id, req.userId);
-        if (!billingUser) return res.redirect('/login');
+        const billingUser = req.billingUser;
 
+        if (!hasManagedSubscription(billingUser)) return res.redirect('/settings/subscription');
         if (!(await getSubscriptionCancellationPortalStatus()).enabled) return res.status(503).render('billing/checkout_cancel', { title: 'Subscription management unavailable', message: 'Subscription cancellation is not available in the billing portal. Please contact support.', retry_url: '/settings/subscription' });
 		const portalUrl = await createPortalSession(billingUser);
         res.redirect(portalUrl);
     } catch (err) {
+        if (err.code === 'billing_conflict') return showBillingConflict(res, err);
         log.error({ err, user_id: req.userId }, 'Portal error');
         res.redirect('/settings/subscription');
     }

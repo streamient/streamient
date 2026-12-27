@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { planTransitionUpdate } from '../modules/tenant_limits.js';
 
 import {
 	applySubscriptionDeletedEvent,
@@ -151,7 +152,7 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 		assert.ok(user);
 		assert.equal(user.subscription_status, 'active');
 		assert.equal(tenantModel.plans.length, 1);
-		assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'pro' } });
+		assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
 	});
 
 	it('does not write the tenant when the update event is stale', async () => {
@@ -170,7 +171,7 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 
 		assert.ok(user);
 		assert.equal(user.subscription_status, 'canceled');
-		assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'free' } });
+		assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('free'));
 	});
 
 	it('passes the transaction session to both user and tenant writes', async () => {

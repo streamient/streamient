@@ -25,3 +25,47 @@ test('invoice failures use legacy and current subscription references, including
 		assert.equal(apply.mock.calls.length, 3);
 	} finally { restore(); config.stripe.secretKey = original; }
 });
+
+test('linked renewals keep working after price changes and expiry retires only the matching checkout', async (t) => {
+	const { default: mongoose } = await import('../model/mongoose.js');
+	const { Tenant } = await import('../modules/tenancy.js');
+	const original = { ...config.stripe };
+	const restore = mockTenantWork();
+	t.after(() => { mock.restoreAll(); restore(); Object.assign(config.stripe, original); });
+	Object.assign(config.stripe, { secretKey: 'test', freePriceId: '', proPriceId: 'intro_price' });
+	const stripe = getStripe();
+	const owner = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_1' };
+	const subscription = { object: 'subscription', id: 'sub_linked', customer: 'cus_1', status: 'active', items: { data: [{ price: { id: 'renewal_price', unit_amount: 9900 } }] } };
+	let event;
+	mock.method(stripe.webhooks, 'constructEvent', () => event);
+	mock.method(stripe.subscriptions, 'retrieve', async () => subscription);
+	mock.method(User, 'findOne', filter => ({ select() { return this; }, lean: async () => filter.stripe_customer_id === 'cus_1' && (!filter.stripe_subscription_id || filter.stripe_subscription_id === subscription.id) ? owner : null }));
+	mock.method(mongoose.connection, 'startSession', async () => ({ withTransaction: fn => fn(), endSession: async () => {} }));
+	const clear = mock.method(User, 'updateOne', async () => ({}));
+	const update = mock.method(User, 'findOneAndUpdate', () => ({ then: resolve => resolve(owner), select: async () => owner }));
+	const publish = mock.method(Tenant, 'updateOne', async () => ({ matchedCount: 1 }));
+	const deliver = async (type, object) => {
+		event = { type, created: 123, data: { object } };
+		await handleWebhook('', 'sig');
+	};
+	await deliver('customer.subscription.updated', { ...subscription, id: 'other' });
+	await deliver('customer.subscription.updated', { ...subscription, customer: 'other' });
+	await deliver('customer.subscription.updated', { ...subscription, metadata: { host_id: 'other' } });
+	assert.equal(update.mock.callCount(), 0);
+	await deliver('customer.subscription.updated', subscription);
+	await deliver('invoice.paid', { object: 'invoice', customer: 'cus_1', subscription: subscription.id });
+	subscription.status = 'canceled';
+	await deliver('customer.subscription.deleted', subscription);
+	await deliver('invoice.paid', { object: 'invoice', customer: 'cus_1', subscription: subscription.id });
+	assert.equal(update.mock.callCount(), 3);
+	assert.equal(publish.mock.callCount(), 3);
+	for (const call of update.mock.calls) {
+		assert.equal(call.arguments[0].stripe_subscription_id, 'sub_linked');
+		assert.equal(call.arguments[0].stripe_customer_id, 'cus_1');
+	}
+	const expired = { id: 'cs_old', mode: 'subscription', customer: 'cus_1', status: 'expired' };
+	await deliver('checkout.session.expired', expired);
+	await deliver('checkout.session.expired', { ...expired, metadata: { streamient_user_id: 'owner' } });
+	assert.equal(clear.mock.callCount(), 1);
+	assert.deepEqual(clear.mock.calls[0].arguments[0], { _id: 'owner', stripe_customer_id: 'cus_1', 'stripe_checkout_attempt.session_id': 'cs_old' });
+});

@@ -50,7 +50,6 @@ it('starts a no-card trial only if checkout and other trial requests have not wo
 	const route = router.stack.find(layer => layer.route?.path === '/billing/trial').route.stack[0].handle;
 	const user = { _id: 'owner', subscription_status: 'incomplete' };
 	t.mock.method(Tenant, 'findOne', () => ({ select() { return this; }, lean: async () => ({ owner: 'owner', plan: 'free' }) }));
-	t.mock.method(User, 'findById', () => ({ select: async () => user }));
 	let matchedCount = 0;
 	const update = t.mock.method(User, 'updateOne', async (filter, change) => {
 		assert.deepEqual(filter, { _id: 'owner', subscription_status: { $in: ['incomplete', null] }, stripe_subscription_id: null, trial_ends_at: null });
@@ -58,7 +57,7 @@ it('starts a no-card trial only if checkout and other trial requests have not wo
 		return { matchedCount };
 	});
 	let redirect;
-	const run = () => route({ host_id: 'h', userId: 'owner', isHosted: true }, { redirect: path => { redirect = path; } });
+	const run = () => route({ host_id: 'h', userId: 'owner', isHosted: true, billingUser: user }, { redirect: path => { redirect = path; } });
 	await run();
 	assert.equal(redirect, '/settings/subscription');
 	matchedCount = 1;
@@ -68,4 +67,48 @@ it('starts a no-card trial only if checkout and other trial requests have not wo
 	await run();
 	assert.equal(redirect, '/settings/subscription?trial=used');
 	assert.equal(update.mock.callCount(), 2);
+});
+
+it('requires the actual host owner and blocks pending signups before any billing action', async (t) => {
+	const { default: router } = await import('../routes/billing.js');
+	const { User } = await import('../model/user.js');
+	const { Tenant } = await import('../modules/tenancy.js');
+	const checkout = router.stack.findIndex(layer => layer.route?.path === '/billing/checkout');
+	const gate = router.stack[checkout - 1].handle;
+	const user = { _id: 'owner', host_id: 'host' };
+	t.mock.method(Tenant, 'findOne', () => ({ select() { return this; }, lean: async () => ({ owner: user._id }) }));
+	t.mock.method(User, 'findById', () => ({ select: async fields => { assert.ok(fields.split(' ').includes('verification_expires_at')); return user; } }));
+	const run = (userId = 'owner') => gate({ host_id: 'host', userId }, { redirect: path => path }, () => 'allowed');
+	assert.equal(await run('member'), '/login');
+	assert.equal(await run(), 'allowed');
+	user.verification_expires_at = new Date();
+	assert.equal(await run(), '/dashboard');
+	user.is_verified = true;
+	assert.equal(await run(), '/dashboard');
+	delete user.verification_expires_at;
+	assert.equal(await run(), 'allowed');
+	user.host_id = 'another';
+	assert.equal(await run(), '/login');
+});
+
+it('limits the customer portal to the matching paid subscription, including linked legacy prices', async () => {
+	const { createPortalSession, hasManagedSubscription } = await import('../services/billing_service.js');
+	const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_1', subscription_status: 'active' };
+	const paid = { id: 'sub_1', status: 'active', customer: 'cus_1', items: { data: [{ price: { id: 'legacy', unit_amount: 4900 } }] } };
+	let subscriptions = [paid];
+	let created = 0;
+	const stripe = {
+		subscriptions: { list: async () => ({ data: subscriptions, has_more: false }) },
+		billingPortal: { sessions: { create: async () => { created++; return { url: 'portal' }; } } },
+	};
+	const open = () => createPortalSession(user, { stripe, userModel: {} });
+	assert.equal(hasManagedSubscription(user), false);
+	await assert.rejects(open(), { code: 'billing_conflict' });
+	user.stripe_subscription_id = 'sub_1';
+	assert.equal(hasManagedSubscription(user), true);
+	assert.equal(await open(), 'portal');
+	for (subscriptions of [[], [paid, { ...paid, id: 'other' }], [{ ...paid, customer: 'other' }], [{ ...paid, status: 'canceled' }], [{ ...paid, metadata: { host_id: 'other' } }], [{ ...paid, items: { data: [{ price: { unit_amount: 0 } }] } }]]) {
+		await assert.rejects(open(), { code: 'billing_conflict' });
+	}
+	assert.equal(created, 1);
 });

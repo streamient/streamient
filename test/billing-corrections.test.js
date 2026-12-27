@@ -36,6 +36,7 @@ test('all email routes pass the mounted feature gate for Free, Pro, trial and se
  }
 });
 
+const checkout = { mode: 'subscription', customer: 'cus_one', metadata: { streamient_user_id: 'owner' }, line_items: { data: [{ price: { id: 'price_pro' } }] } };
 function checkoutFixture() {
  let attempt;
  const remote = new Map();
@@ -47,7 +48,7 @@ function checkoutFixture() {
  const stripe = { subscriptions: { list: async () => ({ data: [], has_more: false }) }, checkout: { sessions: {
   list: async () => ({ data: [...remote.values()].filter(x => x.status === 'open'), has_more: false }),
   retrieve: async id => [...remote.values()].find(x => x.id === id),
-  async create(params, options) { keys.push(options.idempotencyKey); if (!remote.has(options.idempotencyKey)) remote.set(options.idempotencyKey, { id: 'cs_one', mode: 'subscription', status: 'open', url: 'https://checkout.test/one' }); return remote.get(options.idempotencyKey); },
+  async create(params, options) { keys.push(options.idempotencyKey); if (!remote.has(options.idempotencyKey)) remote.set(options.idempotencyKey, { ...checkout, id: 'cs_' + (remote.size + 1), status: 'open', url: 'https://checkout.test/one' }); return remote.get(options.idempotencyKey); },
  } } };
  return { stripe, userModel, remote, keys, get attempt() { return attempt; } };
 }
@@ -80,7 +81,7 @@ test('lost Stripe response retains the reservation and recovers the same session
   fixture.stripe.checkout.sessions.create = create;
   assert.equal(await createCheckoutSession(user, fixture), 'https://checkout.test/one');
   assert.equal(fixture.remote.size, 1);
-  fixture.remote.set('competing', { mode: 'subscription', status: 'open', url: 'other' });
+  fixture.remote.set('competing', { ...checkout, status: 'open', url: 'other' });
   await assert.rejects(createCheckoutSession(user, fixture), /Multiple open/);
  } finally { config.stripe.proPriceId = old; }
 });
@@ -140,20 +141,19 @@ test('checkout adopts a preexisting open session and fences completion and expir
  try {
   const fixture = checkoutFixture();
   const user = { _id: 'owner', stripe_customer_id: 'cus_one' };
-  const existing = { id: 'cs_legacy', mode: 'subscription', status: 'open', url: 'https://checkout.test/legacy' };
+  const existing = { ...checkout, id: 'cs_legacy', status: 'open', url: 'https://checkout.test/legacy' };
   fixture.remote.set('legacy', existing);
   assert.equal(await createCheckoutSession(user, fixture), existing.url);
   assert.equal(fixture.keys.length, 0);
   existing.status = 'complete';
   await assert.rejects(createCheckoutSession(user, fixture), /already complete/);
   existing.status = 'expired';
-  await assert.rejects(createCheckoutSession(user, fixture), /expired/);
   assert.equal(await createCheckoutSession(user, fixture), 'https://checkout.test/one');
   assert.equal(fixture.keys.length, 1);
-  [...fixture.remote.values()].find(x => x.id === 'cs_one').status = 'expired';
+  [...fixture.remote.values()].find(x => x.id === 'cs_2').status = 'expired';
   fixture.attempt.params.expires_at = 0;
-  await assert.rejects(createCheckoutSession(user, fixture), /expired/);
-  assert.equal(fixture.attempt, null);
+  assert.equal(await createCheckoutSession(user, fixture), 'https://checkout.test/one');
+  assert.equal(fixture.attempt.session_id, 'cs_3');
  } finally { config.stripe.proPriceId = old; }
 });
 
@@ -166,11 +166,11 @@ test('created checkout ID is persisted and expired sessions are retrieved rather
   fixture.stripe.checkout.sessions.create = async (...args) => structuredClone(await create(...args));
   const user = { _id: 'owner', stripe_customer_id: 'cus_one' };
   await createCheckoutSession(user, fixture);
-  assert.equal(fixture.attempt.session_id, 'cs_one');
+  assert.equal(fixture.attempt.session_id, 'cs_1');
   [...fixture.remote.values()][0].status = 'expired';
-  await assert.rejects(createCheckoutSession(user, fixture), /expired/);
-  assert.equal(fixture.keys.length, 1);
-  assert.equal(fixture.attempt, null);
+  await Promise.all(Array.from({ length: 6 }, () => createCheckoutSession(user, fixture)));
+  assert.equal(new Set(fixture.keys).size, 2);
+  assert.equal(fixture.attempt.session_id, 'cs_2');
  } finally { config.stripe.proPriceId = old; }
 });
 
@@ -258,10 +258,24 @@ test('late terminal confirmation cannot clear a replacement reservation or bypas
   const second = createCheckoutSession(user, fixture);
   assert.equal(await first, 'https://checkout.test/one');
   const replacementKey = fixture.attempt.key;
-  fixture.stripe.subscriptions.list = async () => ({ data: [{ id: 'sub_new', status: 'active' }], has_more: false });
+  fixture.stripe.subscriptions.list = async () => ({ data: [{ id: 'sub_new', status: 'active', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false });
   releaseLate();
   await assert.rejects(second, /existing subscription/);
   assert.equal(fixture.attempt.key, replacementKey);
   assert.equal(fixture.remote.size, 2);
  } finally { config.stripe.proPriceId = old; }
+});
+
+test('Free and no-card upgrades skip foreign sessions and refuse a mixed-product customer', async (t) => {
+ const old = config.stripe.proPriceId;
+ t.after(() => { config.stripe.proPriceId = old; });
+ config.stripe.proPriceId = 'price_pro';
+ for (const subscription_status of ['active', 'trialing', 'incomplete']) {
+  const fixture = checkoutFixture();
+  const user = { _id: 'owner', stripe_customer_id: 'cus_one', subscription_status, trial_source: 'no_card' };
+  fixture.remote.set('other', { ...checkout, id: 'other', metadata: {}, status: 'open', url: 'other' });
+  assert.equal(await createCheckoutSession(user, fixture), 'https://checkout.test/one');
+  fixture.stripe.subscriptions.list = async () => ({ data: [{ status: 'active', items: { data: [{ price: { id: 'other' } }] } }], has_more: false });
+  await assert.rejects(createCheckoutSession(user, fixture), { code: 'billing_conflict' });
+ }
 });

@@ -5,7 +5,7 @@ import { Tenant } from '../modules/tenancy.js';
 import { isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name';
+const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
 
 export function pickBillingUser(currentUser, tenantOwnerUser) {
 	return tenantOwnerUser || currentUser || null;

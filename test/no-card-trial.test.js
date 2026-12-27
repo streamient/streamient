@@ -29,21 +29,22 @@ describe('no-card trial signup and billing helpers', () => {
 	});
 
 	it('creates paid Checkout params without adding a second Stripe trial', () => {
-		const params = buildCheckoutSessionParams({ _id: 'user-1' }, 'cus_123', 'price_123');
+		const params = buildCheckoutSessionParams({ _id: 'user-1', host_id: 'host-1' }, 'cus_123', 'price_123');
 
 		assert.equal(params.mode, 'subscription');
 		assert.equal(params.payment_method_collection, 'always');
 		assert.deepEqual(params.line_items, [{ price: 'price_123', quantity: 1 }]);
 		assert.equal(params.metadata.streamient_user_id, 'user-1');
 		assert.equal(params.cancel_url, BILLING_SUBSCRIPTION_URL);
-		assert.equal(Object.hasOwn(params, 'subscription_data'), false);
+		assert.deepEqual(params.subscription_data, { metadata: { streamient_user_id: 'user-1', host_id: 'host-1' } });
 	});
 
-	it('returns from Stripe portal to the production subscription settings page', () => {
+	it('returns from Stripe portal to this app’s subscription settings page', () => {
 		const params = buildPortalSessionParams({ stripe_customer_id: 'cus_123' });
 
 		assert.equal(params.customer, 'cus_123');
 		assert.equal(params.return_url, BILLING_SUBSCRIPTION_URL);
+		assert.equal(params.return_url, new URL('/settings/subscription', config.appUrl).href);
 	});
 
 	it('always resolves the Pro price for checkout (Pro is the only paid plan)', () => {
@@ -227,7 +228,7 @@ describe('no-card trial signup and billing helpers', () => {
 			checkout: {
 				sessions: {
 					list: async () => ({ data: [], has_more: false }),
-					retrieve: async () => ({ id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
+					retrieve: async () => ({ ...checkoutParams, line_items: { data: [{ price: { id: 'price_pro' } }] }, id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
 					create: async (params) => {
 						checkoutParams = params;
 						return { id: 'cs_one', status: 'open', url: 'https://checkout.example/session' };
@@ -502,7 +503,7 @@ it('checkout rejects a remote past-due subscription before creating a session', 
 	const original = config.stripe.proPriceId;
 	config.stripe.proPriceId = 'price_pro';
 	try {
-		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due' }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
+		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
 	} finally { config.stripe.proPriceId = original; }
 });
 
