@@ -2991,14 +2991,21 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 	// Merge results by type, deduping chunked docs by source_id
 	const merged = {};
+	let discardedDecision = false;
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(data.results[i], perPage);
+		const result = indexedMemoryOnly(data.results[i]);
+		discardedDecision ||= result !== data.results[i];
+		merged[type] = dedupeHitsBySourceId(result, perPage);
 	});
 
 	// Parse conversation answer
 	const rawAnswer = data.conversation?.answer || '';
 	const convId = data.conversation?.conversation_id || searchParams.conversation_id || '';
 	const parsed = parseConversationAnswer(rawAnswer);
+	// The model saw the discarded chunks, so its answer and citations are unsafe too.
+	if (discardedDecision || (Array.isArray(parsed.item_ids) && parsed.item_ids.some((id) => isIndexedDecision({ id })))) {
+		return { results: merged, conversation: { answer: 'No current choice is available.', conversationId: searchParams.conversation_id || null, itemIds: [] }, action: null };
+	}
 	if (typeof parsed.response !== 'string' || !parsed.response.trim()) throw new Error('Incomplete Typesense conversation answer');
 
 	return {

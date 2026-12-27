@@ -355,11 +355,11 @@ async function handleStats({ hostId, query, conversationId, projectId, includeEm
 
 async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false, signal, filters, decisions, previousRefs }) {
 	filters ??= SearchFilters.parse({ query: intent.query ?? query, types: intent.types ?? undefined, tags: intent.tags, project_id: projectId || undefined }, { strictTypes: true });
-	const found = previousRefs && !decisions.found ? {} : await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true, signal, ...(decisions ? { includeDecisions: false } : {}) });
+	const found = decisions && !decisions.found ? {} : await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true, signal, ...(decisions ? { includeDecisions: false } : {}) });
 	if (decisions && found.memory) found.memory = mergeDecisionHits(decisions, found.memory, 10);
 	const results = flattenResults(found);
 	const refs = previousRefs || results.filter(({ decision_key }) => decision_key).map(({ id }) => id);
-	const decisionContext = refs.length ? { refs, filters } : undefined;
+	const decisionContext = decisions || refs.length ? { refs, filters } : undefined;
 	const turn = await prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope });
 	const context = buildChatContext(results);
 
@@ -367,7 +367,7 @@ async function handleAnalysis({ hostId, userId, query, conversationId, projectId
 		messages: [
 			{
 				role: 'system',
-				content: `You are Streamient, a knowledge assistant. Analyze only the knowledge items below. Be concise and insightful. If no items match, say so. ${previousRefs ? 'If the referenced decisions are absent, say no current choice is available. ' : ''}${CHAT_CONTEXT_RULES}\n\nCONTEXT:\n${context}`,
+				content: `You are Streamient, a knowledge assistant. Analyze only the knowledge items below. Be concise and insightful. If no items match, say so. ${decisions && !decisions.found ? 'If the referenced decisions are absent, say no current choice is available. ' : ''}${CHAT_CONTEXT_RULES}\n\nCONTEXT:\n${context}`,
 			},
 			{ role: 'user', content: query },
 		],
@@ -695,18 +695,26 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
 		conversationId,
 		filters: { query: intent.query, types: intent.types, tags: intent.tags, project_id: projectId },
 		async resolveCurrent(filters, readPrevious) {
-			if (!SearchFilters.includesType(filters, 'memory')) return null;
-			const refersBack = (!filters.query && looksLikeFollowUpReference(query)) || /\b(that|those|them|it|one|still|same)\b/i.test(query);
 			const previous = conversationId ? await readPrevious() : null;
-			const previousRefs = Array.isArray(previous?.refs) && previous.filters ? previous.refs.filter(isDecisionRef).slice(0, 10) : [];
-			if (previousRefs?.length && (refersBack || (filters.query && filters.query === previous.filters?.query))) {
-				const scoped = { ...filters, project_id: projectId ?? previous.filters.project_id, tags: filters.tags.length ? filters.tags : previous.filters.tags, types: filters.types ?? previous.filters.types, query: filters.query || previous.filters.query };
+			const priorFilters = Array.isArray(previous?.refs) ? previous.filters : null;
+			const sameTopic = Boolean(filters.query && filters.query === priorFilters?.query);
+			const refersBack = looksLikeFollowUpReference(query) || /\b(that|those|them|it|one|still|same)\b/i.test(query);
+			const reuseTopic = priorFilters && (sameTopic || (!filters.query && refersBack));
+			const inheritProject = projectId === undefined && priorFilters && (filters.query || reuseTopic);
+			const scoped = { ...filters, project_id: inheritProject ? priorFilters.project_id : filters.project_id };
+			if (reuseTopic) {
+				scoped.query ||= priorFilters.query;
+				if (!scoped.tags.length) scoped.tags = priorFilters.tags;
+				scoped.types ??= priorFilters.types;
+			}
+			if (!SearchFilters.includesType(scoped, 'memory')) return priorFilters ? { filters: scoped } : null;
+			const previousRefs = reuseTopic && scoped.project_id === priorFilters.project_id ? previous.refs.filter(isDecisionRef).slice(0, 10) : [];
+			if (previousRefs.length) {
 				const decisions = await searchDecisions(hostId, { ...scoped, query: '', decisionIds: previousRefs.map((id) => id.slice('decision-'.length)) }, 0, 10);
 				return { filters: scoped, decisions, previousRefs };
 			}
-			if (!filters.query && !filters.tags.length && !filters.types) return null;
-			const decisions = await searchDecisions(hostId, filters, 0, 10);
-			return decisions.found ? { filters, decisions } : null;
+			const decisions = scoped.query || scoped.tags.length || scoped.types ? await searchDecisions(hostId, scoped, 0, 10) : { found: 0, hits: [] };
+			return decisions.found || priorFilters ? { filters: scoped, decisions } : null;
 		},
 		perPage: 5,
 		includeEmails,
