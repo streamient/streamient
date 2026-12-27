@@ -481,6 +481,28 @@ for (const topicMode of ['configured', 'derived']) {
 	});
 }
 
+test('an ordinary Streamient plugin instruction keeps the selected project without recalling the product name', async t => {
+	const fx = fixture(t);
+	const repository = fx.config.repositories[fx.cwd];
+	const streamient = 'c'.repeat(24);
+	const excerpt = 'Release cadence: Ship every Tuesday.';
+	repository.topicMode = 'derived';
+	repository.projects.streamient = { id: streamient };
+	fx.records[second] = record(second, streamient, excerpt);
+	writeJson(fx.configPath, fx.config);
+
+	assert.equal(await fx.submit(fx.event('In streamient, review the Streamient Codex plugin.')), undefined);
+	assert.deepEqual(fx.calls, []);
+	const output = await fx.submit(fx.event('What is our release cadence?'));
+	assert.deepEqual(fx.calls, [
+		{ name: 'search_knowledge', arguments: { query: 'release cadence', project_id: streamient, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+		{ name: 'read_note', arguments: { id: second, offset: 0, limit: 400 } }
+	]);
+	assert.deepEqual(delivered(output), [{ type: 'notes', id: second, excerpt }]);
+	assert.equal(await fx.submit(fx.event('In streamient, review the streamient codex plugin.')), undefined);
+	assert.equal(fx.calls.length, 2);
+});
+
 test('an explicit topic miss blocks shared scope and clears stale follow-ups', async t => {
 	const fx = fixture(t);
 	const repository = fx.config.repositories[fx.cwd];

@@ -60,12 +60,13 @@ export function choose(prompt, repository, retained) {
 	const continuing = followUp.test(prompt);
 	const inherited = retained?.scope === undefined ? repository.defaultProject : retained.scope;
 	const scope = explicit ? explicit[1].toLowerCase() : !shared || continuing ? inherited : undefined;
-	if (derived && scope === 'streamient' && questionStart.test(prompt)) prompt = prompt.replace(streamientCodexPlugin, '$1');
+	const subject = prompt;
+	if (derived && scope === 'streamient' && (!shared || questionStart.test(prompt))) prompt = prompt.replace(streamientCodexPlugin, '$1');
 	if (prompt.includes(':') || /^(?:in|regarding|for)\b/i.test(prompt) || /\b(?:regarding|projects?|workspaces?|accounts?|switch to|across|both|scope)\b/i.test(prompt) ||
 		(shared && !continuing && /,|\b(?:and|or)\b/i.test(prompt)) ||
 		words(prompt).some(word => Object.hasOwn(projects, word))) return blocked;
 
-	const action = derived && deriveInstruction(prompt);
+	const action = derived && deriveInstruction(subject);
 	const replayable = Boolean(action || continuing);
 	if (!alias.test(scope ?? '') || !Object.hasOwn(projects, scope) || !id.test(projects[scope]?.id ?? '')) {
 		return explicit ? blocked : { ...blocked, replayable };
