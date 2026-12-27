@@ -1443,3 +1443,52 @@ test('named multi-project resume and compaction direct the model to scoped MCP w
 	for (const name of ['list_projects', 'read_checkpoint', 'read_decision', 'set_checkpoint']) assert.ok(plugin.enabled_tools.includes(name));
 	assert.equal(plugin.default_tools_approval_mode, 'prompt');
 });
+
+test('single-project resume preserves configured recall and follow-ups', async t => {
+	const fx = fixture(t);
+	const cache = '3'.repeat(24);
+	fx.records[cache] = record(cache, atlas, 'Build cache: Keep it for two days.');
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [hit(args.query === 'build cache' ? cache : first, atlas, args.query)] } })
+		: reply(fx.records[args.id]));
+	const resume = 'Continue the build cache';
+	const baseline = [];
+	for (const prompt of ['Review the build cache', 'Why?', question]) {
+		baseline.push((await fx.submit(fx.event(prompt, { session_id: 'baseline' }))).hookSpecificOutput.additionalContext);
+	}
+	const baselineCalls = fx.calls.splice(0);
+
+	const resumed = (await fx.submit(fx.event(resume))).hookSpecificOutput.additionalContext;
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	const beforeCompact = fx.calls.length;
+	assert.equal((await fx.submit(compact)).hookSpecificOutput.additionalContext, resumed);
+	assert.equal(await fx.submit(compact), undefined);
+	const compactCalls = fx.calls.splice(beforeCompact);
+	const why = await fx.submit(fx.event('Why?'));
+	const next = await fx.submit(fx.event(question));
+	assert.deepEqual(fx.calls, baselineCalls);
+	assert.deepEqual(compactCalls, baselineCalls.slice(0, 2));
+	assert.match(resumed, /current checkpoint and decisions/);
+	assert.ok(resumed.includes(baseline[0]));
+	assert.ok(Buffer.byteLength(resumed) <= 600);
+	assert.equal(why.hookSpecificOutput.additionalContext, baseline[1]);
+	assert.equal(next.hookSpecificOutput.additionalContext, baseline[2]);
+});
+
+test('an eligible resume keeps the checkpoint hint when scoped recall fails', async t => {
+	const fx = fixture(t);
+	fx.handle(() => new Response(null, { status: 503 }));
+	const output = await fx.submit(fx.event('Continue the build cache'));
+	assert.match(output.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+	assert.deepEqual(fx.calls.map(({ arguments: args }) => args.project_id), [atlas]);
+});
+
+test('a mixed-project resume with a matching configured topic never searches the default project', async t => {
+	const fx = fixture(t);
+	const resume = await fx.submit(fx.event('Continue the Helpmonks and Razuna build cache'));
+	assert.match(resume.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+	assert.equal(await fx.submit(fx.event('Why?')), undefined);
+	assert.equal(await fx.submit(fx.event(question)), undefined);
+	assert.deepEqual(fx.calls, []);
+	assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+});

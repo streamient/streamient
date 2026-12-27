@@ -18,7 +18,7 @@ description: "Reference all ${rows.length} Streamient CLI commands for notes, me
 
 # CLI Command Reference
 
-This reference is generated from the Streamient CLI alias registry. The ${rows.length} friendly commands map one-to-one to the complete MCP tool catalog.
+This reference is generated from the Streamient CLI alias registry. The ${rows.length} aliases cover the baseline MCP tool catalog.
 
 Run \`streamient-cli <group> <command> --help\` with \`STREAMIENT_CLI_ACCESS_TOKEN\` set to load the current options, required fields, types, and enum values directly from the connected MCP server.
 
@@ -30,7 +30,7 @@ Search commands default to five results per collection on updated servers. Use \
 
 ## Generic tool access
 
-New MCP tools remain usable before a CLI alias release:
+When task checkpoints are enabled, use \`streamient-cli tools call\` to invoke the two additional MCP tools, \`read_checkpoint\` and \`set_checkpoint\`.
 
 \`\`\`fish
 streamient-cli tools list

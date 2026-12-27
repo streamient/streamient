@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import mongoose from '../model/mongoose.js';
 import { Note } from '../model/note.js';
 import { Decision } from '../model/decision.js';
+import { TaskCheckpoint } from '../model/task_checkpoint.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Email } from '../model/email.js';
@@ -174,7 +175,7 @@ export async function getProject(host_id, projectId, { mcp = false } = {}) {
 
 export async function getProjectDeleteState(host_id, projectId) {
 	const filter = { project: projectId, host_id, in_trash: { $ne: true } };
-	const [notes, memory, urls, emails, gitRepos, obsidianConnections, decisions] = await Promise.all([
+	const [notes, memory, urls, emails, gitRepos, obsidianConnections, decisions, checkpoints] = await Promise.all([
 		Note.countDocuments(filter),
 		Memory.countDocuments(filter),
 		Url.countDocuments(filter),
@@ -182,9 +183,11 @@ export async function getProjectDeleteState(host_id, projectId) {
 		GitRepo.countDocuments({ project: projectId, host_id }),
 		ObsidianConnection.countDocuments({ project: projectId, host_id }),
 		Decision.countDocuments({ project: projectId, host_id }),
+		TaskCheckpoint.countDocuments({ project: projectId, host_id }),
 	]);
 	const blockers = [];
 	if (decisions) blockers.push('decisions');
+	if (checkpoints) blockers.push('task checkpoints');
 	if (notes) blockers.push(`${notes} note${notes > 1 ? 's' : ''}`);
 	if (memory) blockers.push(`${memory} ${memory > 1 ? 'memories' : 'memory'}`);
 	if (urls) blockers.push(`${urls} URL${urls > 1 ? 's' : ''}`);
@@ -238,7 +241,7 @@ async function hasProjectRecords(model, filter) {
 
 async function getProjectDeleteStateAuthoritative(host_id, projectId) {
 	const itemFilter = { project: projectId, host_id, in_trash: { $ne: true } };
-	const [notes, memory, urls, emails, gitRepos, obsidianConnections, decisions] = await Promise.all([
+	const [notes, memory, urls, emails, gitRepos, obsidianConnections, decisions, checkpoints] = await Promise.all([
 		hasProjectRecords(Note, itemFilter),
 		hasProjectRecords(Memory, itemFilter),
 		hasProjectRecords(Url, itemFilter),
@@ -246,9 +249,11 @@ async function getProjectDeleteStateAuthoritative(host_id, projectId) {
 		hasProjectRecords(GitRepo, { project: projectId, host_id }),
 		hasProjectRecords(ObsidianConnection, { project: projectId, host_id }),
 		hasProjectRecords(Decision, { project: projectId, host_id }),
+		hasProjectRecords(TaskCheckpoint, { project: projectId, host_id }),
 	]);
 	const blockers = [];
 	if (decisions) blockers.push('decisions');
+	if (checkpoints) blockers.push('task checkpoints');
 	if (notes) blockers.push('notes');
 	if (memory) blockers.push('memories');
 	if (urls) blockers.push('URLs');
