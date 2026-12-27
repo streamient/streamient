@@ -1483,6 +1483,31 @@ test('an eligible resume keeps the checkpoint hint when scoped recall fails', as
 	assert.deepEqual(fx.calls.map(({ arguments: args }) => args.project_id), [atlas]);
 });
 
+test('a resume with multiple actions preserves scoped recall on later questions', async t => {
+	const fx = fixture(t);
+	fx.handle(() => reply({}));
+	const resume = await fx.submit(fx.event('Continue the build cache and run tests'));
+	assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+	await fx.submit(fx.event('What did we decide about release cadence?'));
+	await fx.submit(fx.event('What about the build cache?'));
+	assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+		['search_knowledge', atlas, 'build cache'],
+		['search_knowledge', atlas, 'release cadence'],
+		['search_knowledge', atlas, 'build cache']
+	]);
+});
+
+test('a resume can recall a configured topic containing a conjunction', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].projects.atlas.topics.push('build and release');
+	writeJson(fx.configPath, fx.config);
+	fx.handle(() => reply({}));
+	await fx.submit(fx.event('Continue the build and release'));
+	assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+		['search_knowledge', atlas, 'build and release']
+	]);
+});
+
 test('a mixed-project resume with a matching configured topic never searches the default project', async t => {
 	const fx = fixture(t);
 	const resume = await fx.submit(fx.event('Continue the Helpmonks and Razuna build cache'));

@@ -3,6 +3,7 @@ const alias = /^[a-z][a-z-]{0,31}$/;
 const topicPhrase = /^[a-z][a-z-]{1,23}( [a-z][a-z-]{1,23}){0,2}$/;
 const streamientCodexPlugin = /\bStreamient (Codex plugins?)\b/gi;
 const followUp = /^(?:why(?: that choice)?|how so|what about that|what did we decide|what was (?:the|our) decision|tell me more|please elaborate|and why|continue|go on|proceed)[?.!]?$/i;
+const taskResume = /^(?:please )?(?:continue|resume|pick up) ((?:the )?[a-z][a-z -]{1,119})[.!?]?$/i;
 const instruction = /^(?:check|review|update) (?:the )?([a-z-]+(?: [a-z-]+){0,2})[.!]?$/i;
 const instructionPhrases = new Set(['migration plan', 'pricing page', 'navigation']);
 const sensitive = /\b(?:no[- ](?:memory|streamient|recall|lookup|search|mcp|saved context)|memory off|opt out|off the record|forget|ignore|without|do not|don['’]t|never|private|confidential|sensitive|secrets?|credentials?|passwords?|tokens?|api key|customer|patient|medical|ssn|credit card|passport|personal data|salary|attachments?|transcripts?)\b/i;
@@ -43,7 +44,7 @@ function deriveInstruction(prompt) {
 }
 
 export function isTaskResume(prompt) {
-	return typeof prompt === 'string' && /^(?:please )?(?:continue|resume|pick up) (?:the )?[a-z][a-z -]{1,119}[.!?]?$/i.test(prompt.trim()) &&
+	return typeof prompt === 'string' && taskResume.test(prompt.trim()) &&
 		!sensitive.test(prompt) && !refusal.test(prompt);
 }
 
@@ -85,10 +86,17 @@ export function choose(prompt, repository, retained) {
 		if (retained?.scope === scope && retained.topic && (derived || topics.includes(retained.topic))) return { ...selection, topic: retained.topic, derived };
 		return { ...missed, replayable };
 	}
-	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return missed;
 	const matches = [...new Set(topics.filter(topic => ` ${normalized} `.includes(` ${topic} `)))];
+	const configuredTopic = matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
+	const resume = !explicit && /\b(?:and|or)\b/i.test(subject) && taskResume.exec(subject)?.[1];
+	if (resume) {
+		// Unknown terms may name projects missing from the local aliases.
+		const remaining = !derived && configuredTopic ? ` ${words(resume).join(' ')} `.replace(` ${configuredTopic} `, ' ') : resume;
+		if (words(remaining).some(word => !glue.has(word) && !subjects.has(stem(word)))) return blocked;
+	}
+	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return missed;
 	const suffix = /\bfor ([a-z-]+)$/.exec(normalized);
 	if (!derived && suffix && !qualifiers.split(' ').includes(suffix[1]) && !matches.includes(suffix[1])) return blocked;
-	const topic = derived ? action || derive(prompt) : matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
+	const topic = derived ? action || derive(prompt) : configuredTopic;
 	return topic ? { ...selection, topic, derived } : missed;
 }

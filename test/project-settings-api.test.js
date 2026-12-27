@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 
 import config from '../config.js';
+import { signMcpBridgeToken } from '../modules/oauth.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import { TenantMember } from '../model/tenant_member.js';
@@ -83,11 +84,11 @@ async function createServer() {
 	return app.listen(0);
 }
 
-async function request(server, method, path, body) {
+async function request(server, method, path, body, headers = {}) {
 	const { port } = server.address();
 	return fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
 		method,
-		headers: { 'content-type': 'application/json' },
+		headers: { 'content-type': 'application/json', ...headers },
 		body: body ? JSON.stringify(body) : undefined,
 	});
 }
@@ -261,6 +262,19 @@ describe('Project settings API', () => {
 		}
 	});
 
+	it('omits the task checkpoint feature for restricted MCP requests', async () => {
+		const server = await createServer();
+		try {
+			const token = signMcpBridgeToken({ userId: billingUser._id, tenantId: String(tenant._id), host_id: tenant.host_id, clientId: 'restricted-fixture', scopes: ['mcp:read'], appRestricted: true });
+			const response = await request(server, 'GET', '/features', undefined, { authorization: `Bearer ${token}` });
+			assert.equal(response.status, 200);
+			const { features } = await response.json();
+			assert.equal(Object.hasOwn(features, 'task_checkpoints'), false);
+		} finally {
+			await new Promise(resolve => server.close(resolve));
+		}
+	});
+
 	it('reports Obsidian access with the same hosted and self-hosted matrix as Git Sync', async () => {
 		const server = await createServer();
 		try {
@@ -271,7 +285,7 @@ describe('Project settings API', () => {
 			tenant.plan = 'free';
 			const freeResponse = await request(server, 'GET', '/features');
 			const free = await freeResponse.json();
-			assert.deepEqual(free.features, { email_ingest: false, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
+			assert.deepEqual(free.features, { task_checkpoints: true, email_ingest: false, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
 
 			billingUser = { ...billingUser, subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date('2099-01-01T00:00:00.000Z') };
 			const trialResponse = await request(server, 'GET', '/features');

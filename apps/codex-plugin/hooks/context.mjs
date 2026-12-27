@@ -351,9 +351,7 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 			// Skip events from hosts that do expose attachments or multi-part input.
 			const multipart = event.attachments?.length || event.images?.length || event.items?.length;
 			const checkpointResume = !multipart && isTaskResume(event.prompt);
-			// A named handoff can span projects that are absent from the local aliases.
-			const mixedResume = checkpointResume && /\b(?:and|or)\b/i.test(event.prompt);
-			const { replayable, ...selection } = choose(multipart || mixedResume ? undefined : event.prompt, repository, prior);
+			const { replayable, ...selection } = choose(multipart ? undefined : event.prompt, repository, prior);
 			if (checkpointResume) {
 				selection.checkpointResume = true;
 				selection.scope ??= null;
