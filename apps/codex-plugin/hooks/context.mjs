@@ -12,6 +12,7 @@ const id = /^[a-f0-9]{24}$/;
 const eventId = /^[\w-]{1,100}$/;
 const inputLimit = 32768;
 const envelopeLimit = 65536;
+const excerptLimit = 105;
 const collections = { notes: 'read_note', memory: 'read_memory' };
 
 function updateState(path, action) {
@@ -76,28 +77,53 @@ function evidence(projectId, rows) {
 function relevance(topic, derived) {
 	if (!derived) {
 		const phrase = new RegExp(`(?<![a-z-])${RegExp.escape(topic)}(?![a-z-])`, 'gi');
-		return { offsets: text => [...text.matchAll(phrase)].map(match => match.index), enough: text => text.search(phrase) >= 0 };
+		return { anchor: text => ({ index: text.search(phrase), prefixBytes: 24 }), enough: text => text.search(phrase) >= 0 };
 	}
 	const terms = new Set(topic.split(' ').map(stem));
-	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].filter(match => terms.has(stem(match[0].toLowerCase())));
+	const minimum = Math.ceil(terms.size / 2);
+	const matches = text => [...text.matchAll(/[a-z][a-z-]*/gi)].map(match => ({
+		term: stem(match[0].toLowerCase()), index: match.index, end: match.index + match[0].length
+	})).filter(match => terms.has(match.term));
 	return {
-		offsets: text => matches(text).map(match => match.index),
-		enough: text => new Set(matches(text).map(match => stem(match[0].toLowerCase()))).size >= Math.ceil(terms.size / 2)
+		anchor: text => {
+			const hits = matches(text);
+			let best;
+			for (const [position, { index }] of hits.entries()) {
+				const seen = new Set();
+				let span = 0;
+				for (let next = position; next < hits.length; next++) {
+					const { term, end } = hits[next];
+					if (end - index > excerptLimit) break;
+					if (seen.has(term)) continue;
+					const bytes = Buffer.byteLength(text.slice(index, end));
+					if (bytes > excerptLimit) break;
+					seen.add(term);
+					span = bytes;
+					if (seen.size === terms.size) break;
+				}
+				if (seen.size >= minimum && (!best || seen.size > best.count || (seen.size === best.count && seen.size > 1 && span < best.span))) {
+					best = { index, count: seen.size, span };
+				}
+			}
+			// Give the decision after a multi-term match the full remaining space.
+			if (best) return { index: best.index, prefixBytes: best.count > 1 ? 0 : 24 };
+		},
+		enough: text => new Set(matches(text).map(match => match.term)).size >= minimum
 	};
 }
 
-function snippet(text, { offsets, enough }) {
-	for (const index of offsets(text)) {
-		const prefix = text.slice(Math.max(0, index - 24), index);
-		const start = Buffer.byteLength(prefix) <= 24 ? index - prefix.length : index;
-		let excerpt = '';
-		for (const character of text.slice(start)) {
-			if (Buffer.byteLength(excerpt + character) > 105) break;
-			excerpt += character;
-		}
-		excerpt = excerpt.toWellFormed().trim();
-		if (enough(excerpt)) return excerpt;
+function snippet(text, { anchor }) {
+	const match = anchor(text);
+	if (!match || match.index < 0) return;
+	const { index, prefixBytes } = match;
+	const prefix = text.slice(Math.max(0, index - prefixBytes), index);
+	const start = Buffer.byteLength(prefix) <= prefixBytes ? index - prefix.length : index;
+	let excerpt = '';
+	for (const character of text.slice(start)) {
+		if (Buffer.byteLength(excerpt + character) > excerptLimit) break;
+		excerpt += character;
 	}
+	return excerpt.toWellFormed().trim();
 }
 
 async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, current) {
@@ -194,9 +220,9 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 				if (previous) unlinkSync(path);
 				return;
 			}
-			const attempt = randomUUID();
 			if (!prompt) {
 				if (!prior?.topic || !prior.delivered || prior.replayed) return;
+				const attempt = randomUUID();
 				const { scope, topic, projectId, derived } = prior;
 				return { state: { ...prior, replayed: true, attempt }, value: { scope, topic, projectId, derived, attempt } };
 			}
@@ -205,15 +231,18 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 			const selection = choose(multipart ? undefined : event.prompt, repository, prior);
 			const recent = (previous?.recent ?? []).filter(([, expires]) => expires > now);
 			let search = false;
+			let key;
 			if (selection.topic) {
 				// An exact replay leaves state alone. New steering still changes scope even when the search is deduplicated.
-				const key = hash(JSON.stringify([binding, event.turn_id, selection.scope, selection.topic]));
+				key = hash(JSON.stringify([binding, event.turn_id, selection.scope, selection.topic]));
 				const replay = hash(JSON.stringify([binding, event.turn_id, event.prompt]));
 				if (recent.some(([, , seen]) => seen === replay)) return;
 				search = !recent.some(([seen]) => seen === key);
 				recent.push([key, now + lifetime, replay]);
+				if (!search && prior?.key === key) return { state: { ...prior, expires: now + lifetime, recent: recent.slice(-32) } };
 			}
-			const state = { binding, attempt, expires: now + lifetime, recent: recent.slice(-32), ...selection };
+			const attempt = randomUUID();
+			const state = { binding, attempt, key, expires: now + lifetime, recent: recent.slice(-32), ...selection };
 			return { state, value: search ? { ...selection, attempt } : undefined };
 		});
 		if (!selected || !beforeDeadline()) return;

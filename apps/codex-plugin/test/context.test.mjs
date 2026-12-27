@@ -598,3 +598,96 @@ test('explicit derived mode retrieves synthetic decisions on unconfigured subjec
 	const state = readFileSync(join(fx.directory, 'sessions', hash('synthetic-thread')), 'utf8');
 	for (const value of [releaseAnswer, backupAnswer, incidentAnswer, 'Jane Doe', 'alice', 'Xqplv', 'synthetic.txt']) assert.ok(!state.includes(value));
 });
+
+test('same-turn Beacon follow-ups preserve one compaction replay', async t => {
+	const fx = fixture(t);
+	const initial = fx.event('In beacon, what is our release cadence?');
+	const followUp = fx.event('Why?', { turn_id: initial.turn_id });
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	assert.equal(delivered(await fx.submit(initial))[0].id, second);
+	assert.equal(await fx.submit(followUp), undefined);
+	assert.equal(fx.calls.length, 2);
+	const replay = await fx.submit(compact);
+	assert.equal(replay?.hookSpecificOutput.hookEventName, 'SessionStart');
+	assert.equal(delivered(replay)[0].id, second);
+	assert.equal(await fx.submit({ ...followUp, prompt: 'How so?' }), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 4);
+
+	assert.equal(delivered(await fx.submit({ ...initial, prompt: `In atlas, ${question}` }))[0].id, first);
+	assert.equal(await fx.submit(initial), undefined);
+	assert.equal(await fx.submit({ ...initial, prompt: 'In beacon, explain our release cadence again.' }), undefined);
+	assert.equal(await fx.submit({ ...followUp, prompt: 'Tell me more.' }), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 6);
+});
+
+test('same-turn follow-ups keep an in-flight search but cannot restore invalidated or undelivered evidence', async t => {
+	const fx = fixture(t);
+	const initial = fx.event(`In beacon, ${question}`);
+	const followUp = fx.event('Why?', { turn_id: initial.turn_id });
+	const compact = fx.event(null, { hook_event_name: 'SessionStart', source: 'compact' });
+	const pending = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	fx.handle(({ name, arguments: args }) => {
+		if (name === 'read_note') return reply(fx.records[args.id]);
+		started.resolve();
+		return pending.promise;
+	});
+
+	const inFlight = fx.submit(initial);
+	await started.promise;
+	assert.equal(await fx.submit(followUp), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 1);
+	pending.resolve(reply({ notes: { hits: [hit(second, beacon)] } }));
+	const output = await inFlight;
+	assert.ok(output);
+	assert.equal(delivered(output)[0].id, second);
+
+	assert.equal(await fx.submit({ ...followUp, prompt: 'Skip memory.' }), undefined);
+	assert.equal(await fx.submit(followUp), undefined);
+	assert.equal(await fx.submit({ ...initial, prompt: 'In beacon, explain our release cadence again.' }), undefined);
+	assert.equal(await fx.submit({ ...followUp, prompt: 'How so?' }), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 2);
+
+	fx.handle(() => reply({ notes: { hits: [] } }));
+	const empty = fx.event(initial.prompt);
+	assert.equal(await fx.submit(empty), undefined);
+	assert.equal(await fx.submit({ ...followUp, turn_id: empty.turn_id }), undefined);
+	assert.equal(await fx.submit(compact), undefined);
+	assert.equal(fx.calls.length, 3);
+});
+
+test('derived evidence centers the strongest local subject match and delivers the decision and ID', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [{ ...hit(first, atlas, args.query), match_offset: 0 }, hit(second, atlas, args.query)] } })
+		: reply(fx.records[args.id]));
+	fx.records[second] = record(second, atlas, 'Tickets are available at the venue.');
+
+	for (const [prompt, query, intro, subject, decision] of [
+		['What is our release cadence in production?', 'release cadence',
+			'Release forms for conference photography are kept by reception. Ask the event organizer for copies before entering the venue. ',
+			'Release\ncadence', 'Ship every second Friday.'],
+		['What is our backup retention policy?', 'backup retention policy',
+			'Backup slides for orientation mention policy. Retention appears in the index. ',
+			'Backup\nretention policy', 'Keep snapshots for sixteen days.']
+	]) {
+		fx.records[first] = record(first, atlas, `${intro}${subject}: ${decision}`);
+		const before = fx.calls.length;
+		const output = await fx.submit(fx.event(prompt));
+		const rows = delivered(output);
+		assert.deepEqual(rows.map(row => row.id), [first]);
+		assert.equal(rows[0].excerpt, `${subject.replace('\n', ' ')}: ${decision}`);
+		const request = JSON.stringify(modelRequest(prompt, [], output));
+		const withheld = JSON.stringify(modelRequest(prompt, [], output, false));
+		assert.ok(request.includes(decision) && request.includes(first));
+		assert.ok(!withheld.includes(decision) && !withheld.includes(first));
+		assert.equal(fx.calls[before].arguments.query, query);
+		assert.deepEqual(fx.calls[before + 1].arguments, { id: first, offset: 0, limit: 400 });
+	}
+});
