@@ -1,3 +1,4 @@
+import { maintainBilling } from '../services/billing_maintenance_service.js';
 import { recoverAccountDeletions } from '../services/account_cleanup_service.js';
 import { Cron } from 'croner';
 import { reindexDue } from './crawler.js';
@@ -148,6 +149,7 @@ export async function deactivateExpiredSignups(now = new Date()) {
  * Schedule spam/trash email retention cleanup daily.
  */
 export function startScheduler() {
+	new Cron('13 3 * * *', () => maintainBilling().catch((err) => log.error({ err }, 'Billing maintenance failed')));
 	new Cron('* * * * *', async () => {
 		try { await deactivateExpiredSignups(); }
 		catch (err) { log.error({ err }, 'Signup deactivation failed'); }

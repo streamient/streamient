@@ -28,7 +28,7 @@ function requireBrowserSession(req, res, next) {
 // user is resolved from the tenant owner (getBillingUserForHost), so an ordinary
 // member or admin must never start, change, or manage the owner's subscription.
 export function requireBillingOwner(req, res, next) {
-	if (req.memberRole === 'owner') return next();
+	if (req.memberRole === 'owner' && !req.session?.impersonating) return next();
 	if (req.accepts('html')) return res.redirect('/settings/subscription');
 	return res.status(403).json({ error: 'Only the account owner can manage billing', code: 'billing_owner_required' });
 }
@@ -78,7 +78,7 @@ function showBillingConflict(res, err) {
 router.get('/billing/checkout', async (req, res) => {
     try {
         const billingUser = req.billingUser;
-        if (hasManagedSubscription(billingUser)) return res.redirect('/settings/subscription');
+        if (!req.isHosted || hasManagedSubscription(billingUser) || !(await Tenant.exists({ host_id: req.host_id, owner: req.userId, is_active: true, plan: 'free', 'deletion.requested_at': null }))) return res.redirect('/settings/subscription');
 
         if (!resolveCheckoutPriceId()) {
             return res.status(500).render('billing/checkout_cancel', {
@@ -99,7 +99,7 @@ router.get('/billing/checkout', async (req, res) => {
     }
 });
 
-// Start the in-app 7-day no-card Pro trial (once per account).
+// Start the in-app 7-day no-card Unlimited trial (once per account).
 router.post('/billing/trial', async (req, res) => {
     try {
         if (!req.isHosted) return res.redirect('/settings/subscription');

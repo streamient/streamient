@@ -112,9 +112,9 @@ test('tag-only returns indexed evidence, keyword mode uses highlights, type and 
 	assert.equal((await request('/emails/search', { query: 'specific' }, bridge)).code, 'insufficient_scope');
 	t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ plan: 'free' }) }) }));
 	const authorized = { ...bridge, oauthScopes: 'mcp:read mcp:email' };
-	assert.deepEqual((await request('/search/knowledge', { types: ['emails'] }, { ...authorized, isHosted: true })).results, {});
+	assert.ok((await request('/search/knowledge', { types: ['emails'] }, { ...authorized, isHosted: true })).results.emails.found > 0);
 	await assert.rejects(request('/notes/search', { types: ['emails'] }), { status: 400 });
-	assert.equal(calls.length, 2);
+	assert.equal(calls.length, 3);
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, grouped_hits: [{ hits: [{ document: { id: 'mail', text_content: 'unrelated' }, highlight: { attachment_text_content: { snippet: 'a <mark>keyword</mark> hit' } } }] }] }] }));
 	const { results } = await request('/emails/search', { query: 'keyword', mode: 'keyword' }, authorized);
 	assert.equal(results.hits[0].document.excerpt, 'a keyword hit');

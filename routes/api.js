@@ -1228,12 +1228,8 @@ router.post('/reindex', requireRestrictedSettingsAccess, async (req, res) => {
 
 router.get('/settings/byo-ai', requireRestrictedSettingsAccess, requireByoAiAccess, async (req, res) => {
 	try {
-		const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
 		const settings = await byoAiService.getByoAiSettings(req.host_id);
-		// managed_ai controls turnkey provider access only. Stored tenant limits
-		// remain authoritative regardless of provider or plan.
-		settings.managed_ai = hasProFeatureAccess(req.billingUser, tenant?.plan || 'free', req.isHosted);
-		res.json({ settings });
+		res.json({ settings: { ...settings, managed_ai: req.isHosted } });
 	} catch (err) {
 		log.error({ err }, 'BYO AI settings read error');
 		res.status(500).json({ error: 'Failed to load BYO AI settings' });
@@ -1257,7 +1253,7 @@ router.post('/settings/byo-ai/verify', requireRestrictedSettingsAccess, requireB
 router.put('/settings/byo-ai', requireRestrictedSettingsAccess, requireByoAiAccess, async (req, res) => {
 	try {
 		const settings = await byoAiService.updateByoAiSettings(req.host_id, req.body || {});
-		res.json({ settings });
+		res.json({ settings: { ...settings, managed_ai: req.isHosted } });
 	} catch (err) {
 		log.error({ err }, 'BYO AI settings update error');
 		res.status(400).json({ error: err.message || 'Failed to update BYO AI settings' });
@@ -1942,6 +1938,7 @@ router.get('/tokens', async (req, res) => {
 		const tokens = (user.access_tokens || []).map((t) => ({
 			_id: t._id,
 			name: t.name,
+			scope: t.scope,
 			created_at: t.created_at,
 		}));
 		res.json({ tokens });
@@ -1953,18 +1950,23 @@ router.get('/tokens', async (req, res) => {
 
 router.post('/tokens', async (req, res) => {
 	try {
-		const { name } = req.body;
-		if (!name?.trim()) return res.status(400).json({ error: 'Token name required' });
+		const { name, scope } = req.body;
+		if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Token name required' });
+		if (scope !== undefined) {
+			if (scope !== 'knowledge:read') return res.status(400).json({ error: 'Unknown token scope' });
+			const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
+			if (!tenant || !hasProFeatureAccess(req.billingUser, tenant.plan, req.isHosted)) return res.status(403).json({ error: 'Scoped access tokens require Unlimited.' });
+		}
 
 		const user = await queryForSave(User.findById(req.userId));
 		if (!user) return res.status(404).json({ error: 'User not found' });
 
 		const token = crypto.randomBytes(32).toString('hex');
-		user.access_tokens.push({ token_hash: crypto.createHash('sha256').update(token).digest('hex'), name: name.trim() });
+		user.access_tokens.push({ token_hash: crypto.createHash('sha256').update(token).digest('hex'), name: name.trim(), ...(scope && { scope, host_id: req.host_id }) });
 		await user.save();
 
 		const entry = user.access_tokens[user.access_tokens.length - 1];
-		res.status(201).json({ token, _id: entry._id, name: entry.name, created_at: entry.created_at });
+		res.status(201).json({ token, _id: entry._id, name: entry.name, scope: entry.scope, created_at: entry.created_at });
 	} catch (err) {
 		log.error({ err }, 'Create token error');
 		res.status(500).json({ error: 'Failed to create token' });

@@ -42,7 +42,10 @@ describe('stored tenant limits', () => {
 		const migrate = t.mock.method(Tenant, 'updateMany', async () => ({}));
 		await migrateFreeUserLimit();
 		await migrateFreeUserLimit();
-		assert.equal(migrate.mock.callCount(), 1);
+		assert.equal(migrate.mock.callCount(), 2);
+		assert.deepEqual(migrate.mock.calls[1].arguments.slice(0, 2), [
+			{ plan: 'pro', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25, billing_free_limits: null }, { $set: resolvePlanTenantLimits('pro') },
+		]);
 		assert.deepEqual(migrate.mock.calls[0].arguments.slice(0, 2), [
 			{ plan: 'free', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 }, { $set: { limit_users: 0 } },
 		]);

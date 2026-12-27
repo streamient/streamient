@@ -15,6 +15,11 @@ describe('billing owner-only gate', () => {
 		assert.equal(next, true);
 	});
 
+	it('denies impersonated billing changes', () => {
+		const req = { ...makeReq('owner', true), session: { impersonating: true } };
+		requireBillingOwner(req, { redirect: path => assert.equal(path, '/settings/subscription') }, () => assert.fail('impersonated owner'));
+	});
+
 	it('denies an ordinary member and redirects HTML to subscription settings', () => {
 		let next = false;
 		const res = { location: undefined, redirect(value) { this.location = value; } };
@@ -94,7 +99,7 @@ it('requires the actual host owner and blocks pending signups before any billing
 it('limits the customer portal to the matching paid subscription, including linked legacy prices', async () => {
 	const { createPortalSession, hasManagedSubscription } = await import('../services/billing_service.js');
 	const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_1', subscription_status: 'active' };
-	const paid = { id: 'sub_1', status: 'active', customer: 'cus_1', items: { data: [{ price: { id: 'legacy', unit_amount: 4900 } }] } };
+	const paid = { id: 'sub_1', status: 'active', customer: 'cus_1', items: { data: [{ price: { id: 'legacy', unit_amount: 4900, product: 'unlimited' } }] } };
 	let subscriptions = [paid];
 	let created = 0;
 	const stripe = {
@@ -107,8 +112,11 @@ it('limits the customer portal to the matching paid subscription, including link
 	user.stripe_subscription_id = 'sub_1';
 	assert.equal(hasManagedSubscription(user), true);
 	assert.equal(await open(), 'portal');
-	for (subscriptions of [[], [paid, { ...paid, id: 'other' }], [{ ...paid, customer: 'other' }], [{ ...paid, status: 'canceled' }], [{ ...paid, metadata: { host_id: 'other' } }], [{ ...paid, items: { data: [{ price: { unit_amount: 0 } }] } }]]) {
+	const previous = { ...paid, id: 'old', status: 'canceled', items: { data: [{ price: { product: 'unlimited', unit_amount: 9900 } }] } };
+	subscriptions = [previous, paid];
+	assert.equal(await open(), 'portal');
+	for (subscriptions of [[paid, { ...previous, items: { data: [{ price: { product: 'foreign' } }] } }], [], [paid, { ...paid, id: 'other' }], [{ ...paid, customer: 'other' }], [{ ...paid, status: 'canceled' }], [{ ...paid, metadata: { host_id: 'other' } }], [{ ...paid, items: { data: [{ price: { unit_amount: 0 } }] } }]]) {
 		await assert.rejects(open(), { code: 'billing_conflict' });
 	}
-	assert.equal(created, 1);
+	assert.equal(created, 2);
 });

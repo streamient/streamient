@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
-import { requireOAuthScopes } from '../middleware/auth.js';
+import { allowsKnowledgeRead, requireOAuthScopes } from '../middleware/auth.js';
 import { User } from '../model/user.js';
 import { migrateAccessTokenHashes } from '../scripts/migrate-access-token-hashes.mjs';
 
@@ -82,4 +82,30 @@ test('token migration is dry-run by default and idempotent without replacing the
 	assert.equal((await migrateAccessTokenHashes({ collection, apply: true })).modified, 1);
 	assert.equal(entry.token_hash, crypto.createHash('sha256').update('secret').digest('hex'));
 	assert.equal((await migrateAccessTokenHashes({ collection, apply: true })).modified, 0);
+});
+
+test('read-only workspace tokens require Unlimited at creation and only allow knowledge reads', async () => {
+	let handler;
+	const user = new User({ email: 'scope@example.invalid' });
+	user.save = async () => {};
+	let plan = 'free';
+	const context = { router: { post: (path, fn) => { handler = fn; } }, User: { findById: () => user }, queryForSave: value => value, crypto, log: { error: () => assert.fail('token creation failed') }, Tenant: { findOne: () => ({ select: () => ({ lean: async () => ({ plan }) }) }) }, hasProFeatureAccess: (_, value) => value === 'pro' };
+	vm.runInNewContext(api.slice(api.indexOf("router.post('/tokens'"), api.indexOf("router.delete('/tokens/:id'")), context);
+	const res = response();
+	const req = { body: { name: 'Reader', scope: 'unknown' }, userId: 'user', host_id: 'workspace', isHosted: true };
+	await handler(req, res);
+	assert.equal(res.statusCode, 400);
+	req.body.scope = 'knowledge:read';
+	await handler(req, res);
+	assert.equal(res.statusCode, 403);
+	assert.equal(user.access_tokens.length, 0);
+	plan = 'pro';
+	await handler(req, res);
+	assert.equal(res.statusCode, 201);
+	assert.equal(user.access_tokens[0].scope, 'knowledge:read');
+	assert.equal(user.access_tokens[0].host_id, req.host_id);
+	for (const [method, path, allowed] of [['GET', '/projects', true], ['POST', '/search/knowledge', true], ['GET', '/emails/' + 'a'.repeat(24), true], ['GET', '/tokens', false], ['POST', '/tokens', false], ['POST', '/notes', false], ['DELETE', '/projects', false], ['POST', '/search/actions', false], ['GET', '/settings', false]]) {
+		assert.equal(allowsKnowledgeRead({ baseUrl: '/api/v1', method, path }), allowed);
+		assert.equal(allowsKnowledgeRead({ baseUrl: '', method, path }), false);
+	}
 });

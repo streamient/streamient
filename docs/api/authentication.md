@@ -60,7 +60,9 @@ curl https://your-instance.com/api/v1/notes \
 ```
 :::
 
-Access tokens do not expire and are ideal for integrations and the MCP server.
+Personal tokens stay valid until revoked. On Unlimited and self-hosted installations, select **Read knowledge in this workspace only** to restrict a token. When creating a token through `POST /api/v1/tokens`, supply `"scope": "knowledge:read"` with the name. Omit the scope for standard access.
+
+The read-only token can list, search and read knowledge in the workspace where you created it, including stored emails. It cannot edit content, manage settings or create other tokens. Its restrictions remain in effect after a downgrade.
 
 The [Streamient CLI](/cli/) reads a personal token from `STREAMIENT_CLI_ACCESS_TOKEN` and sends it with the same `Authorization: Token` scheme. Additional accounts can be selected with `--account` or `--token-env`; token values remain in environment variables and are never stored by the CLI.
 

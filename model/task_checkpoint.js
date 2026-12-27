@@ -14,7 +14,7 @@ const schema = new mongoose.Schema({
 	task_key: { type: String, required: true },
 	version: { type: Number, required: true },
 	snapshot: { type: snapshot, required: true },
-}, { timestamps: true });
+}, { timestamps: true, read: 'secondaryPreferred' });
 
 schema.index({ host_id: 1, project: 1, task_key: 1 }, { unique: true });
 

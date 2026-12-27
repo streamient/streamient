@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { once } from 'node:events';
 import express, { raw } from 'express';
 
-it('requires mobile write and email access, preserves EML bytes, and scopes email imports to an active project', async () => {
+it('requires mobile write access on all plans, preserves EML bytes, and scopes email imports to an active project', async () => {
 	const source = fs.readFileSync(new URL('../routes/mobile_api.js', import.meta.url), 'utf8');
 	const start = source.indexOf("router.post('/emails'");
 	const end = source.indexOf("router.post('/note-imports'", start);
@@ -14,16 +14,15 @@ it('requires mobile write and email access, preserves EML bytes, and scopes emai
 	const shareId = '30d63464-9507-4816-b99e-ff7603893ec0';
 	const requireOAuthScopes = (scope) => {
 		assert.equal(scope, 'knowledge:write');
-		return (req, res, next) => req.get('authorization') ? next() : res.sendStatus(401);
+		return (req, res, next) => req.get('authorization') === 'Bearer read-only' ? res.sendStatus(403) : req.get('authorization') ? next() : res.sendStatus(401);
 	};
-	const emailAccess = async (req) => req.get('authorization') === 'Bearer email-access';
 	const ensureProject = async (req, project) => req.host_id === 'tenant' && project === projectId;
 	let inTrash = false;
 	const emailIngestService = { ingestEmail: async (user, tenant, input, context) => { imports.push({ user, tenant, input, context }); return inTrash ? { id: '1', in_trash: true } : { id: '1' }; } };
 	const mobileService = { normalizeRecord: (type, source) => ({ type, ...source }) };
 	const auditCtx = () => ({ channel: 'mobile' });
 	const sendError = (res, error) => res.sendStatus(error.status || 500);
-	Function('router', 'raw', 'requireOAuthScopes', 'emailAccess', 'ensureProject', 'emailIngestService', 'mobileService', 'auditCtx', 'sendError', source.slice(start, end))(router, raw, requireOAuthScopes, emailAccess, ensureProject, emailIngestService, mobileService, auditCtx, sendError);
+	Function('router', 'raw', 'requireOAuthScopes', 'ensureProject', 'emailIngestService', 'mobileService', 'auditCtx', 'sendError', source.slice(start, end))(router, raw, requireOAuthScopes, ensureProject, emailIngestService, mobileService, auditCtx, sendError);
 
 	const server = express().use(express.json(), (req, res, next) => { req.host_id = 'tenant'; req.userId = 'user'; next(); }, router)
 		.use((error, req, res, next) => res.sendStatus(error.status || 500)).listen(0, '127.0.0.1');
@@ -33,7 +32,7 @@ it('requires mobile write and email access, preserves EML bytes, and scopes emai
 	const eml = Buffer.from('Subject: First\r\nContent-Type: text/plain\r\n\r\nBody\r\nÿ', 'latin1');
 	try {
 		assert.equal((await post(projectId, 'message/rfc822', eml, null)).status, 401);
-		assert.equal((await post(projectId, 'message/rfc822', eml, 'Bearer read-only-plan')).status, 403);
+		assert.equal((await post(projectId, 'message/rfc822', eml, 'Bearer read-only')).status, 403);
 		assert.equal((await post('other', 'message/rfc822', eml)).status, 404);
 		assert.equal((await post(projectId, 'text/plain', 'Some text')).status, 415);
 		assert.equal((await post(projectId, 'message/rfc822', Buffer.alloc(0))).status, 400);

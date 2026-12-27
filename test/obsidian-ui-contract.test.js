@@ -41,19 +41,19 @@ test('renders project Obsidian status and controls', () => {
 
 test('matches Git Sync plan access while separating Obsidian server readiness', () => {
 	const locked = settingsHtml({ obsidianSyncAccessEnabled: false, obsidianSyncConfigured: true });
-	assert.match(locked, /Obsidian Sync \(Pro\)/);
-	assert.match(locked, /Upgrade to Pro/);
+	assert.match(locked, /Obsidian Sync \(Unlimited\)/);
+	assert.match(locked, /View plans/);
 	assert.doesNotMatch(locked, /temporarily unavailable|OBSIDIAN_SYNC_ENABLED=true/);
 
 	const hostedUnavailable = settingsHtml({ obsidianSyncAccessEnabled: true, obsidianSyncConfigured: false });
 	assert.match(hostedUnavailable, /temporarily unavailable/);
-	assert.doesNotMatch(hostedUnavailable, /Obsidian Sync \(Pro\)|Upgrade to Pro|OBSIDIAN_VAULT_ENCRYPTION_KEY/);
+	assert.doesNotMatch(hostedUnavailable, /Obsidian Sync \(Unlimited\)|View plans|OBSIDIAN_VAULT_ENCRYPTION_KEY/);
 
 	const selfHostedUnconfigured = settingsHtml({ obsidianSyncAccessEnabled: true, obsidianSyncConfigured: false, is_hosted: false });
 	assert.match(selfHostedUnconfigured, /Obsidian Sync is not configured/);
 	assert.match(selfHostedUnconfigured, /OBSIDIAN_SYNC_ENABLED=true/);
 	assert.match(selfHostedUnconfigured, /OBSIDIAN_VAULT_ENCRYPTION_KEY/);
-	assert.doesNotMatch(selfHostedUnconfigured, /Obsidian Sync \(Pro\)|Upgrade to Pro/);
+	assert.doesNotMatch(selfHostedUnconfigured, /Obsidian Sync \(Unlimited\)|View plans/);
 });
 
 test('links ready accounts to the official Obsidian plugin and setup guide', () => {

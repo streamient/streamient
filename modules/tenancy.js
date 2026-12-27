@@ -176,7 +176,10 @@ export async function backfillTenantLimits() {
 export async function migrateFreeUserLimit() {
 	const key = 'billing.unlimited_free_users_v1';
 	if (await getSetting(key)) return;
-	await Tenant.updateMany({ plan: 'free', ...resolvePlanTenantLimits('free'), limit_users: 5 }, { $set: { limit_users: 0 } }, { timestamps: false });
+	const oldDefaults = { limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
+	await Tenant.updateMany({ plan: 'free', ...oldDefaults }, { $set: { limit_users: 0 } }, { timestamps: false });
+	// Older upgrades changed only the plan, so the full Free tuple could survive payment.
+	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: resolvePlanTenantLimits('pro') }, { timestamps: false });
 	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
 }
 

@@ -1,3 +1,4 @@
+import { monthlyPrices } from './helpers/billing-prices.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -81,7 +82,7 @@ describe('ensureFreeSubscriptionForAccountHolder', () => {
 		const calls = { list: [], create: [], cancel: [] };
 		const remote = new Map();
 		return {
-			calls, remote,
+			calls, remote, prices: monthlyPrices(0),
 			subscriptions: {
 				list: async (params) => {
 					calls.list.push(params);

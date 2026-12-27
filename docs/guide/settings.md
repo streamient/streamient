@@ -95,6 +95,8 @@ To create a token:
 2. Click Create
 3. Copy the generated token — it is shown only once
 
+On Unlimited or a self-hosted installation, choose **Read knowledge in this workspace only** for integrations that only need to read and search your library. See [API authentication](/api/authentication) for details.
+
 Existing tokens are listed with their names and creation dates. You can revoke any token at any time.
 
 ## OAuth

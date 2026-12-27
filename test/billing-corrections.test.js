@@ -1,3 +1,4 @@
+import { monthlyPrices } from './helpers/billing-prices.js';
 import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -45,7 +46,7 @@ function checkoutFixture() {
   findOneAndUpdate(filter, pipeline) { attempt ||= pipeline[0].$set.stripe_checkout_attempt.$ifNull[1].$literal; return { select() { return this; }, lean: async () => ({ stripe_checkout_attempt: attempt }) }; },
   async updateOne(filter, update) { if (attempt?.key !== filter['stripe_checkout_attempt.key']) return; if (update.$unset) attempt = null; else attempt.session_id = update.$set['stripe_checkout_attempt.session_id']; },
  };
- const stripe = { subscriptions: { list: async () => ({ data: [], has_more: false }) }, checkout: { sessions: {
+ const stripe = { prices: monthlyPrices(4900), subscriptions: { list: async () => ({ data: [], has_more: false }) }, checkout: { sessions: {
   list: async () => ({ data: [...remote.values()].filter(x => x.status === 'open'), has_more: false }),
   retrieve: async id => [...remote.values()].find(x => x.id === id),
   async create(params, options) { keys.push(options.idempotencyKey); if (!remote.has(options.idempotencyKey)) remote.set(options.idempotencyKey, { ...checkout, id: 'cs_' + (remote.size + 1), status: 'open', url: 'https://checkout.test/one' }); return remote.get(options.idempotencyKey); },
@@ -278,4 +279,21 @@ test('Free and no-card upgrades skip foreign sessions and refuse a mixed-product
   fixture.stripe.subscriptions.list = async () => ({ data: [{ status: 'active', items: { data: [{ price: { id: 'other' } }] } }], has_more: false });
   await assert.rejects(createCheckoutSession(user, fixture), { code: 'billing_conflict' });
  }
+});
+
+test('rejoining after the original three-year offer uses the current price on the same product', async t => {
+ const old = config.stripe.proPriceId;
+ t.after(() => { config.stripe.proPriceId = old; });
+ config.stripe.proPriceId = 'price_pro';
+ const fixture = checkoutFixture();
+ const user = { _id: 'owner', stripe_customer_id: 'cus_one', stripe_intro_ends_at: 100 };
+ const intro = { ...await monthlyPrices(4900).retrieve('price_pro'), product: 'unlimited' };
+ const standard = { ...intro, id: 'new', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
+ fixture.stripe.prices = { retrieve: async () => intro, list: async () => ({ data: [standard] }) };
+ fixture.stripe.checkout.sessions.retrieve = async () => ({ ...checkout, status: 'open', line_items: { data: [{ price: standard }] }, url: 'standard' });
+ assert.equal(await createCheckoutSession(user, fixture), 'standard');
+ assert.equal(fixture.attempt.params.line_items[0].price, 'new');
+ assert.equal(fixture.attempt.params.subscription_data.metadata.streamient_intro_end, '100');
+ standard.product = 'other';
+ await assert.rejects(createCheckoutSession(user, fixture), /standard monthly price/);
 });

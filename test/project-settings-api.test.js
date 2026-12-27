@@ -285,7 +285,7 @@ describe('Project settings API', () => {
 			tenant.plan = 'free';
 			const freeResponse = await request(server, 'GET', '/features');
 			const free = await freeResponse.json();
-			assert.deepEqual(free.features, { task_checkpoints: true, email_ingest: false, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
+			assert.deepEqual(free.features, { task_checkpoints: true, email_ingest: true, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
 
 			billingUser = { ...billingUser, subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date('2099-01-01T00:00:00.000Z') };
 			const trialResponse = await request(server, 'GET', '/features');

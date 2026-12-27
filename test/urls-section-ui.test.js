@@ -173,7 +173,8 @@ describe('URLs section UI', () => {
 			assert.equal(harness.rows.length, 1);
 			const source = readFileSync(localPath('public/js/' + endpoint + '.js'), 'utf8');
 			assert.ok(source.includes("addWindowListener('" + type + ":updated', itemUpdater.update)"));
-			assert.doesNotMatch(source, /addWindowListener\('batch-done'/);
+			const batchListeners = source.split('\n').filter(line => line.includes("addWindowListener('batch-done'")).map(line => line.trim());
+			assert.deepEqual(batchListeners, type === 'email' ? ["addWindowListener('batch-done', () => infiniteScroll?.kick());"] : []);
 		}
 	});
 

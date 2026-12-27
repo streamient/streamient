@@ -2,7 +2,9 @@ h2.h4.mb-4 Subscription
 
 .card.mb-4
 	.card-body
-		- const status = billing_user?.subscription_status
+		- const status = billing_user && billing_user.subscription_status
+		- const introEnd = billing_user && billing_user.stripe_intro_ends_at
+		- const regularRate = introEnd && introEnd <= Date.now() / 1000
 		h3.h5.card-title= is_trialing ? 'Unlimited trial' : plan === 'pro' ? 'Unlimited' : 'Free'
 		if has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
 			.alert.alert-warning.mb-3 Check your payment details to keep Unlimited features.
@@ -21,7 +23,7 @@ h2.h4.mb-4 Subscription
 					th AI workflows per day
 					td= account_limits.limit_ai_workflows_per_day || 'Unlimited'
 
-		if user?.verification_expires_at
+		if user && user.verification_expires_at
 			p Confirm your email address to manage your subscription.
 		else if !can_manage_billing
 			p Only the workspace owner can manage billing.
@@ -33,7 +35,7 @@ h2.h4.mb-4 Subscription
 					form.mb-0(action="/billing/trial" method="post")
 						input(type="hidden" name="_csrf" value=csrf_token)
 						button.btn.btn-outline-primary.btn-sm(type="submit") Start 7-day Unlimited trial
-				a.btn.btn-primary.btn-sm(href="/billing/checkout?plan=pro") Upgrade to Unlimited for $49/month
+				a.btn.btn-primary.btn-sm(href="/billing/checkout?plan=pro")= regularRate ? 'Upgrade to Unlimited at the standard price' : 'Upgrade to Unlimited for $49/month'
 		else
 			p Contact support to change your plan.
 
@@ -50,8 +52,14 @@ h2.h4.mb-4 Subscription
 							li Knowledge graph, semantic search, mobile apps, browser extension and all MCP tools
 				.col-md-6
 					.border.rounded.p-3.h-100
-						.fw-bold.mb-1 Unlimited · $49/month
-						p.small.mb-2 For your first 3 years. Then the standard monthly price in effect at renewal, currently $99.
+						if regularRate
+							.fw-bold.mb-1 Unlimited · standard monthly price
+						else
+							.fw-bold.mb-1 Unlimited · $49/month
+							if introEnd
+								p.small.mb-2= 'Your introductory price ends on ' + new Date(introEnd * 1000).toISOString().slice(0, 10) + '. Then the standard monthly price applies.'
+							else
+								p.small.mb-2 For your first 3 years. Then the standard monthly price in effect at renewal, currently $99.
 						ul.small.mb-0.ps-3
 							li Everything in Free
 							li Unlimited projects, users, API calls and AI chat

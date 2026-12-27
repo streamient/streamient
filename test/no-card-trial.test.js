@@ -1,3 +1,4 @@
+import { monthlyPrices } from './helpers/billing-prices.js';
 import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -225,6 +226,7 @@ describe('no-card trial signup and billing helpers', () => {
 			customers: {
 				create: async (payload) => ({ id: payload.id }),
 			},
+			prices: monthlyPrices(4900),
 			checkout: {
 				sessions: {
 					list: async () => ({ data: [], has_more: false }),

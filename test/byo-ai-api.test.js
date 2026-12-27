@@ -194,8 +194,9 @@ describe('BYO AI API', () => {
 
 			assert.equal(response.status, 200);
 			assert.equal(json.settings.global.openai_api_key.configured, false);
-			// Free without managed AI → no env fallback.
-			assert.equal(json.settings.managed_ai, false);
+			assert.equal(json.settings.managed_ai, true);
+			const saved = await request(server, 'PUT', '/settings/byo-ai', { instructions: { global: 'Summarize' } });
+			assert.equal((await saved.json()).settings.managed_ai, true);
 		} finally {
 			await new Promise((resolve) => server.close(resolve));
 		}

@@ -178,6 +178,7 @@ router.use(async (req, res, next) => {
 	res.locals.email_feature_enabled = true;
 	res.locals.email_view_enabled = true;
 	res.locals.git_sync_enabled = proOnlyFeatureEnabled;
+	res.locals.scoped_tokens_enabled = proOnlyFeatureEnabled;
 	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUsePro: proOnlyFeatureEnabled });
 	res.locals.account_limits = is_hosted
 		? accountLimits(tenant, billingUser)

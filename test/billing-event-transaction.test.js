@@ -1,3 +1,4 @@
+import { monthlyPrices } from './helpers/billing-prices.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
@@ -80,7 +81,7 @@ test('concurrent free subscriptions share one persisted creation key', { skip: p
 	const user = await User.create({ email: 'tracking@example.invalid', name: 'Owner', password: 'integration-only', host_id: 'tracking', stripe_customer_id: 'cus_tracking' });
 	const tenant = await Tenant.create({ owner: user._id, host_id: 'tracking', name: 'Tracking' });
 	const keys = new Set();
-	const stripe = { subscriptions: {
+	const stripe = { prices: monthlyPrices(0), subscriptions: {
 		list: async () => ({ data: [] }),
 		create: async (params, options) => {
 			assert.equal(params.customer, 'cus_tracking');
@@ -132,13 +133,22 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'free');
 
 	// A genuinely different subscription still applies over the canceled one.
+	await Tenant.updateOne({ _id: tenant._id }, { $set: { limit_projects: 0, limit_users: 9, limit_ai_workflows_per_day: 25 } });
 	const applied = await applySubscriptionToUser(user._id, { items, id: 'sub_2', status: 'active', trial_end: null });
 	assert.ok(applied);
 	const resubscribed = await User.findById(user._id).select('+stripe_subscription_id +stripe_subscription_event_at').lean();
 	assert.equal(resubscribed.subscription_status, 'active');
 	assert.equal(resubscribed.stripe_subscription_id, 'sub_2');
 	assert.equal(resubscribed.stripe_subscription_event_at, undefined);
-	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'pro');
+	const limits = async () => {
+		const doc = await Tenant.findById(tenant._id).lean();
+		return [doc.plan, doc.limit_projects, doc.limit_users, doc.limit_ai_workflows_per_day];
+	};
+	assert.deepEqual(await limits(), ['pro', 0, 9, 0]);
+	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'active' }, 501, { session }));
+	assert.deepEqual(await limits(), ['pro', 0, 9, 0]);
+	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
+	assert.deepEqual(await limits(), ['free', 0, 9, 25]);
 });
 
 test('concurrent project creates cannot exceed the stored limit', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {

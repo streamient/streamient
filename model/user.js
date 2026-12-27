@@ -26,6 +26,7 @@ export function toSafeUser(user) {
 	delete obj.password_reset_expires;
 	delete obj.stripe_customer_id;
 	delete obj.stripe_checkout_attempt;
+	delete obj.stripe_intro_ends_at;
 	delete obj.stripe_subscription_id;
 	delete obj.stripe_free_subscription_id;
 	delete obj.stripe_free_subscription_attempt;
@@ -63,6 +64,7 @@ const userSchema = new mongoose.Schema(
 		totp_enabled: { type: Boolean, default: false },
 		// Billing (hosted edition only)
 		stripe_customer_id: { type: String, select: false },
+		stripe_intro_ends_at: { type: Number, select: false },
 		stripe_checkout_attempt: { type: mongoose.Schema.Types.Mixed, select: false },
 		stripe_subscription_id: { type: String, select: false },
 		// $0 tracking subscription for Free accounts — never mirrored into
@@ -90,6 +92,8 @@ const userSchema = new mongoose.Schema(
 			{
 				token: { type: String },
 				token_hash: { type: String },
+				scope: { type: String, enum: ['knowledge:read'] },
+				host_id: { type: String },
 				name: { type: String },
 				created_at: { type: Date, default: Date.now },
 			},

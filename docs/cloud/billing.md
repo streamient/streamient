@@ -21,7 +21,7 @@ See [current pricing](https://streamient.com/pricing/) or open **Settings > Subs
 | API access | Included | Unlimited calls |
 | Two-way Git and Obsidian sync, scoped tokens, white-labeling and SLA | — | Included |
 
-After 3 years, Unlimited renews at the standard monthly price in effect at that time. The current standard price is $99.
+After 3 years, Unlimited renews at the standard monthly price in effect at that time. The current standard price is $99. The 3-year period starts with your first paid subscription and continues if you cancel and rejoin.
 
 ## Daily AI limits
 
@@ -43,6 +43,6 @@ Only the owner can manage billing in a signed-in browser session. If your plan i
 
 ## Cancellation
 
-Select **Manage subscription** to cancel in Stripe. Unlimited stays active through the end of your paid billing period. Your workspace then returns to Free. Cancellation keeps your existing data. If you have reached the project limit, you can continue using your projects but cannot add another one until you are below the limit or upgrade again.
+Select **Manage subscription** to switch to Free or cancel in Stripe. Unlimited stays active through the end of your paid billing period. Your workspace then returns to Free. Cancellation keeps your existing data. If you have reached the project limit, you can continue using your projects but cannot add another one until you are below the limit or upgrade again.
 
 You can also [export your data](/guide/settings) or move to a [self-hosted installation](/selfhosted/).

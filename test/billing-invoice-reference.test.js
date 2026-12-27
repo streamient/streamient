@@ -68,4 +68,18 @@ test('linked renewals keep working after price changes and expiry retires only t
 	await deliver('checkout.session.expired', { ...expired, metadata: { streamient_user_id: 'owner' } });
 	assert.equal(clear.mock.callCount(), 1);
 	assert.deepEqual(clear.mock.calls[0].arguments[0], { _id: 'owner', stripe_customer_id: 'cus_1', 'stripe_checkout_attempt.session_id': 'cs_old' });
+
+	config.stripe.freePriceId = 'free';
+	const free = { ...subscription, status: 'active', items: { data: [{ price: { id: 'free', unit_amount: 0 } }] } };
+	await deliver('customer.subscription.updated', free);
+	assert.equal(publish.mock.calls.at(-1).arguments[1][0].$set.plan, 'free');
+	assert.equal(update.mock.calls.at(-1).arguments[1].$set.stripe_free_subscription_id, free.id);
+	assert.equal(update.mock.calls.at(-1).arguments[1].$set.subscription_status, 'canceled');
+	owner.stripe_free_subscription_id = free.id;
+	await deliver('customer.subscription.updated', { ...subscription, status: 'active' });
+	assert.equal(publish.mock.calls.at(-1).arguments[1][0].$set.plan, 'pro');
+	assert.equal(clear.mock.calls.at(-1).arguments[0].stripe_free_subscription_id, free.id);
+	await deliver('customer.subscription.deleted', free);
+	assert.equal(clear.mock.calls.at(-1).arguments[0].stripe_customer_id, free.customer);
+	assert.equal(publish.mock.callCount(), 5);
 });

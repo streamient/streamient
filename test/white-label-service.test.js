@@ -116,7 +116,7 @@ describe('white-label service', () => {
 				billingUser: null,
 				isHosted: true,
 			}),
-			/login logo is available on the Pro plan/i,
+			/login logo is available on the Unlimited plan/i,
 		);
 	});
 

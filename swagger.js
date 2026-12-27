@@ -2041,7 +2041,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Settings'],
                 summary: 'Get BYO AI key status',
-                description: 'Returns masked/configured status for hosted Pro account BYO AI API keys. Raw API keys are never returned.',
+                description: 'Returns masked/configured status for hosted account BYO AI API keys. Raw API keys are never returned.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2064,13 +2064,13 @@ const swaggerSpec = {
                             },
                         },
                     },
-                    403: { description: 'Hosted Pro account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Hosted account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             put: {
                 tags: ['Settings'],
                 summary: 'Update BYO AI API keys',
-                description: 'Stores or clears hosted Pro account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.',
+                description: 'Stores or clears hosted account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.',
                 requestBody: {
                     required: true,
                     content: {
@@ -2110,7 +2110,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid key payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Hosted Pro account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Hosted account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2141,7 +2141,7 @@ const swaggerSpec = {
             put: {
                 tags: ['Settings'],
                 summary: 'Update white-label settings',
-                description: 'Updates Pro custom domain configuration. Asset uploads use the asset endpoints.',
+                description: 'Updates Unlimited custom domain configuration. Asset uploads use the asset endpoints.',
                 requestBody: {
                     required: true,
                     content: {
@@ -2170,7 +2170,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid white-label payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     409: { description: 'Custom domain already mapped', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2179,7 +2179,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Verify white-label custom domain',
-                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Pro access.',
+                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Unlimited access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2195,7 +2195,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2203,7 +2203,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Refresh white-label custom domain status',
-                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Pro access.',
+                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Unlimited access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2219,7 +2219,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2227,7 +2227,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Upload white-label asset',
-                description: 'Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Pro.',
+                description: 'Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Unlimited.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2260,13 +2260,13 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid image upload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
                 tags: ['Settings'],
                 summary: 'Remove white-label asset',
-                description: 'Removes a white-label asset. `login_logo` requires Pro.',
+                description: 'Removes a white-label asset. `login_logo` requires Unlimited.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2284,7 +2284,7 @@ const swaggerSpec = {
                             },
                         },
                     },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     404: { description: 'Unknown asset kind', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2731,7 +2731,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Git Sync'],
                 summary: 'List git repos for a project',
-                description: 'Returns all configured git repos for the given project. Requires Pro plan or self-hosted (free) edition.',
+                description: 'Returns all configured git repos for the given project. Requires Unlimited plan or self-hosted (free) edition.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Project ID' }],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repos: { type: 'array', items: { $ref: '#/components/schemas/GitRepo' } } } } } } },
@@ -3100,7 +3100,7 @@ Object.assign(swaggerSpec.components.schemas, {
 
 const obsidianReadSecurity = [{ ObsidianOAuth: ['vault:read'] }];
 const obsidianWriteSecurity = [{ ObsidianOAuth: ['vault:write'] }];
-const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Feature disabled, Pro required, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
+const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Feature disabled, Unlimited required, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
 
 Object.assign(swaggerSpec.paths, {
 	'/obsidian/account': { get: { tags: ['Obsidian Sync'], summary: 'Identify the account and user authorized by this token', security: obsidianReadSecurity, responses: { ...obsidianErrors, 200: { description: 'Authorized account identity', content: { 'application/json': { schema: { type: 'object', properties: { account: { $ref: '#/components/schemas/ObsidianAccount' } } } } } } } } },

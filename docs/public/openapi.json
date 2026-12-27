@@ -7648,7 +7648,7 @@
           "Settings"
         ],
         "summary": "Get BYO AI key status",
-        "description": "Returns masked/configured status for hosted Pro account BYO AI API keys. Raw API keys are never returned.",
+        "description": "Returns masked/configured status for hosted account BYO AI API keys. Raw API keys are never returned.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7680,7 +7680,7 @@
             }
           },
           "403": {
-            "description": "Hosted Pro account admin access required",
+            "description": "Hosted account admin access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -7696,7 +7696,7 @@
           "Settings"
         ],
         "summary": "Update BYO AI API keys",
-        "description": "Stores or clears hosted Pro account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.",
+        "description": "Stores or clears hosted account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7762,7 +7762,7 @@
             }
           },
           "403": {
-            "description": "Hosted Pro account admin access required",
+            "description": "Hosted account admin access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -7814,7 +7814,7 @@
           "Settings"
         ],
         "summary": "Update white-label settings",
-        "description": "Updates Pro custom domain configuration. Asset uploads use the asset endpoints.",
+        "description": "Updates Unlimited custom domain configuration. Asset uploads use the asset endpoints.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7858,7 +7858,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Pro access required",
+            "description": "Account admin or Unlimited access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -7886,7 +7886,7 @@
           "Settings"
         ],
         "summary": "Verify white-label custom domain",
-        "description": "Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Pro access.",
+        "description": "Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Unlimited access.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7914,7 +7914,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Pro access required",
+            "description": "Account admin or Unlimited access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -7932,7 +7932,7 @@
           "Settings"
         ],
         "summary": "Refresh white-label custom domain status",
-        "description": "Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Pro access.",
+        "description": "Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Unlimited access.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7960,7 +7960,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Pro access required",
+            "description": "Account admin or Unlimited access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -7978,7 +7978,7 @@
           "Settings"
         ],
         "summary": "Upload white-label asset",
-        "description": "Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Pro.",
+        "description": "Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Unlimited.",
         "parameters": [
           {
             "name": "kind",
@@ -8040,7 +8040,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Pro access required",
+            "description": "Account admin or Unlimited access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -8056,7 +8056,7 @@
           "Settings"
         ],
         "summary": "Remove white-label asset",
-        "description": "Removes a white-label asset. `login_logo` requires Pro.",
+        "description": "Removes a white-label asset. `login_logo` requires Unlimited.",
         "parameters": [
           {
             "name": "kind",
@@ -8089,7 +8089,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Pro access required",
+            "description": "Account admin or Unlimited access required",
             "content": {
               "application/json": {
                 "schema": {
@@ -9741,7 +9741,7 @@
           "Git Sync"
         ],
         "summary": "List git repos for a project",
-        "description": "Returns all configured git repos for the given project. Requires Pro plan or self-hosted (free) edition.",
+        "description": "Returns all configured git repos for the given project. Requires Unlimited plan or self-hosted (free) edition.",
         "parameters": [
           {
             "name": "id",
@@ -11975,7 +11975,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12013,7 +12013,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12060,7 +12060,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12135,7 +12135,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12204,7 +12204,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12250,7 +12250,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12298,7 +12298,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12346,7 +12346,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12450,7 +12450,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12500,7 +12500,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12576,7 +12576,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12647,7 +12647,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12739,7 +12739,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12796,7 +12796,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12863,7 +12863,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12913,7 +12913,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12978,7 +12978,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13026,7 +13026,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13068,7 +13068,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13106,7 +13106,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13144,7 +13144,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13190,7 +13190,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13236,7 +13236,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Pro required, or insufficient scope"
+            "description": "Feature disabled, Unlimited required, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"

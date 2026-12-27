@@ -28,6 +28,13 @@ async function applyTenantContext(req, userId, preferredTenantId = null, preferr
 	return true;
 }
 
+// Only explicitly supported knowledge reads are available to scoped personal tokens.
+export function allowsKnowledgeRead(req) {
+	if (req.baseUrl !== '/api/v1') return false;
+	if (req.method === 'GET') return /^\/(?:features|counts|graph|search\/tags|memories\/tags\/suggest|(?:projects|notes|memories|urls|emails)(?:\/[a-f0-9]{24})?|emails\/[a-f0-9]{24}\/thread|urls\/[a-f0-9]{24}\/pages(?:\/[a-f0-9]{24})?)\/?$/i.test(req.path);
+	return req.method === 'POST' && /^\/(?:(?:notes|memories|urls|emails)\/search|search\/(?:all|knowledge|quick|mcp)|resolve)\/?$/i.test(req.path);
+}
+
 export async function requireAuth(req, res, next) {
 	// Already authenticated earlier in this request (app-level API mount); skip the repeat lookup.
 	if (req.authMethod) return next();
@@ -120,9 +127,11 @@ export async function requireAuth(req, res, next) {
 			req.userId = user._id.toString();
 			req.authMethod = 'token';
 			const matched = user.access_tokens.find((t) => t.token_hash === tokenHash || t.token === accessToken);
-			if (matched) req.tokenLabel = matched.name;
-			const preferredTenantId = req.whiteLabelHostId ? null : user.tenant?.toString();
-			const preferredHostId = req.whiteLabelHostId || user.host_id;
+			if (!matched) return res.status(401).json({ error: 'Unknown token' });
+			if (matched.scope && (matched.scope !== 'knowledge:read' || !matched.host_id || !allowsKnowledgeRead(req))) return res.status(403).json({ error: 'This token only allows reading workspace knowledge.', code: 'insufficient_scope' });
+			req.tokenLabel = matched.name;
+			const preferredTenantId = req.whiteLabelHostId || matched.host_id ? null : user.tenant?.toString();
+			const preferredHostId = matched.host_id || req.whiteLabelHostId || user.host_id;
 			const ok = await applyTenantContext(req, req.userId, preferredTenantId, preferredHostId, false);
 			if (!ok) return res.status(401).json({ error: 'Token is not valid for any active account' });
 			if (req.whiteLabelHostId && req.host_id !== req.whiteLabelHostId) return res.status(403).json({ error: 'Token is not valid for this branded account' });

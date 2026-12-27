@@ -50,7 +50,8 @@ function applyCheckoutPipeline(state, pipeline) {
 				if (!kept) delete state[field];
 				continue;
 			}
-			state[field] = expr;
+			if (expr === '$$REMOVE') delete state[field];
+			else state[field] = expr;
 		}
 	}
 }
@@ -76,6 +77,12 @@ test('checkout apply never reactivates a canceled same subscription (deletion al
 	assert.equal(userModel.state.stripe_subscription_id, 'sub_1');
 	assert.equal(userModel.state.stripe_subscription_event_at, 500);
 	assert.equal(tenantModel.plans.length, 0);
+});
+
+test('paid checkout retires its reservation so a later portal downgrade permits another checkout', async () => {
+	const userModel = makeUserModel({ stripe_checkout_attempt: { session_id: 'cs_used' } });
+	await applyCheckoutSubscriptionPlan('user-1', activeSub('sub_1'), undefined, { userModel, tenantModel: makeTenantModel() });
+	assert.equal(userModel.state.stripe_checkout_attempt, undefined);
 });
 
 test('checkout apply allows a legitimate different subscription over a canceled one and clears the fence', async () => {

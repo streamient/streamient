@@ -7,7 +7,7 @@ description: "Create and manage a Streamient Cloud account with email/password o
 
 ## Signup, invites, and login
 
-[Sign up for Streamient Cloud](https://app.streamient.com/signup) with your name, email address and password. You can use your Free workspace right away. No credit card is required.
+[Sign up for Streamient Cloud](https://app.streamient.com/signup) with your name and email address. You can use your Free workspace right away. No credit card is required.
 
 **Confirm your email within 24 hours.** Open the link in your email and confirm the address. Until you do, the workspace shows your deadline. Select **Resend email** if needed. You can request a message once a minute. The deadline stays the same.
 
