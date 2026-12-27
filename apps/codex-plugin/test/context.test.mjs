@@ -949,3 +949,54 @@ for (const [collection, tool] of [['notes', 'read_note'], ['memory', 'read_memor
 		});
 	}
 }
+
+test('derived review recall uses the original anchor when the right edge splits a word', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const decision = 'Use ./review for all production approvals.';
+	const continuation = 'Reviewers must sign in.';
+	let source;
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [hit(first, atlas, args.query)] } })
+		: reply({ ...record(first, atlas, source.slice(0, args.limit)), total_chars: source.length, has_more: source.length > args.limit }));
+
+	for (const [padding, tail, expected] of [
+		[39, continuation, decision],
+		[38, continuation, decision],
+		[40, continuation, decision],
+		[38, 'Review must sign in.', 'Review must']
+	]) {
+		source = `${decision} ${'Details. '.repeat(padding)}${tail}`;
+		const before = fx.calls.length;
+		const [row] = delivered(await fx.submit(fx.event('What did we decide about review?')));
+		assert.ok(row.excerpt.startsWith(expected), `${padding} repetitions: ${row.excerpt}`);
+		assert.equal(fx.calls[before].arguments.query, 'review');
+		assert.deepEqual(fx.calls.slice(before + 1), [{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }]);
+	}
+
+	source = `${'Details. '.repeat(43)}Intro. ${continuation}`;
+	const [row] = delivered(await fx.submit(fx.event('What did we decide about review?')));
+	assert.deepEqual(row, { type: 'notes', id: first, excerpt: 'Review' });
+});
+
+test('derived review recall uses the original shorter span when the left edge splits a word', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const decision = 'Use ./review/release for production approvals.';
+	const offset = 81;
+	let source;
+	fx.handle(({ name, arguments: args }) => name === 'search_knowledge'
+		? reply({ notes: { hits: [{ ...hit(first, atlas, args.query), match_offset: offset + 80 }] } })
+		: reply({ ...record(first, atlas, source.slice(args.offset, args.offset + args.limit)), offset: args.offset, total_chars: source.length }));
+
+	const alternative = 'review after a long discussion of ./release.';
+	for (const [delimiter, expected] of [['', decision], ['\t', alternative]]) {
+		source = `${'x'.repeat(offset)}${delimiter}${alternative} ${'Details. '.repeat(14)}${decision}`;
+		const before = fx.calls.length;
+		const [row] = delivered(await fx.submit(fx.event('What is the review release decision?')));
+		assert.ok(row.excerpt.startsWith(expected), row.excerpt);
+		assert.deepEqual(fx.calls.slice(before + 1), [{ name: 'read_note', arguments: { id: first, offset, limit: 400 } }]);
+	}
+});

@@ -89,16 +89,17 @@ function relevance(topic, derived) {
 	})).filter(match => terms.has(match.term));
 	return {
 		matches,
-		anchor: (text, sourceMatches) => {
+		anchor: (text, sourceMatches, complete) => {
 			const paths = [...text.matchAll(explicitPath)];
 			const hits = sourceMatches.map(hit => ({ ...hit, prose: !(
 				pathSeparator.test(text.charAt(hit.index - 1) + text.charAt(hit.end)) &&
 				paths.some(path => hit.index >= path.index && hit.end <= path.index + path[0].length)
 			) }));
-			let best;
+			const better = ({ count, span }, best) => !best || count > best.count || (count === best.count && count > 1 && span < best.span);
+			let best, bestProse;
 			for (const [position, { index }] of hits.entries()) {
 				const seen = new Set();
-				let span = 0, hasProse = false, pathOnly = true;
+				let span = 0, spanEnd = index, hasProse = false, pathOnly = true;
 				for (let next = position; next < hits.length; next++) {
 					const { term, end, prose } = hits[next];
 					if (end - index > excerptLimit) break;
@@ -109,15 +110,17 @@ function relevance(topic, derived) {
 					seen.add(term);
 					pathOnly = !hasProse;
 					span = bytes;
+					spanEnd = end;
 					if (seen.size === terms.size) break;
 				}
-				const betterTie = best && seen.size === best.count &&
-					((best.pathOnly && !pathOnly) || (pathOnly === best.pathOnly && seen.size > 1 && span < best.span));
-				if (seen.size >= minimum && (!best || seen.size > best.count || betterTie)) {
-					best = { index, count: seen.size, span, pathOnly };
-				}
+				if (seen.size < minimum) continue;
+				const match = { index, count: seen.size, span };
+				const whole = complete({ index, end: spanEnd });
+				if (better(match, best)) best = { ...match, pathOnly, whole };
+				if (whole && !pathOnly && better(match, bestProse)) bestProse = match;
 			}
-			return best;
+			// Keep the original winner when its read edge could split a word.
+			return best?.whole && best.pathOnly && bestProse?.count === best.count ? bestProse : best;
 		},
 		enough: text => new Set(matches(text).map(match => match.term)).size >= minimum
 	};
@@ -126,7 +129,12 @@ function relevance(topic, derived) {
 function snippet({ text_content: raw, offset, total_chars, has_more }, { anchor, matches }) {
 	const text = normalize(raw);
 	const hits = matches?.(text);
-	const match = anchor(text, hits);
+	// Check raw edges before normalization can trim a delimiter.
+	const leftFragment = hits && offset > 0 ? /^[a-z-]+/i.exec(raw)?.[0].length ?? 0 : 0;
+	const rightFragment = hits !== undefined && /[a-z-]/i.test(raw.at(-1) ?? '') && (has_more === true || Array.from(raw).length < total_chars - offset);
+	const readableEnd = text.length - Number(rightFragment);
+	const complete = ({ index, end }) => index >= leftFragment && end <= readableEnd;
+	const match = anchor(text, hits, complete);
 	if (!match || match.index < 0) return;
 	const { index, prefixBytes, span } = match;
 	let start = index;
@@ -159,15 +167,7 @@ function snippet({ text_content: raw, offset, total_chars, has_more }, { anchor,
 	const trimmed = trimmedStart.trimEnd();
 	const excerptStart = start + excerpt.length - trimmedStart.length;
 	const excerptEnd = excerptStart + trimmed.length;
-	let coverage = 0;
-	if (hits) {
-		// Check raw edges before normalization can trim a delimiter.
-		const leftFragment = offset > 0 ? /^[a-z-]+/i.exec(raw)?.[0].length ?? 0 : 0;
-		const rightFragment = /[a-z-]/i.test(raw.at(-1) ?? '') && (has_more === true || Array.from(raw).length < total_chars - offset);
-		const coverageStart = Math.max(excerptStart, leftFragment);
-		const coverageEnd = Math.min(excerptEnd, text.length - Number(rightFragment));
-		coverage = new Set(hits.filter(hit => hit.index >= coverageStart && hit.end <= coverageEnd).map(hit => hit.term)).size;
-	}
+	const coverage = hits ? new Set(hits.filter(hit => complete(hit) && hit.index >= excerptStart && hit.end <= excerptEnd).map(hit => hit.term)).size : 0;
 	if (trimmed) return { excerpt: trimmed, coverage };
 }
 
