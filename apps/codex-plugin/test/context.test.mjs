@@ -233,6 +233,36 @@ test('a cut keyword can preserve an earlier note on a possible coverage tie', as
 	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), references);
 });
 
+test('passage ranking keeps the highest possible coverage across skipped notes', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const title = 'Release schedule';
+	const third = '3'.repeat(24);
+	const partial = ' '.repeat(472) + 'scheduled event.';
+	const body = 'Release Friday. Staging only. Schedule';
+	const raw = body.padStart(3101) + ' details. '.repeat(60);
+	const notes = [
+		{ ...source(first, partial.slice(0, 480), { total_chars: partial.length, clipped_right: true }), title },
+		{ ...source(second, raw.slice(2620, 3100), {
+			offset: 2620, end_offset: 3100, total_chars: raw.length, clipped_left: true, clipped_right: true, position: 'approximate'
+		}), title, match_offset: 2800 },
+		{ ...source(third, 'Release schedule: Monday. Superseded.'), title }
+	];
+	let hits = notes;
+	fx.handle(({ name, arguments: args }) => {
+		assert.equal(name, 'search_knowledge');
+		assert.equal(args.query, 'release schedule');
+		return reply({ notes: { hits } });
+	});
+	const references = (...ids) => ids.map(id => ({ type: 'notes', id, read_required: true }));
+	const prompt = 'What is the release schedule?';
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), references(first, second, third));
+
+	hits = [notes[1], notes[0], notes[2]];
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), references(second, third, first));
+});
+
 test('one uncertain edge word cannot block a later note with two verified terms', async t => {
 	const fx = fixture(t);
 	fx.config.repositories[fx.cwd].topicMode = 'derived';

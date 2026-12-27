@@ -260,9 +260,9 @@ async function retrieve(grant, { projectId, topic, derived }, signal, fetcher, c
 			let best = 0;
 			for (const [index, row] of rows.entries()) {
 				const earlier = possibleByType.get(row.type) ?? -1;
+				if (row.possibleCoverage > Math.max(earlier, row.coverage)) possibleByType.set(row.type, row.possibleCoverage);
 				if (earlier >= row.coverage) continue;
 				if (row.coverage > rows[best].coverage) best = index;
-				if (row.possibleCoverage > row.coverage) possibleByType.set(row.type, row.possibleCoverage);
 			}
 			ranked.push(rows.splice(best, 1)[0]);
 		}
