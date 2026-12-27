@@ -353,13 +353,14 @@ async function handleStats({ hostId, query, conversationId, projectId, includeEm
 // Analysis Handler
 // ────────────────────────────────────────────────────────────────────
 
-async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false, signal, filters, decisions, previousRefs }) {
+async function handleAnalysis({ hostId, userId, query, conversationId, projectId, intent, includeEmails = true, llmScope = 'global', stream = false, signal, filters, decisions, previousRefs, searchSources = !decisions || Boolean(decisions.found) }) {
+	const resolvedFilters = Boolean(filters);
 	filters ??= SearchFilters.parse({ query: intent.query ?? query, types: intent.types ?? undefined, tags: intent.tags, project_id: projectId || undefined }, { strictTypes: true });
-	const found = decisions && !decisions.found ? {} : await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true, signal, ...(decisions ? { includeDecisions: false } : {}) });
+	const found = searchSources ? await searchAll(hostId, filters.query, { projectId: filters.project_id, types: filters.types, tags: filters.tags, includeEmails, perPage: 10, strict: true, signal, includeDecisions: !resolvedFilters }) : {};
 	if (decisions && found.memory) found.memory = mergeDecisionHits(decisions, found.memory, 10);
 	const results = flattenResults(found);
 	const refs = previousRefs || results.filter(({ decision_key }) => decision_key).map(({ id }) => id);
-	const decisionContext = decisions || refs.length ? { refs, filters } : undefined;
+	const decisionContext = resolvedFilters || refs.length ? { refs, filters } : undefined;
 	const turn = await prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope });
 	const context = buildChatContext(results);
 
@@ -697,24 +698,35 @@ async function handleConversation({ hostId, userId, query, conversationId, proje
 		async resolveCurrent(filters, readPrevious) {
 			const previous = conversationId ? await readPrevious() : null;
 			const priorFilters = Array.isArray(previous?.refs) ? previous.filters : null;
-			const sameTopic = Boolean(filters.query && filters.query === priorFilters?.query);
-			const refersBack = looksLikeFollowUpReference(query) || /\b(that|those|them|it|one|still|same)\b/i.test(query);
-			const reuseTopic = priorFilters && (sameTopic || (!filters.query && refersBack));
-			const inheritProject = projectId === undefined && priorFilters && (filters.query || reuseTopic);
-			const scoped = { ...filters, project_id: inheritProject ? priorFilters.project_id : filters.project_id };
+			const scoped = { ...filters, project_id: projectId === undefined && priorFilters ? priorFilters.project_id : filters.project_id };
+			const sameProject = priorFilters && scoped.project_id === priorFilters.project_id;
+			const previousRefs = sameProject ? previous.refs.filter(isDecisionRef).slice(0, 10) : [];
+			const hasTopic = Boolean(filters.query || filters.tags.length || filters.types);
+			const refersBack = /\b(that|those|them|it|one|still|same)\b/i.test(query);
+			const reuseTopic = sameProject && (filters.query ? filters.query === priorFilters.query : !hasTopic && (refersBack || looksLikeFollowUpReference(query)));
 			if (reuseTopic) {
 				scoped.query ||= priorFilters.query;
 				if (!scoped.tags.length) scoped.tags = priorFilters.tags;
 				scoped.types ??= priorFilters.types;
 			}
+			if (!hasTopic && !reuseTopic) return priorFilters ? { filters: sameProject ? priorFilters : scoped, previousRefs, searchSources: false } : null;
 			if (!SearchFilters.includesType(scoped, 'memory')) return priorFilters ? { filters: scoped } : null;
-			const previousRefs = reuseTopic && scoped.project_id === priorFilters.project_id ? previous.refs.filter(isDecisionRef).slice(0, 10) : [];
-			if (previousRefs.length) {
-				const decisions = await searchDecisions(hostId, { ...scoped, query: '', decisionIds: previousRefs.map((id) => id.slice('decision-'.length)) }, 0, 10);
+			const decisionIds = previousRefs.map((id) => id.slice('decision-'.length));
+			if (reuseTopic && decisionIds.length) {
+				const decisions = await searchDecisions(hostId, { ...scoped, query: '', decisionIds }, 0, 10);
 				return { filters: scoped, decisions, previousRefs };
 			}
-			const decisions = scoped.query || scoped.tags.length || scoped.types ? await searchDecisions(hostId, scoped, 0, 10) : { found: 0, hits: [] };
-			return decisions.found || priorFilters ? { filters: scoped, decisions } : null;
+			if (!scoped.query && !scoped.tags.length && !scoped.types) return { filters: scoped, searchSources: false };
+			const decisions = await searchDecisions(hostId, scoped, 0, 10);
+			if (decisions.found) return { filters: scoped, decisions };
+			if (!priorFilters) return null;
+			if (decisionIds.length) {
+				// A rephrase can miss the decision's keywords. Check its current state before searching the index.
+				const active = await searchDecisions(hostId, { ...priorFilters, query: '', decisionIds }, 0, 10);
+				if (active.found < decisionIds.length) return { filters: priorFilters, decisions, previousRefs };
+				if (refersBack) return { filters: scoped, decisions };
+			}
+			return { filters: scoped };
 		},
 		perPage: 5,
 		includeEmails,
