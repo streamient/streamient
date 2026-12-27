@@ -225,10 +225,15 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	assert.equal(token.content, 'old');
 	await assert.rejects(context.fetch('/api/v1/notes', { method: 'POST' }), { code: 'signup_reauth' });
 	assert.deepEqual(writes, []);
-	for (const hidden of [false, false, true]) {
+	for (const state of ['page', 'opening', 'closed']) {
 		const retry = { hidden: true };
-		panels.push({ isConnected: true, closest: () => hidden, retry, querySelector: selector => selector === '.retry-subscription' ? retry : {}, replaceChildren(content) { this.content = content; } });
+		panels.push({ isConnected: true, closest: () => state !== 'page', retry, querySelector: selector => selector === '.retry-subscription' ? retry : {}, replaceChildren(content) { this.content = content; } });
 	}
+	const modal = { addEventListener: events.addEventListener, querySelector: () => panels[2] };
+	nodes.settingsModal = modal;
+	runInNewContext(app.slice(app.indexOf('var __settingsRequestVersion'), app.indexOf('async function openSettingsModal')), context);
+	listeners['hide.bs.modal'].call(modal);
+	assert.equal(panels[2].inert, true);
 	context.DOMParser = class {
 		parseFromString(html) { return { querySelector: () => ({ querySelector: () => null, cloneNode: () => ({ childNodes: [html] }) }) }; }
 	};

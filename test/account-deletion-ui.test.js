@@ -13,6 +13,13 @@ it('renders deletion only for owners, without impersonation', () => {
 	}
 });
 
+it('ignores a delayed script after switching away from Subscription', async () => {
+	const source = await fs.readFile('public/js/account_deletion.js', 'utf8');
+	for (const parentElement of [null, { isConnected: false }]) {
+		await vm.runInNewContext(source, { document: { currentScript: { parentElement } } });
+	}
+});
+
 it('accepts only HTTP 202, updates its status, and leaves via sign-out without reloading a section', async () => {
 	const original = await fs.readFile('public/js/account_deletion.js', 'utf8');
 	const source = original.replace("await import('/static/js/vendor.js')", 'await vendor()');
@@ -24,7 +31,7 @@ it('accepts only HTTP 202, updates its status, and leaves via sign-out without r
 		const button = { dataset: { previewUrl: '/api/v1/account/deletion?g=account' }, hidden: true, disabled: false, closest: () => null, addEventListener: (name, callback) => { click = callback; } };
 		const status = { textContent: '' };
 		const context = {
-			document: { currentScript: { parentElement: { querySelector: selector => selector === '.request-account-deletion' ? button : status } }, querySelector: () => button },
+			document: { currentScript: { parentElement: { isConnected: true, querySelector: selector => selector === '.request-account-deletion' ? button : status } }, querySelector: () => button },
 			vendor: async () => ({ Swal: { fire: async (options) => { messages.push(options); return options.input ? { isConfirmed: true, value: 'DELETE' } : {}; } } }),
 			fetch: async (url, options = {}) => {
 				requests.push({ url, options });
@@ -36,7 +43,7 @@ it('accepts only HTTP 202, updates its status, and leaves via sign-out without r
 		};
 		const dialogButton = { ...button, dataset: { previewUrl: button.dataset.previewUrl }, addEventListener() {} };
 		const page = vm.runInNewContext(source, context);
-		context.document.currentScript.parentElement = { querySelector: selector => selector === '.request-account-deletion' ? dialogButton : {} };
+		context.document.currentScript.parentElement = { isConnected: true, querySelector: selector => selector === '.request-account-deletion' ? dialogButton : {} };
 		await Promise.all([page, vm.runInNewContext(source, context)]);
 		assert.equal(requests.length, 1);
 		assert.equal(dialogButton.hidden, false);

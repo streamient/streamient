@@ -822,7 +822,12 @@ function bindProjectSettingsModal(projectId, activeTab) {
 
 
 var __settingsRequestVersion = 0;
-document.getElementById('settingsModal')?.addEventListener('hide.bs.modal', function () { __settingsRequestVersion++; });
+document.getElementById('settingsModal')?.addEventListener('hide.bs.modal', function () {
+	__settingsRequestVersion++;
+	// Bootstrap also omits .show while the dialog is opening.
+	const panel = this.querySelector('.subscription-panel');
+	if (panel) panel.inert = true;
+});
 
 async function openSettingsModal(path) {
 	if (isStreamientDemoMode()) return navigateTo('/dashboard');
@@ -890,13 +895,15 @@ async function navigateTo(path, opts) {
 		window.location.href = path;
 		return;
 	}
-	if (__isNavigating) return;
+	if (__isNavigating) return false;
+	const index = history.state?.spaIndex;
 	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
+	if (history.state?.spaIndex !== index) return false;
 	if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
 	__isNavigating = true;
+	const pageContent = document.getElementById('page-content');
 
 	try {
-		var pageContent = document.getElementById('page-content');
 		pageContent.style.opacity = '0.5';
 
 		var res = await fetch(route.partial, demoFetchOptions());
@@ -905,12 +912,14 @@ async function navigateTo(path, opts) {
 		if (!res.ok) throw new Error('Failed to load section');
 
 		var html = await res.text();
+		// A delete can start while the next section is loading.
+		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
+		if (history.state?.spaIndex !== index) return false;
 		unmountCurrent();
 		if (opts.projectId) setActiveProject(opts.projectId);
 		syncLayoutForPath(path);
 		pageContent.innerHTML = html;
 		makeAvatar.refresh(pageContent);
-		pageContent.style.opacity = '';
 
 		executeScripts(pageContent);
 		mountCurrent(path);
@@ -924,12 +933,11 @@ async function navigateTo(path, opts) {
 		}
 		window.streamientTracking?.pageview(path);
 	} catch (err) {
-		var pc = document.getElementById('page-content');
-		if (pc) pc.style.opacity = '';
-		if (err.code === 'signup_reauth') return;
+		if (err.code === 'signup_reauth') return false;
 		console.error('Navigation error:', err);
 		window.location.href = path;
 	} finally {
+		pageContent.style.opacity = '';
 		__isNavigating = false;
 	}
 }
@@ -937,29 +945,28 @@ async function navigateTo(path, opts) {
 window.navigateTo = navigateTo;
 
 // Popstate for back/forward
-var confirmingTraversal = false;
+var traversing = false;
 window.addEventListener('popstate', async function (e) {
 	var state = e.state;
-	if (state && state.productNewsReturn && state.spaPath === __currentRoute) return;
-	if (state && state.spaPath) {
-		// Returning to the current entry after a cancelled Back or Forward must not unmount it.
-		if (state.spaIndex === __spaIndex && state.spaPath === __currentRoute) return;
-		if (confirmingTraversal) return;
-		if (window.__sections?.batch?.confirmLeave) {
-			confirmingTraversal = true;
-			try {
-				var leave = await window.__sections.batch.confirmLeave();
-				// Back or Forward may have moved again while the prompt was open.
-				state = history.state;
-				if (!state?.spaPath || state.spaIndex === __spaIndex) return;
-				if (!leave) return history.go(state.spaIndex == null ? 1 : __spaIndex - state.spaIndex);
-			} finally {
-				confirmingTraversal = false;
+	if (traversing) return;
+	traversing = true;
+	try {
+		while (state?.spaPath) {
+			if (state.spaPath === __currentRoute && (state.productNewsReturn || state.spaIndex === __spaIndex)) return;
+			const g = new URLSearchParams(window.location.search).get('g');
+			const moved = await navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
+			const latest = history.state;
+			if (!latest?.spaPath || latest.spaIndex === __spaIndex) return;
+			// Keep deleting applies to every entry crossed while the prompt was open.
+			if (moved === false && (latest.spaIndex === state.spaIndex || window.__sections?.batch?.confirmLeave)) return history.go(latest.spaIndex == null ? 1 : __spaIndex - latest.spaIndex);
+			if (latest.spaIndex === state.spaIndex) {
+				__spaIndex = state.spaIndex || 0;
+				return;
 			}
+			state = latest;
 		}
-		var g = new URLSearchParams(window.location.search).get('g');
-		__spaIndex = state.spaIndex || 0;
-		navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
+	} finally {
+		traversing = false;
 	}
 });
 
@@ -1062,7 +1069,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 		const banner = document.getElementById('signup-verification');
 		const token = document.querySelector('meta[name="csrf-token"]');
 		const refreshBilling = async () => {
-			const panels = [...document.querySelectorAll('.subscription-panel')].filter(panel => panel.querySelector('.subscription-confirmation') && !panel.closest('.modal:not(.show)'));
+			const panels = [...document.querySelectorAll('.subscription-panel')].filter(panel => !panel.inert && panel.querySelector('.subscription-confirmation'));
 			if (!panels.length) return;
 			for (const panel of panels) {
 				panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Loading your subscription…';
@@ -1073,7 +1080,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 				const updated = response.ok && new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('.subscription-panel');
 				if (!updated || updated.querySelector('.subscription-confirmation')) throw new Error('Subscription unavailable');
 				for (const panel of panels) {
-					if (!panel.isConnected || panel.closest('.modal:not(.show)')) continue;
+					if (!panel.isConnected || panel.inert) continue;
 					panel.replaceChildren(...updated.cloneNode(true).childNodes);
 					executeScripts(panel);
 				}

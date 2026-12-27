@@ -104,10 +104,20 @@ describe('chat result navigation', () => {
 		assert.equal(page.innerHTML, '<section>Memories</section>');
 		events.length = 0;
 		context.fetch = async () => { throw Object.assign(new Error('Session changed'), { code: 'signup_reauth' }); };
-		await vm.runInContext("navigateTo('/memories', { projectId: 'B' })", context);
+		assert.equal(await context.navigateTo('/memories', { projectId: 'B' }), false);
 		assert.deepEqual(events, ['dismiss']);
 		assert.equal(page.style.opacity, '');
 		assert.equal(context.window.location.href, undefined);
+
+		const response = Promise.withResolvers();
+		context.fetch = () => response.promise;
+		const loading = context.navigateTo('/memories', { projectId: 'B' });
+		context.window.__sections = { batch: { confirmLeave: async () => { events.push('keep deleting'); return false; } } };
+		response.resolve(new Response('Next section'));
+		assert.equal(await loading, false);
+		assert.deepEqual(events, ['dismiss', 'dismiss', 'keep deleting']);
+		assert.equal(page.style.opacity, '');
+		assert.equal(page.innerHTML, '<section>Memories</section>');
 	});
 });
 
@@ -142,7 +152,44 @@ it('keeps the email project and restores browser history when deletion continues
 	context.history.state = { spaPath: '/dashboard', spaIndex: 0 };
 	await popstate({ state: context.history.state });
 	context.navigateTo = path => moves.push(path);
+	delete context.window.__sections.batch.confirmLeave;
 	decide(true);
 	await first;
 	assert.deepEqual(moves, [1, -1, '/dashboard']);
+});
+
+it('restores canceled Back and Forward entries and ignores a superseded cancellation', async () => {
+	const source = read('public/js/app.js');
+	const moves = [];
+	let popstate;
+	const context = vm.createContext({
+		__spaIndex: 2, __currentRoute: '/notes', URLSearchParams,
+		history: { go: delta => moves.push(delta) },
+		window: { location: { search: '' }, addEventListener(name, fn) { popstate = fn; } },
+		navigateTo: async () => false,
+	});
+	vm.runInContext(source.slice(source.indexOf('// Popstate for back/forward'), source.indexOf('// Global link interception')), context);
+	const go = spaIndex => popstate({ state: context.history.state = { spaPath: '/memories', spaIndex } });
+	await go(1);
+	await go(3);
+	assert.deepEqual(moves, [1, -1]);
+	assert.equal(context.__spaIndex, 2);
+	const keep = Promise.withResolvers();
+	context.navigateTo = () => keep.promise;
+	const duringDelete = go(1);
+	context.window.__sections = { batch: { confirmLeave() { assert.fail('Asked twice'); } } };
+	await go(0);
+	keep.resolve(false);
+	await duringDelete;
+	assert.deepEqual(moves, [1, -1, 2]);
+	delete context.window.__sections.batch.confirmLeave;
+	const pending = Promise.withResolvers();
+	context.navigateTo = () => pending.promise;
+	const earlier = go(1);
+	await go(0);
+	context.navigateTo = async () => true;
+	pending.resolve(false);
+	await earlier;
+	assert.deepEqual(moves, [1, -1, 2]);
+	assert.equal(context.__spaIndex, 0);
 });
