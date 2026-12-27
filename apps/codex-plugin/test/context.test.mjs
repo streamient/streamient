@@ -1562,3 +1562,28 @@ test('a mixed-project resume with a matching configured topic never searches the
 	assert.deepEqual(fx.calls, []);
 	assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
 });
+
+test('a derived leading task preserves baseline follow-up searches without searching on resume', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	fx.handle(() => reply({}));
+	for (const action of ['and run unit tests', 'and run all tests', 'or run unit tests']) {
+		const session = { session_id: action.replaceAll(' ', '-') };
+		const resume = await fx.submit(fx.event(`Continue the build cache ${action}`, session));
+		assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
+		assert.deepEqual(fx.calls, []);
+		await fx.submit(fx.event('What did we decide about release cadence?', session));
+		await fx.submit(fx.event('What about the build cache?', session));
+		assert.deepEqual(fx.calls.splice(0).map(({ name, arguments: args }) => [name, args.project_id, args.query]), [
+			['search_knowledge', atlas, 'release cadence'],
+			['search_knowledge', atlas, 'build cache']
+		]);
+	}
+
+	const mixed = await fx.submit(fx.event('Continue the build cache and update beacon'));
+	assert.match(mixed.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+	assert.equal(await fx.submit(fx.event(question)), undefined);
+	assert.equal(await fx.submit(fx.event('Continue the build cache and run unit tests without memory')), undefined);
+	assert.deepEqual(fx.calls, []);
+});

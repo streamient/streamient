@@ -4,6 +4,7 @@ const topicPhrase = /^[a-z][a-z-]{1,23}( [a-z][a-z-]{1,23}){0,2}$/;
 const streamientCodexPlugin = /\bStreamient (Codex plugins?)\b/gi;
 const followUp = /^(?:why(?: that choice)?|how so|what about that|what did we decide|what was (?:the|our) decision|tell me more|please elaborate|and why|continue|go on|proceed)[?.!]?$/i;
 const taskResume = /^(?:please )?(?:continue|resume|pick up) ((?:the )?[a-z][a-z -]{1,119})[.!?]?$/i;
+const conjunction = /\b(?:and|or)\b/i;
 const instruction = /^(?:check|review|update) (?:the )?([a-z-]+(?: [a-z-]+){0,2})[.!]?$/i;
 const instructionPhrases = new Set(['migration plan', 'pricing page', 'navigation']);
 const sensitive = /\b(?:no[- ](?:memory|streamient|recall|lookup|search|mcp|saved context)|memory off|opt out|off the record|forget|ignore|without|do not|don['’]t|never|private|confidential|sensitive|secrets?|credentials?|passwords?|tokens?|api key|customer|patient|medical|ssn|credit card|passport|personal data|salary|attachments?|transcripts?)\b/i;
@@ -88,11 +89,13 @@ export function choose(prompt, repository, retained) {
 	}
 	const matches = [...new Set(topics.filter(topic => ` ${normalized} `.includes(` ${topic} `)))];
 	const configuredTopic = matches.length === 1 && normalized !== matches[0] ? matches[0] : undefined;
-	const resume = !explicit && /\b(?:and|or)\b/i.test(subject) && taskResume.exec(subject)?.[1];
+	const resume = !explicit && conjunction.test(subject) && taskResume.exec(subject)?.[1];
 	if (resume) {
-		// Unknown terms or a non-leading topic may refer to projects absent from the local aliases.
-		if (derived ? words(resume).some(word => !glue.has(word) && !subjects.has(stem(word))) :
-			!configuredTopic || !new RegExp(`^(?:the )?${configuredTopic}(?: (?:and|or) |$)`).test(words(resume).join(' '))) return blocked;
+		// An unrecognized leading task may name projects absent from the local aliases.
+		if (derived) {
+			const leading = words(resume.split(conjunction, 1)[0]).filter(word => !glue.has(word));
+			if (!leading.length || leading.some(word => !subjects.has(stem(word)))) return blocked;
+		} else if (!configuredTopic || !new RegExp(`^(?:the )?${configuredTopic}(?: (?:and|or) |$)`).test(words(resume).join(' '))) return blocked;
 	}
 	if (unrecognizedQualifier.test(normalized) && (!derived || /\bin (?!the )\w+(?:[?.!]|$)/i.test(prompt))) return missed;
 	const suffix = /\bfor ([a-z-]+)$/.exec(normalized);
