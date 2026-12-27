@@ -25,8 +25,8 @@ function routes(send = sendVerificationEmail) {
 	const calls = [];
 	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
 	const dependencies = {
-		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, fn) => { handlers['GET ' + path] = fn; } },
-		signupLimiter: null, requireAuth: null, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
+		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, ...fns) => { handlers['GET ' + path] = fns.at(-1); } },
+		signupLimiter: null, requireAuth: null, generateSocketToken: (...args) => args, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
 		provisionSignupAccount: async (input, options) => {
 			assert.deepEqual(Object.keys(input), ['name', 'email']);
 			user.verification_token = options.verificationToken;
@@ -165,4 +165,66 @@ it('denies sensitive routes before direct session handlers, while leaving worksp
 			assert.equal(result, pending && url !== '/api/v1/notes' ? (url === '/oauth/authorize' ? '/dashboard' : 403) : 'pass', url);
 		}
 	}
+});
+
+it('refreshes only a confirmed browser session and binds its socket to the replacement session', () => {
+	const handler = routes().handlers['GET /api/v1/signup/session'];
+	const req = { session: { signupExpiresAt: Date.now() + 1000 }, userId: 'user', tenantId: 'workspace', host_id: 'host', sessionID: 'replacement' };
+	const res = { ...response(), locals: { csrf_token: 'new' }, sendStatus(code) { this.statusCode = code; } };
+	handler({ ...req, authMethod: 'token' }, res);
+	assert.equal(res.statusCode, 403);
+	req.authMethod = 'session';
+	handler(req, res);
+	assert.deepEqual({ ...res.body }, { pending: true });
+	delete req.session.signupExpiresAt;
+	handler(req, res);
+	assert.deepEqual({ ...res.body }, { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: ['user', 'host', 'workspace', 'replacement'] });
+});
+
+it('keeps the original editor open on confirmation elsewhere and waits for the matching session before saving', async () => {
+	const app = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+	const csrf = readFileSync(new URL('../public/js/csrf.js', import.meta.url), 'utf8');
+	const token = { content: 'old' };
+	const field = { value: 'old' };
+	const listeners = {};
+	const nodes = {
+		'signup-verification': { remove() { for (const key in nodes) delete nodes[key]; } },
+		'signup-confirm-pending': {}, 'signup-confirm-expired': { hidden: true }, 'resend-verification': { addEventListener() {} },
+	};
+	const events = { addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener: name => { delete listeners[name]; } };
+	const document = { ...events, getElementById: id => nodes[id], querySelector: selector => selector === '.modal.show' ? null : selector.endsWith(' time') ? { dateTime: new Date() } : token, querySelectorAll: () => [field] };
+	const socket = { auth: {}, connect() { this.connected = true; } };
+	const location = { href: 'https://example.test/notes', origin: 'https://example.test' };
+	let session = new Response('', { status: 401 });
+	const writes = [];
+	const context = {
+		...events, document, location, __host_id: 'host', __user_id: 'user', __kkSocket: socket, URL, Headers, Request, clearTimeout, setTimeout() {},
+		fetch: async (url, options) => {
+			if (options.method === 'POST') writes.push(options.headers.get('X-CSRF-Token'));
+			return url.endsWith('/signup/session') ? session : new Response('', { status: 401 });
+		},
+	};
+	context.window = context;
+	runInNewContext(csrf + '\n' + app.slice(0, app.indexOf('// (pageshow')) + app.slice(app.indexOf("const resend = document.getElementById('resend-verification')"), app.indexOf('if (!isStreamientDemoMode()) initMobileBetaModal()')), context);
+	listeners.focus();
+	await assert.rejects(token.signupRefresh, { code: 'signup_reauth' });
+	assert.equal(nodes['signup-confirm-expired'].hidden, false);
+	await assert.rejects(context.api('GET', '/counts'), { code: 'signup_reauth' });
+	assert.equal(location.href, 'https://example.test/notes');
+	const confirmed = { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: 'socket' };
+	session = Response.json({ ...confirmed, host_id: 'another' });
+	listeners.visibilitychange();
+	await assert.rejects(token.signupRefresh, { code: 'signup_reauth' });
+	assert.equal(token.content, 'old');
+	await assert.rejects(context.fetch('/api/v1/notes', { method: 'POST' }), { code: 'signup_reauth' });
+	assert.deepEqual(writes, []);
+	session = Response.json(confirmed);
+	listeners.focus();
+	await context.fetch('/api/v1/notes', { method: 'POST' });
+	assert.deepEqual(writes, ['new']);
+	assert.equal(field.value, 'new');
+	assert.equal(socket.connected, true);
+	assert.equal(socket.auth.token, 'socket');
+	assert.equal(nodes['signup-verification'], undefined);
+	assert.equal(listeners.focus, undefined);
 });
