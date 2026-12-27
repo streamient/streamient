@@ -49,18 +49,23 @@ test('the first 36 invoices stay at the introductory price and only an eligible 
 	const price = { id: 'intro', product: 'unlimited', unit_amount: 4900, currency: 'usd', recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, billing_scheme: 'per_unit' };
 	const item = { id: 'si', quantity: 1, price, current_period_end: anniversary };
 	const sub = { id: 'sub', status: 'active', customer: 'cus', start_date: Date.UTC(2027, 0, 1) / 1000, metadata: { host_id: 'host', streamient_user_id: 'user' }, items: { data: [item] } };
-	t.mock.method(User, 'exists', async filter => filter.stripe_subscription_id === 'sub' && { _id: 'user' });
-	t.mock.method(Tenant, 'exists', async filter => filter.owner === 'user');
+	const owner = { _id: 'user', host_id: 'host' };
+	t.mock.method(User, 'findOne', filter => ({ select() { return this; }, lean: async () => filter.stripe_subscription_id === 'sub' && filter.stripe_customer_id === 'cus' && filter.subscription_status === 'active' && owner }));
+	t.mock.method(Tenant, 'exists', async filter => filter.owner === 'user' && filter.host_id === 'host' && filter.plan === 'pro' && filter.is_active);
 	const update = t.mock.fn();
 	let standard = { ...price, id: 'standard', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
 	const stripe = { subscriptions: { update }, prices: { list: async params => { assert.deepEqual(params.lookup_keys, ['streamient_unlimited_monthly']); return { data: [standard] }; } } };
-	for (const changes of [{ cancel_at_period_end: true }, { schedule: 'schedule' }, { id: 'other' }, { metadata: {} }, { items: { data: [item, item] } }, { start_date: sub.start_date + 1 }]) await renewIntroPrice({ ...sub, ...changes }, stripe, now);
+	for (const changes of [{ cancel_at_period_end: true }, { schedule: 'schedule' }, { id: 'other' }, { customer: 'other' }, { metadata: { host_id: 'other' } }, { metadata: { streamient_user_id: 'other' } }, { metadata: { kumbukum_user_id: 'other' } }, { items: { data: [item, item] } }, { start_date: sub.start_date + 1 }]) await renewIntroPrice({ ...sub, ...changes }, stripe, now);
 	await renewIntroPrice(sub, stripe, now - 864000);
 	assert.equal(update.mock.callCount(), 0);
 	await renewIntroPrice({ ...sub, start_date: now, metadata: { ...sub.metadata, streamient_intro_end: String(anniversary) } }, stripe, now);
 	assert.deepEqual(update.mock.calls[0].arguments, ['sub', { items: [{ id: 'si', price: 'standard', quantity: 1 }], proration_behavior: 'none' }, { idempotencyKey: 'streamient-renew-sub-' + anniversary }]);
+	await renewIntroPrice({ ...sub, metadata: {} }, stripe, now);
+	owner.stripe_intro_ends_at = anniversary;
+	await renewIntroPrice({ ...sub, start_date: now, metadata: undefined }, stripe, now);
+	assert.equal(update.mock.callCount(), 3);
 	for (standard of [null, { ...price, id: 'foreign', product: 'other' }]) await assert.rejects(renewIntroPrice(sub, stripe, now), /standard monthly price/);
-	assert.equal(update.mock.callCount(), 1);
+	assert.equal(update.mock.callCount(), 3);
 });
 
 test('repair only verified Free owners without other live subscriptions and clear stale active after tracking succeeds', async t => {
