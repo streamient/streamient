@@ -352,7 +352,10 @@ export async function run(event, { directory = storePath, fetcher, signal, befor
 			const multipart = event.attachments?.length || event.images?.length || event.items?.length;
 			const checkpointResume = !multipart && isTaskResume(event.prompt);
 			const { replayable, ...selection } = choose(multipart ? undefined : event.prompt, repository, prior);
-			if (checkpointResume) selection.checkpointResume = true;
+			if (checkpointResume) {
+				selection.checkpointResume = true;
+				selection.scope ??= null;
+			}
 			const recent = (previous?.recent ?? []).filter(([, expires]) => expires > now);
 			let search = false;
 			let key;

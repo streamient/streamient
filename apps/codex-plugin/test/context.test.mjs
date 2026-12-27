@@ -1529,17 +1529,28 @@ test('a resume can recall a configured topic containing a conjunction', async t 
 	]);
 });
 
-test('a hint-only migration resume leaves the safe default available for a new question', async t => {
-	const fx = fixture(t);
-	const resume = await fx.submit(fx.event('Continue the Helpmonks and Razuna migration'));
-	assert.match(resume.hookSpecificOutput.additionalContext, /current checkpoint and decisions/);
-	assert.equal(await fx.submit(fx.event('Why?')), undefined);
-	assert.deepEqual(fx.calls, []);
+test('a hint-only mixed-project resume blocks recall until explicitly scoped', async t => {
+	for (const mode of ['configured', 'derived']) {
+		for (const task of ['migration', 'build cache']) {
+			await t.test(`${mode}: ${task}`, async t => {
+				const fx = fixture(t);
+				fx.config.repositories[fx.cwd].topicMode = mode;
+				writeJson(fx.configPath, fx.config);
 
-	assert.equal(delivered(await fx.submit(fx.event(question)))[0].id, first);
-	assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id ?? args.id]), [
-		['search_knowledge', atlas], ['read_note', first]
-	]);
+				const resume = await fx.submit(fx.event(`Continue the Helpmonks and Razuna ${task}`));
+				assert.match(resume.hookSpecificOutput.additionalContext, /each explicitly named project separately/);
+				assert.equal(await fx.submit(fx.event('Why?')), undefined);
+				const next = await fx.submit(fx.event(question));
+				assert.deepEqual(fx.calls, []);
+				assert.equal(next, undefined);
+
+				assert.equal(delivered(await fx.submit(fx.event(`In beacon, ${question}`)))[0].id, second);
+				assert.deepEqual(fx.calls.map(({ name, arguments: args }) => [name, args.project_id ?? args.id]), [
+					['search_knowledge', beacon], ['read_note', second]
+				]);
+			});
+		}
+	}
 });
 
 test('a mixed-project resume with a matching configured topic never searches the default project', async t => {
