@@ -1,0 +1,18 @@
+{
+	"mcpServers": {
+		"streamient": {
+			"url": "https://mcp.streamient.com/mcp",
+			"scopes": ["mcp:read", "mcp:write"],
+			"default_tools_approval_mode": "prompt",
+			"enabled_tools": [
+				"search_knowledge",
+				"read_note",
+				"read_memory",
+				"list_projects",
+				"get_project",
+				"create_note",
+				"store_memory"
+			]
+		}
+	}
+}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import Typesense from 'typesense';
+import { Decision } from '../model/decision.js';
 import config from '../config.js';
 import { getCache } from '../modules/cache.js';
 import { accountWork } from '../modules/tenancy.js';
@@ -13,6 +14,7 @@ const models = 'model_id:=[`convo-host-user`,`convo-host-user-email`]';
 const empty = { hits: [], found: 0 };
 
 async function fixture(t, { search, remove, perform, model } = {}) {
+	t.mock.method(Decision, 'aggregate', async () => []);
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	const original = Typesense.Client;
 	Typesense.Client = class {

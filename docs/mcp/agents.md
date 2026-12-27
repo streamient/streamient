@@ -40,17 +40,14 @@ After a server update, reconnect MCP or start a fresh client session if initiali
 | GitHub Copilot | `AGENTS.md` in repo root (or any directory) |
 | Cursor | `AGENTS.md` **and/or** `.cursor/rules/*.mdc` (versioned project rules) **and/or** **User Rules** in Cursor Settings (global, all repos) |
 | Windsurf | `.windsurfrules` file |
-| Claude Code | `CLAUDE.md` in repo root **and** hooks in `~/.claude/settings.json` (recommended) |
+| [Codex Desktop](./codex-desktop) | `AGENTS.md` in the repository. Optional local plugin for automatic recall. |
+| [Claude Code](./claude-code) | `CLAUDE.md` in the repository. Optional reminders in `.claude/settings.local.json`. |
 
 Use the same short bootstrap across clients; only the instruction file changes. Avoid maintaining separate copies of the full server workflow.
 
-### Claude Code
+### Move between Codex and Claude Code
 
-See **[Claude Code](./claude-code)** for:
-
-- **Hooks** that automatically remind Claude to search Streamient before work and store after work
-- Why hooks are more reliable than `CLAUDE.md` alone
-- MCP server configuration in `~/.claude/settings.json`
+Use the same Streamient project in both clients. Follow the [Claude Code setup and handoff check](./claude-code#verify-a-decision-across-chats) to verify a decision in a new chat. For automatic retrieval in a local Codex thread, [install the desktop plugin](./codex-desktop) and opt in for that repository.
 
 ### Cursor-specific
 

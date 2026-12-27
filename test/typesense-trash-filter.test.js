@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
 import Typesense from 'typesense';
 import { mockTenantWork } from './helpers/tenant-work.js';
@@ -6,6 +7,7 @@ import { mockTenantWork } from './helpers/tenant-work.js';
 describe('Typesense trash filters', () => {
 	it('filters active content by default and preserves explicit trash filters', async (t) => {
 		t.after(mockTenantWork());
+		t.mock.method(Decision, 'aggregate', async () => []);
 		const originalClient = Typesense.Client;
 		const collectionSearchCalls = [];
 		const multiSearchCalls = [];

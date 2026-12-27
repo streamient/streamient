@@ -118,6 +118,10 @@ function slimSearchHit(hit, type, retrievalVersion) {
 	const metadata = {};
 	const id = document.source_id || document.id || document._id;
 	if (id !== undefined) metadata.id = id;
+	if (collection === 'memory' && document.decision_key) {
+		metadata.decision_key = document.decision_key;
+		metadata.decision_version = document.decision_version;
+	}
 	if (document.metadata_truncated === true) metadata.metadata_truncated = true;
 	for (const key of METADATA_FIELDS[collection] || ALL_METADATA_FIELDS) {
 		if (document[key] !== undefined && document[key] !== '') metadata[key] = document[key];
@@ -127,6 +131,7 @@ function slimSearchHit(hit, type, retrievalVersion) {
 		metadata.updated_at = document.updated_at;
 	}
 	const result = compactMetadata(metadata);
+	if (retrievalVersion >= 5 && (collection === 'notes' || collection === 'memory') && Object.hasOwn(document, 'source_passage')) result.source_passage = document.source_passage;
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
 	const rangeRead = collection === 'pages' || collection === 'vault_files' || (collection === 'urls' && retrievalVersion >= 4);

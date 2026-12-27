@@ -1,28 +1,45 @@
 ---
 title: Claude Code and Streamient MCP
-description: "Connect Claude Code to Streamient MCP with enforced hooks and CLAUDE.md instructions for searching context and saving durable outcomes across sessions."
+description: "Connect Claude Code to Streamient over MCP, verify a saved decision in a new Codex or Claude session, and add optional reminders for project work."
 ---
 
 # Claude Code and Streamient MCP
 
-Claude Code can use Streamient as a **persistent memory layer** via the Model Context Protocol. Configure two layers so every session follows the same workflow: **hooks** (enforced by the harness) and **`CLAUDE.md`** (project instructions).
+Use Claude Code to look up a decision you saved in Codex, or ask Codex to pick up a decision from Claude. Both clients need access to the same Streamient project. They share saved records, not chat history.
 
-## Why hooks?
+## Connect Claude Code
 
-Instructions in `CLAUDE.md` are "best effort" — Claude reads them at session start but can forget mid-task, especially in long sessions. Claude Code **hooks** are run by the harness itself, not by the model, so they fire reliably at specific lifecycle events.
+Open a terminal in your repository. Run `claude mcp get streamient` first. If the full Streamient server is already connected, skip the add command. Otherwise, choose your edition:
 
-There are two strengths of hook, and the difference matters:
+:::tabs
+== Cloud
+```bash
+claude mcp add --transport http --scope local streamient https://mcp.streamient.com/mcp
+```
+== Self-Hosted
+Replace the example host with your [MCP server](./setup) address. Use the full `/mcp` endpoint.
 
-- **Reminder hooks** (`echo '...'`) print a message at the event. At `SessionStart` this works well, because it fires *before* work begins and primes Claude for the whole session. At `Stop`, a plain `echo` is **best-effort only** — its output is shown in the transcript but is not injected as an instruction Claude must act on, and by the time `Stop` fires Claude has already decided it is done. So a `Stop` reminder is easy to skip, which is why you may find yourself manually nudging Claude to save.
-- **Blocking hooks** can *prevent* Claude from finishing until a condition is met. A `Stop` hook that returns a `block` decision forces Claude to keep working — so you can require a memory write before every turn ends. This is the only way to make end-of-turn saving truly automatic.
+```bash
+claude mcp add --transport http --scope local streamient https://mcp.your-instance.com/mcp
+```
+:::
 
-Use the reminder hooks below for a lightweight setup, or add the [blocking Stop hook](#guaranteed-writes-the-blocking-stop-hook) for a guaranteed write on every turn.
+Start `claude` in the same directory. Open `/mcp`, select **streamient** and authenticate if prompted. Check the account and requested permissions before approving access. Run `claude mcp get streamient` in your terminal to check the connection.
 
-## 1. Hooks setup (recommended)
+`--scope local` keeps this connection specific to you and the current project in Claude Code. It does **not** select a Streamient project. Ask Claude to list the projects you can access and confirm the right name and ID. Add the [short project instructions](./agents) to `CLAUDE.md` if you want Claude to reuse that choice. Keep tokens out of the file.
 
-Hooks live in `~/.claude/settings.json` (user-level, all projects) or `.claude/settings.json` (per-project). User-level is recommended so Streamient works everywhere.
+## Verify a decision across chats
 
-Add the following hooks to your `~/.claude/settings.json`:
+1. Pick a non-sensitive decision already saved in Streamient. If you need a sample, use a test project and ask Claude: **Save this decision in the Atlas test project: release reviews take place on Thursday. Return the project ID and record ID.** Substitute your own project name and a detail you can recognize.
+2. Check the saved record in Streamient. A tool call alone does not confirm a save. If the receipt says `search_pending`, wait for indexing rather than saving the same decision again.
+3. Start a fresh Claude Code session or open [Codex Desktop](./codex-desktop) with the same project available. Leave the answer out of the new chat. Ask: **Search Streamient in the Atlas test project. When do we review releases? Cite the record ID. Do not save anything.**
+4. Compare the answer and ID with the original. If the answer is missing, check the account, project ID and read access. If `search_knowledge` is missing, check that you connected to `/mcp`, not the restricted ChatGPT app endpoint `/mcp/app`.
+
+This checks a requested lookup. To test automatic recall in Codex, follow the separate [Codex Desktop instructions](./codex-desktop) and ask about a configured topic without requesting a search. The Claude Code setup here uses MCP and optional reminders. It does not install the Codex plugin.
+
+## Optional session reminder
+
+A `SessionStart` hook gives Claude instructions when a session starts or resumes. It does not fetch records. To add a reminder for this repository only, merge the following into `.claude/settings.local.json`. Keep your existing settings and hook entries. Review commands before trusting hooks.
 
 ```json
 {
@@ -37,49 +54,20 @@ Add the following hooks to your `~/.claude/settings.json`:
                 ],
                 "matcher": ""
             }
-        ],
-        "Stop": [
-            {
-                "hooks": [
-                    {
-                        "command": "echo 'STREAMIENT REMINDER: Before finishing, store any learnings, decisions, or insights from this task to Streamient using store_memory and/or create_note. Link related items with create_link. Use suggest_memory_tags first to reuse existing tags. If you already stored to Streamient during this turn, or the task was trivial (no new learnings), you may skip this.'",
-                        "type": "command"
-                    }
-                ],
-                "matcher": ""
-            }
         ]
     }
 }
 ```
 
-::: tip Merging with existing hooks
-If you already have hooks in your settings, add the Streamient entries alongside them. Multiple hooks can share the same event — they run in order.
-:::
+### Optional end-of-turn reminder
 
-### What each hook does
+A `Stop` hook can ask Claude to reconsider a missing save once. It cannot guarantee a save. Skip this option if you only need lookup. Do not use a hook to grant write permission or require a memory for every chat.
 
-| Hook | Event | Purpose |
-| --- | --- | --- |
-| `SessionStart` | Fires when a new Claude Code session begins | Reminds Claude to search Streamient for prior context before starting work |
-| `Stop` | Fires every time Claude is about to finish a response | Reminds Claude to store learnings, decisions, and insights before stopping |
-
-The `Stop` hook includes a skip clause for trivial tasks or when Claude already stored during the current turn, so it does not create noise on simple questions.
-
-::: warning The `Stop` reminder is best-effort
-Because the `Stop` hook above is a plain `echo`, Claude can still finish without saving (see [Why hooks?](#why-hooks)). If you keep having to remind Claude to write to Streamient, replace it with the blocking hook below.
-:::
-
-### Guaranteed writes: the blocking Stop hook
-
-This upgrade makes saving non-optional: a small script inspects the conversation transcript and **blocks Claude from finishing** until it sees a `store_memory` or `create_note` call since your last message. If none is found, Claude is told to save and forced to continue; once it saves, the next stop succeeds.
-
-**Step 1 — create the script** at `~/.claude/hooks/streamient-stop.js`:
+The example below reads the local session transcript to check for a tool **attempt**, not a successful response. It lets Claude finish if the transcript is unavailable or the reminder already ran. Save it as `~/.claude/hooks/streamient-stop.js` if you want this behavior. It requires Node.js.
 
 ```js
 #!/usr/bin/env node
-// Streamient Stop hook: blocks Claude from stopping until it has written to
-// Streamient (store_memory / create_note) since the last human turn.
+// Remind once if there is no matching tool call.
 
 const TOOL_RE = /(store_memory|create_note)/;
 
@@ -168,134 +156,32 @@ function block(reason) {
   }
 
   block(
-    "STREAMIENT: You have not stored anything to Streamient this turn. Before " +
-      "stopping, store the learnings, decisions, or insights from this task " +
-      "using store_memory and/or create_note. Run suggest_memory_tags first " +
-      "to reuse existing tags, and link related items with create_link. If — " +
-      "and only if — nothing here is worth persisting (a trivial or purely " +
-      "informational exchange), store a one-line memory noting that, so this " +
-      "check passes. Do not ask the user; this is a standing instruction."
+    "If the user authorized a specific save that is still pending, check for an existing record and verify the project before saving. " +
+      "Do not duplicate a save. Respect read-only requests. Otherwise finish without writing."
   );
 })();
 ```
 
-**Step 2 — point the `Stop` hook at the script.** Replace the `echo` command in the `Stop` block of `~/.claude/settings.json` with:
+Add the following entry under `hooks` in the same local settings file. If `Stop` already exists, append only the new handler group to its array.
 
-```json
-"command": "node \"$HOME/.claude/hooks/streamient-stop.js\""
-```
-
-So the `Stop` block becomes:
-
-```json
-"Stop": [
-    {
-        "hooks": [
-            { "command": "node \"$HOME/.claude/hooks/streamient-stop.js\"", "type": "command" }
-        ],
-        "matcher": ""
-    }
-]
-```
-
-#### How it behaves
-
-| Situation | Result |
-| --- | --- |
-| A `store_memory` / `create_note` call happened since your last message | Allows the stop |
-| No write yet | Returns a `block` decision; Claude is forced to continue and save, then stops on the next pass |
-| Has already been nudged once this turn (`stop_hook_active`) | Allows the stop — one nudge per turn, never an infinite loop |
-| Transcript or payload can't be read | Fails open (allows the stop) — never wedges a session |
-| Trivial / informational chat | Claude can store a one-line "nothing worth persisting" memory to satisfy the check |
-
-::: tip This is global and applies next session
-Editing `~/.claude/settings.json` affects every project. Hook config is read at session start, so the change takes effect on your **next** Claude Code session, not the one you edit it in.
-:::
-
-#### Or just ask Claude to set it up
-
-Instead of copying files by hand, paste this instruction to Claude Code (or any Claude with filesystem access) and it will do the whole setup:
-
-```text
-Set up a Streamient "guaranteed memory write" hook for Claude Code:
-
-1. Create ~/.claude/hooks/streamient-stop.js — a Node script that reads the
-   Stop-hook JSON payload from stdin (fields: transcript_path,
-   stop_hook_active), parses the JSONL transcript, finds the last genuine
-   human turn (a "user" entry whose content is NOT a tool_result), and scans
-   the assistant entries after it for a tool_use whose name matches
-   /store_memory|create_note/.
-   - If such a write is found, exit 0 (allow the stop).
-   - If not, print {"decision":"block","reason":"..."} to stdout and exit 0,
-     where reason instructs Claude to store the turn's learnings via
-     store_memory/create_note (use suggest_memory_tags first, link with
-     create_link) before stopping, with a one-line "nothing worth persisting"
-     escape hatch for trivial chats.
-   - If stop_hook_active is true, exit 0 (one nudge per turn, no infinite loop).
-   - On any parse/read error, exit 0 (fail open, never wedge the session).
-
-2. In ~/.claude/settings.json, set the Stop hook command to:
-   node "$HOME/.claude/hooks/streamient-stop.js"
-   Preserve any existing hooks and other settings.
-
-3. Verify the script with a couple of fake transcript fixtures: one with no
-   Streamient write (should print the block JSON) and one with a store_memory
-   tool_use (should output nothing and exit 0).
-```
-
-## 2. `CLAUDE.md` in the repo root
-
-In addition to hooks, add instructions to your project's `CLAUDE.md` to opt into the current MCP usage guidance. Use the short bootstrap on the [Agent configuration](./agents) page. Keep project-specific scope and constraints locally; avoid copying the full server workflow into each repository. Reconnect MCP after server guidance changes.
-
-::: tip CLAUDE.md loads automatically
-Claude Code reads `CLAUDE.md` from the working directory at session start. No extra configuration is needed.
-:::
-
-## 3. Connect the MCP server
-
-Follow [MCP setup](./setup) to configure the Streamient MCP server. Claude Code reads MCP server definitions from `~/.claude/settings.json` or `.claude/settings.json`.
-
-:::tabs
-== Cloud
 ```json
 {
-    "mcpServers": {
-        "streamient": {
-            "command": "npx",
-            "args": ["-y", "mcp-remote", "https://mcp.streamient.com/mcp"],
-            "env": {
-                "ACCESS-TOKEN": "your-access-token"
-            }
+    "Stop": [
+        {
+            "hooks": [
+                {
+                    "command": "node \"$HOME/.claude/hooks/streamient-stop.js\"",
+                    "type": "command"
+                }
+            ]
         }
-    }
+    ]
 }
 ```
-== Self-Hosted
-```json
-{
-    "mcpServers": {
-        "streamient": {
-            "command": "node",
-            "args": ["/path/to/streamient/apps/mcp/server.js"],
-            "env": {
-                "ACCESS-TOKEN": "your-access-token",
-                "API_BASE_URL": "https://your-instance.com"
-            }
-        }
-    }
-}
-```
-:::
 
-## 4. Verify the integration
+Start a new session. Check `/hooks` for the active entries. To remove either reminder, remove only its entry and start another session. See Anthropic’s [hook reference](https://code.claude.com/docs/en/hooks) and [MCP configuration guide](https://code.claude.com/docs/en/mcp) for details.
 
-After configuring hooks and the MCP server, start a new Claude Code session and verify:
-
-1. **Session start** — Claude should call `search_knowledge` or `recall_memory` before beginning work
-2. **Task completion** — Claude should call `store_memory` or `create_note` before finishing a response
-3. **Linking** — Claude should use `create_link` to connect related items in the knowledge graph
-
-## 5. Related docs
+## Related docs
 
 | Topic | Link |
 | --- | --- |

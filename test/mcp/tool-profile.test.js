@@ -19,7 +19,7 @@ describe('MCP public app tool profile', () => {
 		const names = Object.keys(profiledTools).sort();
 		const expectedNames = [...PUBLIC_APP_ALLOWED_TOOLS].sort();
 
-		assert.equal(Object.keys(tools).length, 46);
+		assert.equal(Object.keys(tools).length, 50);
 		assert.deepEqual(names, expectedNames);
 	});
 

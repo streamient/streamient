@@ -17,10 +17,11 @@ const scopedApi = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method
 }]));
 Object.defineProperty(scopedApi, 'directSearch', { get: () => currentApi.getStore()?.api.directSearch });
 const definitions = new Map();
-const defaultProjectTools = new Set(['create_note', 'store_memory', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
+const defaultProjectTools = new Set(['create_note', 'store_memory', 'set_decision', 'revoke_decision', 'read_decision', 'read_decision_history', 'save_url', 'ingest_email', 'suggest_memory_tags', 'list_git_repos', 'add_git_repo']);
 const directReads = new Set(['read_note', 'read_memory', 'read_email', 'read_url', 'read_page', 'read_vault_file', 'list_emails', 'list_projects', 'get_project', 'get_graph', 'get_links', 'traverse_graph', 'get_email_thread']);
 const compactWrites = new Set(['create_note', 'update_note', 'store_memory', 'update_memory']);
 const versionedRequests = new Set(['read_url', 'save_url', 'update_url', 'get_graph', 'get_email_thread', 'get_links', 'traverse_graph', 'get_project', 'list_projects']);
+const passageSearches = new Set(['search_knowledge', 'search_notes', 'search_memory', 'recall_memory']);
 
 export function needsDefaultProject(request) {
 	if (Array.isArray(request)) return request.some(needsDefaultProject);
@@ -55,6 +56,8 @@ export function directToolOptions(body, toolProfile, version) {
 		if (getDefinitions({ ...direct, toolProfile }).entries.some(entry => entry.name === name)) return direct;
 	}
 	if (!getDefinitions({ ...baseline, toolProfile }).entries.some(entry => entry.name === name)) return;
+	if (version === undefined && passageSearches.has(name) &&
+		(Object.hasOwn(body.params.arguments ?? {}, 'include_passages') || body.params._meta?.['com.streamient/include_passages'] === true)) return;
 	if (versionedRequests.has(name) || (version === undefined && compactWrites.has(name))) return;
 	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return version >= 4 ? { ...baseline, retrievalVersion: version } : baseline;
 }

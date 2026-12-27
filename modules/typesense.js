@@ -8,7 +8,9 @@ import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_serv
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS, searchPreview } from '../apps/mcp/tools/search-results.js';
+import { isDecisionRef, isIndexedDecision, mergeDecisionHits, searchDecisions } from './decision_search.js';
 import { SearchFilters } from './search_filters.js';
+import { readSourcePassage } from './source_passage.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
 import { IndexCleanup } from '../model/index_cleanup.js';
@@ -954,8 +956,8 @@ export async function indexDocument(host_id, type, doc, options = {}) {
 
 // Persist revisions with the account so a cache outage cannot revive an old
 // cursor. Imports piggyback the update on the existing tenant lease release.
-function invalidateMcpCursors(hostId) {
-	return Tenant.updateOne({ host_id: hostId }, { $set: { index_revision: randomUUID() } }, { timestamps: false });
+export function invalidateMcpCursors(hostId, session) {
+	return Tenant.updateOne({ host_id: hostId }, { $set: { index_revision: randomUUID() } }, { timestamps: false, ...(session ? { session } : {}) });
 }
 
 /**
@@ -1366,6 +1368,13 @@ export async function bulkRemoveDocuments(host_id, type, sourceIds) {
 /**
  * Search a single collection.
  */
+function indexedMemoryOnly(result) {
+	// Decision refs belong only to MongoDB, regardless of what an index returns.
+	if (!result.hits?.some(({ document }) => isIndexedDecision(document))) return result;
+	const { grouped_hits, ...safe } = result;
+	return { ...safe, hits: safe.hits.filter(({ document }) => !isIndexedDecision(document)) };
+}
+
 export async function searchCollection(host_id, type, query, options = {}) {
 	const ts = getTypesenseClient();
 	const collectionName = buildCollectionName(type, host_id);
@@ -1382,6 +1391,11 @@ export async function searchCollection(host_id, type, query, options = {}) {
 		page: options.page || 1,
 		...options.extra,
 	};
+	if (options.offset !== undefined) {
+		delete params.page;
+		delete params.per_page;
+		Object.assign(params, { offset: options.offset, limit: requested });
+	}
 	if (options.paginate && isChunked) Object.assign(params, { group_by: 'source_id', group_limit: 1 });
 	if (includeFields) {
 		params.include_fields = isChunked ? includeSourceIdField(includeFields) : includeFields;
@@ -1394,8 +1408,8 @@ export async function searchCollection(host_id, type, query, options = {}) {
 		`search ${collectionName}`,
 		async () => {
 			const result = await ts.collections(collectionName).documents().search(params);
-			if (options.paginate) return options.strict ? validateSearchPage(result, params.per_page, params.page) : normalizeGroupedSearchResult(result);
-			return isChunked ? dedupeHitsBySourceId(result, requested) : result;
+			const normalized = options.paginate ? (options.strict ? validateSearchPage(result, params.per_page ?? requested, params.page, options.offset) : normalizeGroupedSearchResult(result)) : isChunked ? dedupeHitsBySourceId(result, requested) : result;
+			return type === 'memory' ? indexedMemoryOnly(normalized) : normalized;
 		},
 		options.strict ? {} : { fallback: { hits: [], found: 0, out_of: 0, page: params.page || 1 } },
 	);
@@ -1670,10 +1684,10 @@ function validateMultiSearchResponse(response, expectedResults) {
 	return response;
 }
 
-function validateSearchPage(result, perPage, page = 1) {
+function validateSearchPage(result, perPage, page = 1, offset = (page - 1) * perPage) {
 	if (result?.error) throw Object.assign(new Error(result.error), { httpStatus: Number(result.code || 500) });
 	const normalized = normalizeGroupedSearchResult(result);
-	const expected = Math.max(0, Math.min(perPage, result?.found - (page - 1) * perPage));
+	const expected = Math.max(0, Math.min(perPage, result?.found - offset));
 	if (result?.search_cutoff || result?.partial || !Number.isSafeInteger(result?.found) || result.found < 0 || !Array.isArray(normalized.hits) || normalized.hits.length !== expected || normalized.hits.some((hit) => !hit?.document)) {
 		throw new Error('Incomplete Typesense search results');
 	}
@@ -1811,8 +1825,9 @@ export async function searchAll(host_id, query, options = {}) {
 	const merged = {};
 	types.forEach((type, i) => {
 		const { grouped_hits, ...result } = normalizeGroupedSearchResult(results.results[i]);
-		merged[type] = result;
+		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
 	});
+	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { ...filters, query }, 0, requested), merged.memory, requested);
 	return merged;
 }
 
@@ -1891,7 +1906,7 @@ function signMcpCursor(scope, payload) {
 }
 
 function mcpBoundary(hits) {
-	return createHash('sha256').update(JSON.stringify(hits.map((hit) => hit.document.id))).digest('base64url');
+	return createHash('sha256').update(JSON.stringify(hits.map(({ document }) => document.decision_version === undefined ? document.id : [document.id, document.decision_version]))).digest('base64url');
 }
 
 function invalidMcpCursor() {
@@ -1912,7 +1927,7 @@ function readMcpCursor(scope, cursor) {
 }
 
 export function compactSearchHit(hit, matchIndex) {
-	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, ...document } = hit.document;
+	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, claim, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
 	const highlighted = fields.find(snippet);
@@ -1962,7 +1977,17 @@ async function groupedMultiSearch(ts, searches, params, signal) {
 	return response;
 }
 
-async function mcpMultiSearch(hostId, searches, signal) {
+async function mcpMultiSearch(hostId, searches, signal, filters) {
+	const memory = searches.findIndex(({ collection }) => collection === buildCollectionName('memory', hostId));
+	const window = searches[memory];
+	const limit = window?.limit ?? window?.per_page;
+	const offset = window?.offset ?? (window?.page ? (window.page - 1) * limit : 0);
+	const decisions = window ? await searchDecisions(hostId, filters, offset, limit) : null;
+	if (decisions?.found && limit) {
+		const { page, per_page, ...search } = window;
+		searches = searches.with(memory, { ...search, offset: Math.max(0, offset - decisions.found), limit: limit - decisions.hits.length });
+		if (searches[memory].limit === 0) searches[memory] = { ...window, page: 1, per_page: 0 };
+	}
 	const ts = getTypesenseClient();
 	return withTypesenseResilience(`MCP search host ${hostId}`, async () => {
 		const response = await groupedMultiSearch(ts, searches, {}, signal);
@@ -1970,7 +1995,10 @@ async function mcpMultiSearch(hostId, searches, signal) {
 			const { hits = searches[index].per_page === 0 ? [] : undefined, found, out_of = 0 } = normalizeGroupedSearchResult(result);
 			if (result.search_cutoff || !Number.isSafeInteger(found) || found < 0 || !Number.isSafeInteger(out_of) || out_of < 0 || !Array.isArray(hits) || hits.some((hit) => !hit?.document?.id)) throw new Error('Incomplete Typesense search results');
 			if (result.grouped_hits && hits.length !== result.grouped_hits.length) throw new Error('Incomplete Typesense search group');
-			return { hits, found, out_of };
+			const data = { hits, found, out_of };
+			if (index !== memory) return data;
+			const legacy = { ...data, hits: hits.map((hit) => isIndexedDecision(hit.document) ? { document: { id: hit.document.id }, invalidDecisionHit: true } : hit) };
+			return decisions.found ? mergeDecisionHits(decisions, legacy, limit) : legacy;
 		});
 	});
 }
@@ -1984,7 +2012,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((key) => (!type || key === type) && (includeEmails || key !== 'emails') && SearchFilters.includesType(filters, key));
 	const capped = types.length > 1 && budget < perPage * types.length;
 	if (cursor !== undefined && (!capped || input.page !== undefined)) throw invalidMcpCursor();
-	const checkRevision = capped && (pagination || cursor !== undefined);
+	const checkRevision = capped;
 	const revision = async () => (await Tenant.findOne({ host_id: hostId }).select('index_revision').lean())?.index_revision;
 	const generation = checkRevision ? await revision() : null;
 	const scope = [String(hostId), String(userId), filters, types, mode, budget, perPage, generation];
@@ -2007,7 +2035,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			group_by: 'source_id',
 			group_limit: 1,
 			group_missing_values: false,
-			include_fields: fields.include_fields + ',chunk_index,total_chars' + (key === 'emails' ? ',attachment_offset' : ''),
+			include_fields: fields.include_fields + ',chunk_index,total_chars' + (key === 'emails' ? ',attachment_offset' : '') + (input.include_passages === true && (key === 'notes' || key === 'memory') ? ',claim' : ''),
 			...(filterBy ? { filter_by: filterBy } : {}),
 			// A fixed candidate set prevents page size from changing vector ranks.
 			...(semantic ? { vector_query: 'embedding:([], k:1000)' } : { highlight_fields: fields.highlight_fields }),
@@ -2026,9 +2054,9 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				results = continuation.counts.map(([found, out_of, overlap, boundary]) => ({ found, out_of, overlap, boundary, hits: [] }));
 			} else if (capped && !prefetch) {
 				const initial = page === 1 ? mcpWindows(types.map(() => ({ found: perPage })), 1, perPage, budget) : [];
-				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })), signal);
+				results = await mcpMultiSearch(hostId, searches.map((search, index) => ({ ...search, page: 1, per_page: initial[index]?.limit ?? 0 })), signal, { ...filters, query });
 			} else {
-				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })), signal);
+				results = await mcpMultiSearch(hostId, searches.map((search) => ({ ...search, page, per_page: size })), signal, { ...filters, query });
 			}
 			const windows = capped ? mcpWindows(results, page, perPage, budget) : results.map(() => ({ offset: (page - 1) * size, limit: size }));
 			if (prefetch) {
@@ -2045,7 +2073,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 					const fetched = previous.hits.length - (previous.overlap || 0);
 					return { ...searches[index], offset: windows[index].offset + fetched, limit: windows[index].limit - fetched };
 				});
-				const slices = requests.length ? await mcpMultiSearch(hostId, requests, signal) : [];
+				const slices = requests.length ? await mcpMultiSearch(hostId, requests, signal, { ...filters, query }) : [];
 				indexes.forEach((index, i) => {
 					const { boundary, overlap, found } = results[index];
 					if (overlap) {
@@ -2068,6 +2096,26 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				const selected = hits.slice(0, limit).map((hit) => compactSearchHit(hit, query ? matchIndex : null));
 				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
 			});
+			if (input.include_passages === true) {
+				const passageReads = [];
+				for (let i = 0; i < 3 && passageReads.length < 3; i++) {
+					for (const key of ['notes', 'memory']) {
+						const hit = output[key]?.hits[i];
+						if (!hit || passageReads.length === 3) continue;
+						const indexed = results[types.indexOf(key)].hits[i].document;
+						if (isDecisionRef(indexed.source_id || indexed.id)) continue;
+						signal?.throwIfAborted();
+						passageReads.push(readSourcePassage(INDEXED_TYPE_MODELS[key], _chunk_fields[key][0], hostId, filters, indexed, hit.document.match_offset, query ? matchIndex : null)
+							.catch(() => null).then(passage => { hit.document.source_passage = passage; }));
+					}
+				}
+				await Promise.all(passageReads);
+				signal?.throwIfAborted();
+			}
+			if (output.memory) {
+				const raw = results[types.indexOf('memory')].hits;
+				output.memory.hits = output.memory.hits.filter((_, i) => !raw[i].invalidDecisionHit);
+			}
 			// A publication may complete while the continuation or refill is in flight.
 			if (checkRevision && generation !== await revision()) throw continuation ? invalidMcpCursor() : changedMcpSearch();
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
@@ -2154,8 +2202,10 @@ export async function quickSearch(host_id, query, options = {}) {
 
 	const merged = {};
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(results[i], perPage);
+		const result = dedupeHitsBySourceId(results[i], perPage);
+		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
 	});
+	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { project_id: options.projectId, query: q }, 0, perPage), merged.memory, perPage);
 	return merged;
 }
 
@@ -2174,9 +2224,7 @@ export async function getFilteredCount(host_id, type, projectId) {
 			per_page: 0,
 			exclude_fields: _ts_exlude_default,
 		};
-		const filters = [];
-		if (projectId) filters.push(`project_id:=${exactFilterValue(projectId)}`);
-		const filterBy = applyActiveTrashFilter(type, filters.join(' && '));
+		const filterBy = applyActiveTrashFilter(type, projectId ? `project_id:=${exactFilterValue(projectId)}` : '');
 		if (filterBy) search.filter_by = filterBy;
 		if (_chunk_fields[type]) {
 			search.group_by = 'source_id';
@@ -2765,38 +2813,35 @@ async function _updateConversationModel(modelId, fields) {
 	return resp.json();
 }
 
-// Typesense loads follow-up history by conversation_id. Only reuse a thread
-// after verifying its owner in the shared history collection.
-async function ownedConversationId(hostId, userId, conversationId) {
-	if (!conversationId) return null;
+// A single owner-filtered lookup supplies both thread identity and retrieval context.
+export async function readConversationContext(hostId, userId, conversationId) {
 	const filter_by = conversationFilter(hostId, userId, conversationId);
 	const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
 	try {
-		const result = await withTypesenseResilience('check conversation owner', async () => validateSearchPage(await documents.search({
-			q: '*', query_by: 'conversation_id', filter_by, include_fields: 'conversation_id', per_page: 1,
+		const result = await withTypesenseResilience('read latest conversation turn', async () => validateSearchPage(await documents.search({
+			q: '*', query_by: 'conversation_id', filter_by, sort_by: 'timestamp:desc,_seq_id:desc', include_fields: 'role,message', per_page: 1,
 		}), 1));
-		return result.found ? conversationId : null;
+		const latest = result.hits[0]?.document;
+		return latest ? { conversationId, decisionContext: latest.role === 'assistant' ? parseConversationAnswer(latest.message).decisionContext : undefined } : null;
 	} catch (err) {
 		if (err.httpStatus !== 404) throw err;
-		await ensureConversationModel(hostId, userId, { force: true });
 		return null;
 	}
 }
 
 // Analysis uses the chat model directly. Write the same history pair as a
 // Typesense conversation only once the whole answer is available.
-export async function prepareAnalysisTurn(hostId, userId, query, { conversationId, llmScope }) {
-	if (conversationId) assertValidConversationId(conversationId);
+export async function prepareAnalysisTurn(hostId, userId, query, { conversationContext, llmScope }) {
 	await ensureConversationModel(hostId, userId, { llmScope });
-	const id = await ownedConversationId(hostId, userId, conversationId) || randomUUID();
+	const id = conversationContext?.conversationId || randomUUID();
 	const model_id = getConversationModelId(hostId, userId, llmScope);
 	return {
 		conversationId: id,
-		async save(answer) {
+		async save(answer, decisionContext) {
 			const common = { conversation_id: id, model_id, timestamp: Math.floor(Date.now() / 1000) };
 			const pair = [
 				{ ...common, id: randomUUID(), role: 'user', message: query },
-				{ ...common, id: randomUUID(), role: 'assistant', message: JSON.stringify({ response: answer }) },
+				{ ...common, id: randomUUID(), role: 'assistant', message: JSON.stringify({ response: answer, decisionContext }) },
 			];
 			const documents = getTypesenseClient().collections(CONVERSATION_STORE_COLLECTION).documents();
 			const writePair = () => documents.import(pair, { action: 'upsert', throwOnFail: false });
@@ -2837,16 +2882,16 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const llmScope = normalizeLlmScope(options.llmScope);
 	const convoModelId = getConversationModelId(hostId, userId, llmScope);
 	const { conversationId, projectId, perPage = 10, includeEmails = true } = options;
+	const filters = SearchFilters.parse(options.filters || { project_id: projectId });
 
 	// Build per-collection search requests — embedding-only makes every param
 	// identical across collections, so only the collection name varies here.
-	const types = includeEmails ? ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'] : ['notes', 'memory', 'urls', 'pages', 'vault_files'];
+	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
+	if (!types.length) return { results: {}, conversation: { answer: 'No records match the requested filters.', conversationId }, action: null };
 	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	await ensureConversationModel(hostId, userId, { llmScope });
 	const searches = types.map((type) => {
-		const filters = [];
-		if (projectId) filters.push(`project_id:=${exactFilterValue(projectId)}`);
-		const filterBy = applyActiveTrashFilter(type, filters.join(' && '));
+		const filterBy = applyActiveTrashFilter(type, SearchFilters.typesense(filters));
 		return {
 			collection: buildCollectionName(type, hostId),
 			...(filterBy ? { filter_by: filterBy } : {}),
@@ -2865,7 +2910,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};
-	if (await ownedConversationId(hostId, userId, conversationId)) searchParams.conversation_id = conversationId;
+	const context = options.conversationContext === undefined && conversationId ? await readConversationContext(hostId, userId, conversationId) : options.conversationContext;
+	if (context) searchParams.conversation_id = context.conversationId;
 
 	function isInvalidConversationIdError(err) {
 		const message = err?.message || '';
@@ -2926,14 +2972,21 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 	// Merge results by type, deduping chunked docs by source_id
 	const merged = {};
+	let discardedDecision = false;
 	types.forEach((type, i) => {
-		merged[type] = dedupeHitsBySourceId(data.results[i], perPage);
+		const result = indexedMemoryOnly(data.results[i]);
+		discardedDecision ||= result !== data.results[i];
+		merged[type] = dedupeHitsBySourceId(result, perPage);
 	});
 
 	// Parse conversation answer
 	const rawAnswer = data.conversation?.answer || '';
 	const convId = data.conversation?.conversation_id || searchParams.conversation_id || '';
 	const parsed = parseConversationAnswer(rawAnswer);
+	// The model saw the discarded chunks, so its answer and citations are unsafe too.
+	if (discardedDecision || (Array.isArray(parsed.item_ids) && parsed.item_ids.some((id) => isIndexedDecision({ id })))) {
+		return { results: merged, conversation: { answer: 'No current choice is available.', conversationId: searchParams.conversation_id || null, itemIds: [] }, action: null };
+	}
 	if (typeof parsed.response !== 'string' || !parsed.response.trim()) throw new Error('Incomplete Typesense conversation answer');
 
 	return {

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import config from '../config.js';
+import { isDecisionRef, searchDecisions } from './decision_search.js';
 import { SearchFilters } from './search_filters.js';
 import { compactSearchHit, searchCollection } from './typesense.js';
 import { Note } from '../model/note.js';
@@ -14,12 +15,13 @@ import * as urls from '../services/url_service.js';
 import * as emails from '../services/email_ingest_service.js';
 
 export class SearchResults {
-	constructor(hostId, { includeEmails = true, excludeProjectId, models, search = searchCollection, secret = config.sessionSecret } = {}) {
+	constructor(hostId, { includeEmails = true, excludeProjectId, models, search = searchCollection, decisionSearch = models ? null : searchDecisions, secret = config.sessionSecret } = {}) {
 		this.hostId = hostId;
 		this.includeEmails = includeEmails;
 		this.excludeProjectId = excludeProjectId;
 		this.models = models || { notes: Note, memory: Memory, urls: Url, emails: Email, vault_files: ObsidianFile };
 		this.search = search;
+		this.decisionSearch = decisionSearch;
 		this.secret = secret;
 	}
 
@@ -34,7 +36,7 @@ export class SearchResults {
 		const value = doc.toObject ? doc.toObject() : doc;
 		const id = String(value.source_id || value._id || value.id);
 		const version = value.updatedAt ? new Date(value.updatedAt).toISOString() : String(value.updated_at || value.crawled_at || '');
-		const item = { id, type, version, actions: type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
+		const item = { id, type, version, ...(value.decision_key ? { decision_key: value.decision_key, decision_version: value.decision_version } : {}), actions: value.decision_key ? [] : type === 'emails' ? ['move', 'trash'] : ['notes', 'memory', 'urls'].includes(type) ? ['move', 'add_tags', 'remove_tags', 'trash'] : [] };
 		item.ticket = this.ticket(item, filters);
 		if (selectionOnly) return item;
 		return { ...item, _type: type, title: value.title || value.subject || value.url || value.path || 'Untitled', project_id: String(value.project || value.project_id || ''), tags: value.tags || [], updated_at: value.updatedAt ? Math.floor(new Date(value.updatedAt).getTime() / 1000) : value.updated_at || value.crawled_at, excerpt: String(value.text_content || value.content || value.description || '').replace(/<[^>]*>/g, '').slice(0, 260), url: value.url || '', parent_url_id: value.parent_url_id || '' };
@@ -42,17 +44,22 @@ export class SearchResults {
 
 	async collection(type, filters, page, perPage, selectionOnly = false, knownCount) {
 		const Model = this.models[type];
+		const start = (page - 1) * perPage;
+		const decisions = type === 'memory' && !selectionOnly && this.decisionSearch ? await this.decisionSearch(this.hostId, { ...filters, excludeProjectId: this.excludeProjectId }, start, perPage) : { found: 0, hits: [] };
+		const legacyStart = Math.max(0, start - decisions.found);
+		const legacyLimit = perPage - decisions.hits.length;
+		const active = decisions.hits.map(({ document }) => ({ document: this.row(type, document, filters) }));
 		const mongo = SearchFilters.mongo(this.hostId, filters);
 		if (this.excludeProjectId && !mongo.project) mongo.project = { $ne: this.excludeProjectId };
 		if (!filters.query && Model) {
 			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
-			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * perPage).limit(perPage).lean()]);
-			return { found, page, hits: docs.map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) })) };
+			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip(legacyStart).limit(legacyLimit || 1).lean()]);
+			return { found: found + decisions.found, decisionCount: decisions.found, page, hits: active.concat(docs.slice(0, legacyLimit).map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) }))) };
 		}
 		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
 		const filter_by = [SearchFilters.typesense(filters), this.excludeProjectId && 'project_id:!=' + SearchFilters.exact(this.excludeProjectId)].filter(Boolean).join(' && ');
-		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by, page, perPage, paginate: true, strict: true, ...projection });
-		let hits = indexed.hits || [];
+		const indexed = await this.search(this.hostId, type, filters.query || '*', { queryBy: SearchResults.fields[type], filter_by, page, perPage: legacyLimit || 1, ...(decisions.found ? { offset: legacyStart } : {}), paginate: true, strict: true, ...projection });
+		let hits = (indexed.hits || []).slice(0, legacyLimit);
 		if (Model && hits.length) {
 			const ids = hits.map((hit) => hit.document.source_id || hit.document.id).filter((id) => /^[a-f\d]{24}$/i.test(id));
 			const docs = await Model.find({ ...mongo, _id: { $in: ids } }).select(selectionOnly ? '_id updatedAt' : '-embedding -html_content -attachment_text_content').lean();
@@ -69,7 +76,7 @@ export class SearchResults {
 				return [{ document: item }];
 			});
 		} else hits = hits.map((hit) => ({ document: this.row(type, hit.document, filters, selectionOnly) }));
-		return { found: indexed.found || 0, page, hits };
+		return { found: (indexed.found || 0) + decisions.found, decisionCount: decisions.found, page, hits: active.concat(hits) };
 	}
 
 	types(filters, allowedTypes = Object.keys(SearchResults.fields)) {
@@ -82,11 +89,12 @@ export class SearchResults {
 		const perPage = Math.min(100, Math.max(1, Math.floor(Number(input.per_page) || 10)));
 		const types = this.types(filters, allowedTypes);
 		const collections = await Promise.all(types.map(async (type) => [type, await this.collection(type, filters, page, perPage)]));
-		const results = Object.fromEntries(collections);
+		const results = Object.fromEntries(collections.map(([type, { decisionCount, ...result }]) => [type, result]));
 		const items = collections.flatMap(([, data]) => data.hits.map((hit) => hit.document));
 		const total = collections.reduce((sum, [, data]) => sum + data.found, 0);
 		const pages = Math.max(1, ...collections.map(([, data]) => Math.ceil(data.found / perPage)));
-		return { filters, results, items, total, page, pages, per_page: perPage };
+		const decisionCount = collections.reduce((sum, [, data]) => sum + (data.decisionCount || 0), 0);
+		return { filters, results, items, total, ...(decisionCount ? { selectable_total: total - decisionCount } : {}), page, pages, per_page: perPage };
 	}
 
 	async selection(input) {
@@ -124,6 +132,11 @@ export class SearchResults {
 		const filters = SearchFilters.parse(input.filters);
 		const { type, id } = input;
 		const Model = this.models[type];
+		if (type === 'memory' && isDecisionRef(id)) {
+			const decision = SearchFilters.includesType(filters, type) && await this.decisionSearch?.(this.hostId, { ...filters, decisionIds: [id.slice('decision-'.length)] }, 0, 1);
+			const hit = decision?.hits[0];
+			return { id, type, success: true, removed: !hit, item: hit ? this.row(type, hit.document, filters) : null };
+		}
 		if (!Model || (type === 'emails' && !this.includeEmails) || !/^[a-f\d]{24}$/i.test(id || '')) throw Object.assign(new Error('Invalid record'), { status: 400 });
 		if (!SearchFilters.includesType(filters, type)) return { id, type, success: true, removed: true, item: null };
 		let doc = await Model.findOne({ ...SearchFilters.mongo(this.hostId, filters), _id: id }).lean();
@@ -154,6 +167,7 @@ export class SearchResults {
 			if (seen.has(key)) continue;
 			seen.add(key);
 			try {
+				if (isDecisionRef(item.id)) throw new Error('Decisions are read-only in search.');
 				const signature = this.ticket(item, filters);
 				if (typeof item.ticket !== 'string' || item.ticket.length !== signature.length || !timingSafeEqual(Buffer.from(item.ticket), Buffer.from(signature))) throw new Error('Selection is invalid; search again.');
 				const operation = SearchResults.operations[item.type];

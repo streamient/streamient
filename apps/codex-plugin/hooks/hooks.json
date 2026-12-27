@@ -1,0 +1,29 @@
+{
+	"hooks": {
+		"UserPromptSubmit": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node \"${PLUGIN_ROOT}/hooks/context.mjs\"",
+						"timeout": 1,
+						"additionalContextLimit": 600
+					}
+				]
+			}
+		],
+		"SessionStart": [
+			{
+				"matcher": "^(compact|clear)$",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node \"${PLUGIN_ROOT}/hooks/context.mjs\"",
+						"timeout": 1,
+						"additionalContextLimit": 600
+					}
+				]
+			}
+		]
+	}
+}

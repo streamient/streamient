@@ -18,6 +18,8 @@ import * as noteService from '../services/note_service.js';
 import { getMarkdownContent } from '../services/obsidian_sync_service.js';
 import { extractText } from '../services/import_service.js';
 import { detectFileType } from '../modules/file_detect.js';
+import { changeDecision, readDecision, readDecisionHistory, readDecisionMemory } from '../services/decision_service.js';
+import { isDecisionRef } from '../modules/decision_search.js';
 import * as memoryService from '../services/memory_service.js';
 import * as urlService from '../services/url_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
@@ -431,6 +433,31 @@ router.post('/notes/search', async (req, res) => {
 	res.json({ results });
 });
 
+// ---- Decisions ----
+
+router.use('/decisions', requireOAuthScopes('mcp:read'), function requireFullDecisionProfile(req, res, next) {
+	if (req.mcpAppRestricted) return res.status(403).json({ error: 'Decision tools require the full MCP profile', code: 'restricted_profile' });
+	next();
+});
+
+for (const [path, history] of [['/decisions/:key', false], ['/decisions/:key/history', true]]) {
+	router.get(path, async (req, res) => {
+		const { project_id, offset, limit } = req.query;
+		const decision = history
+			? await readDecisionHistory(req.host_id, project_id, req.params.key, { offset: offset === undefined ? undefined : Number(offset), limit: limit === undefined ? undefined : Number(limit) })
+			: await readDecision(req.host_id, project_id, req.params.key);
+		if (!decision) return res.status(404).json({ error: 'Decision not found' });
+		res.json({ decision });
+	});
+}
+
+for (const [method, path, revoke] of [['put', '/decisions/:key', false], ['post', '/decisions/:key/revoke', true]]) {
+	router[method](path, requireOAuthScopes('mcp:write'), async (req, res) => {
+		const decision = await changeDecision(req.host_id, req.userId, req.query.project_id, req.params.key, req.body, { revoke });
+		res.json({ decision });
+	});
+}
+
 // ---- Memory ----
 
 router.get('/memories', async (req, res) => {
@@ -443,15 +470,21 @@ router.get('/memories', async (req, res) => {
 	res.json({ memories: req.query.mcp === 'true' ? memories.map(compactMetadata) : memories });
 });
 
-router.get('/memories/:id', async (req, res) => {
+router.get('/memories/:id', requireOAuthScopes('mcp:read'), async (req, res) => {
 	const { mcp, range } = readOptions(req.query);
-	const memory = await memoryService.getMemory(req.host_id, req.params.id, { mcp, range });
+	const decision = isDecisionRef(req.params.id);
+	const memory = decision ? await readDecisionMemory(req.host_id, req.params.id) : await memoryService.getMemory(req.host_id, req.params.id, { mcp, range });
 	if (!memory) return res.status(404).json({ error: 'Memory not found' });
+	if (range && decision) {
+		const { content, ...metadata } = memory;
+		return res.json({ memory: compactMetadata(textRange({ ...metadata, text_content: content }, range)) });
+	}
 	if (range) return res.json({ memory: compactMetadata(textRange(memory, range)) });
 	res.json({ memory });
 });
 
 router.put('/memories/:id', validateVersion, async (req, res) => {
+	if (isDecisionRef(req.params.id)) return res.status(409).json({ error: 'Use the decision lifecycle endpoints.', code: 'decision_lifecycle_required' });
 	try {
 		const memory = await memoryService.updateMemory(req.host_id, req.params.id, req.body, { ...auditCtx(req), expected_updated_at: req.body.expected_updated_at });
 		if (!memory && req.body.expected_updated_at) return res.status(409).json({ code: 'stale_record', error: 'Record changed. Read it again before editing.' });
@@ -463,7 +496,7 @@ router.put('/memories/:id', validateVersion, async (req, res) => {
 	}
 });
 
-router.post('/memories/search', async (req, res) => {
+router.post('/memories/search', requireOAuthScopes('mcp:read'), async (req, res) => {
 	if (req.body.options?.mcp === true) return res.json({ results: await searchMcp(req.host_id, req.body, { signal: responseSignal(res), type: 'memory' }) });
 	const filters = SearchFilters.parse(req.body);
 	if (filters.tags.length || filters.types || req.body.page) {
@@ -472,7 +505,9 @@ router.post('/memories/search', async (req, res) => {
 	}
 	const options = { ...(req.body.options || {}) };
 	if (filters.project_id) options.filter_by = SearchFilters.typesense(filters);
-	const results = await memoryService.recallMemory(req.host_id, req.body.query, options);
+	// Raw Typesense expressions apply to indexed memories. Decision search uses structured filters.
+	const decisionFilters = req.body.options?.filter_by || options.extra ? undefined : filters;
+	const results = await memoryService.recallMemory(req.host_id, req.body.query, { ...options, decisionFilters });
 	res.json({ results });
 });
 
@@ -781,6 +816,7 @@ for (const [path, label, remove] of [
 	['/urls/:id', 'URL', urlService.deleteUrl],
 ]) {
 	const removeRecord = (guarded) => async (req, res) => {
+		if (label === 'Memory' && isDecisionRef(req.params.id)) return res.status(409).json({ error: 'Use the decision lifecycle endpoints.', code: 'decision_lifecycle_required' });
 		const version = req.query?.expected_updated_at;
 		if ((guarded || version !== undefined) && !RECORD_VERSION.safeParse(version).success) return res.status(400).json({ error: 'Use the updated_at timestamp from a read.' });
 		const record = await remove(req.host_id, req.params.id, { ...auditCtx(req), compact: true, expected_updated_at: version });
@@ -1019,7 +1055,7 @@ router.post('/search/all', async (req, res) => {
 		const emailEnabled = await getEmailFeatureAccess(req);
 
 		// One batched multiSearch across collections instead of N serial calls.
-		const merged = await searchKnowledge(req.host_id, query, { perPage: 5, includeEmails: emailEnabled });
+		const merged = await searchKnowledge(req.host_id, query, { perPage: 5, includeEmails: emailEnabled, includeDecisions: false });
 		const linkTypes = emailEnabled ? ['notes', 'memory', 'urls', 'emails'] : ['notes', 'memory', 'urls'];
 
 		const results = [];
@@ -1096,6 +1132,7 @@ router.get('/links/:itemId', async (req, res) => {
 });
 
 router.get('/connections/:itemId', async (req, res) => {
+	if (isDecisionRef(req.params.itemId)) return res.json({ links: [], tag_connections: [] });
 	const data = await graphService.getConnectionsForItem(req.host_id, req.params.itemId);
 	res.json(data);
 });
@@ -1392,7 +1429,7 @@ router.post('/search/mcp', requireOAuthScopes('mcp:read'), async (req, res) => {
 	return sendMcpSearch(req, res, { type, filters, includeEmails });
 });
 
-router.post('/search/knowledge', async (req, res) => {
+router.post('/search/knowledge', requireOAuthScopes('mcp:read'), async (req, res) => {
 	const filters = SearchFilters.parse(req.body);
 	const mcp = req.body.options?.mcp === true;
 	const canSearchEmail = !mcp || SearchFilters.includesType(filters, 'emails');

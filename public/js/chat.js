@@ -8,7 +8,7 @@ function chatResultRef(item) {
 	if (!item) return null;
 	const id = String(item.source_id || item._id || item.id || '').trim();
 	const type = String(item._type || item.type || '').trim();
-	if (!id || !type) return null;
+	if (!id || !type || /^decision-[a-f0-9]{24}$/.test(id)) return null;
 	return {
 		id,
 		type,
@@ -683,7 +683,8 @@ async function openResultModal(item) {
 		return;
 	}
 	const editableTypes = ['notes', 'memory', 'urls'];
-	if (editableTypes.includes(item._type) && item.id) {
+	const decision = /^decision-[a-f0-9]{24}$/.test(item.id || '');
+	if (!decision && editableTypes.includes(item._type) && item.id) {
 		return openItemModal(item._type, item.id, item);
 	}
 	if (item._type === 'emails' && item.id) {
@@ -705,13 +706,13 @@ async function openResultModal(item) {
 
 	document.getElementById('result-modal-title').textContent = item.title || item.url || 'Untitled';
 	document.getElementById('result-modal-badge').className = `badge st-result-type-badge ${typeBadgeClass(item._type)} me-2`;
-	document.getElementById('result-modal-badge').textContent = item._type;
+	document.getElementById('result-modal-badge').textContent = decision ? 'Decision' : item._type;
 
 	const loadingEl = document.getElementById('result-modal-loading');
 	loadingEl.classList.remove('d-none');
 	let html = '';
 	if (item.url) html += `<div class="mb-2"><a href="${escapeHtml(item.url)}" target="_blank">${escapeHtml(item.url)}</a></div>`;
-	const text = item.text_content || item.attachment_text_content || item.content || item.description || '';
+	const text = item.text_content || item.attachment_text_content || item.content || item.description || item.excerpt || '';
 	if (text) html += `<div class="text-muted" style="white-space:pre-wrap">${escapeHtml(text.slice(0, 3000))}</div>`;
 	loadingEl.innerHTML = html || '<p class="text-muted">No content available</p>';
 

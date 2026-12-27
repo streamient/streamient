@@ -152,7 +152,7 @@ export function normalizeQuickSearchHit(type, hit, options = {}) {
 	return {
 		id,
 		type,
-		label: TYPE_LABELS[type] || type,
+		label: doc.decision_key ? 'Decision' : TYPE_LABELS[type] || type,
 		title: resultTitle(type, doc),
 		subtitle: resultSubtitle(type, doc),
 		excerpt: resultExcerpt(type, doc, highlight),
@@ -191,6 +191,7 @@ export async function quickSearchKnowledge(hostId, query, options = {}) {
 		projectId: options.projectId,
 		includeEmails: options.includeEmails !== false,
 		perPage: options.perPage,
+		...(options.includeDecisions === false ? { includeDecisions: false } : {}),
 		types: options.types,
 	});
 	const results = normalizeQuickSearchResults(raw, {

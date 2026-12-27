@@ -55,6 +55,7 @@ export function mcpListTool(api, collection, description, format) {
 
 export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 	const knowledge = type === undefined;
+	const passages = retrievalVersion >= 5 && (knowledge || type === 'notes' || type === 'memory');
 	return {
 		description,
 		annotations: READ_ONLY,
@@ -75,8 +76,9 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 			...(knowledge && retrievalVersion >= 2 ? {
 				cursor: z.string().min(1).max(MCP_CURSOR_MAX_CHARS).optional().describe('Pass next_cursor instead of page. Keep filters and limits.'),
 			} : {}),
+			...(passages ? { include_passages: z.boolean().optional().describe('Verify and include bounded source text for up to three note or memory hits.') } : {}),
 		},
-		handler: async ({ query, project_id, tags, page, per_page = DEFAULT_PER_PAGE, mode, types, max_results, cursor }) => {
+		handler: async ({ query, project_id, tags, page, per_page = DEFAULT_PER_PAGE, mode, types, max_results, cursor, include_passages }, extra) => {
 			const options = {
 				mcp: true,
 				...(retrievalVersion === 0 ? {
@@ -85,7 +87,8 @@ export function mcpSearchTool(api, path, description, type, retrievalVersion) {
 					...(knowledge ? {} : { perPage: per_page }),
 				} : {}),
 			};
-			const { results, next_cursor, mcp_retrieval_version } = await api.post(api.directSearch ? '/search/mcp' : path, { query, project_id, tags, page, per_page, mode, ...(knowledge ? { types, max_results, cursor } : {}), ...(api.directSearch ? { type } : { options }) });
+			const requestPassages = passages && (include_passages ?? extra?._meta?.['com.streamient/include_passages']) === true;
+			const { results, next_cursor, mcp_retrieval_version } = await api.post(api.directSearch ? '/search/mcp' : path, { query, project_id, tags, page, per_page, mode, ...(requestPassages ? { include_passages: true } : {}), ...(knowledge ? { types, max_results, cursor } : {}), ...(api.directSearch ? { type } : { options }) });
 			// Bare stateless calls skip discovery. A current knowledge response
 			// can still identify which follow-up tools its API supports.
 			let version = retrievalVersion || mcp_retrieval_version || 0;

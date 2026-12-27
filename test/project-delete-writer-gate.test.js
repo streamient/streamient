@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
 import { Project } from '../model/project.js';
 import { Note } from '../model/note.js';
@@ -19,7 +20,7 @@ test('deleteProject refuses an occupied project using authoritative writes, not 
 	t.mock.method(Project, 'updateOne', async () => ({ matchedCount: 1 }));
 	t.mock.method(Project, 'findOneAndUpdate', (filter, update) => query({ _id: filter._id, active_work: {}, ...update.$set }));
 	t.mock.method(Note, 'findOneAndUpdate', (filter) => query(filter._id?.$nin?.length ? null : { _id: 'note-1' }));
-	for (const Model of [Memory, Url, Email, GitRepo, ObsidianConnection]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
+	for (const Model of [Memory, Url, Email, GitRepo, ObsidianConnection, Decision]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
 
 	await assert.rejects(deleteProject('audit', project._id), /has notes/);
 	assert.equal(project.is_active, true);
@@ -31,7 +32,7 @@ test('deleteProject deactivates an empty project after gating and draining write
 	t.mock.method(Project, 'findOne', () => query(project));
 	t.mock.method(Project, 'updateOne', async () => ({ matchedCount: 1 }));
 	t.mock.method(Project, 'findOneAndUpdate', (filter, update) => query({ _id: filter._id, active_work: {}, ...update.$set }));
-	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
+	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection, Decision]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
 
 	const result = await deleteProject('audit', project._id);
 	assert.equal(result._id, project._id);
@@ -99,7 +100,7 @@ test('deleteProject waits for an active writer lease then deactivates', async (t
 		}
 		return query({ _id: filter._id, ...update.$set });
 	});
-	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
+	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection, Decision]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
 
 	const result = await deleteProject('audit', project._id);
 	assert.equal(result._id, project._id);
@@ -110,7 +111,7 @@ test('deleteProject waits for an active writer lease then deactivates', async (t
 test('an abandoned deletion can be reclaimed and a delayed owner cannot commit or unlock a replacement', async (t) => {
 	const project = { _id: 'p', host_id: 'audit', is_active: true, deletion: { requested_at: new Date(Date.now() - 120000) } };
 	t.mock.method(Project, 'findOne', () => query(project));
-	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
+	for (const Model of [Note, Memory, Url, Email, GitRepo, ObsidianConnection, Decision]) t.mock.method(Model, 'findOneAndUpdate', () => query(null));
 	let owner;
 	t.mock.method(Project, 'findOneAndUpdate', (filter, update) => {
 		if (update.$set?.deletion) {

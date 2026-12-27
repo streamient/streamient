@@ -1,11 +1,11 @@
 ---
 title: Streamient CLI Command Reference
-description: "Reference all 46 Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
+description: "Reference all 50 Streamient CLI commands for notes, memories, knowledge, URLs, emails, projects, graph links, and Git sync."
 ---
 
 # CLI Command Reference
 
-This reference is generated from the Streamient CLI alias registry. The 46 friendly commands map one-to-one to the complete MCP tool catalog.
+This reference is generated from the Streamient CLI alias registry. The 50 friendly commands map one-to-one to the complete MCP tool catalog.
 
 Run `streamient-cli <group> <command> --help` with `STREAMIENT_CLI_ACCESS_TOKEN` set to load the current options, required fields, types, and enum values directly from the connected MCP server.
 
@@ -24,6 +24,10 @@ Run `streamient-cli <group> <command> --help` with `STREAMIENT_CLI_ACCESS_TOKEN`
 | `memories` | `update` | `update_memory` | `streamient-cli memories update <id>` | Update a memory |
 | `memories` | `delete` | `delete_memory` | `streamient-cli memories delete <id>` | Delete a memory |
 | `memories` | `tags` | `suggest_memory_tags` | `streamient-cli memories tags` | Suggest existing memory tags |
+| `decisions` | `set` | `set_decision` | `streamient-cli decisions set <key>` | Declare or replace a decision |
+| `decisions` | `read` | `read_decision` | `streamient-cli decisions read <key>` | Read the current decision |
+| `decisions` | `revoke` | `revoke_decision` | `streamient-cli decisions revoke <key>` | Revoke the current decision |
+| `decisions` | `read-history` | `read_decision_history` | `streamient-cli decisions read-history <key>` | Read the decision history |
 | `knowledge` | `read-vault-file` | `read_vault_file` | `streamient-cli knowledge read-vault-file <id>` | Read extracted vault text |
 | `knowledge` | `search` | `search_knowledge` | `streamient-cli knowledge search <query>` | Search across all knowledge |
 | `knowledge` | `chat` | `chat` | `streamient-cli knowledge chat <query>` | Chat with Streamient |
