@@ -11,6 +11,8 @@ description: "Create and manage a Streamient Cloud account with email/password o
 
 **Confirm your email within 24 hours.** Open the link in your email and confirm the address. Until you do, the workspace shows your deadline. Select **Resend email** if needed. You can request a message once a minute. The deadline stays the same.
 
+You can confirm in another tab and return to your draft. If you confirm on a different device, leave the draft open. Sign in with a magic link in a new tab of the original browser, then return to your draft and save it.
+
 Confirm your address before inviting teammates, managing security, connecting apps or changing your subscription. If time runs out, Streamient deactivates your login and keeps your workspace data. Request a magic link on the sign-in page to confirm your address and regain access.
 
 After confirmation, the workspace owner can start a [7-day Unlimited trial](./billing) without a card.

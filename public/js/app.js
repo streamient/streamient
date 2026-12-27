@@ -1070,6 +1070,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 				window.__kkSocket.auth.token = session.socket_token;
 				window.__kkSocket.connect();
 			}
+			const panel = document.getElementById('subscription-panel');
+			if (panel) {
+				const response = await fetch(ROUTES['/settings/subscription'].partial);
+				const updated = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('subscription-panel');
+				if (!response.ok || !updated) throw new Error('Could not refresh subscription settings.');
+				if (panel.isConnected) {
+					panel.replaceChildren(...updated.childNodes);
+					executeScripts(panel);
+				}
+			}
 			clearTimeout(timer);
 			window.removeEventListener('focus', checkSession);
 			document.removeEventListener('visibilitychange', checkSession);

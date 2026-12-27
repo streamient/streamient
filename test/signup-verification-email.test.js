@@ -218,9 +218,18 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	assert.equal(token.content, 'old');
 	await assert.rejects(context.fetch('/api/v1/notes', { method: 'POST' }), { code: 'signup_reauth' });
 	assert.deepEqual(writes, []);
+	const panel = nodes['subscription-panel'] = { isConnected: true, replaceChildren(content) { this.content = content; } };
+	context.ROUTES = { '/settings/subscription': { partial: '/billing-panel' } };
+	context.DOMParser = class {
+		parseFromString(html) { return { getElementById: id => id === 'subscription-panel' && { childNodes: [html] } }; }
+	};
+	context.executeScripts = target => { assert.equal(target, panel); };
+	const fetch = context.fetch;
+	context.fetch = (url, options) => url === '/billing-panel' ? new Response('Upgrade') : fetch(url, options);
 	session = Response.json(confirmed);
 	listeners.focus();
 	await context.fetch('/api/v1/notes', { method: 'POST' });
+	assert.equal(panel.content, 'Upgrade');
 	assert.deepEqual(writes, ['new']);
 	assert.equal(field.value, 'new');
 	assert.equal(socket.connected, true);

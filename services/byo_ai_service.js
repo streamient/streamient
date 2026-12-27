@@ -49,7 +49,7 @@ export function summarizeByoAiSettings(tenant) {
 			summary[scope][PROVIDER_FIELDS[provider]] = summarizeProvider(tenant, scope, provider);
 		}
 	}
-	summary.managed_ai = config.isHosted && !Object.values(summary.global).some(key => key.configured);
+	summary.managed_ai = config.isHosted && !tenantHasByoKey(tenant);
 	summary.instructions = {
 		global: tenant?.settings?.ai_instructions?.global || '',
 	};

@@ -4,6 +4,7 @@ h2.h4.mb-4 Subscription
 	.card-body
 		- const status = billing_user && billing_user.subscription_status
 		- const introEnd = billing_user && billing_user.stripe_intro_ends_at
+		- const unknownRate = !introEnd && billing_user && billing_user.stripe_subscription_id
 		- const regularRate = introEnd && introEnd <= Date.now() / 1000
 		h3.h5.card-title= is_trialing ? 'Unlimited trial' : plan === 'pro' ? 'Unlimited' : 'Free'
 		if has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
@@ -35,7 +36,7 @@ h2.h4.mb-4 Subscription
 					form.mb-0(action="/billing/trial" method="post")
 						input(type="hidden" name="_csrf" value=csrf_token)
 						button.btn.btn-outline-primary.btn-sm(type="submit") Start 7-day Unlimited trial
-				a.btn.btn-primary.btn-sm(href="/billing/checkout?plan=pro")= regularRate ? 'Upgrade to Unlimited at the standard price' : 'Upgrade to Unlimited for $49/month'
+				a.btn.btn-primary.btn-sm(href="/billing/checkout?plan=pro")= unknownRate ? 'Check your Unlimited price' : regularRate ? 'Upgrade to Unlimited at the standard price' : 'Upgrade to Unlimited for $49/month'
 		else
 			p Contact support to change your plan.
 
@@ -52,7 +53,10 @@ h2.h4.mb-4 Subscription
 							li Knowledge graph, semantic search, mobile apps, browser extension and all MCP tools
 				.col-md-6
 					.border.rounded.p-3.h-100
-						if regularRate
+						if unknownRate
+							.fw-bold.mb-1 Unlimited
+							p.small.mb-2= has_managed_subscription ? 'See your current price in Manage subscription.' : 'Stripe shows your monthly price before you pay.'
+						else if regularRate
 							.fw-bold.mb-1 Unlimited · standard monthly price
 						else
 							.fw-bold.mb-1 Unlimited · $49/month

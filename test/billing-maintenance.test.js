@@ -34,6 +34,9 @@ test('subscription settings distinguish stale status, current plan, role and ver
 	assert.match(render(data), /Upgrade to Unlimited for \$49\/month/);
 	assert.match(render(data), /first 3 years/);
 	assert.doesNotMatch(render({ ...data, billing_user: { stripe_intro_ends_at: 100 } }), /\$49/);
+	const returning = render({ ...data, billing_user: { subscription_status: 'canceled', stripe_subscription_id: 'sub_old' } });
+	assert.doesNotMatch(returning, /\$49|first 3 years/);
+	assert.match(returning, /Check your Unlimited price/);
 	assert.doesNotMatch(render({ ...data, can_manage_billing: false }), /billing\/(checkout|portal)/);
 	assert.doesNotMatch(render({ ...data, user: { verification_expires_at: new Date() } }), /billing\/(checkout|portal)/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true }), /billing\/portal/);
