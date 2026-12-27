@@ -9,6 +9,7 @@ import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS, searchPreview } from '../apps/mcp/tools/search-results.js';
 import { SearchFilters } from './search_filters.js';
+import { readSourcePassage } from './source_passage.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
 import { IndexCleanup } from '../model/index_cleanup.js';
@@ -1912,7 +1913,7 @@ function readMcpCursor(scope, cursor) {
 }
 
 export function compactSearchHit(hit, matchIndex) {
-	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, ...document } = hit.document;
+	const { content, text_content, attachment_text_content, attachment_offset, chunk_index, total_chars, excerpt, claim, ...document } = hit.document;
 	const fields = ['text_content', 'content', 'attachment_text_content', 'description'];
 	const snippet = (field) => hit.highlight?.[field]?.snippet || hit.highlights?.find((entry) => entry.field === field)?.snippet;
 	const highlighted = fields.find(snippet);
@@ -2007,7 +2008,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			group_by: 'source_id',
 			group_limit: 1,
 			group_missing_values: false,
-			include_fields: fields.include_fields + ',chunk_index,total_chars' + (key === 'emails' ? ',attachment_offset' : ''),
+			include_fields: fields.include_fields + ',chunk_index,total_chars' + (key === 'emails' ? ',attachment_offset' : '') + (input.include_passages === true && (key === 'notes' || key === 'memory') ? ',claim' : ''),
 			...(filterBy ? { filter_by: filterBy } : {}),
 			// A fixed candidate set prevents page size from changing vector ranks.
 			...(semantic ? { vector_query: 'embedding:([], k:1000)' } : { highlight_fields: fields.highlight_fields }),
@@ -2070,6 +2071,21 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 			});
 			// A publication may complete while the continuation or refill is in flight.
 			if (checkRevision && generation !== await revision()) throw continuation ? invalidMcpCursor() : changedMcpSearch();
+			if (input.include_passages === true) {
+				const passageReads = [];
+				for (let i = 0; i < 3 && passageReads.length < 3; i++) {
+					for (const key of ['notes', 'memory']) {
+						const hit = output[key]?.hits[i];
+						if (!hit || passageReads.length === 3) continue;
+						const indexed = results[types.indexOf(key)].hits[i].document;
+						signal?.throwIfAborted();
+						passageReads.push(readSourcePassage(INDEXED_TYPE_MODELS[key], _chunk_fields[key][0], hostId, filters, indexed, hit.document.match_offset, query ? matchIndex : null)
+							.catch(() => null).then(passage => { hit.document.source_passage = passage; }));
+					}
+				}
+				await Promise.all(passageReads);
+				signal?.throwIfAborted();
+			}
 			if (pagination && capped && Object.values(output).some((item) => item.has_more)) {
 				const expires = continuation?.expires ?? Date.now() + 300_000;
 				// Without a revision, keep verification inside one Typesense window.

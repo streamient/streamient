@@ -68,7 +68,17 @@ This request searches two indexes and returns up to three hits in total. `keywor
 
 For an exact match on a title or other metadata, the result may omit an excerpt. Use the record ID to check the source. A wildcard match alone does not select an attachment. For small capped keyword or project searches, the server can fetch extra candidates in the first request to avoid a second request when few collections match. Specify `types` to narrow that work.
 
-For a version 5 MCP search hit, use `read_args.offset` when supplied to start at the matching passage in a note, memory or email body. Offsets count Unicode code points. To read from the beginning, request a plain text window with `GET /api/v1/notes/{id}?mcp=true&offset=0&limit=800`. The same query works on `/memories/{id}` and `/emails/{id}`. Use `next_offset` from the note or memory, or `body_text.next_offset` from the email. Use the record's full-precision update timestamp for guarded writes.
+For a version 5 MCP search hit, `read_args.offset` is a location hint in a note, memory or email body. It can point to the start of an indexed chunk. Offsets count Unicode code points. To read from the beginning, request a plain text window with `GET /api/v1/notes/{id}?mcp=true&offset=0&limit=800`. The same query works on `/memories/{id}` and `/emails/{id}`. Use `next_offset` from the note or memory, or `body_text.next_offset` from the email. Use the record's full-precision update timestamp for guarded writes.
+
+### Source passages
+
+Set the top-level field `"include_passages": true` in a compact search to verify source text for up to three returned notes and memories. This works on `POST /api/v1/search/mcp` and on `/api/v1/search/knowledge`, `/api/v1/notes/search` and `/api/v1/memories/search` with `options.mcp: true`. Results keep their existing order, pagination and preview fields.
+
+The response adds `document.source_passage` to each attempted hit. Use `source_id` and `project_id` from the surrounding document for provenance. `field` identifies the stored plain-text field and `revision` is the update timestamp of the verified record. `text` contains up to 480 Unicode code points. `offset` is inclusive and `end_offset` is exclusive, both relative to the source of length `total_chars`. With a usable hint, the window can start up to 180 code points before it, with space for text on both sides. Near the end it can shift earlier. With no hint it starts at zero.
+
+`position` is `literal` when the query was verified at the hinted location, `approximate` when the hint could not be confirmed, or `missing` when there was no hint. `clipped_left` and `clipped_right` indicate which sides still have source text. Read by ID to check context and reconcile competing decisions. A sentence ending inside a passage says nothing about whether the decision is complete.
+
+A null passage means the server could not verify or safely return the window. This includes missing publication claims, stale hits and notes stored only as legacy HTML. The field is absent on older servers and on hits outside the passage budget. Follow with a read by ID when the record could affect the answer. The ordinary search views, quick search and AI Chat use separate search paths and require explicit adoption to use these passages.
 
 See [MCP search and follow-up reads](/mcp/tools#search-and-follow-up-reads) for the tool response format.
 

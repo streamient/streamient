@@ -63,7 +63,8 @@ export function saveGrant(directory, grant) {
 }
 
 export async function call(grant, name, args, signal, fetcher) {
-	const result = await post(resource, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, signal, {
+	const params = { name, arguments: args, ...(name === 'search_knowledge' ? { _meta: { 'com.streamient/include_passages': true } } : {}) };
+	const result = await post(resource, { jsonrpc: '2.0', id: 1, method: 'tools/call', params }, signal, {
 		'accept': 'application/json, text/event-stream',
 		'mcp-protocol-version': protocol,
 		'authorization': `Bearer ${grant.pair.access_token}`

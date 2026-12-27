@@ -7,6 +7,8 @@ import { accountWork, Tenant } from '../modules/tenancy.js';
 import { buildCollectionName, getTypesenseClient, importDocuments, removeDocumentsByIds, searchMcp, toIndexDocs } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
 import { slimSearchResults } from '../apps/mcp/tools/search-results.js';
+import { Note } from '../model/note.js';
+import { Memory } from '../model/memory.js';
 
 const types = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 const project = '507f1f77bcf86cd799439011';
@@ -676,4 +678,94 @@ test('closing an MCP API request aborts the active Typesense search without a re
 	});
 	await assert.rejects(request('/search/mcp', { type: 'notes', query: 'test' }, {}, response), { name: 'AbortError' });
 	assert.equal(perform.mock.callCount(), 1);
+});
+
+test('compact API passages use bounded current source text with both edges and preserve legacy hits', async t => {
+	const host = 'source-passage';
+	const { perform, request } = fixture(t, host);
+	const id = 'a'.repeat(24);
+	const revision = new Date('2026-12-01T12:00:00.713Z');
+	const text = '🎉'.repeat(250) + ' Never ship to production. Release cadence: Ship every Friday. Staging only. ' + '🗓️'.repeat(300);
+	const chars = Array.from(text);
+	const claim = 'published-revision';
+	const [document] = toIndexDocs('notes', { _id: id, project, updatedAt: revision, text_content: text }, claim);
+	const hit = { document };
+	perform.mock.mockImplementation(async () => ({ results: [{ found: 1, hits: [hit] }] }));
+	let current = { _id: id, host_id: host, project, index_claim: claim, is_indexed: true, tags: ['release'] };
+	const read = t.mock.method(Note, 'findOne', (filter) => ({
+		select: ({ updatedAt, text_content: { $substrCP: [source, offset, limit] } }) => ({
+			setOptions: ({ timeoutMS }) => ({
+				lean: async () => {
+					assert.equal(updatedAt, 1);
+					assert.equal(limit, 480);
+					assert.equal(timeoutMS, 200);
+					assert.equal(source.$ifNull[0], '$text_content');
+					const { in_trash, tags, ...identity } = filter;
+					assert.deepEqual(in_trash, { $ne: true });
+					assert.deepEqual(tags, { $all: ['release'] });
+					if (current.in_trash || tags.$all.some(tag => !current.tags.includes(tag)) ||
+						Object.entries(identity).some(([key, value]) => current[key] !== value)) return null;
+					return { updatedAt: current.updatedAt ?? revision, total_chars: chars.length, text_content: chars.slice(offset, offset + limit).join('') };
+				}
+			})
+		})
+	}));
+	const input = { query: 'release cadence', mode: 'keyword', project_id: project, tags: ['release'], type: 'notes' };
+	const search = async (path, args) => {
+		const { results } = await request(path, args);
+		return (results.notes || results).hits[0].document;
+	};
+	const legacy = await search('/search/mcp', input);
+	assert.equal(read.mock.callCount(), 0);
+	const optedIn = { ...input, include_passages: true };
+	const { source_passage: passage, ...compact } = await search('/search/mcp', optedIn);
+	assert.deepEqual(compact, legacy);
+	assert.equal(compact.claim, undefined);
+	assert.equal(compact.source_id, id);
+	assert.equal(compact.match_offset, 277);
+	assert.deepEqual(passage, {
+		field: 'text_content', revision: revision.toISOString(), offset: 97, end_offset: 577, total_chars: chars.length,
+		text: chars.slice(97, 577).join(''), clipped_left: true, clipped_right: true, position: 'literal'
+	});
+	assert.match(passage.text, /Never ship to production\. Release cadence: Ship every Friday\. Staging only\./);
+	const knowledge = await search('/search/knowledge', { ...optedIn, type: undefined, types: ['notes'] });
+	assert.deepEqual(knowledge.source_passage, passage);
+	assert.deepEqual((await search('/notes/search', optedIn)).source_passage, passage);
+	const approximate = await search('/search/mcp', { ...optedIn, query: 'rollout schedule', mode: 'semantic' });
+	assert.equal(approximate.match_offset, 0);
+	assert.equal(approximate.source_passage.position, 'approximate');
+	assert.equal(approximate.source_passage.offset, 0);
+	hit.highlight = { title: { snippet: 'Release cadence' } };
+	const missing = await search('/search/mcp', optedIn);
+	assert.equal(missing.match_offset, undefined);
+	assert.equal(missing.source_passage.position, 'missing');
+	for (const mismatch of [{ index_claim: 'newer-same-second' }, { updatedAt: new Date('2026-12-01T12:00:01.001Z') },
+		{ project: 'b'.repeat(24) }, { host_id: 'another-tenant' }, { _id: 'c'.repeat(24) }, { is_indexed: false }, { in_trash: true }, { tags: [] }]) {
+		const original = current;
+		current = { ...current, ...mismatch };
+		assert.equal((await search('/search/mcp', optedIn)).source_passage, null, JSON.stringify(mismatch));
+		current = original;
+	}
+	delete document.claim;
+	const reads = read.mock.callCount();
+	assert.equal((await search('/search/mcp', optedIn)).source_passage, null);
+	assert.equal(read.mock.callCount(), reads);
+});
+
+test('requesting passages verifies at most three returned memories and does not change the hit list', async t => {
+	const host = 'passage-cap';
+	const { perform, request } = fixture(t, host);
+	const updatedAt = new Date('2026-12-01T12:00:00.713Z');
+	const content = 'Release cadence: Ship every Friday. Staging only.';
+	const hits = [1, 2, 3, 4].map(i => ({ document: toIndexDocs('memory', { _id: String(i).repeat(24), project, updatedAt, content }, 'claim')[0] }));
+	perform.mock.mockImplementation(async () => ({ results: [{ found: 4, hits }] }));
+	const reads = t.mock.method(Memory, 'findOne', () => ({ select: ({ text_content }) => {
+		assert.equal(text_content.$substrCP[0].$ifNull[0], '$content');
+		return { setOptions: () => ({ lean: async () => ({ updatedAt, text_content: content, total_chars: content.length }) }) };
+	} }));
+	const { results } = await request('/memories/search', { query: 'release cadence', include_passages: true });
+	const delivered = slimSearchResults(results, { type: 'memory' }).hits;
+	assert.deepEqual(delivered.map(({ id }) => id), hits.map(({ document }) => document.source_id));
+	assert.deepEqual(delivered.map(hit => hit.source_passage?.text), [content, content, content, undefined]);
+	assert.equal(reads.mock.callCount(), 3);
 });

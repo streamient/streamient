@@ -81,7 +81,8 @@ function fixture(t) {
 		assert.match(options.headers.authorization, /^Bearer /);
 		const { name, arguments: args } = payload.params;
 		assert.ok(['search_knowledge', 'read_note', 'read_memory'].includes(name), 'hook can only read');
-		calls.push(payload.params);
+		assert.deepEqual(payload.params._meta, name === 'search_knowledge' ? { 'com.streamient/include_passages': true } : undefined);
+		calls.push({ name, arguments: args });
 		return handler({ name, arguments: args }, options);
 	};
 	let nextTurn = 0;
@@ -107,6 +108,53 @@ function modelRequest(prompt, history, hook, apply = true) {
 	const { additionalContext } = hook?.hookSpecificOutput ?? {};
 	return { input: [...history, ...(apply && additionalContext ? [{ role: 'developer', content: additionalContext }] : []), { role: 'user', content: prompt }] };
 }
+
+test('shared source passages deliver the whole scoped decision and its ID within the model request budget', async t => {
+	const fx = fixture(t);
+	const decision = 'Release cadence: Ship every Friday after the weekly review with the release manager and engineering team. Staging only, never in production.';
+	const superseded = 'Release cadence: Ship to production on Mondays. Superseded.';
+	const source = (recordId, text, overrides = {}) => ({
+		...hit(recordId, atlas),
+		source_passage: { revision: new Date(Date.now() - 1000).toISOString(), field: 'text_content', text, offset: 0,
+			end_offset: Array.from(text).length, total_chars: Array.from(text).length, clipped_left: false, clipped_right: false, position: 'missing', ...overrides }
+	});
+	let hits = [source(first, decision), source(second, superseded)];
+	fx.handle(({ name }) => {
+		assert.equal(name, 'search_knowledge');
+		return reply({ notes: { hits } });
+	});
+	const output = await fx.submit(fx.event(question));
+	const request = JSON.stringify(modelRequest(question, [], output));
+	assert.ok(request.includes(decision) && request.includes(first) && request.includes(second));
+	assert.doesNotMatch(request, /Ship to production on Mondays/);
+	assert.deepEqual(delivered(output), [{ type: 'notes', id: first, excerpt: decision }, { type: 'notes', id: second, read_required: true }]);
+	assert.doesNotMatch(JSON.stringify(modelRequest(question, [], output, false)), new RegExp(first));
+	assert.match(output.hookSpecificOutput.additionalContext, /Read records by ID before acting/);
+
+	const nearBoundary = 'Do not release to production. Release cadence: staging only. 🗓️';
+	hits = [source(first, nearBoundary, { position: 'approximate' })];
+	assert.deepEqual(delivered(await fx.submit(fx.event(question))), [{ type: 'notes', id: first, excerpt: nearBoundary }]);
+	const fragment = 'Release cadence: Ship every Friday.';
+	const large = 'Release cadence: ' + '🌐'.repeat(200) + '. Staging only.';
+	for (const passage of [
+		source(first, fragment, { offset: 27, end_offset: 27 + fragment.length, total_chars: 600, clipped_left: true, clipped_right: true }),
+		source(first, fragment, { total_chars: 600, clipped_right: true }),
+		source(first, large)
+	]) {
+		hits = [passage, source(second, superseded)];
+		const partial = await fx.submit(fx.event(question));
+		assert.deepEqual(delivered(partial), [first, second].map(id => ({ type: 'notes', id, read_required: true })));
+		assert.doesNotMatch(partial.hookSpecificOutput.additionalContext, /Ship every Friday|Ship to production/);
+	}
+
+	for (const invalid of [{ ...source(first, decision), source_passage: null }, source(first, decision, { revision: '2001-01-01T00:00:00Z' }),
+		source(first, decision, { total_chars: 0 }), source(first, decision, { field: 'content' }),
+		{ ...source(first, decision), project_id: beacon }]) {
+		hits = [invalid];
+		assert.equal(await fx.submit(fx.event(question)), undefined);
+	}
+	assert.ok(fx.calls.every(({ name }) => name === 'search_knowledge'), 'shared responses need no extra read or fallback to a stale preview');
+});
 
 test('synthetic model-request boundary delivers the scoped decision and ID while the withheld control has neither', async t => {
 	const fx = fixture(t);

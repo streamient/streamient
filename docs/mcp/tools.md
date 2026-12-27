@@ -43,6 +43,8 @@ Search previews show up to 400 characters per text field and up to 20 entries pe
 
 With version 5, pass `offset` or `limit` to `read_note`, `read_memory` or `read_email` for plain text. Offsets count Unicode code points. For notes and memories, read `text_content` and follow `next_offset` while `has_more` is true. For email, use `body_text.text`, `body_text.next_offset` and `body_text.has_more`. Omit both parameters to get the full record. A note window takes precedence over `include_markdown`. Read the full note before editing.
 
+If the tool schema advertises `include_passages`, set it to `true` on `search_knowledge`, `search_notes`, `recall_memory` or `search_memory`. The tool can add `source_passage` to up to three note or memory hits. The hit's ID and project identify the source. The passage includes its revision, code-point range, clipping flags and position certainty. Use the record ID to follow up on a clipped, missing or uncertain passage before acting. Search rank and punctuation cannot establish whether a decision is current or complete. The ChatGPT app profile supports the option on its existing note and memory searches. See [Source passages](/api/search#source-passages).
+
 ### Read a matching passage
 
 For a saved URL, call `read_url` with the `id` and `offset` returned in `read_args`. For an attachment match, call `read_email`. This example reads 800 characters starting at the offset supplied by search.

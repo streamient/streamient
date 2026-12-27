@@ -127,6 +127,7 @@ function slimSearchHit(hit, type, retrievalVersion) {
 		metadata.updated_at = document.updated_at;
 	}
 	const result = compactMetadata(metadata);
+	if (retrievalVersion >= 5 && (collection === 'notes' || collection === 'memory') && Object.hasOwn(document, 'source_passage')) result.source_passage = document.source_passage;
 	const excerpt = buildExcerpt(hit, document);
 	if (excerpt) result.excerpt = excerpt;
 	const rangeRead = collection === 'pages' || collection === 'vault_files' || (collection === 'urls' && retrievalVersion >= 4);
