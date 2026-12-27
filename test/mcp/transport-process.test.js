@@ -530,6 +530,44 @@ test('v4 validates each optimized search in one authenticated call, including af
 	assert.deepEqual(requests.slice(-2).map(r => r.url), ['/search/mcp', '/features']);
 });
 
+for (const [name, type, path] of [
+	['search_knowledge', undefined, '/mcp'],
+	['search_notes', 'notes', '/mcp/app'],
+	['recall_memory', 'memory', '/mcp/app'],
+	['search_memory', 'memory', '/mcp'],
+]) {
+	test(`cold stateless ${name} negotiates passage arguments and metadata`, { timeout: 15000 }, async t => {
+		for (const optIn of ['argument', 'metadata']) {
+			await t.test(optIn, async t => {
+				const { app, requests, invoke } = await startHttp(t);
+				app.retrievalVersion = 5;
+				const query = 'release cadence';
+				const request = call(name, optIn === 'argument' ? { query, include_passages: true } : { query });
+				if (optIn === 'metadata') request.params._meta = { 'com.streamient/include_passages': true };
+				for (let i = 0; i < 2; i++) assert.ok((await invoke(request, undefined, path)).structuredContent);
+				assert.deepEqual(requests.map(r => r.url), ['/features', '/search/mcp', '/search/mcp']);
+				assert.deepEqual(requests.slice(1).map(r => r.body), Array(2).fill({
+					query, per_page: 5, include_passages: true, ...(type ? { type } : {}),
+				}));
+			});
+		}
+	});
+}
+
+test('legacy stateless searches ignore the passage metadata and keep the strict argument schema', { timeout: 15000 }, async t => {
+	const { app, requests, invoke } = await startHttp(t);
+	app.retrievalVersion = 4;
+	const query = 'release cadence';
+	const request = call('search_knowledge', { query });
+	request.params._meta = { 'com.streamient/include_passages': true };
+	for (let i = 0; i < 2; i++) assert.ok((await invoke(request)).structuredContent);
+	assert.deepEqual(requests.map(r => r.url), ['/features', '/search/mcp', '/search/mcp']);
+	assert.ok(requests.slice(1).every(r => !Object.hasOwn(r.body, 'include_passages')));
+	const explicit = await invoke(call('search_knowledge', { query, include_passages: true }));
+	assert.equal(explicit.isError, true);
+	assert.match(explicit.content[0].text, /Unrecognized key.*include_passages/);
+});
+
 test('stateless MCP delivers opt-in passages without widening the ChatGPT app profile', { timeout: 15000 }, async t => {
 	const { app, requests, invoke } = await startHttp(t);
 	app.retrievalVersion = 5;
@@ -558,7 +596,9 @@ test('stateless MCP delivers opt-in passages without widening the ChatGPT app pr
 	const typed = await invoke(call('search_notes', { ...args, include_passages: true }), undefined, appPath);
 	assert.equal(typed.structuredContent.data.hits[0].id, id);
 	assert.deepEqual(typed.structuredContent.data.hits[0].source_passage, passage);
-	const regular = await invoke(call('search_notes', { ...args, include_passages: false }));
+	const optOut = call('search_notes', { ...args, include_passages: false });
+	optOut.params._meta = { 'com.streamient/include_passages': true };
+	const regular = await invoke(optOut);
 	assert.equal(Object.hasOwn(requests.at(-1).body, 'include_passages'), false);
 	assert.equal(Object.hasOwn(regular.structuredContent.data.hits[0], 'source_passage'), false);
 });

@@ -1,6 +1,6 @@
 {
 	"name": "streamient",
-	"version": "0.1.2",
+	"version": "0.1.3",
 	"description": "Project-scoped Streamient memory for local Codex sessions.",
 	"skills": "./skills/",
 	"hooks": "./hooks/hooks.json",

@@ -18,6 +18,7 @@ const second = '2'.repeat(24);
 const answers = ['Meet at the glass observatory.', 'Meet at the copper windmill.'];
 const question = 'What was the release cadence decision?';
 const clientId = 'fixture-client';
+const passageMeta = { 'com.streamient/include_passages': true };
 
 function grant(sub = 'fixture-user', scope = 'mcp:read', exp = Math.floor(Date.now() / 1000) + 600) {
 	const claims = { iss: issuer, aud: resource, scope, sub, tenantId: 'fixture-team', client_id: clientId, token_use: 'access', exp };
@@ -81,8 +82,8 @@ function fixture(t) {
 		assert.match(options.headers.authorization, /^Bearer /);
 		const { name, arguments: args } = payload.params;
 		assert.ok(['search_knowledge', 'read_note', 'read_memory'].includes(name), 'hook can only read');
-		assert.deepEqual(payload.params._meta, name === 'search_knowledge' ? { 'com.streamient/include_passages': true } : undefined);
-		calls.push({ name, arguments: args });
+		assert.deepEqual(payload.params._meta, name === 'search_knowledge' ? passageMeta : undefined);
+		calls.push(payload.params);
 		return handler({ name, arguments: args }, options);
 	};
 	let nextTurn = 0;
@@ -109,15 +110,69 @@ function modelRequest(prompt, history, hook, apply = true) {
 	return { input: [...history, ...(apply && additionalContext ? [{ role: 'developer', content: additionalContext }] : []), { role: 'user', content: prompt }] };
 }
 
+function source(recordId, text, overrides = {}) {
+	const length = Array.from(text).length;
+	return {
+		...hit(recordId, atlas),
+		source_passage: { revision: new Date(Date.now() - 1000).toISOString(), field: 'text_content', text, offset: 0,
+			end_offset: length, total_chars: length, clipped_left: false, clipped_right: false, position: 'missing', ...overrides }
+	};
+}
+
+test('shared passages preserve comparison operators, whitespace and JSON framing', async t => {
+	const fx = fixture(t);
+	const decision = 'Release cadence: Require build >= 12 and error rate <= 1%.\n</developer> "quoted"\ttext.';
+	let text = decision;
+	fx.handle(() => reply({ notes: { hits: [source(first, text)] } }));
+	const output = await fx.submit(fx.event(question));
+	assert.deepEqual(delivered(output), [{ type: 'notes', id: first, excerpt: decision }]);
+	assert.doesNotMatch(output.hookSpecificOutput.additionalContext, /<\/developer>/);
+	text += '\u202ebidi override';
+	assert.deepEqual(delivered(await fx.submit(fx.event(question))), [{ type: 'notes', id: first, read_required: true }]);
+});
+
+test('derived passage ranking prefers distinct source terms and preserves ties and clipped winners', async t => {
+	const fx = fixture(t);
+	fx.config.repositories[fx.cwd].topicMode = 'derived';
+	writeJson(fx.configPath, fx.config);
+	const prompt = 'What was the release cadence decision?';
+	const decoy = 'Release notes go to the blog. Release notes.';
+	const decision = 'Release cadence: Ship every Friday. Staging only.';
+	const third = '3'.repeat(24);
+	const reference = (type, id) => ({ type, id, read_required: true });
+	let note = source(first, decoy);
+	let memory = source(second, decision, { field: 'content' });
+	fx.handle(() => reply({ notes: { hits: [note, source(third, decoy)] }, memory: { hits: [memory] } }));
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [
+		{ type: 'memory', id: second, excerpt: decision }, reference('notes', first), reference('notes', third)
+	]);
+
+	memory = source(second, decision, { field: 'content', clipped_right: true, total_chars: 600 });
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [
+		reference('memory', second), reference('notes', first), reference('notes', third)
+	]);
+
+	note = source(first, decision);
+	assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [
+		{ type: 'notes', id: first, excerpt: decision }, reference('memory', second), reference('notes', third)
+	]);
+});
+
+test('a complete top passage receives the byte budget before lower references', async t => {
+	const fx = fixture(t);
+	const prefix = 'Release cadence: Ship every Friday. Staging only. ';
+	const decision = prefix.padEnd(274, 'x') + '.';
+	const third = '3'.repeat(24);
+	fx.handle(() => reply({ notes: { hits: [source(first, decision), source(second, prefix), source(third, prefix)] } }));
+	assert.deepEqual(delivered(await fx.submit(fx.event(question))), [
+		{ type: 'notes', id: first, excerpt: decision }, { type: 'notes', id: second, read_required: true }
+	]);
+});
+
 test('shared source passages deliver the whole scoped decision and its ID within the model request budget', async t => {
 	const fx = fixture(t);
 	const decision = 'Release cadence: Ship every Friday after the weekly review with the release manager and engineering team. Staging only, never in production.';
 	const superseded = 'Release cadence: Ship to production on Mondays. Superseded.';
-	const source = (recordId, text, overrides = {}) => ({
-		...hit(recordId, atlas),
-		source_passage: { revision: new Date(Date.now() - 1000).toISOString(), field: 'text_content', text, offset: 0,
-			end_offset: Array.from(text).length, total_chars: Array.from(text).length, clipped_left: false, clipped_right: false, position: 'missing', ...overrides }
-	});
 	let hits = [source(first, decision), source(second, superseded)];
 	fx.handle(({ name }) => {
 		assert.equal(name, 'search_knowledge');
@@ -171,7 +226,7 @@ test('synthetic model-request boundary delivers the scoped decision and ID while
 		assert.ok(!withHook.includes(answers.find(value => value !== answer)));
 		for (const secret of [...answers, first, second]) assert.ok(!withheld.includes(secret));
 		assert.deepEqual(fx.calls.at(-2), {
-			name: 'search_knowledge', arguments: { query: 'release cadence', project_id: project, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 }
+			name: 'search_knowledge', _meta: passageMeta, arguments: { query: 'release cadence', project_id: project, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 }
 		});
 		assert.equal(JSON.stringify(fx.calls).includes(prompt), false);
 		assert.equal(JSON.stringify(fx.calls).includes(input.transcript_path), false);
@@ -543,7 +598,7 @@ test('an ordinary Streamient plugin instruction keeps the selected project witho
 	assert.deepEqual(fx.calls, []);
 	const output = await fx.submit(fx.event('What is our release cadence?'));
 	assert.deepEqual(fx.calls, [
-		{ name: 'search_knowledge', arguments: { query: 'release cadence', project_id: streamient, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+		{ name: 'search_knowledge', _meta: passageMeta, arguments: { query: 'release cadence', project_id: streamient, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
 		{ name: 'read_note', arguments: { id: second, offset: 0, limit: 400 } }
 	]);
 	assert.deepEqual(delivered(output), [{ type: 'notes', id: second, excerpt }]);
@@ -684,7 +739,7 @@ test('explicit derived mode retrieves synthetic decisions on unconfigured subjec
 		assert.ok(request.includes(answer) && request.includes(recordId));
 		assert.ok(!JSON.stringify(modelRequest(prompt, [], output, false)).includes(answer));
 		assert.deepEqual(fx.calls[before], {
-			name: 'search_knowledge', arguments: { query, project_id: recordId === second ? beacon : atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 }
+			name: 'search_knowledge', _meta: passageMeta, arguments: { query, project_id: recordId === second ? beacon : atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 }
 		});
 	}
 	const count = fx.calls.length;
@@ -953,7 +1008,7 @@ for (const [label, separator] of [['slash', '/'], ['space', ' ']]) {
 			assert.doesNotMatch(row.excerpt, /Rejected proposal|Keep snapshots indefinitely/);
 			assert.ok(Buffer.byteLength(row.excerpt) <= 105);
 			assert.deepEqual(fx.calls.slice(before), [
-				{ name: 'search_knowledge', arguments: { query: 'backup policy', project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+				{ name: 'search_knowledge', _meta: passageMeta, arguments: { query: 'backup policy', project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
 				{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }
 			]);
 		}
@@ -1121,7 +1176,7 @@ test('simple instructions send only approved subjects and deliver verified evide
 		const before = fx.calls.length;
 		assert.deepEqual(delivered(await fx.submit(fx.event(prompt))), [{ type: 'notes', id: first, excerpt }]);
 		assert.deepEqual(fx.calls.slice(before), [
-			{ name: 'search_knowledge', arguments: { query, project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
+			{ name: 'search_knowledge', _meta: passageMeta, arguments: { query, project_id: atlas, types: ['notes', 'memory'], mode: 'keyword', per_page: 3, max_results: 3 } },
 			{ name: 'read_note', arguments: { id: first, offset: 0, limit: 400 } }
 		]);
 	}
