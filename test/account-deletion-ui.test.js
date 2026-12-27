@@ -13,9 +13,9 @@ it('renders deletion only for owners, without impersonation', () => {
 	}
 });
 
-it('ignores a delayed script after switching away from Subscription', async () => {
+it('ignores a delayed script after switching away from Subscription or closing the dialog', async () => {
 	const source = await fs.readFile('public/js/account_deletion.js', 'utf8');
-	for (const parentElement of [null, { isConnected: false }]) {
+	for (const parentElement of [null, { isConnected: false }, { isConnected: true, inert: true }]) {
 		await vm.runInNewContext(source, { document: { currentScript: { parentElement } } });
 	}
 });

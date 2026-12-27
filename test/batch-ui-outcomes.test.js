@@ -246,11 +246,14 @@ it('pauses new pages until the user stays or stops, and releases the unload guar
 		unload({ preventDefault() { warned = true; } });
 		assert.equal(warned, true);
 		const choice = ui.confirmLeave();
+		const back = ui.confirmLeave(true);
+		assert.equal(await ui.confirmLeave(), false);
 		requests[1].resolve({ success_count: 25, failed: [] });
 		await new Promise(resolve => setImmediate(resolve));
 		assert.equal(requests.length, 2);
 		decide(leave);
 		assert.equal(await choice, leave);
+		assert.equal(await back, leave);
 		if (!leave) requests[2].resolve({ success_count: 1, failed: [] });
 		await pending;
 		assert.equal(requests.length, leave ? 2 : 3);

@@ -1,6 +1,6 @@
 (async function () {
 	const panel = document.currentScript?.parentElement;
-	if (!panel?.isConnected) return;
+	if (!panel?.isConnected || panel.inert) return;
 	const button = panel.querySelector('.request-account-deletion');
 	const status = panel.querySelector('.account-deletion-status');
 	if (!button || button.dataset.bound) return;

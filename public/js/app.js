@@ -355,7 +355,7 @@ async function logout() {
 
 var __currentRoute = null;
 var __spaIndex = history.state?.spaIndex || 0;
-var __isNavigating = false;
+var __navigation = null;
 
 var ROUTES = {
 	'/search': { section: 'search', title: 'Search results', partial: '/ajax/section/search' },
@@ -886,7 +886,7 @@ window.openSettingsModal = openSettingsModal;
 async function navigateTo(path, opts) {
 	opts = opts || {};
 	if (isStreamientDemoMode() && isSettingsPath(path)) path = '/dashboard';
-	if (isSettingsPath(path) && !opts.allowSettingsPage) {
+	if (isSettingsPath(path) && !opts.popstate) {
 		await openSettingsModal(path);
 		return;
 	}
@@ -895,26 +895,32 @@ async function navigateTo(path, opts) {
 		window.location.href = path;
 		return;
 	}
-	if (__isNavigating) return false;
+	if (__navigation && !__navigation.signal.aborted) return false;
 	const index = history.state?.spaIndex;
-	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
-	if (history.state?.spaIndex !== index) return false;
-	if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
-	__isNavigating = true;
+	// Let history follow the newest entry. A canceled link must clear its pending search.
+	const superseded = opts.popstate ? undefined : false;
+	const request = new AbortController();
+	__navigation = request;
+	const stale = () => request.signal.aborted || history.state?.spaIndex !== index;
 	const pageContent = document.getElementById('page-content');
 
 	try {
+		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave(opts.popstate)) return false;
+		if (stale()) return superseded;
+		if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
 		pageContent.style.opacity = '0.5';
 
-		var res = await fetch(route.partial, demoFetchOptions());
+		var res = await fetch(route.partial, demoFetchOptions({ signal: request.signal }));
+		if (stale()) return superseded;
 		if (handleDemoExpiredResponse(res)) return;
 		if (isLoginRedirect(res)) return redirectToLogin();
 		if (!res.ok) throw new Error('Failed to load section');
 
 		var html = await res.text();
+		if (stale()) return superseded;
 		// A delete can start while the next section is loading.
 		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
-		if (history.state?.spaIndex !== index) return false;
+		if (stale()) return superseded;
 		unmountCurrent();
 		if (opts.projectId) setActiveProject(opts.projectId);
 		syncLayoutForPath(path);
@@ -933,12 +939,15 @@ async function navigateTo(path, opts) {
 		}
 		window.streamientTracking?.pageview(path);
 	} catch (err) {
+		if (stale()) return superseded;
 		if (err.code === 'signup_reauth') return false;
 		console.error('Navigation error:', err);
 		window.location.href = path;
 	} finally {
-		pageContent.style.opacity = '';
-		__isNavigating = false;
+		if (__navigation === request) {
+			pageContent.style.opacity = '';
+			__navigation = null;
+		}
 	}
 }
 
@@ -949,6 +958,7 @@ var traversing = false;
 window.addEventListener('popstate', async function (e) {
 	var state = e.state;
 	if (traversing) return;
+	if (state?.spaPath) __navigation?.abort();
 	traversing = true;
 	try {
 		while (state?.spaPath) {
