@@ -12,9 +12,10 @@ const health = new mongoose.Schema({
 	peerVersion: Date,
 	decision: objectid,
 	decisionVersion: Number,
+	decisionScope: String,
 }, { _id: false });
 
 export function retrievalHealth(schema) {
 	schema.add({ health: { type: health, select: false } });
-	schema.index({ host_id: 1, project: 1, 'health.issue': 1 }, { partialFilterExpression: { 'health.issue': { $exists: true } } });
+	schema.index({ host_id: 1, project: 1, 'health.decision': 1 }, { partialFilterExpression: { 'health.issue': { $exists: true } } });
 }

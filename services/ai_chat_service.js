@@ -384,7 +384,7 @@ async function handleAnalysis({ hostId, userId, query, conversationContext, proj
 	const refs = previousRefs || results.filter(({ decision_key }) => decision_key).map(({ id }) => id);
 	const tracksDecision = resolvedFilters || refs.length || Array.isArray(conversationContext?.decisionContext?.refs);
 	const savedFilters = !resolvedFilters && typeof intent.query !== 'string' ? { ...filters, query: '' } : filters;
-	const scopedContext = tracksDecision ? { refs, filters: savedFilters } : filters.project_id ? { filters: savedFilters } : undefined;
+	const scopedContext = tracksDecision ? { refs, filters: savedFilters } : filters.project_id || savedFilters.query ? { filters: savedFilters } : undefined;
 	const decisionContext = results.length ? scopedContext : fallbackContext || scopedContext;
 	const turn = await prepareAnalysisTurn(hostId, userId, query, { conversationContext, llmScope });
 	const context = buildChatContext(results);
@@ -731,6 +731,10 @@ async function resolveConversationRetrieval(hostId, filters, intent, previous) {
 		return { filters: related, decisions, previousRefs, searchSources: false };
 	}
 
+	// Health-aware turns bypass Typesense history. Repeat the original search with live records.
+	if (!hasTopic && sameProject && !decisionIds.length && intent.topic_relation !== 'new' && priorFilters.query && await hasHealth(hostId, priorFilters)) {
+		return { projectId: priorFilters.project_id || undefined, intent: priorFilters };
+	}
 	const useScopedContext = Array.isArray(previous?.refs) || (priorFilters && !sameProject);
 	if (!hasTopic) return useScopedContext ? { filters: sameProject ? priorFilters : filters, searchSources: false } : null;
 	if (!SearchFilters.includesType(filters, 'memory')) return useScopedContext ? { filters } : null;
