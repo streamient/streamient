@@ -26,7 +26,7 @@ export class SearchResults {
 		this.secret = secret;
 	}
 
-	static fields = { notes: 'title,text_content,tags,health_text', memory: 'title,content,source,tags,health_text', urls: 'title,url,description,text_content,tags', emails: 'subject,text_content,attachment_text_content', pages: 'title,url,text_content', vault_files: 'title,path,text_content' };
+	static fields = { notes: 'title,text_content,tags,health_answer', memory: 'title,content,source,tags,health_answer', urls: 'title,url,description,text_content,tags', emails: 'subject,text_content,attachment_text_content', pages: 'title,url,text_content', vault_files: 'title,path,text_content' };
 	static operations = { notes: { update: notes.updateNote, trash: notes.deleteNote }, memory: { update: memories.updateMemory, trash: memories.deleteMemory }, urls: { update: urls.updateUrl, trash: urls.deleteUrl }, emails: { update: emails.updateEmail, trash: emails.deleteEmail } };
 
 	ticket(item, filters) {
