@@ -1,11 +1,32 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import pug from 'pug';
 
 import swaggerSpec from '../swagger.js';
 
 describe('backend admin settings UI', () => {
+	it('keeps a workspace override when saving unrelated account edits', async () => {
+		const source = fs.readFileSync(new URL('../public/js/admin_accounts.js', import.meta.url), 'utf8');
+		const saved = [];
+		let submit;
+		const fields = {
+			'edit-account-form': { addEventListener: (_, fn) => { submit = fn; }, querySelector: () => ({}) },
+			plan: { value: 'pro' },
+			'limit-ai-workflows': { valueAsNumber: 100 },
+		};
+		const document = { getElementById: id => fields[id] || { value: 'name', dataset: {}, addEventListener() {} }, querySelectorAll: () => [] };
+		const fetch = async (_, options) => { saved.push(JSON.parse(options.body)); return { ok: true, json: async () => ({}) }; };
+		const fragment = source.slice(source.indexOf('const editForm ='), source.indexOf('async function deleteAccount'));
+		vm.runInNewContext(fragment, { document, fetch, parseResponse: res => res.json(), showToast() {} });
+		for (const limit of [100, 80, 80]) {
+			fields['limit-ai-workflows'].valueAsNumber = limit;
+			await submit({ preventDefault() {} });
+		}
+		assert.deepEqual(saved.map(row => row.limit_ai_workflows_per_day), [undefined, 80, undefined]);
+	});
+
 	it('renders Settings navigation and configured AI defaults', () => {
 		const render = pug.compileFile(new URL('../views/admin/settings.pug', import.meta.url).pathname);
 		const html = render({

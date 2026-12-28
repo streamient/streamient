@@ -76,9 +76,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
 	const editForm = document.getElementById('edit-account-form');
 	if (editForm) {
+		const planInput = document.getElementById('plan');
+		const aiInput = document.getElementById('limit-ai-workflows');
+		let savedPlan = planInput.value;
+		let savedLimit = aiInput.valueAsNumber;
 		editForm.addEventListener('submit', async (event) => {
 			event.preventDefault();
 			const id = document.getElementById('account-id').value;
+			const plan = planInput.value;
+			const limit = aiInput.valueAsNumber;
 			const submit = editForm.querySelector('[type="submit"]');
 			submit.disabled = true;
 			try {
@@ -90,13 +96,15 @@ document.addEventListener('DOMContentLoaded', () => {
 						owner_name: document.getElementById('owner-name').value.trim(),
 						owner_email: document.getElementById('owner-email').value.trim(),
 						is_active: document.getElementById('is-active').checked,
-						plan: document.getElementById('plan').value,
+						plan,
 						limit_projects: Number(document.getElementById('limit-projects').value),
 						limit_users: Number(document.getElementById('limit-users').value),
-						limit_ai_workflows_per_day: Number(document.getElementById('limit-ai-workflows').value),
+						limit_ai_workflows_per_day: plan === savedPlan && limit === savedLimit ? undefined : limit,
 					}),
 				});
 				await parseResponse(response);
+				savedPlan = plan;
+				savedLimit = limit;
 				await showToast('Account updated');
 			} catch (err) {
 				console.error('Update account error:', err);
