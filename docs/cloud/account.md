@@ -34,6 +34,8 @@ Choose the region that matches the address you use in your browser, then tap **S
 
 The app selects **United States** the first time you open it and remembers your last server. If your team hosts Streamient, open **Advanced**, enter your server's HTTPS address, then tap **Sign in**.
 
+If you chose the wrong server, close the sign-in window. On Android 13 or earlier, tap **Cancel sign-in** after you return to the app. Choose the correct server and tap **Sign in** again.
+
 ## Multiple accounts
 
 One login can belong to more than one account.
