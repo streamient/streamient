@@ -1408,6 +1408,13 @@ function indexedMemoryOnly(result) {
 	return { ...safe, hits: safe.hits.filter(({ document }) => !isIndexedDecision(document)) };
 }
 
+// A combined question needs both kinds of evidence. Expand only the note
+// embedding query with the labels used in source titles, never literal search.
+function noteQuery(query) {
+	if (!/\b(?:why|reason|rationale)\b/i.test(query) || !/\b(?:what remains|what(?:'s| is) (?:still )?(?:left|open|pending)|outstanding (?:work|tasks))\b/i.test(query)) return query;
+	return query + ' decision candidate open task';
+}
+
 export async function searchCollection(host_id, type, query, options = {}) {
 	const ts = getTypesenseClient();
 	const collectionName = buildCollectionName(type, host_id);
@@ -1417,7 +1424,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	const fetchSize = isChunked ? Math.min(requested * 3, 250) : requested;
 	const includeFields = resolveIncludeFields(options.include_fields, type);
 	const params = {
-		q: query,
+		q: type === 'notes' && options.queryBy === 'embedding' ? noteQuery(query) : query,
 		query_by: options.queryBy || 'title',
 		prefix: false,
 		per_page: options.paginate ? requested : fetchSize,
@@ -1841,6 +1848,7 @@ export async function searchAll(host_id, query, options = {}) {
 		const includeFields = resolveIncludeFields(options.include_fields, type);
 		const search = { group_by: 'source_id', group_limit: 1, group_missing_values: false, collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
 		if (query) search.vector_query = 'embedding:([], k:1000)';
+		if (query && type === 'notes') search.q = noteQuery(query);
 		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters), healthFilter(type));
 		if (filterBy) search.filter_by = filterBy;
 		if (includeFields) {
@@ -2070,7 +2078,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters), healthFilter(key));
 		return {
 			collection: buildCollectionName(key, hostId),
-			q: filters.query || '*',
+			q: semantic && key === 'notes' ? noteQuery(query) : query || '*',
 			query_by: semantic ? 'embedding' : fields.query_by,
 			prefix: false,
 			group_by: 'source_id',

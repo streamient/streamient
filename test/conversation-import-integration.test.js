@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import config from '../config.js';
+import mongoose from '../model/mongoose.js';
+import { Note } from '../model/note.js';
+import { Project } from '../model/project.js';
+import { TenantMember } from '../model/tenant_member.js';
+import { Tenant } from '../modules/tenancy.js';
+import { buildCollectionName, getTypesenseClient, quickSearch, runStreamientIndexer, searchAll, searchMcp } from '../modules/typesense.js';
+import { parseConversations } from '../public/js/conversation_parser.js';
+import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
+import { changeDecision } from '../services/decision_service.js';
+import { getNote } from '../services/note_service.js';
+
+const oid = () => String(new mongoose.Types.ObjectId());
+const file = async name => new File([await readFile(new URL('./fixtures/conversations/' + name, import.meta.url))], name);
+
+test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 120000 }, async t => {
+	// Only opt in on disposable loopback servers. Never inherit a development target.
+	const uri = new URL(process.env.MONGO_URI);
+	assert.equal(uri.protocol, 'mongodb:');
+	assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(uri.hostname));
+	assert.ok(config.typesense.nodes.length && config.typesense.nodes.every(node => ['localhost', '127.0.0.1', '[::1]'].includes(node.host)));
+	t.mock.property(config.socketIO, 'adapter', 'memory');
+	t.mock.property(config.obsidian, 'enabled', false);
+	const host_id = oid(), userId = oid(), dbName = 'conversation_test_' + host_id;
+	await mongoose.connect(uri.href, { ...config.mongoOptions, dbName });
+	assert.equal(mongoose.connection.db.databaseName, dbName);
+	const client = getTypesenseClient();
+	t.after(async () => {
+		try {
+			for (const type of ['notes', 'memory', 'urls', 'pages', 'emails', 'vault_files']) {
+				await client.collections(buildCollectionName(type, host_id)).delete().catch(err => { if (err.httpStatus !== 404) throw err; });
+			}
+		} finally {
+			await mongoose.connection.dropDatabase();
+			await mongoose.disconnect();
+		}
+	});
+	const tenant = await Tenant.create({ host_id, owner: userId, name: 'Synthetic workspace' });
+	const host = { host_id, tenantId: String(tenant._id), userId };
+	await TenantMember.create({ user: userId, tenant: tenant._id, host_id });
+	const project = String((await Project.create({ host_id, owner: userId, name: 'Release' }))._id);
+	const ctx = { user_id: userId, channel: 'web', compact: true };
+	const [chat] = await parseConversations(await Promise.all(['conversations-000.json', 'conversations-001.json'].map(file)));
+	const turn = chat.messages.find(message => message.name === 'Jamie');
+	const { speaker, name, time } = turn;
+	const excerpts = turn.text.split(/(?<=\.) /).map((text, i) => ({ message_id: turn.id, start: turn.text.indexOf(text), speaker, name, time, text, label: i ? 'task' : 'decision' }));
+	const batch = { project, import_id: randomUUID() };
+	const input = { ...batch, provider: chat.provider, conversation_id: chat.id, excerpts };
+	const receipts = await Promise.all(Array.from({ length: 12 }, () => importConversationExcerpts(host, input, ctx)));
+	assert.deepEqual(receipts[0].results.map(row => row.status), ['saved', 'saved']);
+	for (const receipt of receipts) assert.deepEqual(receipt, receipts[0]);
+	assert.equal(await Note.countDocuments({ host_id }), 2);
+	const ids = receipts[0].results.map(row => row.id);
+	const [session] = await parseConversations([await file('codex-session.jsonl')]);
+	const ask = session.messages[0];
+	const codex = await importConversationExcerpts(host, {
+		project, import_id: randomUUID(), provider: session.provider, conversation_id: session.id,
+		excerpts: [{ message_id: ask.id, speaker: ask.speaker, time: ask.time, start: 0, text: ask.text, label: 'reference' }],
+	}, ctx);
+	const distractors = ['Publish the school newsletter next month.', 'Release marketing graphics are archived.', 'Schedule a meeting for the support rota.', 'Book a rehearsal space for the choir.', 'The next catalog review is Tuesday.', 'Database backups are complete.', 'Update the test suite for login.', 'A witness moved the calendar date on a form.'];
+	await Note.create(distractors.map((text_content, i) => ({ host_id, owner: userId, project, title: 'Archive ' + i, text_content })));
+	assert.equal(await runStreamientIndexer({ Note }), 11);
+	const search = (query, mode = 'semantic') => searchMcp(host_id, { query, mode, project_id: project, types: ['notes', 'memory'] });
+	const questions = ['Why did the date move and what remains?', 'Why did the release date move and what remains open?', 'Why did the date move and what remains open?'];
+	for (const query of questions) {
+		const { notes, memory } = await search(query);
+		assert.equal(memory.found, 0);
+		assert.ok(ids.every(id => notes.hits.some(hit => hit.document.id === id)), query);
+	}
+	await changeDecision(host_id, userId, project, 'release-day', { expected_version: 0, title: 'Release day', content: 'Release Wednesday' });
+	for (const query of [...questions, 'release date', 'Why was the release moved to Tuesday?']) {
+		const { notes, memory } = await search(query);
+		assert.match(memory.hits[0].document.excerpt, /Wednesday/, query);
+		assert.ok(notes.hits.some(hit => hit.document.id === ids[0]), query);
+	}
+	assert.equal((await search('release checklist', 'keyword')).notes.hits[0].document.id, codex.results[0].id);
+
+	// Fail only the old-chunk deletion. The actual index remains readable after reconnect.
+	const documents = client.collections(buildCollectionName('notes', host_id)).documents();
+	const outage = t.mock.method(documents, 'delete', async () => { throw new Error('Synthetic index outage'); });
+	const undo = () => removeConversationImport(host, batch, ctx);
+	const results = await Promise.all(Array.from({ length: 4 }, undo));
+	outage.mock.restore();
+	assert.deepEqual(results.flatMap(result => result.removed.map(row => row._id)).sort(), [...ids].sort());
+	assert.ok(results.every(result => result.preserved === 0));
+	assert.deepEqual(await undo(), { removed: [], preserved: 0 });
+	const raw = () => documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false', per_page: 20, include_fields: 'source_id' });
+	assert.equal((await raw()).found, 11);
+	assert.equal((await search('rollback', 'keyword')).notes.found, 0);
+	assert.equal((await quickSearch(host_id, 'rollback', { types: ['notes'], projectId: project })).notes.found, 0);
+	const active = await searchAll(host_id, questions[0], { types: ['notes'], projectId: project, perPage: 20, strict: true });
+	assert.equal(active.notes.found, 9);
+	for (const id of ids) {
+		assert.equal(await getNote(host_id, id, { mcp: true }), null);
+		assert.ok(!active.notes.hits.some(hit => hit.document.id === id));
+	}
+	assert.equal(await runStreamientIndexer({ Note }), 2);
+	assert.equal((await raw()).found, 9);
+	assert.equal((await search('rollback', 'keyword')).notes.found, 0);
+});

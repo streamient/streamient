@@ -204,6 +204,13 @@ test('undo only trashes untouched notes for the importing user and guards versio
 	assert.deepEqual(await removeConversationImport(host, { project, import_id: draft.import_id }, context), { removed: [], preserved: 6 });
 });
 
+test('another undo winning the write is not a preserved edit', async t => {
+	const { state } = fixture(t);
+	await importConversationExcerpts(host, record([{ ...example, text: 'Fixture' }]), context);
+	state.changeOnTrash = row => { row.in_trash = true; };
+	assert.deepEqual(await removeConversationImport(host, { project, import_id: draft.import_id }, context), { removed: [], preserved: 0 });
+});
+
 test('both endpoints are session-only and covered by the expensive API limiter', async () => {
 	for (const path of ['/notes/conversation-import', '/notes/conversation-import/remove']) {
 		const handler = router.stack.find((layer) => layer.route?.path === path).route.stack[0].handle;
@@ -232,6 +239,7 @@ test('fresh MCP clients can verify selected release evidence, distinguish an app
 	noHealth(t);
 	const chunks = new Map(rows.flatMap(row => toIndexDocs('notes', row, row._id)).map(doc => [doc.id, doc]));
 	const trash = Note.findOneAndUpdate;
+	t.mock.method(Note, 'exists', filter => batchRows(filter).some(row => row._id === filter._id && !row.in_trash));
 	t.mock.method(Note, 'findOneAndUpdate', (filter, update, options) => {
 		if (options.session) return trash(filter, update, options);
 		return query(() => Array.isArray(update) ? { index_claim: filter._id } : { _id: filter._id });

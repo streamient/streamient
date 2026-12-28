@@ -196,7 +196,8 @@ export async function removeConversationImport(host, body, ctx) {
 		const guard = { ...scope, project, __v: 0, health: null, title, content, text_content, tags, 'git_source.repo_id': null };
 		const result = await trashSyncedItem(host_id, 'notes', note._id, { ...ctx, expected_updated_at: note.createdAt, conversationUndo: { assertAccess: (session) => assertAccess(host, session), guard } });
 		if (result) removed.push({ _id: String(result._id), updatedAt: result.updatedAt });
-		else preserved++;
+		// A concurrent undo can win the conditional write. Only a still-active note was preserved.
+		else if (await Note.exists({ ...scope, _id: note._id, in_trash: { $ne: true } })) preserved++;
 	}
 	return { removed, preserved };
 }
