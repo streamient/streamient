@@ -36,6 +36,15 @@ each p in projects
 					span Emails
 				.ms-auto.section-link
 					span.section-count= pc.emails
+			if typeof activityHref === 'function' && !impersonating
+				.d-flex.align-items-center.py-1.pe-3.bg-hover-light.project-item-section.position-relative
+					a.stretched-link(href=activityHref(p._id) data-activity-link aria-label=activityLocked ? 'Activity, upgrade to Pro or Team' : 'Activity')
+					.pe-2.section-link
+						!= icon('history', 'me-1')
+						span Activity
+					if activityLocked
+						.ms-auto.section-link
+							!= icon('lock')
 			if typeof memoryHealthCounts !== 'undefined' && !impersonating
 				- const locked = memoryHealthCounts === null
 				.d-flex.align-items-center.py-1.pe-3.bg-hover-light.project-item-section.position-relative
