@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import config from '../config.js';
 import { Tenant } from '../modules/tenancy.js';
 import { encrypt, decrypt } from '../modules/encryption.js';
-import { hasProFeatureAccess, getBillingUserForHost } from './subscription_access_service.js';
+import { hasProFeatureAccess, getBillingUserForHost, isPaidPlan } from './subscription_access_service.js';
 
 export const BYO_AI_SCOPES = ['global'];
 export const BYO_AI_PROVIDERS = ['openai', 'gemini'];
@@ -216,26 +217,36 @@ export async function getStoredProviderKey(hostId, provider, scope = 'global') {
 	return value ? decryptStoredValue(value) : '';
 }
 
+// Pin the quota decision and provider credentials to the same snapshot, even if a key changes mid-chat.
+const workflow = new AsyncLocalStorage();
+
+export function runAiWorkflow(hostId, tenant, billingUser, next) {
+	return workflow.run({ hostId, tenant, billingUser }, next);
+}
+
 /**
  * Resolve LLM key material + routing context for a host.
  *
  *  - mode 'env'     — self-hosted install or no hostId: deployment env keys and
  *                     the global model config apply; plan is null.
  *  - mode 'byok'    — hosted tenant with at least one stored key: the tenant's
- *                     own (decrypted) keys are used, workspace limits still apply,
+ *                     own (decrypted) keys are used, Free workspace limits still apply,
  *                     deployment-global model config applies.
  *  - mode 'managed' — hosted tenant on our platform keys: env keys plus the
  *                     plan's managed model matrix (config.llm.planModels);
- *                     plan is 'pro' (Pro or active trial) or 'free'.
+ *                     plan is 'pro' (Pro, Team or active trial) or 'free'.
  *
  * keys.openai / keys.google are '' when unavailable — callers keep their
  * provider-fallback behavior for one-key tenants.
  */
 export async function resolveLlmKeyContext({ hostId = null, scope = 'global' } = {}) {
 	const envKeys = { openai: config.llm.openaiApiKey, google: config.llm.googleApiKey };
-	if (!hostId || !config.isHosted) return { mode: 'env', plan: null, keys: envKeys };
+	const current = workflow.getStore();
+	const request = current?.hostId === hostId ? current : null;
+	const hosted = request ? Boolean(request.tenant) : config.isHosted;
+	if (!hostId || !hosted) return { mode: 'env', plan: null, keys: envKeys };
 
-	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.byo_ai').lean();
+	const tenant = request?.tenant || await Tenant.findOne({ host_id: hostId }).select('plan settings.byo_ai').lean();
 	if (!tenant) return { mode: 'env', plan: null, keys: envKeys };
 
 	const normalizedScope = normalizeLlmScope(scope);
@@ -255,10 +266,10 @@ export async function resolveLlmKeyContext({ hostId = null, scope = 'global' } =
 	// Managed (platform-key) AI: every hosted plan falls back to our env keys —
 	// the plan only decides which managed model matrix applies.
 	let plan = 'free';
-	if (tenant.plan === 'pro') {
+	if (isPaidPlan(tenant.plan)) {
 		plan = 'pro';
 	} else {
-		const billingUser = await getBillingUserForHost(hostId);
+		const billingUser = request ? request.billingUser : await getBillingUserForHost(hostId);
 		if (hasProFeatureAccess(billingUser, tenant.plan, true)) plan = 'pro';
 	}
 	return { mode: 'managed', plan, keys: envKeys };

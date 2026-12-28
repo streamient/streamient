@@ -2,9 +2,11 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import config, { getPlanLlmConfig } from '../config.js';
+import { runAiWorkflow } from '../services/byo_ai_service.js';
+import { AiUsage } from '../model/ai_usage.js';
 import { Tenant } from '../modules/tenancy.js';
 import { encrypt } from '../modules/encryption.js';
-import { chatCompletion, nlSearchCompletion } from '../modules/llm_client.js';
+import { chatCompletion, nlSearchCompletion, parseStreamChunks } from '../modules/llm_client.js';
 
 describe('per-plan managed model routing', () => {
 	const originalFetch = globalThis.fetch;
@@ -18,9 +20,12 @@ describe('per-plan managed model routing', () => {
 	const originalEncryptionKey = config.gitEncryptionKey;
 	const originalTenantFindOne = Tenant.findOne;
 	let requests;
+	let writes;
 	let tenant;
 
-	beforeEach(() => {
+	beforeEach((t) => {
+		writes = [];
+		t.mock.method(AiUsage.collection, 'updateOne', async (key, { $inc }) => writes.push({ ...key, ...$inc }));
 		requests = [];
 		config.isHosted = true;
 		config.gitEncryptionKey = '12345678901234567890123456789012';
@@ -156,6 +161,8 @@ describe('per-plan managed model routing', () => {
 		assert.match(requests[0].url, /api\.openai\.com/);
 		assert.equal(requests[0].body.model, 'gpt-6.1-terra');
 		assert.equal(requests[0].options.headers.Authorization, 'Bearer tenant-openai');
+		assert.equal(writes[0].key_source, 'byok');
+		assert.equal(writes[0].unpriced_calls, undefined);
 	});
 
 	it('keeps self-hosted installs on the deployment-global model and env keys', async () => {
@@ -182,5 +189,69 @@ describe('per-plan managed model routing', () => {
 		// longer applies — the resolved provider's default model does.
 		assert.match(requests[0].url, /models\/gemini-3\.6-flash:/);
 		assert.match(requests[0].url, /key=env-gemini/);
+		assert.equal(writes[0].provider, 'google');
+		assert.equal(writes[0].model, 'gemini-3.6-flash');
+		assert.equal(writes[0].unpriced_calls, 1);
+	});
+
+	it('does not switch an exempt workflow to platform keys when BYOK is removed mid-chat', async () => {
+		const snapshot = { plan: 'pro', settings: { byo_ai: { global: { openai_api_key: encrypt('own-key') } } } };
+		await runAiWorkflow('host-1', snapshot, null, async () => {
+			await nlSearchCompletion({ hostId: 'host-1', messages: [] });
+			await chatCompletion({ hostId: 'host-1', messages: [] });
+		});
+		assert.deepEqual(requests.map((r) => r.options.headers.Authorization), ['Bearer own-key', 'Bearer own-key']);
+		assert.deepEqual(writes.map((row) => row.key_source), ['byok', 'byok']);
+	});
+
+	it('tracks Team intent and answer calls separately and never stores prompts or keys', async () => {
+		tenant.plan = 'team';
+		const messages = [{ role: 'user', content: 'private-text' }];
+		await nlSearchCompletion({ hostId: 'host-1', messages });
+		await chatCompletion({ hostId: 'host-1', messages });
+		assert.deepEqual(writes.map((row) => row.model), ['gpt-6-luna', 'gpt-6.1-terra']);
+		assert.doesNotMatch(JSON.stringify(writes), /private-text|env-openai/);
+	});
+
+	it('records OpenAI streamed usage after the final visible token, including cache reads and writes', async () => {
+		const usage = { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 400, cache_write_tokens: 200 }, completion_tokens: 50, completion_tokens_details: { reasoning_tokens: 30 } };
+		let options;
+		globalThis.fetch = async (_, request) => {
+			options = JSON.parse(request.body).stream_options;
+			return new Response('data: {"choices":[{"finish_reason":"stop","delta":{"content":"answer"}}]}\n\ndata: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n');
+		};
+		const body = await chatCompletion({ hostId: 'host-1', messages: [], stream: true });
+		assert.deepEqual(await Array.fromAsync(parseStreamChunks(body)), ['answer']);
+		assert.equal(options.include_usage, true);
+		assert.equal(writes.length, 1);
+		assert.equal(writes[0].estimated_usd, (400 * 0.1 + 400 * 0.01 + 200 * 0.125 + 50 * 0.5) / 1e6);
+		assert.equal(writes[0].thinking_tokens, 30);
+		assert.equal(writes[0].output_tokens, 50);
+	});
+
+	it('uses the last cumulative Gemini usage including thoughts only once', async () => {
+		config.llm.openaiApiKey = '';
+		const usageMetadata = { promptTokenCount: 100, cachedContentTokenCount: 40, candidatesTokenCount: 10, thoughtsTokenCount: 5 };
+		const frames = [{ usageMetadata: { promptTokenCount: 90 } }, { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }], usageMetadata }];
+		globalThis.fetch = async () => new Response(frames.map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n').join(''));
+		const body = await chatCompletion({ hostId: 'host-1', messages: [], stream: true });
+		assert.deepEqual(await Array.fromAsync(parseStreamChunks(body)), ['ok']);
+		assert.equal(writes.length, 1);
+		assert.equal(writes[0].input_tokens, 100);
+		assert.equal(writes[0].cached_tokens, 40);
+		assert.equal(writes[0].output_tokens, 15);
+		assert.equal(writes[0].thinking_tokens, 5);
+		assert.equal(writes[0].estimated_calls, 1);
+	});
+
+	it('records incomplete billable responses, missing usage and interrupted streams', async () => {
+		globalThis.fetch = async () => Response.json({ choices: [{ finish_reason: 'length' }], usage: { cost_usd: 0.003, prompt_tokens: 50, completion_tokens: 5 } });
+		await assert.rejects(chatCompletion({ hostId: 'host-1', messages: [] }), /stopped before completion/);
+		assert.equal(writes[0].reported_usd, 0.003);
+		assert.equal(writes[0].estimated_calls, undefined);
+		globalThis.fetch = async () => new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+		const body = await chatCompletion({ hostId: 'host-1', messages: [], stream: true });
+		await assert.rejects(Array.fromAsync(parseStreamChunks(body)), /stopped before completion/);
+		assert.equal(writes[1].unpriced_calls, 1);
 	});
 });

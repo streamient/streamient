@@ -46,6 +46,7 @@ import { TenantMember } from '../model/tenant_member.js';
 import { UserPasskey } from '../model/user_passkey.js';
 import { MagicLink } from '../model/magic_link.js';
 import { Export } from '../model/export.js';
+import { AiUsage } from '../model/ai_usage.js';
 import { AuditLog } from '../model/audit_log.js';
 import { Tenant } from '../modules/tenancy.js';
 import { getTypesenseClient, deleteConversationDataForHost, buildCollectionName } from '../modules/typesense.js';
@@ -55,7 +56,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('account-cleanup');
 
-export const HOST_SCOPED_MODELS = { Note, Memory, Decision, TaskCheckpoint, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
+export const HOST_SCOPED_MODELS = { Note, Memory, Decision, TaskCheckpoint, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog, AiUsage };
 
 const TENANT_COLLECTION_TYPES = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 

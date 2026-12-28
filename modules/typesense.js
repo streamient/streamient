@@ -4,6 +4,7 @@ import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
 import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
+import { recordAiCall } from '../services/ai_usage_service.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
@@ -2695,10 +2696,11 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	if (!tsModelName.includes('/')) {
 		tsModelName = `${resolvedProvider}/${tsModelName}`;
 	}
+	const call = { host_id: hostId, provider: resolvedProvider, model: resolvedModel, key_source: ctx.mode };
 	const desiredSignature = buildConversationModelSignature(tsModelName, apiKey);
 
 	if (options.force) syncedConvoModels.delete(modelId);
-	else if (syncedConvoModels.get(modelId) === desiredSignature) return;
+	else if (syncedConvoModels.get(modelId) === desiredSignature) return call;
 
 	// 2. Ensure conversation store collection exists
 	try {
@@ -2744,7 +2746,7 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 			await setStoredConversationModelSignature(modelId, desiredSignature);
 		}
 		syncedConvoModels.set(modelId, desiredSignature);
-		return;
+		return call;
 	}
 
 	// 4. Create new conversation model
@@ -2773,7 +2775,7 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 				log.info({ modelId }, 'Conversation model already exists');
 				await setStoredConversationModelSignature(modelId, desiredSignature);
 				syncedConvoModels.set(modelId, desiredSignature);
-				return;
+				return call;
 			}
 			throw new Error(`Create conversation model failed (${createResp.status}): ${body}`);
 		}
@@ -2787,6 +2789,7 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 		await setStoredConversationModelSignature(modelId, desiredSignature);
 		syncedConvoModels.set(modelId, desiredSignature);
 		log.info({ modelId }, 'Created conversation model');
+		return call;
 	} catch (err) {
 		log.error({ err, modelId }, 'Error creating conversation model');
 		throw err;
@@ -2889,7 +2892,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
 	if (!types.length) return { results: {}, conversation: { answer: 'No records match the requested filters.', conversationId }, action: null };
 	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
-	await ensureConversationModel(hostId, userId, { llmScope });
+	let call = await ensureConversationModel(hostId, userId, { llmScope });
 	const searches = types.map((type) => {
 		const filterBy = applyActiveTrashFilter(type, SearchFilters.typesense(filters));
 		return {
@@ -2923,7 +2926,10 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 	async function performConversationMultiSearch() {
 		options.signal?.throwIfAborted();
-		const response = validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, searchParams, { abortSignal: options.signal }), searches.length);
+		const response = await ts.multiSearch.perform({ searches }, searchParams, { abortSignal: options.signal });
+		// Typesense can return an answer without exposing the underlying model's token usage.
+		if (response?.conversation) await recordAiCall(call, response.conversation);
+		validateMultiSearchResponse(response, searches.length);
 		for (const result of response.results) validateSearchPage(result, perPage);
 		return response;
 	}
@@ -2953,7 +2959,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 		if (needsConversationRepair) {
 			log.warn({ convoModelId }, 'Conversation model needs repair, recreating metadata...');
-			await ensureConversationModel(hostId, userId, { llmScope, force: true });
+			call = await ensureConversationModel(hostId, userId, { llmScope, force: true });
 			try {
 				data = await performConversationMultiSearch();
 			} catch (retryErr) {

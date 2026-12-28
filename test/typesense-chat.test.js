@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import Typesense from 'typesense';
+import { runAiWorkflow } from '../services/byo_ai_service.js';
+import { AiUsage } from '../model/ai_usage.js';
 import { Decision } from '../model/decision.js';
 import config from '../config.js';
 import { getCache } from '../modules/cache.js';
@@ -173,6 +175,27 @@ test('cached model repair rechecks history, ignores both signatures and retries 
 		await assert.rejects(ts.searchAll(host, 'test', { strict: true }));
 		await assert.rejects(ts.quickSearch(host, 'test'));
 	}
+});
+
+test('hosted Typesense answers without provider metadata count as unpriced calls', async (t) => {
+	const { llm } = config;
+	config.llm = { ...llm, openaiApiKey: 'fixture', googleApiKey: '' };
+	t.after(() => { config.llm = llm; });
+	t.mock.method(getCache(), 'get', async () => null);
+	t.mock.method(getCache(), 'set', async () => {});
+	t.mock.method(global, 'fetch', async () => Response.json({}));
+	const write = t.mock.method(AiUsage, 'updateOne', async () => {});
+	const ts = await fixture(t, {
+		model: async () => ({ model_name: 'openai/fixture', history_collection: 'conversation_store', max_bytes: 102400 }),
+		perform: async ({ searches }) => ({ results: searches.map(() => empty), conversation: { answer: 'Answer', conversation_id: id } }),
+	});
+	await runAiWorkflow(host, { plan: 'team' }, null, () => ts.conversationSearch(host, user, 'test'));
+	assert.equal(write.mock.callCount(), 1);
+	const [key, { $inc }] = write.mock.calls[0].arguments;
+	assert.equal(key.host_id, host);
+	assert.equal(key.key_source, 'managed');
+	assert.equal(key.provider, 'openai');
+	assert.equal($inc.unpriced_calls, 1);
 });
 
 test('strict keyword searches reject partial groups and accept complete last pages', async (t) => {

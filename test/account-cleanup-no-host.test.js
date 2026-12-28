@@ -22,6 +22,7 @@ const HOST_SCOPED_MODELS = [
 	'TenantMember',
 	'Export',
 	'AuditLog',
+	'AiUsage',
 ];
 
 describe('account cleanup for users without host_id', () => {

@@ -1458,8 +1458,7 @@ router.post('/search/knowledge', requireOAuthScopes('mcp:read'), async (req, res
 
 // ---- AI Chat ----
 
-// Stored daily tenant cap. It applies to every hosted plan/provider; self-hosted
-// and zero-limit tenants are unlimited. MCP chat proxies here and is covered.
+// MCP chat proxies here and shares the workspace quota with web and mobile.
 const aiDailyLimiter = createAiDailyLimiter();
 
 function responseSignal(res) {
