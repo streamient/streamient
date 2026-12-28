@@ -16,6 +16,7 @@ import { formidable } from 'formidable';
 import * as projectService from '../services/project_service.js';
 import { canReadActivity, listProjectActivity } from '../services/project_activity_service.js';
 import * as noteService from '../services/note_service.js';
+import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
 import { getMarkdownContent } from '../services/obsidian_sync_service.js';
 import { extractText } from '../services/import_service.js';
 import { detectFileType } from '../modules/file_detect.js';
@@ -374,6 +375,21 @@ router.get('/git-repos/:id/status', requireProjectSettingsAccess, requireGitSync
 });
 
 // ---- Notes ----
+
+for (const [suffix, action] of [['', importConversationExcerpts], ['/remove', removeConversationImport]]) {
+	router.post('/notes/conversation-import' + suffix, requireOwnBrowserSession, async (req, res) => {
+		if (req.authMethod !== 'session') return res.status(403).json({ error: 'Sign in from a browser to import excerpts.' });
+		if (!req.is('application/json')) return res.status(415).json({ error: 'Use application/json.' });
+		res.set('Cache-Control', 'no-store');
+		try {
+			res.json(await action(req, req.body, { ...auditCtx(req), channel: 'web', mcp_client: undefined, compact: true }));
+		} catch (error) {
+			if ([400, 403, 404].includes(error.status)) return res.status(error.status).json({ error: error.message });
+			log.error({ error_code: error.code }, 'Conversation import request failed');
+			res.status(500).json({ error: 'Could not complete the conversation import request. Try again.' });
+		}
+	});
+}
 
 // A keyed retry must never fall through to an older, unconditional create.
 for (const [path, field, create] of [['/notes', 'note', noteService.createNote], ['/memories', 'memory', memoryService.storeMemory]]) {

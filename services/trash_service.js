@@ -105,12 +105,13 @@ async function markIndexPending(model, host_id, docs) {
 }
 
 // Notes, memories and URLs share the same Trash and vault publication path.
-export async function trashSyncedItem(host_id, type, id, ctx) {
+export async function trashSyncedItem(host_id, type, id, { conversationUndo, ...ctx }) {
 	const { model, tsType } = getModelEntry(type);
 	const resource = eventTypeForTrashType(type);
 	const item = await mongoose.connection.transaction(async session => {
+		await conversationUndo?.assertAccess(session);
 		const deleted = await model.findOneAndUpdate(
-			{ _id: id, host_id, in_trash: { $ne: true }, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
+			{ _id: id, host_id, in_trash: { $ne: true }, ...conversationUndo?.guard, ...(ctx.expected_updated_at ? { updatedAt: new Date(ctx.expected_updated_at) } : {}) },
 			{ $set: { in_trash: true, trashed_at: new Date(), is_indexed: false, 'obsidian_source.export_pending': randomUUID() } },
 			{ returnDocument: 'after', session },
 		);
@@ -121,12 +122,12 @@ export async function trashSyncedItem(host_id, type, id, ctx) {
 
 	if (mongoose.connection.readyState === 1 && (tsType === 'notes' || tsType === 'memory')) {
 		const { reconcileHealth } = await import('./memory_health_service.js');
-		await reconcileHealth(host_id, tsType, [item]).catch((err) => log.warn({ err, host_id, id }, 'Could not clear review after trash'));
+		await reconcileHealth(host_id, tsType, [item]).catch((err) => log.warn({ ...(conversationUndo ? { error_code: err.code } : { err }), host_id, id }, 'Could not clear review after trash'));
 	}
 
 	// Publish the Trash anchor before clients refresh the index-backed badge.
 	const warnings = [];
-	const indexed = await indexDocument(host_id, tsType, item).catch(err => log.error({ err, host_id, id }, 'Typesense trash index error'));
+	const indexed = await indexDocument(host_id, tsType, item).catch(err => log.error({ ...(conversationUndo ? { error_code: err.code } : { err }), host_id, id }, 'Typesense trash index error'));
 	if (!indexed?.success && indexed?.error !== 'stale') warnings.push('The Trash count will update when indexing finishes.');
 	emitToTenant(host_id, resource + ':deleted', { _id: item._id, project: item.project, updatedAt: item.updatedAt, in_trash: true });
 	invalidateGraphCache(host_id).catch(() => {});
@@ -134,7 +135,7 @@ export async function trashSyncedItem(host_id, type, id, ctx) {
 	try {
 		await syncStreamientItem(resource, id, host_id, { item });
 	} catch (err) {
-		log.error({ err, item_id: item._id }, 'Obsidian trash export deferred after saved deletion');
+		log.error({ ...(conversationUndo ? { error_code: err.code } : { err }), item_id: item._id }, 'Obsidian trash export deferred after saved deletion');
 		warnings.push('Obsidian sync is pending.');
 	}
 	const result = item.toObject?.() ?? item;
