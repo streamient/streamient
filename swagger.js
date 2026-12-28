@@ -135,7 +135,7 @@ const swaggerSpec = {
 							host_id: { type: 'string' },
 							name: { type: 'string' },
 							is_active: { type: 'boolean' },
-							plan: { type: 'string', enum: ['free', 'pro'] },
+							plan: { type: 'string', enum: ['free', 'pro', 'team'] },
 							owner: { $ref: '#/components/schemas/AdminAccountOwner' },
 							members: { type: 'array', items: { $ref: '#/components/schemas/AdminAccountMember' } },
 							memberCount: { type: 'integer', minimum: 0 },
@@ -157,7 +157,7 @@ const swaggerSpec = {
 							name: { type: 'string', minLength: 1 },
 							owner_name: { type: 'string', minLength: 1 },
 							owner_email: { type: 'string', format: 'email' },
-							plan: { type: 'string', enum: ['free', 'pro'] },
+							plan: { type: 'string', enum: ['free', 'pro', 'team'] },
 							is_active: { type: 'boolean' },
 						},
 						required: ['name', 'owner_name', 'owner_email', 'plan'],
@@ -572,7 +572,7 @@ const swaggerSpec = {
         },
         responses: {
             AiDailyLimit: {
-                description: 'The hosted tenant reached its stored daily AI workflow limit. Zero means unlimited.',
+                description: 'The workspace reached its daily AI workflow allowance. Workflows using your own API key count on Free. They are exempt on Pro and Team. A limit of zero means unlimited.',
                 content: {
                     'application/json': {
                         schema: {
@@ -2141,7 +2141,7 @@ const swaggerSpec = {
             put: {
                 tags: ['Settings'],
                 summary: 'Update white-label settings',
-                description: 'Updates Unlimited custom domain configuration. Asset uploads use the asset endpoints.',
+                description: 'Updates custom domain configuration. Hosted workspaces require Team access. Upload assets through the asset endpoints.',
                 requestBody: {
                     required: true,
                     content: {
@@ -2170,7 +2170,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid white-label payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     409: { description: 'Custom domain already mapped', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2179,7 +2179,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Verify white-label custom domain',
-                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Unlimited access.',
+                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires workspace owner or admin and, on hosted workspaces, Team access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2195,7 +2195,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2203,7 +2203,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Refresh white-label custom domain status',
-                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Unlimited access.',
+                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires workspace owner or admin and, on hosted workspaces, Team access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2219,7 +2219,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2227,7 +2227,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Upload white-label asset',
-                description: 'Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Unlimited.',
+                description: 'Uploads and normalizes a white-label image to PNG. Hosted workspaces require Team access for all asset types.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2260,13 +2260,13 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid image upload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
                 tags: ['Settings'],
                 summary: 'Remove white-label asset',
-                description: 'Removes a white-label asset. `login_logo` requires Unlimited.',
+                description: 'Removes a white-label asset. Hosted workspaces require Team access for all asset types.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2284,7 +2284,7 @@ const swaggerSpec = {
                             },
                         },
                     },
-                    403: { description: 'Account admin or Unlimited access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     404: { description: 'Unknown asset kind', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2731,7 +2731,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Git Sync'],
                 summary: 'List git repos for a project',
-                description: 'Returns all configured git repos for the given project. Requires Unlimited plan or self-hosted (free) edition.',
+                description: 'Returns all configured git repos for the given project. Available with Pro, Team, an active Team trial, or a self-hosted installation.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Project ID' }],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repos: { type: 'array', items: { $ref: '#/components/schemas/GitRepo' } } } } } } },
@@ -3100,7 +3100,7 @@ Object.assign(swaggerSpec.components.schemas, {
 
 const obsidianReadSecurity = [{ ObsidianOAuth: ['vault:read'] }];
 const obsidianWriteSecurity = [{ ObsidianOAuth: ['vault:write'] }];
-const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Feature disabled, Unlimited required, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
+const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
 
 Object.assign(swaggerSpec.paths, {
 	'/obsidian/account': { get: { tags: ['Obsidian Sync'], summary: 'Identify the account and user authorized by this token', security: obsidianReadSecurity, responses: { ...obsidianErrors, 200: { description: 'Authorized account identity', content: { 'application/json': { schema: { type: 'object', properties: { account: { $ref: '#/components/schemas/ObsidianAccount' } } } } } } } } },

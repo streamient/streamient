@@ -123,11 +123,11 @@ html(lang="en")
 										input(type="hidden" name="_csrf" value=csrf_token)
 										button.btn.btn-warning.btn-sm(type="submit")
 											!= icon('creditCard', 'me-1')
-											span Start 7-day Unlimited trial
+											span Start 7-day Team trial
 								else if can_upgrade
 									a.btn.btn-outline-warning.btn-sm.me-3(href="/settings/subscription")
 										!= icon('creditCard', 'me-1')
-										span Upgrade to Unlimited
+										span View plans
 								if accessible_tenants && accessible_tenants.length > 1
 									.dropdown.me-2
 										button.btn.btn-outline-secondary.btn-sm.dropdown-toggle.d-flex.align-items-center.gap-1(type="button" data-bs-toggle="dropdown")

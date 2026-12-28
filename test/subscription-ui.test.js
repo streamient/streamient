@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { load } from 'cheerio';
+import pug from 'pug';
+
+const render = pug.compileFile(new URL('../views/ajax/section/settings/_subscription_content.pug', import.meta.url).pathname);
+const planLimits = {
+	free: { limit_projects: 1, limit_users: 0, limit_ai_workflows_per_day: 25 },
+	pro: { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100 },
+	team: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 375 },
+};
+const locals = {
+	account_limits: planLimits.free,
+	billing_currency: 'usd',
+	can_manage_billing: true,
+	can_upgrade: true,
+	can_choose_pro: true,
+	csrf_token: 'trial-csrf',
+	plan: 'free',
+	plan_limits: planLimits,
+	plan_prices: { pro: { month: 15, year: 150 }, team: { month: 45, year: 450 } },
+	trial_available: true,
+};
+
+test('compares hosted plan prices, features and configured limits in the local billing currency', () => {
+	for (const [currency, symbol] of [['usd', '$'], ['eur', '€']]) {
+		const $ = load(render({ ...locals, billing_currency: currency }));
+		assert.deepEqual($('thead th[scope="col"]').map((_, cell) => $(cell).text()).get(), ['Plan detail', 'Free', 'Pro', 'Team']);
+		assert.deepEqual($('tbody tr').slice(0, 2).map((_, row) => $(row).find('td').text()).get(), [`${symbol}0${symbol}15${symbol}45`, `${symbol}0${symbol}150${symbol}450`]);
+		const workflows = $('tbody tr').filter((_, row) => $(row).find('th').text() === 'AI workflows per day');
+		assert.deepEqual(workflows.find('td').map((_, cell) => $(cell).text()).get(), ['25', '100', '375']);
+		assert.match($('tbody tr').eq(7).text(), /Memory HealthPlannedBasicFullFull/);
+		assert.match($('#subscription-ai-limits').text(), /On Pro and Team, workflows using your own key are exempt/);
+		assert.match($('body').text(), new RegExp(`per workspace in ${currency.toUpperCase()}`));
+		assert.doesNotMatch($('body').text(), /\$49|\$99|introductory/i);
+	}
+});
+
+test('shows checkout cadence and the trial only to eligible owners', () => {
+	const $ = load(render(locals));
+	const checkoutLinks = page => page('a[href^="/billing/checkout"]').map((_, link) => page(link).attr('href')).get();
+	assert.deepEqual(checkoutLinks($), [
+		'/billing/checkout?plan=pro&interval=month',
+		'/billing/checkout?plan=pro&interval=year',
+		'/billing/checkout?plan=team&interval=month',
+		'/billing/checkout?plan=team&interval=year',
+	]);
+	assert.equal($('form[action="/billing/trial"] input[name="_csrf"]').val(), 'trial-csrf');
+
+	const oversized = load(render({ ...locals, can_choose_pro: false }));
+	assert.deepEqual(checkoutLinks(oversized), checkoutLinks($).slice(2));
+	assert.match(oversized('body').text(), /at most 3 members/);
+
+	for (const gate of [{ user: { verification_expires_at: new Date() } }, { can_manage_billing: false }, { has_managed_subscription: true }]) {
+		const gated = load(render({ ...locals, ...gate }));
+		assert.deepEqual(checkoutLinks(gated), []);
+		assert.equal(gated('form[action="/billing/trial"]').length, 0);
+		assert.equal(gated('.subscription-confirmation + .retry-subscription[hidden]').length, Number(Boolean(gate.user)));
+		assert.equal(gated('a[href="/billing/portal"]').length, Number(Boolean(gate.has_managed_subscription)));
+	}
+
+	const trial = load(render({ ...locals, account_limits: planLimits.team, is_trialing: true, trial_available: false, trial_ends_text: 'Trial ends in 2 days' }));
+	assert.equal(trial('h3.card-title').first().text(), 'Team trial');
+	assert.match(trial('.alert-info').text(), /Trial ends in 2 days/);
+	assert.equal(trial('form[action="/billing/trial"]').length, 0);
+	assert.deepEqual(checkoutLinks(trial), checkoutLinks($));
+});

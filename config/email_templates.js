@@ -80,9 +80,9 @@ const emailTemplates = {
 	trial_ending_3_days: {
 		subject: 'Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>When your Unlimited trial ends, your workspace returns to Free. You keep your data. Choose Unlimited to continue using Unlimited features.</p>
-<p><a href="{{subscriptionUrl}}">Manage your subscription</a></p>
+<p>Your Team trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>When your Team trial ends, your workspace returns to Free and keeps your data. Choose Team to keep using all Team features.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p>If you have any questions, just reply to this email.</p>
 <p></p>`,
 		variables: [
@@ -94,9 +94,9 @@ const emailTemplates = {
 	trial_ending_24_hours: {
 		subject: 'Final reminder: Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>Your workspace will return to Free unless you choose Unlimited. You can still access your account and keep your data.</p>
-<p><a href="{{subscriptionUrl}}">Add billing</a></p>
+<p>Your Team trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>Your workspace returns to Free unless you choose a paid plan. Your data stays in place.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
@@ -107,9 +107,9 @@ const emailTemplates = {
 	trial_expired: {
 		subject: 'Your Streamient trial has ended',
 		html: `<p>Hi {{name}},</p>
-<p>Your Unlimited trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
-<p>You keep your workspace data. You can upgrade to Unlimited again at any time.</p>
-<p><a href="{{subscriptionUrl}}">Add billing</a></p>
+<p>Your Team trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
+<p>You keep your workspace data. You can choose Pro or Team at any time.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },

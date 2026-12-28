@@ -22,7 +22,8 @@ block content
 							label.form-label(for="new-plan") Plan
 							select.form-select.form-select-sm.bg-body-tertiary.border-secondary-subtle#new-plan
 								option(value="free" data-limit-projects=plan_limits.free.limit_projects data-limit-users=plan_limits.free.limit_users data-limit-ai-workflows=plan_limits.free.limit_ai_workflows_per_day) Free
-								option(value="pro" data-limit-projects=plan_limits.pro.limit_projects data-limit-users=plan_limits.pro.limit_users data-limit-ai-workflows=plan_limits.pro.limit_ai_workflows_per_day) Unlimited
+								option(value="pro" data-limit-projects=plan_limits.pro.limit_projects data-limit-users=plan_limits.pro.limit_users data-limit-ai-workflows=plan_limits.pro.limit_ai_workflows_per_day) Pro
+								option(value="team" data-limit-projects=plan_limits.team.limit_projects data-limit-users=plan_limits.team.limit_users data-limit-ai-workflows=plan_limits.team.limit_ai_workflows_per_day) Team
 
 						h2.mb-3 Limits
 						.row.mb-3

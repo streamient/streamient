@@ -1,52 +1,50 @@
 ---
 title: Streamient Cloud Pricing and Billing
-description: "Compare Free and Unlimited, check your workspace limits, start a seven-day trial, upgrade with Stripe and manage invoices or cancellation."
+description: "Compare Streamient Free, Pro, and Team plans. Check workspace limits, start a seven-day Team trial, and manage payments and invoices in Stripe."
 ---
 
-# Billing
+# Streamient Cloud Pricing and Billing
 
-## Plans
+Open **Settings > Subscription** to check your workspace's plan, limits, and prices.
 
-See [current pricing](https://streamient.com/pricing/) or open **Settings > Subscription** to check your plan and workspace limits.
+| Plan detail | Free | Pro | Team |
+|---|---|---|---|
+| Monthly price (USD / EUR) | $0 / €0 | $15 / €15 | $45 / €45 |
+| Annual price (USD / EUR) | $0 / €0 | $150 / €150 | $450 / €450 |
+| Projects | 1 | 10 | Unlimited |
+| Members, including the owner | Unlimited | 3 | Unlimited |
+| MCP, plugins, decisions, checkpoints | Included | Included | Included |
+| AI workflows per day | 25 | 100 | 300 |
+| Two-way Git and Obsidian sync, scoped access tokens | No | Yes | Yes |
+| Memory Health (planned) | Basic | Full | Full |
+| White-labeling | No | No | Yes |
 
-| | Free | Unlimited |
-|---|---|---|
-| Monthly price | $0 | $49 for the first 3 years |
-| Projects | 1 | Unlimited |
-| Users | Unlimited | Unlimited |
-| AI | Built-in AI or your own OpenAI or Gemini key | Advanced AI and unlimited AI chat |
-| Notes, memories, URLs and stored emails | Included | Included |
-| Knowledge graph and semantic search | Included | Included |
-| Mobile apps, browser extension and all MCP tools | Included | Included |
-| API access | Included | Unlimited calls |
-| Two-way Git and Obsidian sync, scoped tokens, white-labeling and SLA | — | Included |
-
-After 3 years, Unlimited renews at the standard monthly price in effect at that time. The current standard price is $99. The 3-year period starts with your first paid subscription. If you switch to Free or cancel, the original end date still applies when you rejoin.
+Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
 ## Daily AI limits
 
-Free includes 25 AI workflows a day across your workspace. Using your own key counts toward the same limit. The API returns `AI_DAILY_LIMIT` when you reach the daily limit. Unlimited removes the daily cap. Separate limits set for your workspace, provider limits and short-term request rate limits still apply.
+The daily allowance is shared across everyone in your workspace. On Free, workflows that use your own API key count toward the allowance. On Pro and Team, those workflows are exempt from the daily limit. Short-term request rate limits and your provider's own limits still apply.
 
-## Free trial
+These are default allowances. Hosted operators can configure defaults in `config.plans` and set overrides for individual workspaces in Admin. In the API, `AI_DAILY_LIMIT` means your workspace reached its daily cap.
 
-[Confirm your email](./account) to keep your Free workspace active. Free has no expiry date. If your workspace is eligible, the owner can select **Start 7-day Unlimited trial** under **Settings > Subscription**. You can try Unlimited once without a credit card.
+## Team trial
 
-Streamient sends reminders 3 days and about 24 hours before the trial ends. If you choose to stay on Free, your workspace returns to its previous limits automatically. Your saved data stays in place.
+[Confirm your email](./account) to keep your Free workspace active. If your workspace is eligible, the owner can select **Start 7-day Team trial** under **Settings > Subscription**. Each workspace can try Team once without a credit card.
+
+Streamient sends reminders 3 days and about 24 hours before the trial ends. Your workspace returns to Free automatically if you let the trial expire. Your saved data stays in place.
 
 ## Upgrade and manage payments
 
 1. Sign in as the workspace owner and open **Settings > Subscription**.
-2. Select **Upgrade to Unlimited** and complete payment in Stripe Checkout.
-3. Return to Streamient to check your plan. To update a card, resolve an overdue payment or download invoices, select **Manage subscription**.
+2. Choose Pro or Team and select monthly or annual billing. Complete payment in Stripe Checkout.
+3. Return to Streamient to check your plan. Select **Manage subscription** to change plans, update a card, resolve an overdue payment, or download invoices.
 
-Only the owner can manage billing in a signed-in browser session. If your plan is managed separately, contact support. Reopening an unfinished checkout reuses the existing payment session.
+Pro is available to workspaces with at most 10 projects and 3 members, including the owner. Only the owner can manage billing in a signed-in browser session. If your plan is managed separately, contact support.
 
-If your payment takes time to clear, your workspace stays on its current plan until Stripe confirms payment. You can close Checkout and check **Settings > Subscription** later.
-
-If Streamient asks you to contact support before checkout, it could not match the billing history to your workspace. Resolve this before you try to upgrade again.
+Reopening an unfinished checkout for the same plan and billing interval can reuse the payment session. Your workspace stays on its current plan until Stripe confirms payment. You can close Checkout and check **Settings > Subscription** later.
 
 ## Cancellation
 
-Select **Manage subscription** to switch to Free or cancel in Stripe. Unlimited stays active through the end of your paid billing period. Your workspace then returns to Free. Cancellation keeps your existing data. If you have reached the project limit, you can continue using your projects but cannot add another one until you are below the limit or upgrade again.
+Select **Manage subscription** to cancel in Stripe. Your paid plan stays active through the end of the billing period and your workspace then returns to Free. Your existing data stays in place. You can keep using your projects. To create another project, reduce your project count below the limit or upgrade again.
 
 You can also [export your data](/guide/settings) or move to a [self-hosted installation](/selfhosted/).

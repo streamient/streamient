@@ -213,7 +213,8 @@
                 "type": "string",
                 "enum": [
                   "free",
-                  "pro"
+                  "pro",
+                  "team"
                 ]
               },
               "owner": {
@@ -290,7 +291,8 @@
                 "type": "string",
                 "enum": [
                   "free",
-                  "pro"
+                  "pro",
+                  "team"
                 ]
               },
               "is_active": {
@@ -2066,7 +2068,7 @@
     },
     "responses": {
       "AiDailyLimit": {
-        "description": "The hosted tenant reached its stored daily AI workflow limit. Zero means unlimited.",
+        "description": "The workspace reached its daily AI workflow allowance. Workflows using your own API key count on Free. They are exempt on Pro and Team. A limit of zero means unlimited.",
         "content": {
           "application/json": {
             "schema": {
@@ -7814,7 +7816,7 @@
           "Settings"
         ],
         "summary": "Update white-label settings",
-        "description": "Updates Unlimited custom domain configuration. Asset uploads use the asset endpoints.",
+        "description": "Updates custom domain configuration. Hosted workspaces require Team access. Upload assets through the asset endpoints.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7858,7 +7860,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Unlimited access required",
+            "description": "Requires workspace owner or admin and, on hosted workspaces, Team access",
             "content": {
               "application/json": {
                 "schema": {
@@ -7886,7 +7888,7 @@
           "Settings"
         ],
         "summary": "Verify white-label custom domain",
-        "description": "Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Unlimited access.",
+        "description": "Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires workspace owner or admin and, on hosted workspaces, Team access.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7914,7 +7916,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Unlimited access required",
+            "description": "Requires workspace owner or admin and, on hosted workspaces, Team access",
             "content": {
               "application/json": {
                 "schema": {
@@ -7932,7 +7934,7 @@
           "Settings"
         ],
         "summary": "Refresh white-label custom domain status",
-        "description": "Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Unlimited access.",
+        "description": "Refreshes Cloudflare Custom Hostname and SSL status. Requires workspace owner or admin and, on hosted workspaces, Team access.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7960,7 +7962,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Unlimited access required",
+            "description": "Requires workspace owner or admin and, on hosted workspaces, Team access",
             "content": {
               "application/json": {
                 "schema": {
@@ -7978,7 +7980,7 @@
           "Settings"
         ],
         "summary": "Upload white-label asset",
-        "description": "Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Unlimited.",
+        "description": "Uploads and normalizes a white-label image to PNG. Hosted workspaces require Team access for all asset types.",
         "parameters": [
           {
             "name": "kind",
@@ -8040,7 +8042,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Unlimited access required",
+            "description": "Requires workspace owner or admin and, on hosted workspaces, Team access",
             "content": {
               "application/json": {
                 "schema": {
@@ -8056,7 +8058,7 @@
           "Settings"
         ],
         "summary": "Remove white-label asset",
-        "description": "Removes a white-label asset. `login_logo` requires Unlimited.",
+        "description": "Removes a white-label asset. Hosted workspaces require Team access for all asset types.",
         "parameters": [
           {
             "name": "kind",
@@ -8089,7 +8091,7 @@
             }
           },
           "403": {
-            "description": "Account admin or Unlimited access required",
+            "description": "Requires workspace owner or admin and, on hosted workspaces, Team access",
             "content": {
               "application/json": {
                 "schema": {
@@ -9741,7 +9743,7 @@
           "Git Sync"
         ],
         "summary": "List git repos for a project",
-        "description": "Returns all configured git repos for the given project. Requires Unlimited plan or self-hosted (free) edition.",
+        "description": "Returns all configured git repos for the given project. Available with Pro, Team, an active Team trial, or a self-hosted installation.",
         "parameters": [
           {
             "name": "id",
@@ -11975,7 +11977,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12013,7 +12015,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12060,7 +12062,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12135,7 +12137,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12204,7 +12206,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12250,7 +12252,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12298,7 +12300,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12346,7 +12348,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12450,7 +12452,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12500,7 +12502,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12576,7 +12578,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12647,7 +12649,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12739,7 +12741,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12796,7 +12798,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12863,7 +12865,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12913,7 +12915,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -12978,7 +12980,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13026,7 +13028,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13068,7 +13070,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13106,7 +13108,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13144,7 +13146,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13190,7 +13192,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
@@ -13236,7 +13238,7 @@
             "description": "Missing or expired OAuth token"
           },
           "403": {
-            "description": "Feature disabled, Unlimited required, or insufficient scope"
+            "description": "Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope"
           },
           "404": {
             "description": "Connection, upload, or file not found"
