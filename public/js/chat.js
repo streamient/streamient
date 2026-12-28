@@ -596,7 +596,7 @@ function rmCleanupModalBackdrops() {
  * Open the universal item modal.
  * @param {string} type - 'notes' | 'memory' | 'urls'
  * @param {string|null} id - Record ID for edit mode, null for create
- * @param {object} defaults - Optional default values for create mode
+ * @param {object} defaults - Creation defaults or the expected evidence project and revision
  */
 async function openItemModal(type, id, defaults = {}) {
 	const modalEl = document.getElementById('chat-result-modal');
@@ -647,6 +647,8 @@ async function openItemModal(type, id, defaults = {}) {
 			]);
 			if (openSeq !== rmModalSeq) return;
 			const record = res[rmRecordFields[type]] || res;
+			const expected = defaults.evidence;
+			if (expected && (record.in_trash || record.project !== expected.projectId || record.updatedAt !== expected.at)) throw new Error('The source changed or moved. Refresh the project to review it.');
 			if (!rmIsDemoReadOnly() && !Number.isFinite(Date.parse(record.updatedAt))) throw new Error('The record version is unavailable.');
 			if (record.obsidian_source?.file_id && (type === 'notes' || type === 'memory')) {
 				const contentResponse = await fetch(`/api/v1/obsidian/files/${encodeURIComponent(record.obsidian_source.file_id)}/content`);

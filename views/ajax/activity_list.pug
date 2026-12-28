@@ -154,7 +154,7 @@ each [key, rows] of days
 										if record.excerpt
 											p.st-pa-copy= record.excerpt
 										if record.id
-											button.btn.btn-sm.btn-link.px-0(type="button" data-pa-source=record.id data-pa-source-type=record.type) Open record
+											button.btn.btn-sm.btn-link.px-0(type="button" data-pa-source=record.id data-pa-source-type=record.type data-source-at=record.at) Open record
 								if task
 									+reference('pa-task-' + id, 'circle-dashed', 'Next open task', previewText(task.next_step) || task.title)
 										- const taskContext = [task.next_step && task.title !== task.next_step ? task.title : '', stageLabels[task.stage]].filter(Boolean)

@@ -449,7 +449,7 @@
 				}
 			}
 			if (button.dataset.mhRecord) {
-				void window.openItemModal(button.dataset.mhRecordType, button.dataset.mhRecord);
+				void window.openItemModal(button.dataset.mhRecordType, button.dataset.mhRecord, { evidence: { projectId, at: button.dataset.sourceAt } });
 				document.getElementById('chat-result-modal')?.addEventListener('hidden.bs.modal', () => button.focus({ preventScroll: true }), { once: true });
 			}
 		});

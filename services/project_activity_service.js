@@ -70,14 +70,13 @@ async function relatedTasks(scope, keys) {
 				{ $group: { _id: '$snapshot.decision_keys', task: { $first: { task_key: '$task_key', title: '$snapshot.title', stage: '$snapshot.stage', next_step: '$snapshot.next_step', blockers: '$snapshot.blockers' } } } },
 			],
 			linked: [
-				{ $unwind: '$snapshot.references' },
 				{ $match: { 'snapshot.references': reference } },
-				{ $group: { _id: '$snapshot.decision_keys', ref: { $first: '$snapshot.references' } } },
+				{ $group: { _id: '$snapshot.decision_keys', refs: { $first: '$snapshot.references' } } },
 			],
 		} },
 	]).option({ maxTimeMS: 3000 });
 	const { open, linked } = rows[0];
-	return new Map(keys.map(key => [key, { task: open.find(r => r._id === key)?.task, ref: linked.find(r => r._id === key)?.ref }]));
+	return new Map(keys.map(key => [key, { task: open.find(r => r._id === key)?.task, refs: linked.find(r => r._id === key)?.refs || [] }]));
 }
 
 async function reviewEvidence(scope, decisions) {
@@ -97,14 +96,17 @@ async function context(scope, decisions) {
 	const [tasks, reviews] = await Promise.all([relatedTasks(scope, keys), reviewEvidence(scope, decisions)]);
 	const refs = decisions.map(row => {
 		const review = reviews.get(String(row._id) + '.' + row.version);
-		if (review) return review;
+		if (review) return [review];
 		// A checkpoint names a key, not a version. Never attach its references to a historical choice.
-		const linked = row.current && !row.current.state && reference.exec(tasks.get(row.key)?.ref);
-		if (linked) return { type: linked[1] === 'memory' ? 'memory' : 'notes', id: linked[2], via: 'checkpoint' };
+		if (!row.current || row.current.state) return [];
+		return tasks.get(row.key).refs.filter(value => reference.test(value)).map(value => {
+			const [type, id] = value.split(':');
+			return { type: type === 'memory' ? 'memory' : 'notes', id, via: 'checkpoint' };
+		});
 	});
 	const records = new Map();
 	await Promise.all([['notes', Note, '$text_content'], ['memory', Memory, '$content']].map(async ([type, model, field]) => {
-		const ids = refs.filter(ref => ref?.type === type).map(ref => ref.id);
+		const ids = refs.flat().filter(ref => ref.type === type).map(ref => ref.id);
 		if (!ids.length) return;
 		const docs = await model.find({ ...scope, _id: { $in: ids }, in_trash: { $ne: true } }).select({ owner: 1, updatedAt: 1, title: { $substrCP: ['$title', 0, 300] }, excerpt: { $substrCP: [field, 0, 600] } }).lean();
 		for (const doc of docs) records.set(type + ':' + doc._id, doc);
@@ -115,9 +117,9 @@ async function context(scope, decisions) {
 	const name = id => names.get(String(id)) || 'Former member';
 	const details = new Map();
 	for (const [index, row] of decisions.entries()) {
-		const ref = refs[index];
+		const ref = refs[index].find(r => records.has(r.type + ':' + r.id));
 		const doc = ref && records.get(ref.type + ':' + ref.id);
-		const source = doc && (!ref.stamp || doc.updatedAt.toISOString() === ref.stamp)
+		const source = doc && (ref.via === 'checkpoint' || doc.updatedAt.toISOString() === ref.stamp)
 			? { type: ref.type, id: String(doc._id), title: doc.title, excerpt: doc.excerpt, at: doc.updatedAt.toISOString(), author: name(doc.owner), via: ref.via } : null;
 		const { current, previous, key, version } = row;
 		details.set(row, {

@@ -42,6 +42,7 @@ test('renders a project-scoped comparison with accessible inline disclosures', (
 	assert.equal($('.st-pa-reference').length, 2);
 	assert.equal($('[data-pa-source]').attr('data-pa-source'), 'note-1');
 	assert.equal($('[data-pa-source]').attr('data-pa-source-type'), 'notes');
+	assert.equal($('[data-pa-source]').attr('data-source-at'), at);
 	assert.equal($('.st-pa-link').last().text(), 'Restore the previous build');
 	assert.equal($('.st-pa-inset').last().find('small').text(), 'Rollback test · Handoff');
 	assert.match($('.st-pa-inset').text(), /<img src=x onerror=alert\(1\)>/);

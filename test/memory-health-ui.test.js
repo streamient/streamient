@@ -30,6 +30,7 @@ test('renders the same stable issue controls for list and item updates', () => {
 	assert.equal($('[data-mh-id]').toString(), item('[data-mh-id]').toString());
 	assert.equal($('[data-mh-id]').attr('data-mh-revision'), '3');
 	assert.deepEqual($('[data-mh-source] summary').map((_, element) => $(element).text()).get(), [first.source, second.source]);
+	assert.equal($('[data-mh-record]').first().attr('data-source-at'), first.date);
 	assert.deepEqual($('blockquote').map((_, element) => $(element).text()).get(), [first.content, second.excerpt]);
 	assert.equal($('time[datetime]').length, 2);
 	assert.equal($('img, script').length, 0);

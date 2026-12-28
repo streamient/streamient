@@ -54,7 +54,7 @@ article.card.st-mh-issue(data-mh-id=issue.id data-mh-revision=issue.revision dat
 						if record.content && record.content !== record.excerpt
 							p.st-mh-copy.small.mt-2.mb-1= record.content
 						if record.type === 'memory' || record.type === 'notes'
-							button.btn.btn-sm.btn-link.px-0(type="button" data-mh-record=record.id data-mh-record-type=record.type)
+							button.btn.btn-sm.btn-link.px-0(type="button" data-mh-record=record.id data-mh-record-type=record.type data-source-at=record.date)
 								!= icon('openInNew', 'me-1')
 								span Open record
 

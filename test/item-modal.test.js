@@ -98,6 +98,21 @@ function setup(respond, globals = {}) {
 	return { element, open, click, select, run, links, requests, writes, events, errors, get hides() { return hides; } };
 }
 
+test('opening evidence checks the current project, trash and reviewed version before displaying a record', async () => {
+	for (const change of [{ project: 'other' }, { updatedAt: nextVersion }, { in_trash: true }, {}]) {
+		const modal = setup(({ path }) => {
+			if (path === '/notes/note') return { note: note('note', { project: 'selected-project', ...change }) };
+		});
+		await modal.open('notes', 'note', { evidence: { projectId: 'selected-project', at: version } });
+		if (!Object.keys(change).length) assert.equal(modal.element('rm-note-title').value, 'note');
+		else {
+			assert.match(modal.element('result-modal-loading').textContent, /source changed or moved/);
+			assert.equal(modal.element('rm-note-title').value, '');
+			assert.equal(modal.element('rm-save-btn').disabled, true);
+		}
+	}
+});
+
 test('save and delete stay disabled during canonical Markdown loading and after a failed read', async () => {
 	const content = deferred();
 	const modal = setup(({ path }) => {

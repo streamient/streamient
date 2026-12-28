@@ -97,7 +97,7 @@
 			const button = event.target.closest('button');
 			if (!button) return;
 			if (button === more || button === retry) return void load();
-			if (button.hasAttribute('data-pa-source')) return void window.openItemModal(button.dataset.paSourceType, button.dataset.paSource);
+			if (button.hasAttribute('data-pa-source')) return void window.openItemModal(button.dataset.paSourceType, button.dataset.paSource, { evidence: { projectId, at: button.dataset.sourceAt } });
 			if (!button.matches('.st-pa-toggle')) return;
 			const panel = document.getElementById(button.getAttribute('aria-controls'));
 			const expanded = panel.hidden;

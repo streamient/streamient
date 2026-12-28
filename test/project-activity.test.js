@@ -53,7 +53,7 @@ test('paid activity merges versioned decisions, verified sources and the latest 
 	await MemoryIssue.create({ ...scope, pair: 'release', records: [{ type: 'decision', id: decision._id }, { type: 'notes', id: note._id }],
 		history: [{ action: 'replace', decisionVersion: 2, versions: ['1', note.updatedAt.toISOString()] }] });
 	const checkpoint = (task_key, stage, n) => ({ ...scope, task_key, updatedAt: at(n), version: 3, snapshot: {
-		stage, title: 'Release verification', decision_keys: ['release'], next_step: task_key, references: ['memory:' + memory._id], do_not_repeat: 'internal field',
+		stage, title: 'Release verification', decision_keys: ['release'], next_step: task_key, references: ['note:' + note._id, 'memory:' + memory._id], do_not_repeat: 'internal field',
 	} });
 	await TaskCheckpoint.collection.insertMany([
 		checkpoint('build', 'milestone', 0), checkpoint('rollback', 'handoff', 3), checkpoint('done', 'completion', 4),
@@ -73,6 +73,9 @@ test('paid activity merges versioned decisions, verified sources and the latest 
 	assert.equal((await read()).events[2].supporting_record, null);
 	await MemoryIssue.deleteOne({ ...scope });
 	assert.equal((await read()).events[2].supporting_record.via, 'checkpoint');
+	assert.equal((await read()).events[2].supporting_record.type, 'notes');
+	await Note.updateOne({ _id: note._id }, { $set: { in_trash: true } });
+	assert.equal((await read()).events[2].supporting_record.type, 'memory');
 	await Memory.updateOne({ _id: memory._id }, { $set: { project: other } });
 	assert.equal((await read()).events[2].supporting_record, null);
 
