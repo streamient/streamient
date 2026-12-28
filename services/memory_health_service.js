@@ -214,9 +214,11 @@ async function scanOne(filter, req, workspace) {
 	const available = { $or: [
 		{ health_scan_started: null },
 		{ health_scan_started: { $lte: new Date(+started - 5 * minute) } },
-		{ health_scan_started: { $lte: new Date(+started - minute) }, $expr: { $gte: ['$health_last_scan', '$health_scan_started'] } },
+		{ health_scan_started: { $lte: new Date(+started - minute) }, $expr: { $or: [{ $gte: ['$health_last_scan', '$health_scan_started'] }, { $gte: ['$health_scan_failed_at', '$health_scan_started'] }] } },
 	] };
-	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: [available] }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id').lean();
+	const conditions = [available];
+	if (!req) conditions.push({ $or: [{ health_scan_failed_at: null }, { health_scan_failed_at: { $lte: new Date(+started - 5 * minute) } }] });
+	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: conditions }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id').lean();
 	if (!claimed) return null;
 	const claim = { ...activeScanTarget, host_id, _id: claimed._id, health_scan_started: started };
 	const verify = async () => {
@@ -225,14 +227,22 @@ async function scanOne(filter, req, workspace) {
 			: await Tenant.exists(workspace);
 		if (!allowed) throw error(403, 'Review access is no longer available.', 'health_forbidden');
 	};
-	const result = await scanProject({ host_id, project: String(claimed._id) }, req, async () => {
+	let result;
+	try {
+		result = await scanProject({ host_id, project: String(claimed._id) }, req, async () => {
+			await verify();
+			if (!await Project.exists(claim)) throw missing();
+		});
 		await verify();
-		if (!await Project.exists(claim)) throw missing();
-	});
-	await verify();
-	// Count only scans started in the current paid period. Automatic runs consume no manual cooldown.
-	const update = { $set: { health_last_scan: started } };
-	if (!req) update.$unset = { health_scan_started: 1 };
+	} catch (err) {
+		await Project.updateOne(claim, { $set: { health_scan_failed_at: started } }, { timestamps: false });
+		throw err;
+	}
+	// Keep deterministic results on a partial lookup, but leave initial coverage due for retry.
+	const update = { $set: { health_last_scan: started }, $unset: {} };
+	if (result.incomplete) update.$set.health_scan_failed_at = started;
+	else update.$unset.health_scan_failed_at = 1;
+	if (!req) update.$unset.health_scan_started = 1;
 	const saved = await Project.updateOne(claim, update, { timestamps: false });
 	if (!saved.matchedCount) throw missing();
 	emitToTenant(host_id, 'memory-health:changed', { project_id: String(claimed._id), lastScan: started.toISOString() });
@@ -249,8 +259,10 @@ export async function runInitialScans() {
 	let failures = 0;
 	for (const { _id, host_id, health_paid_since } of workspaces) {
 		const workspace = { ...pendingWorkspace, _id, host_id, health_paid_since: health_paid_since ?? null };
-		const due = health_paid_since ? { $or: [{ health_last_scan: null }, { health_last_scan: { $lt: health_paid_since } }] } : { health_last_scan: null };
-		const pending = { host_id, ...activeScanTarget, ...due };
+		// A deletion request may still be rejected. Skip the claim but keep active projects pending.
+		const due = [{ health_last_scan: null }, { health_scan_failed_at: { $ne: null } }];
+		if (health_paid_since) due.push({ health_last_scan: { $lt: health_paid_since } });
+		const pending = { host_id, is_active: true, $or: due };
 		try {
 			await withTenantWork(host_id, async () => {
 				if (!await Tenant.exists(workspace)) return;

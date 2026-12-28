@@ -103,8 +103,9 @@ test('initial scans use the project budget, skip AI, and retry incomplete simila
 	assert.equal(fixture.calls.length, 0);
 	assert.ok(fixture.queries.length <= 40);
 	fixture.unavailable = true;
-	await assert.rejects(scanProject(scope), /Incomplete project similarity search/);
-	assert.equal(fixture.found.length, 1);
+	const partial = await scanProject(scope);
+	assert.equal(partial.incomplete, true);
+	assert.equal(partial.created, 1);
 });
 
 test('accepts only grounded AI evidence and discards action fields and fabricated excerpts', async () => {

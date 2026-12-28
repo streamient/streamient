@@ -119,11 +119,9 @@ async function decisions(scope) {
 const id = doc => doc.type + '/' + doc._id;
 
 // Only Mongo records can be evidence. The index supplies candidate IDs and a ranking.
-async function similar(host_id, seeds, requireResults) {
+async function similar(host_id, seeds) {
 	const queries = seeds.flatMap(row => Object.keys(models).map(type => ({ type, name: (row.title + ' ' + row.text).slice(0, 300), project_id: String(row.doc.project) })));
 	const results = await searchGraphSimilarity(host_id, queries);
-	const failure = requireResults && results.find(row => row.error);
-	if (failure) throw Object.assign(new Error('Incomplete project similarity search'), { code: failure.error.httpStatus || failure.error.code || 'incomplete_similarity' });
 	const edges = [];
 	for (const [index, { result }] of results.entries()) {
 		const source = seeds[Math.floor(index / 2)];
@@ -134,7 +132,7 @@ async function similar(host_id, seeds, requireResults) {
 			edges.push({ source, type, target, close: Number.isFinite(hit.vector_distance) && hit.vector_distance <= 0.25 });
 		}
 	}
-	return edges;
+	return { edges, incomplete: results.some(row => row.error) };
 }
 
 async function scan(scope, sources, { projectScan = false, req, beforePublish } = {}) {
@@ -143,7 +141,7 @@ async function scan(scope, sources, { projectScan = false, req, beforePublish } 
 	const rows = new Map(records.map(row => [id(row.doc), row]));
 	const initial = sources.length;
 	const seeds = projectScan ? records.slice(0, 20) : records;
-	const edges = await similar(host_id, seeds, projectScan && !req);
+	const { edges, incomplete } = await similar(host_id, seeds);
 	const more = edges.map(({ type, target }) => ({ type, _id: target }));
 	if (projectScan || sources[0]?.type === 'decision') {
 		// Fill the remaining budget by recency. Fetch bodies only after selecting the IDs.
@@ -213,15 +211,15 @@ async function scan(scope, sources, { projectScan = false, req, beforePublish } 
 		const issue = await recordFinding(host_id, String(docs[0].project), docs, result);
 		if (issue) ids.push(issue);
 	}
-	return ids;
+	return { ids, incomplete };
 }
 
 export async function scanProject(scope, req, beforePublish) {
 	if (typeof scope.project !== 'string' || !/^[a-f0-9]{24}$/.test(scope.project) || !await Project.exists({ host_id: scope.host_id, _id: scope.project, is_active: true, 'deletion.requested_at': null })) throw Object.assign(new Error('Active project not found'), { status: 404 });
 	const [notes, memory, approved] = await Promise.all([load('notes', scope, 10), load('memory', scope, 10), decisions(scope)]);
 	const sources = [...notes, ...memory, ...approved];
-	const ids = await scan(scope, sources, { projectScan: true, req, beforePublish });
-	return { checked: sources.length, created: ids.length, ids };
+	const { ids, incomplete } = await scan(scope, sources, { projectScan: true, req, beforePublish });
+	return { checked: sources.length, created: ids.length, ids, incomplete };
 }
 
 export async function scanChanged(host_id, type, docs) {

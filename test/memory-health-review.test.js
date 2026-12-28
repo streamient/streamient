@@ -235,7 +235,12 @@ test('initial checks cover paid projects once per paid period even when the inde
 	assert.ok(await lastScan(second._id));
 	assert.equal(await lastScan(inactive._id), undefined);
 	assert.equal(await lastScan(deleting._id), undefined);
+	assert.equal((await state()).health_initial_done, undefined);
+	await Project.updateOne({ _id: deleting._id }, { $unset: { deletion: 1 } });
+	assert.equal(await runInitialScans(), 1);
+	assert.ok(await lastScan(deleting._id));
 	assert.equal((await state()).health_initial_done, true);
+	await Project.updateOne({ _id: deleting._id }, { is_active: false });
 	await transition('team');
 	await transition('team');
 	assert.equal(await runInitialScans(), 0);
@@ -274,4 +279,32 @@ test('initial batches rotate across paid workspaces and skip ineligible accounts
 	assert.equal(await runInitialScans(), 1);
 	assert.equal(await runInitialScans(), 0);
 	assert.deepEqual((await Project.distinct('host_id', { health_last_scan: { $ne: null } })).sort(), hosts.slice(0, 4).sort());
+});
+
+test('incomplete automatic and manual scans leave work due without blocking manual retries', integration, async (t) => {
+	const { host_id, owner } = await isolatedWorkspace(t);
+	const { _id: project } = await Project.create({ host_id, owner, name: 'Partial results' });
+	const req = { ...member, userId: owner, host_id, memberRole: 'owner', body: { project_id: String(project) } };
+	const pending = () => Tenant.exists({ host_id, health_initial_done: null });
+	await Memory.create(['Release', 'Release copy'].map((title) => ({ host_id, owner, project, title, content: 'Always rerun the release suite.' })));
+	let partial = true;
+	const search = t.mock.method(getTypesenseClient().multiSearch, 'perform', async ({ searches }) => ({
+		results: searches.map(() => partial ? { error: 'Try again later', code: 503 } : { found: 0, hits: [] }),
+	}));
+	assert.equal(await runInitialScans(), 1);
+	assert.ok(await pending());
+	assert.equal(await runInitialScans(), 0);
+	assert.equal(search.mock.callCount(), 1);
+	const manual = await runScan(req);
+	assert.equal(manual.counts.open, 1);
+	assert.equal(await runInitialScans(), 0);
+	assert.ok(await pending());
+	assert.equal(search.mock.callCount(), 2);
+	partial = false;
+	const expired = new Date(Date.now() - 360000);
+	await Project.updateOne({ _id: project }, { health_scan_failed_at: expired, health_scan_started: expired });
+	assert.equal(await runInitialScans(), 1);
+	assert.equal(await pending(), null);
+	assert.equal(await MemoryIssue.countDocuments({ host_id }), 1);
+	assert.equal(await runInitialScans(), 0);
 });

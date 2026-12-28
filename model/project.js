@@ -11,6 +11,7 @@ const projectSchema = new mongoose.Schema(
 		is_active: { type: Boolean, default: true },
 		health_scan_started: { type: Date, select: false },
 		health_last_scan: { type: Date, select: false },
+		health_scan_failed_at: { type: Date, select: false },
 		active_work: { type: mongoose.Schema.Types.Mixed, default: {} },
 		deletion: { type: mongoose.Schema.Types.Mixed, default: null },
 	},
