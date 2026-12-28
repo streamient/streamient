@@ -33,6 +33,7 @@ async function fixture(width, currency) {
 	let offer = { enabled: false };
 	let session;
 	const canResume = () => order?.state === 'pending' && session === 'open';
+	const canRetry = () => enabled && order?.state === 'pending' && session === 'missing';
 	let discount = 1000;
 	let partner;
 	page.on('pageerror', error => errors.push(error.message));
@@ -81,16 +82,19 @@ async function fixture(width, currency) {
 				const list = plan === 'pro' ? 19900 : 59900;
 				return { plan, currency, list, subtotal: entered ? list - list * discount / 10000 : list, limits: plan === 'pro' ? limits : teamLimits, code: entered, discount_bps: entered ? discount : 0 };
 			}) : [];
-			return json({ enabled: enabled && !order, order: order && { ...order, can_resume: canResume() }, quotes });
+			return json({ enabled: enabled && !order, order: order && { ...order, can_resume: canResume(), can_retry: canRetry() }, quotes });
 		}
 		if (path === '/billing/lifetime/checkout') {
 			if (checkoutConflict) return json({ error: 'Subscription checkout is pending.', code: 'lifetime_unavailable' }, 409);
-			if (order) return canResume() ? json({ url: checkoutUrl }) : json({ error: 'Checkout cannot resume.' }, 409);
+			if (order) {
+				if (canRetry()) session = 'open';
+				return canResume() ? json({ url: checkoutUrl }) : json({ error: 'Checkout unavailable.' }, 409);
+			}
 			if (!enabled) return json({ error: 'Offer is paused.' }, 409);
 			if (req.postDataJSON().quote?.discount_bps !== discount) return json({ error: 'Review the updated terms.', code: 'lifetime_quote_changed' }, 409);
-			session = 'open';
+			session = 'missing';
 			order = { ...req.postDataJSON(), state: 'pending', limits };
-			return json({ url: checkoutUrl });
+			return json({ error: 'Could not open checkout.' }, 503);
 		}
 		if (path === '/admin/lifetime') return render('admin/lifetime', { activeNav: 'lifetime' });
 		if (path === '/admin/accounts/fixture/edit') return render('admin/account_edit', { account: { _id: 'fixture', name: 'Fixture workspace', plan: 'free', lifetime_state: 'pending', owner: { name: 'Fixture Owner', email: 'owner@example.invalid' }, ...limits } });
@@ -168,15 +172,31 @@ async function fixture(width, currency) {
 		assert.equal(order, null);
 		assert.deepEqual(payload().quote, quote);
 		await press('Continue to Pro lifetime checkout');
-		await page.waitForURL(checkoutUrl);
+		await visible('Could not open checkout.');
 		assert.deepEqual(payload().quote, { ...quote, subtotal: 18905, discount_bps: 500 });
 
-		enabled = false;
 		const resume = page.locator('[data-lifetime-resume]');
+		const retry = page.getByRole('button', { name: 'Retry checkout' });
+		await press('Refresh lifetime status');
+		await retry.waitFor();
+		assert.equal(await resume.isVisible(), false);
+		assert.equal(await page.locator('[data-buy]:visible').count(), 0);
+		enabled = false;
+		await retry.click();
+		await visible('Checkout unavailable.');
+		assert.equal(await retry.isVisible(), false);
+		enabled = true;
+		await open('/settings/subscription');
+		await retry.click();
+		await page.waitForURL(checkoutUrl);
+		assert.deepEqual(payload(), { plan: 'pro', code });
+
+		enabled = false;
 		for (session of ['missing', 'processing', 'expired']) {
 			await open('/settings/subscription');
 			await visible('Checkout is pending');
 			assert.equal(await resume.isVisible(), false, session);
+			assert.equal(await retry.isVisible(), false, session);
 			assert.equal(await page.locator('[data-buy]:visible').count(), 0);
 		}
 		session = 'open';
@@ -184,7 +204,7 @@ async function fixture(width, currency) {
 		await resume.waitFor();
 		session = 'expired';
 		await press('Resume checkout');
-		await visible('Checkout cannot resume.');
+		await visible('Checkout unavailable.');
 		assert.equal(await resume.isVisible(), false);
 		session = 'open';
 		await open('/settings/subscription?lifetime=return');

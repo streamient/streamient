@@ -41,7 +41,7 @@ A pilot signup starts on Free. Confirm your email, then open **Settings > Subscr
 
 Enter an optional partner code and select **Apply partner code** to see the discount and updated price. You can apply one code per purchase. Clear the field and apply again to return to list prices. Select **Continue to checkout** for your chosen lifetime plan when you are ready to pay the one-time price.
 
-Use **Refresh lifetime status** to check a pending payment. **Resume checkout** appears only while Stripe confirms that your original checkout is open and unpaid, even after sales stop. If checkout never opened, the session expired, or payment is processing, refresh to check the status. Closing Checkout leaves your reservation in place until Streamient verifies expiry and payment status.
+Use **Refresh lifetime status** to check a pending payment. **Resume checkout** appears only while Stripe confirms that your original checkout is open and unpaid, even after sales stop. If Stripe never created a checkout, **Retry checkout** lets you try again on the same terms while sales are open and more than 30 minutes remain on your reservation. If payment is processing or the session expired, refresh to check the status. Closing Checkout leaves your reservation in place until Streamient verifies expiry and payment status.
 
 After payment verification, the workspace gets the selected plan’s features. Add your own OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys) to run AI workflows. Your provider bills you directly. Removing the last key stops those workflows. Streamient does not supply a backup key.
 

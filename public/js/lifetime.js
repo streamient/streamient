@@ -9,6 +9,7 @@
 	const alert = root.querySelector('[data-lifetime-error]');
 	const refresh = root.querySelector('[data-lifetime-refresh]');
 	const resume = root.querySelector('[data-lifetime-resume]');
+	const retry = root.querySelector('[data-lifetime-retry]');
 	const form = root.querySelector('[data-lifetime-code]');
 	const codeInput = form.elements.code;
 	const quotes = root.querySelector('[data-lifetime-quotes]');
@@ -78,6 +79,7 @@
 			for (const action of recurringActions) action.hidden = hadOrder;
 			orderLimits.hidden = !order;
 			resume.hidden = order?.state !== 'pending' || order.can_resume !== true;
+			retry.hidden = order?.state !== 'pending' || order.can_retry !== true;
 			form.hidden = !data.enabled || !canUpgrade || hadOrder;
 			root.hidden = !order && !hadOrder && form.hidden && !selectedPlan && !returned;
 			hasQuotes = false;
@@ -125,7 +127,7 @@
 			if (hadOrder || selectedPlan || returned) root.hidden = false;
 			hasQuotes = false;
 			showQuotes();
-			resume.hidden = true;
+			resume.hidden = retry.hidden = true;
 			status.textContent = 'Lifetime status could not be updated.';
 			showError(error.message);
 		} finally {
@@ -146,8 +148,8 @@
 			if (url.protocol !== 'https:') throw new Error('Checkout link unavailable.');
 			if (root.isConnected && !panel.inert) location.assign(url);
 		} catch (error) {
-			if (button === resume) {
-				resume.hidden = true;
+			if (button === resume || button === retry) {
+				button.hidden = true;
 				showError(error.message + ' Refresh your lifetime status.');
 			} else if (error.code === 'lifetime_quote_changed') {
 				busy = false;
@@ -166,6 +168,6 @@
 	});
 	codeInput.addEventListener('input', showQuotes);
 	refresh.addEventListener('click', () => load(refresh));
-	resume.addEventListener('click', () => checkout(resume, order.plan, order.code));
+	for (const button of [resume, retry]) button.addEventListener('click', () => checkout(button, order.plan, order.code));
 	load(refresh);
 })();

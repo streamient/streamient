@@ -130,12 +130,15 @@ export async function lifetimeStatus(user, code = '') {
 	const enabled = configured(ledger?.offer) && ledger.orders.length < cap && !user.lifetime_order;
 	const quotes = enabled ? ['pro', 'team'].map(plan => publicQuote(lifetimeQuote(ledger, plan, lifetimeCode(code)))) : [];
 	let can_resume = false;
+	let can_retry = false;
 	if (order?.state === 'pending' && order.customer === user.stripe_customer_id && order.currency === config.stripe.currency && order.expires_at > Date.now() / 1000) {
 		const sessions = getStripe().checkout.sessions;
-		const id = order.session_id || openCheckoutId(order, await listBillingObjects(sessions, { customer: order.customer, status: 'open' }));
+		const history = order.session_id ? [] : await listBillingObjects(sessions, { customer: order.customer });
+		const id = openCheckoutId(order, history);
 		if (id) can_resume = isOpenCheckout(order, await sessions.retrieve(id, { expand: ['line_items'] }), id);
+		else can_retry = configured(ledger.offer) && canCreateSession(order, history);
 	}
-	return { enabled, quotes, order: order ? { state: order.state, plan: order.plan, code: order.code, limits: order.limits, can_resume } : null };
+	return { enabled, quotes, order: order ? { state: order.state, plan: order.plan, code: order.code, limits: order.limits, can_resume, can_retry } : null };
 }
 
 export async function lifetimeAdmin() {
@@ -219,11 +222,11 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		const sessions = stripe.checkout.sessions;
 		if (!known && user.lifetime_order) {
 			// Never recreate a checkout after sales stop, including during Stripe lookups.
-			check(configured(ledger.offer) && !history.some(item => item.metadata?.lifetime_order === order.id));
+			check(configured(ledger.offer));
 			const current = await changePilot();
 			check(configured(current?.offer) && current.orders.some(item => item.id === order.id && item.state === 'pending' && !item.session_id));
 		}
-		check(known || order.expires_at > Date.now() / 1000 + 1800, 'Awaiting checkout verification.');
+		check(known || canCreateSession(order, history), 'Awaiting checkout verification.');
 		const checkout = known ? await sessions.retrieve(known, { expand: ['line_items'] }) : await sessions.create(sessionParams(order), { idempotencyKey: order.id });
 		check(isOpenCheckout(order, checkout, known), 'Awaiting checkout verification.');
 		if (!order.session_id) await changePilot(current => {
@@ -233,6 +236,10 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		});
 		return checkout.url;
 	} finally { await release(); }
+}
+
+function canCreateSession(order, history) {
+	return order.expires_at > Date.now() / 1000 + 1800 && !history.some(item => item.metadata?.lifetime_order === order.id);
 }
 
 function openCheckoutId(order, history) {

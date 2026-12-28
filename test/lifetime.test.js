@@ -394,6 +394,37 @@ test('stopped sales only resume an open session with the original owner and term
 	assert.equal((await lifetimeAdmin()).reserved, 1);
 });
 
+for (const enabled of [true, false]) {
+	for (const seconds of [1799, 1800, 1801]) {
+		test(`failed checkout with ${seconds}s left and sales ${enabled ? 'open' : 'stopped'}`, async t => {
+			const { buy, data, db } = await fixture(t);
+			const { create } = getStripe().checkout.sessions;
+			let now = Date.now();
+			t.mock.method(Date, 'now', () => now);
+			create.mock.mockImplementationOnce(async () => { throw new Error('create failed'); });
+			await assert.rejects(buy(), /create failed/);
+			const [order] = db.ledger.orders;
+			now = (order.expires_at - seconds) * 1000;
+			if (!enabled) await configureLifetime({ enabled: false });
+			const status = await lifetimeStatus(db.users.one);
+			const eligible = enabled && seconds === 1801;
+			assert.equal(status.order.can_retry, eligible);
+			assert.equal(status.order.can_resume, false);
+			assert.deepEqual(status.quotes, []);
+			assert.equal(create.mock.callCount(), 1);
+			if (eligible) {
+				assert.equal(await buy(), data.sessions[0].url);
+				assert.equal(create.mock.calls[1].arguments[1].idempotencyKey, order.id);
+				assert.equal(data.sessions[0].expires_at, order.expires_at);
+				assert.equal(data.sessions[0].amount_subtotal, order.subtotal);
+				assert.equal((await lifetimeStatus(db.users.one)).order.can_retry, false);
+			} else await assert.rejects(buy(), { status: 409 });
+			assert.equal(data.sessions.length, eligible ? 1 : 0);
+			assert.equal(db.ledger.orders.length, 1);
+		});
+	}
+}
+
 test('stopped sales cannot create a session for an unbound reservation', async t => {
 	const { buy, data, db } = await fixture(t);
 	const { checkout: { sessions }, customers } = getStripe();
@@ -461,6 +492,13 @@ test('lost responses reuse the session and an elapsed deadline alone cannot free
 	sessions.create = async (...args) => { await create(...args); throw new Error('lost response'); };
 	t.after(() => { sessions.create = create; });
 	await assert.rejects(buy(), /lost response/);
+	const [session] = data.sessions;
+	for (session.status of ['expired', 'complete', 'open']) {
+		const { order } = await lifetimeStatus(db.users.one);
+		assert.equal(order.can_retry, false);
+		assert.equal(order.can_resume, session.status === 'open');
+		if (session.status !== 'open') await assert.rejects(buy(), { status: 409 });
+	}
 	await configureLifetime({ enabled: false });
 	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, true);
 	assert.equal(db.ledger.orders[0].session_id, undefined);
