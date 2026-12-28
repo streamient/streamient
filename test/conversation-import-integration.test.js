@@ -130,21 +130,32 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.equal((await raw()).found, 8);
 	assert.equal(await checklist(), 0);
 
-	const decision = await changeDecision(host_id, userId, project, 'release-day', { expected_version: 1, title: 'Release Wednesday', content: 'The release date is final. Support rehearses Monday.' });
-	const proposals = ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'];
-	await t.test('only the approved release date is saved and indexed before acknowledgement', async () => {
-		const excerpts = proposals.map((text, i) => ({ message_id: 'proposal-' + i, start: 0, speaker, time, text, label: 'decision' }));
-		const { results } = await importConversationExcerpts(host, { ...input, import_id: randomUUID(), conversation_id: 'rehearsal', excerpts }, ctx);
-		assert.deepEqual(results.map(row => row.status), ['conflicted', 'saved', 'conflicted']);
-		assert.deepEqual(await Note.distinct('text_content', { host_id, project, 'conversation_source.conversation_id': 'rehearsal' }), ['Release Wednesday']);
-		await runStreamientIndexer({ Note });
-		const indexed = await documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false && tags:=conversation-decision', include_fields: 'source_id,text_content' });
-		assert.deepEqual(indexed.hits.map(hit => hit.document), [{ source_id: results[1].id, text_content: 'Release Wednesday' }]);
-		assert.deepEqual(await readDecision(host_id, project, 'release-day'), decision);
-	});
+	const friday = ['Release Wednesday', 'Release Friday', 'Thursday instead of Friday'];
+	const schedules = [
+		{ name: 'rehearsal', content: 'The release date is final. Support rehearses Monday.', proposals: ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'] },
+		{ name: 'plain', content: 'Confirmed. Moved to Friday.', proposals: friday },
+		{ name: 'bullet', content: 'Confirmed.\n- Moved to Friday.', proposals: friday },
+		{ name: 'pronoun', content: 'Confirmed. It moved to Friday.', proposals: friday },
+	];
+	for (const scenario of schedules) {
+		const { name, content, proposals } = scenario;
+		const destination = name === 'rehearsal' ? project : String((await Project.create({ host_id, owner: userId, name }))._id);
+		scenario.project = destination;
+		const decision = await changeDecision(host_id, userId, destination, 'release-day', { expected_version: destination === project ? 1 : 0, title: 'Release Wednesday', content });
+		await t.test(name + ' saves and indexes only ' + proposals[1], async () => {
+			const excerpts = proposals.map((text, i) => ({ message_id: 'proposal-' + i, start: 0, speaker, time, text, label: 'decision' }));
+			const { results } = await importConversationExcerpts(host, { ...input, project: destination, import_id: randomUUID(), conversation_id: name, excerpts }, ctx);
+			assert.deepEqual(results.map(row => row.status), ['conflicted', 'saved', 'conflicted']);
+			assert.deepEqual(await Note.distinct('text_content', { host_id, project: destination, 'conversation_source.conversation_id': name }), [proposals[1]]);
+			await runStreamientIndexer({ Note });
+			const indexed = await documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false && tags:=conversation-decision && project_id:=' + destination, include_fields: 'source_id,text_content' });
+			assert.deepEqual(indexed.hits.map(hit => hit.document), [{ source_id: results[1].id, text_content: proposals[1] }]);
+			assert.deepEqual(await readDecision(host_id, destination, 'release-day'), { ...decision, current: decision.current.toObject?.() ?? decision.current });
+		});
+	}
 
 	if (process.env.PLAYWRIGHT_MODULE) {
 		const { checkImportDialog } = await import('./conversation-import.playwright.js');
-		await t.test('desktop and mobile verify release conflicts, scoped retries, undo and pagination', browserTest => checkImportDialog(browserTest, host, project, ctx, documents, proposals));
+		await t.test('desktop and mobile verify release conflicts, scoped retries, undo and pagination', browserTest => checkImportDialog(browserTest, host, project, ctx, documents, schedules));
 	}
 });

@@ -98,8 +98,9 @@ function schedule(text, subject) {
 	// A later sentence about a different activity must not replace the date in the title.
 	if (index > 0 && subject?.dates.size && subject.terms.size && terms.size && subject.terms.isDisjointFrom(terms)) {
 		const mentioned = sentences[index].match(days) || [];
-		const rescheduled = /^(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
-		if (!rescheduled && !mentioned.some(day => subject.dates.has(day))) return subject;
+		const rescheduled = /^(?:[-+*•−]\s+)?(?:it\s+)?(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
+		if (rescheduled) return { dates, terms: subject.terms };
+		if (!mentioned.some(day => subject.dates.has(day))) return subject;
 	}
 	return { dates, terms };
 }

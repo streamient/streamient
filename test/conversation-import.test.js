@@ -138,12 +138,29 @@ test('a rehearsal date cannot replace the approved release date in the title', a
 	assert.equal(decisionConflict('Release Monday', decisions), decisions[0]);
 });
 
+const formattedChanges = ['Confirmed. Moved to Friday.', 'Confirmed.\n- Moved to Friday.', 'Confirmed. It moved to Friday.', 'Confirmed.\n− Moved to Friday.'];
+
 test('explicit changes can still supersede a dated title', () => {
-	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Moved to Friday.', 'Confirmed. Rescheduled to Friday.']) {
+	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Rescheduled to Friday.', ...formattedChanges]) {
 		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
 		assert.equal(decisionConflict('Release Friday', [decision]), undefined, content);
 		assert.equal(decisionConflict('Release Wednesday', [decision]), decision, content);
 		assert.equal(decisionConflict('Thursday instead of Friday', [decision]), decision, content);
+	}
+});
+
+test('a shared verb does not connect a separate activity to a release', () => {
+	for (const content of formattedChanges) {
+		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
+		assert.equal(decisionConflict('Support moved to Monday', [decision]), undefined, content);
+	}
+});
+
+test('a named activity keeps its own date even in a list', () => {
+	for (const content of ['Confirmed. Support moved to Friday.', 'Confirmed.\n- Support moved to Friday.']) {
+		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
+		assert.equal(decisionConflict('Release Wednesday', [decision]), undefined, content);
+		assert.equal(decisionConflict('Release Friday', [decision]), decision, content);
 	}
 });
 
