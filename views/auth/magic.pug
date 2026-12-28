@@ -15,7 +15,7 @@ block body
 		form(method="POST" action="/magic")
 			input(type="hidden" name="_csrf" value=csrf_token)
 			input(type="hidden" name="token" value=token)
-			button.btn.btn-primary.btn-sm.w-100(type="submit") Continue to dashboard
+			button.btn.btn-primary.btn-sm.w-100(type="submit") Continue
 
 block scripts
 	script(src=`/static/v-${v}/js/vendor.js` type="module")

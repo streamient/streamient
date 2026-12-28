@@ -97,7 +97,7 @@ it('signs in immediately, sends a named confirmation and verifies once by POST, 
 	assert.ok(message.html.includes('https://signup.example.invalid/verify?token=token%20%2B%2F%26%3F'));
 });
 
-it('passes the selected plan from a hosted signup link to the registration form', () => {
+it('submits the selected plan from a hosted signup link with the registration form', async () => {
 	const signup = authRoutes.stack.find(layer => layer.route?.path === '/signup' && layer.route.methods.get).route.stack[0].handle;
 	const render = pug.compileFile('views/auth/register.pug');
 	const form = (query, isHosted = true) => {
@@ -106,9 +106,20 @@ it('passes the selected plan from a hosted signup link to the registration form'
 		return load(render({ ...res.body, process: { env: { ENABLE_SIGNUP: 'true' } }, openpanel: {} }))('#signup-form');
 	};
 	const annual = form({ plan: 'team', interval: 'year' });
-	assert.equal(annual.attr('data-plan'), 'team');
-	assert.equal(annual.attr('data-interval'), 'year');
 	assert.match(annual.text(), /Team plan with annual billing/);
+	let submit, posted;
+	const signupForm = {
+		dataset: annual.data(),
+		querySelector: selector => ({ value: selector === '#name' ? name : email }),
+		addEventListener: (_, handler) => { submit = handler; },
+	};
+	runInNewContext(readFileSync(new URL('../public/js/auth.js', import.meta.url), 'utf8'), {
+		document: { addEventListener: (_, ready) => ready(), querySelector: () => null, getElementById: id => id === 'signup-form' ? signupForm : null },
+		window: { location: { assign() {} } },
+		fetch: async (url, options) => { posted = [url, options.method, JSON.parse(options.body)]; return Response.json({ redirect_to: '/dashboard' }); },
+	});
+	await submit({ preventDefault() {} });
+	assert.deepEqual(posted, ['/signup', 'POST', { name, email, plan: 'team', interval: 'year' }]);
 	assert.equal(form({ plan: 'pro' }).attr('data-interval'), 'month');
 	for (const query of [{}, { plan: 'free' }, { plan: ['pro', 'team'] }, { plan: 'team', interval: 'week' }]) {
 		assert.equal(form(query).attr('data-plan'), undefined);
@@ -118,7 +129,10 @@ it('passes the selected plan from a hosted signup link to the registration form'
 
 it('remembers the paid signup choice across browsers and resends, then consumes it once on confirmation', async t => {
 	let user;
-	t.mock.method(User, 'findOne', () => query(user));
+	t.mock.method(User.collection, 'findOne', async (_, { projection }) => {
+		assert.notEqual(projection?.signup_checkout, 0);
+		return user;
+	});
 	t.mock.method(User, 'findOneAndUpdate', (_, update) => {
 		if (update.$unset) {
 			assert.equal(update.$unset.signup_checkout, 1);
@@ -210,7 +224,10 @@ it('denies expired sessions before cleanup, deactivates only unconfirmed signups
 	await listAccessibleTenantsForUser(user._id);
 	assert.equal(lookup.mock.calls[1].arguments[0].verification_expires_at, null);
 	t.mock.method(MagicLink, 'verify', async () => ({ user: user._id, email }));
-	t.mock.method(User, 'findById', async () => user);
+	t.mock.method(User, 'findById', async (_, fields) => {
+		assert.match(fields, /\+signup_checkout/);
+		return user;
+	});
 	user.is_active = false;
 	user.verification_expires_at = now;
 	assert.equal(await verifyMagicLink('magic'), null);
