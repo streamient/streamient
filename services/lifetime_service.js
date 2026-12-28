@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import config from '../config.js';
 import mongoose from '../model/mongoose.js';
-import { LifetimePilot } from '../model/lifetime_pilot.js';
+import { LifetimePilot, lifetimePilotId } from '../model/lifetime_pilot.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
@@ -12,7 +12,7 @@ import { getStripe } from '../modules/stripe.js';
 import { escapeAdminCsvCell } from './admin_user_export_service.js';
 import { BILLING_SUBSCRIPTION_URL, ensureStripeCustomerForAccountHolder, isDeletionTrackingSubscription, listBillingObjects, matchesOwner, retireExpiredCheckout } from './billing_service.js';
 
-const pilot = 'founding-v1';
+const offerId = 'founding-v1';
 const cap = 100;
 const prices = { pro: 19900, team: 59900 };
 const defaults = { team_projects: 20, pro_ai_daily: 1000, team_ai_daily: 5000 };
@@ -63,6 +63,7 @@ export function lifetimeQuote(ledger, plan, code = '', currency = config.stripe.
 
 // No Stripe calls in retriable transactions. Lock the ledger before checking either cap.
 async function changePilot(change, initialize = false) {
+	const pilot = lifetimePilotId();
 	return mongoose.connection.transaction(async session => {
 		const ledger = await LifetimePilot.findOneAndUpdate({ _id: pilot }, { $inc: { __v: 1 } }, { session, returnDocument: 'after', upsert: initialize }).lean();
 		if (!change) return ledger;
@@ -110,7 +111,7 @@ export async function setLifetimePartner(input = {}) {
 }
 
 export async function validateLifetimeSignup(selection) {
-	const ledger = await LifetimePilot.findById(pilot).lean();
+	const ledger = await LifetimePilot.findById(lifetimePilotId()).lean();
 	lifetimeQuote(ledger, selection.plan, selection.code);
 }
 
@@ -124,15 +125,15 @@ function reviewedQuote(quote, reviewed) {
 }
 
 export async function lifetimeStatus(user, code = '') {
-	const ledger = await LifetimePilot.findById(pilot).lean();
+	const ledger = await LifetimePilot.findById(lifetimePilotId()).lean();
 	const order = ledger?.orders.find(item => item.id === user.lifetime_order && item.owner === String(user._id) && item.host_id === user.host_id);
-	const enabled = configured(ledger?.offer) && ledger.orders.length < cap && !order;
+	const enabled = configured(ledger?.offer) && ledger.orders.length < cap && !user.lifetime_order;
 	const quotes = enabled ? ['pro', 'team'].map(plan => publicQuote(lifetimeQuote(ledger, plan, lifetimeCode(code)))) : [];
 	return { enabled, quotes, order: order ? { state: order.state, plan: order.plan, code: order.code, limits: order.limits } : null };
 }
 
 export async function lifetimeAdmin() {
-	const ledger = await LifetimePilot.findById(pilot).lean();
+	const ledger = await LifetimePilot.findById(lifetimePilotId()).lean();
 	const orders = ledger?.orders || [];
 	const codes = (ledger?.codes || []).map(item => ({ ...item, used: orders.filter(order => order.code === item.code).length }));
 	return { offer: ledger?.offer || { enabled: false }, defaults, cap, reserved: orders.filter(order => !order.paid_at).length, sold: orders.filter(order => order.paid_at).length, codes };
@@ -140,7 +141,7 @@ export async function lifetimeAdmin() {
 
 export async function lifetimeCsv() {
 	const fields = ['id', 'host_id', 'created_at', 'paid_at', 'state', 'review', 'plan', 'currency', 'list', 'code', 'partner', 'discount_bps', 'subtotal', 'tax', 'total', 'refunded', 'pending_refund', 'refund_ids', 'disputed', 'lost', 'retained', 'commission_bps', 'commission', 'session_id', 'payment_intent', 'charge'];
-	const ledger = await LifetimePilot.findById(pilot).lean();
+	const ledger = await LifetimePilot.findById(lifetimePilotId()).lean();
 	const rows = (ledger?.orders || []).map(order => fields.map(field => escapeAdminCsvCell(order[field])).join(','));
 	return [fields.join(','), ...rows, ''].join('\r\n');
 }
@@ -164,7 +165,7 @@ async function reserve(user, plan, code, product, reviewed) {
 }
 
 function metadata(order) {
-	return { lifetime_order: order.id, offer: pilot, plan: order.plan, host_id: order.host_id, streamient_user_id: order.owner, tenant_id: order.tenant };
+	return { lifetime_order: order.id, offer: offerId, plan: order.plan, host_id: order.host_id, streamient_user_id: order.owner, tenant_id: order.tenant };
 }
 
 function sessionParams(order) {
@@ -181,9 +182,8 @@ function sessionParams(order) {
 export async function createLifetimeCheckout(user, { plan, code, quote } = {}, stripe) {
 	check(config.isHosted && user.is_active && user.is_verified && !user.verification_expires_at);
 	code = lifetimeCode(code);
-	const ledger = user.lifetime_order ? await changePilot() : await LifetimePilot.findById(pilot).lean();
-	check(configured(ledger?.offer));
-	let order = ledger.orders.find(item => item.id === user.lifetime_order && item.owner === String(user._id) && item.host_id === user.host_id);
+	const ledger = user.lifetime_order ? await changePilot() : await LifetimePilot.findById(lifetimePilotId()).lean();
+	let order = ledger?.orders.find(item => item.id === user.lifetime_order && item.owner === String(user._id) && item.host_id === user.host_id);
 	if (user.lifetime_order) {
 		check(order?.state === 'pending' && order.plan === plan && order.code === code && order.customer === user.stripe_customer_id && order.currency === config.stripe.currency);
 		if (quote !== undefined) reviewedQuote(order, quote);
@@ -201,8 +201,8 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		const history = await listBillingObjects(stripe.checkout.sessions, { customer });
 		const ended = new Set(subscriptions.filter(sub => ['canceled', 'incomplete_expired'].includes(sub.status)).map(sub => sub.id));
 		check(!history.some(item => item.mode === 'subscription' && (item.status === 'open' || (item.status === 'complete' && item.payment_status === 'unpaid' && !ended.has(reference(item.subscription))))), 'Subscription checkout is pending.');
-		const open = history.filter(item => item.status === 'open' && item.metadata?.offer === pilot);
-		check(open.every(item => item.metadata.lifetime_order === order?.id), 'Another checkout is pending.');
+		const open = history.filter(item => item.status === 'open' && item.metadata?.offer === offerId);
+		check(open.length <= 1 && open.every(item => order && item.metadata.lifetime_order === order.id), 'Another checkout is pending.');
 		if (!order) {
 			if (user.stripe_checkout_attempt) await retireExpiredCheckout(user, stripe, { history });
 			const currency = config.stripe.currency;
@@ -212,11 +212,21 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 			order = await reserve(user, plan, code, price.product, quote);
 		}
 		const sessions = stripe.checkout.sessions;
-		const known = order.session_id || open.find(item => item.metadata?.lifetime_order === order.id)?.id;
+		const known = order.session_id || open[0]?.id;
+		if (!known && user.lifetime_order) {
+			// Never recreate a checkout after sales stop, including during Stripe lookups.
+			check(configured(ledger.offer) && !history.some(item => item.metadata?.lifetime_order === order.id));
+			const current = await changePilot();
+			check(configured(current?.offer) && current.orders.some(item => item.id === order.id && item.state === 'pending' && !item.session_id));
+		}
 		check(known || order.expires_at > Date.now() / 1000 + 1800, 'Awaiting checkout verification.');
-		const checkout = known ? await sessions.retrieve(known) : await sessions.create(sessionParams(order), { idempotencyKey: order.id });
+		const checkout = known ? await sessions.retrieve(known, { expand: ['line_items'] }) : await sessions.create(sessionParams(order), { idempotencyKey: order.id });
 		verifySession(order, checkout);
-		check(checkout.status === 'open' && checkout.url, 'Awaiting checkout verification.');
+		check(checkout.status === 'open' && checkout.payment_status === 'unpaid' && checkout.url && checkout.expires_at === order.expires_at && checkout.expires_at > Date.now() / 1000, 'Awaiting checkout verification.');
+		if (known) {
+			verify(checkout.id === known);
+			verifyLineItem(order, checkout);
+		}
 		if (!order.session_id) await changePilot(current => {
 			const slot = current.orders.find(item => item.id === order.id);
 			check(slot?.state === 'pending' && (!slot.session_id || slot.session_id === checkout.id));
@@ -227,12 +237,17 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 }
 
 function verifyMetadata(order, object) {
-	verify(reference(object.customer) === order.customer && Object.entries(metadata(order)).every(([key, value]) => object.metadata?.[key] === value));
+	verify(object && reference(object.customer) === order.customer && Object.entries(metadata(order)).every(([key, value]) => object.metadata?.[key] === value));
 }
 
 function verifySession(order, checkout) {
 	verifyMetadata(order, checkout);
 	verify(checkout.id && (!order.session_id || checkout.id === order.session_id) && checkout.mode === 'payment' && checkout.currency === order.currency && checkout.amount_subtotal === order.subtotal);
+}
+
+function verifyLineItem(order, checkout) {
+	const item = checkout.line_items?.data?.[0];
+	verify(checkout.line_items?.has_more === false && checkout.line_items.data.length === 1 && item.quantity === 1 && item.price?.type === 'one_time' && reference(item.price.product) === order.product && item.price.unit_amount === order.subtotal && item.price.currency === order.currency && item.price.tax_behavior === 'exclusive');
 }
 
 // Stripe amounts are integral minor units. Allocate partial reversals proportionally across tax and net.
@@ -264,10 +279,9 @@ async function paymentSnapshot(stripe, order, checkout, eventType) {
 		if ((intent.status === 'canceled' || failed) && intent.amount_received === 0 && !intent.latest_charge?.paid) return { state: 'released' };
 		return null;
 	}
-	const item = checkout.line_items?.data?.[0];
 	const total = checkout.amount_total;
 	verify(checkout.status === 'complete' && checkout.payment_status === 'paid' && intent.status === 'succeeded' && intent.amount_received === total);
-	verify(checkout.line_items?.has_more === false && checkout.line_items.data.length === 1 && item.quantity === 1 && item.price?.type === 'one_time' && reference(item.price.product) === order.product && item.price.unit_amount === order.subtotal && item.price.currency === order.currency && item.price.tax_behavior === 'exclusive');
+	verifyLineItem(order, checkout);
 	verify(checkout.total_details?.amount_discount === 0 && checkout.total_details.amount_tax === total - order.subtotal && checkout.automatic_tax?.status === 'complete');
 	const charge = intent.latest_charge;
 	verify(charge?.id && (!order.charge || order.charge === charge.id) && reference(charge.payment_intent) === intent.id && reference(charge.customer) === order.customer && charge.status === 'succeeded' && charge.paid && charge.captured && charge.amount_captured === total && charge.currency === order.currency);
@@ -323,7 +337,7 @@ async function publish(order, state, session) {
 // A failed create can leave no webhook. Never release just because the local deadline passed.
 export async function releaseExpiredLifetime(id, stripe) {
 	check(config.isHosted && typeof id === 'string', 'Invalid reservation.', 400);
-	const ledger = await LifetimePilot.findById(pilot).lean();
+	const ledger = await LifetimePilot.findById(lifetimePilotId()).lean();
 	const order = ledger?.orders.find(item => item.id === id);
 	check(order?.state === 'pending' && order.currency === config.stripe.currency && order.expires_at < Date.now() / 1000, 'Reservation still pending or already settled.');
 	stripe ||= getStripe();
@@ -351,19 +365,19 @@ export async function reconcileLifetime(event, stripe) {
 	const object = event.data.object;
 	const checkoutEvent = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type);
 	const adjustment = /^(charge\.(refunded|refund\.updated|dispute\.)|refund\.)/.test(event.type);
-	if (!adjustment && !(checkoutEvent && object.mode === 'payment' && object.metadata?.offer === pilot)) return;
+	if (!adjustment && !(checkoutEvent && object.mode === 'payment' && object.metadata?.offer === offerId)) return;
 	// Use the locked snapshot before deciding that a payment has no matching reservation.
 	const ledger = await changePilot();
 	if (!ledger?.orders.length) return;
 	const chargeId = object.object === 'charge' ? object.id : reference(object.charge);
 	let id = object.metadata?.lifetime_order;
 	if (adjustment) {
-		if (!chargeId) return;
+		if (!chargeId || (object.currency && object.currency !== config.stripe.currency)) return;
 		id = ledger.orders.find(item => item.charge === chargeId)?.id;
 		if (!id && ledger.orders.some(item => !item.charge)) id = (await stripe.charges.retrieve(chargeId)).metadata?.lifetime_order;
 	}
 	const order = ledger.orders.find(item => item.id === id);
-	if (!order) return;
+	if (!order || order.currency !== config.stripe.currency) return;
 	let sessionId = checkoutEvent ? object.id : order.session_id;
 	if (!sessionId) {
 		const sessions = await listBillingObjects(stripe.checkout.sessions, { customer: order.customer });

@@ -1,6 +1,11 @@
+import config from '../config.js';
 import mongoose from './mongoose.js';
 
-// One fixed document serializes both plans, currencies and code uses. Paid slots never roll over.
+// Each hosting region shares one cap across plans. Keep the existing US ledger intact.
+export function lifetimePilotId() {
+	return config.stripe.currency === 'eur' ? 'founding-v1-eu' : 'founding-v1';
+}
+
 export const LifetimePilot = mongoose.model('LifetimePilot', new mongoose.Schema({
 	_id: String,
 	offer: mongoose.Schema.Types.Mixed,

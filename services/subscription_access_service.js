@@ -1,7 +1,7 @@
 import config from '../config.js';
 import { getSetting } from './system_settings_service.js';
 import { Project } from '../model/project.js';
-import { LifetimePilot } from '../model/lifetime_pilot.js';
+import { LifetimePilot, lifetimePilotId } from '../model/lifetime_pilot.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import mongoose from '../model/mongoose.js';
@@ -198,7 +198,7 @@ export async function requireResourceQuota(host_id, resource, session) {
 	let limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
 	if (tenant.lifetime_state === 'pending') {
 		const match = { id: tenant.lifetime_order, host_id, owner: String(tenant.owner), state: 'pending' };
-		const ledger = await LifetimePilot.findOne({ orders: { $elemMatch: match } }, { 'orders.$': 1 }).session(session).read('primary').lean();
+		const ledger = await LifetimePilot.findOne({ _id: lifetimePilotId(), orders: { $elemMatch: match } }, { 'orders.$': 1 }).session(session).read('primary').lean();
 		const reserved = ledger?.orders[0]?.limits?.['limit_' + resource];
 		if (!Number.isSafeInteger(reserved) || reserved <= 0) throw new Error('Cannot verify pending lifetime limits');
 		limit = limit ? Math.min(limit, reserved) : reserved;
