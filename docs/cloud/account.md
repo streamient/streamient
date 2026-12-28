@@ -25,6 +25,15 @@ Account owners and admins can add teammates directly from **Settings > My Team**
 
 If the mail server rejects a replacement password reset or email confirmation message, your previous link stays valid until you use it or it expires.
 
+## Sign in on mobile
+
+Choose the region that matches the address you use in your browser, then tap **Sign in**.
+
+- **United States** for `app.streamient.com`
+- **Europe** for `app.streamient.eu`
+
+The app selects **United States** the first time you open it and remembers your last server. If your team hosts Streamient, open **Advanced**, enter your server's HTTPS address, then tap **Sign in**.
+
 ## Multiple accounts
 
 One login can belong to more than one account.
