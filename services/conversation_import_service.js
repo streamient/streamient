@@ -82,11 +82,14 @@ function noteData({ project, provider }, { text, label, name, speaker, time }) {
 }
 
 const days = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b/g;
+const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?${days.source}`, 'g');
 const filler = new Set('about after before because choice date day from have instead next only over plan should that then this time today tomorrow until when will with would'.split(' '));
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
 function schedule(text) {
-	const clause = text.toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/\b(?:so|because|since|in order to)\b|[.!?;\r\n]/, 1)[0];
+	const sentences = text.toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/);
+	const clauses = sentences.map((sentence) => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0].replace(rejectedDays, ''));
+	const clause = clauses.find((part) => part.search(days) >= 0) || clauses[0];
 	const value = clause.replace(/\bfrom\s+(?:\w+|\d{4}-\d{2}-\d{2})\s+to\s+/, 'to ');
 	const dates = new Set(value.match(days) || []);
 	const terms = new Set((clause.replace(days, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
