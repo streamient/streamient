@@ -71,7 +71,7 @@ script.
 			var loginLogoLocked = !state.can_use_login_logo;
 			toggle('white-label-login-logo-locked', loginLogoLocked);
 			toggle('white-label-login-logo-plan', loginLogoLocked);
-			setDisabled('[data-white-label-file="login_logo"], [data-white-label-delete="login_logo"]', loginLogoLocked);
+			setDisabled('[data-white-label-file], [data-white-label-delete]', loginLogoLocked);
 
 			var domainLocked = !state.can_use_custom_domain;
 			toggle('white-label-domain-locked', domainLocked);

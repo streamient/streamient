@@ -162,7 +162,7 @@ describe('reusable Managani module', () => {
 		assert.equal(billing('pro', 'past_due').is_paid, true);
 		assert.equal(billing('pro', 'active').billing_account_id, 'active-host');
 		const trial = billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2100-01-01' });
-		assert.deepEqual([trial.plan, trial.is_trial, trial.is_paid], ['pro', true, false]);
+		assert.deepEqual([trial.plan, trial.is_trial, trial.is_paid], ['team', true, false]);
 		assert.equal(billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2001-01-01' }).is_trial, false);
 		assert.equal(billing('pro', 'active', false), undefined);
 		assert.equal(billing('pro', undefined), undefined);

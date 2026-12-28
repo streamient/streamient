@@ -1,6 +1,6 @@
 import config from '../config.js';
 
-export const TENANT_PLANS = ['free', 'pro'];
+export const TENANT_PLANS = ['free', 'pro', 'team'];
 
 export const TENANT_LIMIT_FIELDS = [
 	'limit_projects',
@@ -47,22 +47,25 @@ export function resolveStoredTenantLimits(tenant = {}) {
 	return normalizeTenantLimits(tenant, resolvePlanTenantLimits(tenant.plan || 'free'));
 }
 
-// Snapshot Free overrides on the first upgrade. An explicit zero otherwise looks like a paid default on cancellation.
+// Preserve overrides even when a Free override equals an intermediate paid plan's default.
 export function planTransitionUpdate(plan) {
+	if (!TENANT_PLANS.includes(plan)) throw new Error('Invalid plan');
 	const free = resolvePlanTenantLimits('free');
-	const paid = resolvePlanTenantLimits('pro');
+	const pro = resolvePlanTenantLimits('pro');
+	const team = resolvePlanTenantLimits('team');
+	const next = { free, pro, team }[plan];
 	const changes = { plan };
-	const upgrading = plan === 'pro';
-	const wasPaid = { $eq: ['$plan', 'pro'] };
 	const previous = {};
+	const wasFree = { $eq: [{ $ifNull: ['$plan', 'free'] }, 'free'] };
 	for (const field of TENANT_LIMIT_FIELDS) {
-		const current = '$' + field;
-		previous[field] = { $ifNull: [current, free[field]] };
-		const restored = { $ifNull: ['$billing_free_limits.' + field, free[field]] };
-		const changed = upgrading ? { $cond: [{ $eq: [previous[field], free[field]] }, paid[field], current] } : { $cond: [{ $eq: [current, paid[field]] }, restored, current] };
-		changes[field] = { $cond: [wasPaid, upgrading ? current : changed, upgrading ? changed : current] };
+		const priorDefault = { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
+		const current = { $ifNull: ['$' + field, priorDefault] };
+		previous[field] = current;
+		const saved = { $ifNull: ['$billing_free_limits.' + field, free[field]] };
+		const inherited = { $cond: [{ $or: [wasFree, { $eq: [saved, free[field]] }] }, next[field], saved] };
+		changes[field] = { $cond: [{ $eq: [current, priorDefault] }, inherited, current] };
 	}
-	changes.billing_free_limits = upgrading ? { $cond: [wasPaid, '$billing_free_limits', previous] } : '$$REMOVE';
+	changes.billing_free_limits = plan === 'free' ? '$$REMOVE' : { $cond: [wasFree, previous, '$billing_free_limits'] };
 	return [{ $set: changes }];
 }
 

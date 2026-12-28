@@ -179,8 +179,19 @@ export async function migrateFreeUserLimit() {
 	const oldDefaults = { limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
 	await Tenant.updateMany({ plan: 'free', ...oldDefaults }, { $set: { limit_users: 0 } }, { timestamps: false });
 	// Older upgrades changed only the plan, so the full Free tuple could survive payment.
-	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: resolvePlanTenantLimits('pro') }, { timestamps: false });
+	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: resolvePlanTenantLimits('team') }, { timestamps: false });
 	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
+}
+
+// Before three-tier billing, the stored 'pro' plan meant Unlimited.
+export async function migrateUnlimitedPlan() {
+	const key = 'billing.unlimited_to_team_v1';
+	if (await getSetting(key)) return;
+	await Tenant.updateMany({ plan: 'pro' }, [{ $set: {
+		plan: 'team',
+		limit_ai_workflows_per_day: { $cond: [{ $eq: ['$limit_ai_workflows_per_day', 0] }, resolvePlanTenantLimits('team').limit_ai_workflows_per_day, '$limit_ai_workflows_per_day'] },
+	} }], { timestamps: false, updatePipeline: true });
+	await setSetting(key, true, 'backfill', 'Moved legacy Unlimited workspaces to Team');
 }
 
 function mapAccessibleTenant(user, membership) {

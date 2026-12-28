@@ -269,16 +269,19 @@ const config = {
 	// Stripe transitions replace plan defaults and retain custom limits. 0 = unlimited.
 	plans: {
 		free: { aiDaily: parseLimitEnv(process.env.FREE_AI_DAILY_LIMIT, 25) },
-		pro: { aiDaily: 0 },
+		pro: { aiDaily: 100, month: 15, year: 150 },
+		team: { aiDaily: 300, month: 45, year: 450 },
 	},
 
 	// Defaults for new tenants and missing-field backfills. 0 = unlimited.
 	planLimits: {
 		free: { projects: 1, users: 0 },
-		pro: { projects: 0, users: 0 },
+		pro: { projects: 10, users: 3 },
+		team: { projects: 0, users: 0 },
 	},
 
 	stripe: {
+		currency: (process.env.APP_LOCATION || process.env.STREAMIENT_APP_LOCATION || 'us').toLowerCase() === 'eu' ? 'eur' : 'usd',
 		secretKey: process.env.STRIPE_SECRET_KEY || '',
 		webhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
 		proPriceId: process.env.STRIPE_PRO_PRICE_ID || '',

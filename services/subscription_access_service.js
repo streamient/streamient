@@ -1,3 +1,5 @@
+import config from '../config.js';
+import { getSetting } from './system_settings_service.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
@@ -5,7 +7,7 @@ import { Tenant } from '../modules/tenancy.js';
 import { isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id +stripe_intro_ends_at subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
+const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
 
 export function pickBillingUser(currentUser, tenantOwnerUser) {
 	return tenantOwnerUser || currentUser || null;
@@ -45,22 +47,51 @@ export function formatTrialEndsIn(user, now = new Date()) {
 	return `Trial ends in ${days} day${days === 1 ? '' : 's'}`;
 }
 
+export function isPaidPlan(plan) {
+	return plan === 'pro' || plan === 'team';
+}
+
+export async function canChoosePro({ host_id, owner }) {
+	const [projects, members] = await Promise.all([
+		Project.countDocuments({ host_id, is_active: true }),
+		TenantMember.countDocuments({ host_id, user: { $ne: owner } }),
+	]);
+	return projects <= config.planLimits.pro.projects && 1 + members <= config.planLimits.pro.users;
+}
+
+export function hasTeamFeatureAccess(user, plan, isHosted, now = new Date()) {
+	return !isHosted || plan === 'team' || (plan === 'free' && user?.subscription_status === 'trialing' && hasProductAccess(user, now));
+}
+
 export function hasProFeatureAccess(user, plan, isHosted, now = new Date()) {
-	if (!isHosted) return true;
-	if (plan === 'pro') return true;
-	if (!user) return false;
-	return user.subscription_status === 'trialing' && hasProductAccess(user, now);
+	return plan === 'pro' || hasTeamFeatureAccess(user, plan, isHosted, now);
 }
 
 // Trials temporarily lift plan defaults, without changing the owner's stored overrides.
 export function accountLimits(tenant, billingUser) {
 	const limits = resolveStoredTenantLimits(tenant || {});
 	if (tenant?.plan === 'free' && billingUser?.subscription_status === 'trialing' && hasProductAccess(billingUser)) {
+		const team = resolvePlanTenantLimits('team');
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
-			if (limits[field] === value) limits[field] = 0;
+			if (limits[field] === value) limits[field] = team[field];
 		}
 	}
 	return limits;
+}
+
+export async function paidAiLimits() {
+	const saved = await getSetting('billing.ai_daily_limits');
+	return { pro: saved?.pro ?? config.plans.pro.aiDaily, team: saved?.team ?? config.plans.team.aiDaily };
+}
+
+// Stored values different from the original plan default are workspace overrides.
+export async function workspaceAiDailyLimit(tenant, billingUser, defaults) {
+	const plan = tenant.plan || 'free';
+	const limit = resolveStoredTenantLimits(tenant).limit_ai_workflows_per_day;
+	if (limit !== config.plans[plan]?.aiDaily) return limit;
+	const effective = hasTeamFeatureAccess(billingUser, plan, true) ? 'team' : plan;
+	if (!isPaidPlan(effective)) return limit;
+	return (defaults || await paidAiLimits())[effective];
 }
 
 const UNLIMITED = { projects: 0, users: 0 };

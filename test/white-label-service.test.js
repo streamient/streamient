@@ -85,7 +85,8 @@ describe('white-label service', () => {
 		assert.equal(whiteLabelService.shouldResolveWhiteLabelHost('brand.example.com'), true);
 	});
 
-	it('allows Free accounts to upload top navigation logo but not login logo', async () => {
+	it('allows Team branding and hides saved assets on a downgrade', async () => {
+		tenant.plan = 'team';
 		const source = path.join(tempDir, 'source.png');
 		await sharp({
 			create: {
@@ -108,20 +109,20 @@ describe('white-label service', () => {
 		assert.match(settings.logo_url, /^\/white-label-assets\/host-1\/logo\//);
 		assert.equal(settings.logo.mime_type, 'image/png');
 
-		await assert.rejects(
-			() => whiteLabelService.uploadAsset('host-1', 'login_logo', {
-				filepath: source,
-				size: sourceSize,
-			}, {
-				billingUser: null,
-				isHosted: true,
-			}),
-			/login logo is available on the Unlimited plan/i,
-		);
+		for (const plan of ['free', 'pro']) {
+			tenant.plan = plan;
+			const locked = await whiteLabelService.getSettings('host-1', { isHosted: true });
+			assert.equal(locked.logo_url, '');
+			assert.ok(tenant.settings.white_label.logo.url);
+			for (const kind of ['logo', 'favicon', 'login_logo']) {
+				await assert.rejects(whiteLabelService.uploadAsset('host-1', kind, {}, { isHosted: true }), { status: 403, code: 'PLAN_LIMIT' });
+			}
+		}
+		assert.equal((await whiteLabelService.getSettings('host-1', { isHosted: false })).logo_url, settings.logo_url);
 	});
 
 	it('returns a clear error when CNAME passes but Cloudflare env is missing', async () => {
-		tenant.plan = 'pro';
+		tenant.plan = 'team';
 		tenant.settings.white_label.dns_name_custom = 'brand.example.com';
 		dns.resolveCname = async () => ['app.streamient.com.'];
 
@@ -136,7 +137,7 @@ describe('white-label service', () => {
 		);
 	});
 	it('deletes the old Cloudflare hostname when the custom domain changes and survives a delete failure', async () => {
-		tenant.plan = 'pro';
+		tenant.plan = 'team';
 		Object.assign(tenant.settings.white_label, { dns_name_custom: 'old.example.com', cloudflare_custom_hostname_id: 'cf-1', cloudflare_status: 'active' });
 		const deleted = [];
 		const settings = await whiteLabelService.updateSettings('host-1', { dns_name_custom: 'new.example.com' }, {
@@ -150,7 +151,7 @@ describe('white-label service', () => {
 	});
 
 	it('keeps the old Cloudflare hostname when the new domain is rejected as a duplicate', async () => {
-		tenant.plan = 'pro';
+		tenant.plan = 'team';
 		Object.assign(tenant.settings.white_label, { dns_name_custom: 'old.example.com', cloudflare_custom_hostname_id: 'cf-1' });
 		Tenant.findOneAndUpdate = () => ({ select: () => ({ lean: async () => { throw Object.assign(new Error('dup'), { code: 11000 }); } }) });
 		await assert.rejects(() => whiteLabelService.updateSettings('host-1', { dns_name_custom: 'taken.example.com' }, {
@@ -160,7 +161,7 @@ describe('white-label service', () => {
 	});
 
 	it('keeps the Cloudflare hostname when the custom domain is unchanged', async () => {
-		tenant.plan = 'pro';
+		tenant.plan = 'team';
 		Object.assign(tenant.settings.white_label, { dns_name_custom: 'brand.example.com', dns_verified: true, cloudflare_custom_hostname_id: 'cf-1', cloudflare_status: 'active' });
 		await whiteLabelService.updateSettings('host-1', { dns_name_custom: 'https://Brand.Example.com/' }, {
 			isHosted: true,

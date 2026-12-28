@@ -1,10 +1,10 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { accountLimits } from '../services/subscription_access_service.js';
+import { accountLimits, hasTeamFeatureAccess, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { SystemSetting } from '../model/system_setting.js';
 import mongoose from '../model/mongoose.js';
-import { Tenant, backfillTenantLimits, migrateFreeUserLimit } from '../modules/tenancy.js';
+import { Tenant, backfillTenantLimits, migrateFreeUserLimit, migrateUnlimitedPlan } from '../modules/tenancy.js';
 import {
 	normalizeTenantLimit,
 	normalizeTenantLimits,
@@ -20,16 +20,21 @@ describe('stored tenant limits', () => {
 			limit_ai_workflows_per_day: 25,
 		});
 		assert.deepEqual(resolvePlanTenantLimits('pro'), {
+			limit_projects: 10,
+			limit_users: 3,
+			limit_ai_workflows_per_day: 100,
+		});
+		assert.deepEqual(resolvePlanTenantLimits('team'), {
 			limit_projects: 0,
 			limit_users: 0,
-			limit_ai_workflows_per_day: 0,
+			limit_ai_workflows_per_day: 300,
 		});
 	});
 
 	it('lifts defaults only while a trial is active and retains custom limits', () => {
 		const tenant = { plan: 'free', limit_users: 8 };
 		const owner = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 60000) };
-		assert.deepEqual(accountLimits(tenant, owner), { limit_projects: 0, limit_users: 8, limit_ai_workflows_per_day: 0 });
+		assert.deepEqual(accountLimits(tenant, owner), { limit_projects: 0, limit_users: 8, limit_ai_workflows_per_day: 300 });
 		owner.trial_ends_at = new Date(0);
 		assert.deepEqual(accountLimits(tenant, owner), resolveStoredTenantLimits(tenant));
 		assert.deepEqual(accountLimits(tenant, { subscription_status: 'active' }), resolveStoredTenantLimits(tenant));
@@ -44,11 +49,40 @@ describe('stored tenant limits', () => {
 		await migrateFreeUserLimit();
 		assert.equal(migrate.mock.callCount(), 2);
 		assert.deepEqual(migrate.mock.calls[1].arguments.slice(0, 2), [
-			{ plan: 'pro', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25, billing_free_limits: null }, { $set: resolvePlanTenantLimits('pro') },
+			{ plan: 'pro', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25, billing_free_limits: null }, { $set: resolvePlanTenantLimits('team') },
 		]);
 		assert.deepEqual(migrate.mock.calls[0].arguments.slice(0, 2), [
 			{ plan: 'free', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 }, { $set: { limit_users: 0 } },
 		]);
+	});
+
+	it('moves legacy Unlimited accounts only once, before new Pro accounts can be created', async (t) => {
+		let marker;
+		t.mock.method(SystemSetting, 'findOne', async () => marker);
+		t.mock.method(SystemSetting, 'findOneAndUpdate', async (_, update) => { marker = update.$set; });
+		const migrate = t.mock.method(Tenant, 'updateMany', async () => ({}));
+		await migrateUnlimitedPlan();
+		await migrateUnlimitedPlan();
+		assert.equal(migrate.mock.callCount(), 1);
+		const [filter, update] = migrate.mock.calls[0].arguments;
+		assert.deepEqual(filter, { plan: 'pro' });
+		assert.equal(update[0].$set.plan, 'team');
+		assert.equal(update[0].$set.limit_projects, undefined);
+	});
+
+	it('shares paid AI defaults with current accounts and trials, preserving per-workspace overrides', async () => {
+		const defaults = { pro: 130, team: 400 };
+		const trial = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 60000) };
+		assert.equal(await workspaceAiDailyLimit({ plan: 'pro', limit_ai_workflows_per_day: 100 }, null, defaults), 130);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'team' }, null, defaults), 400);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'free' }, trial, defaults), 400);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'free' }, null, defaults), 25);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'team', limit_ai_workflows_per_day: 0 }, null, defaults), 0);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'pro', limit_ai_workflows_per_day: 30 }, null, defaults), 30);
+		assert.equal(hasTeamFeatureAccess(null, 'pro', true), false);
+		assert.equal(hasTeamFeatureAccess(trial, 'free', true), true);
+		assert.equal(hasTeamFeatureAccess(null, 'team', true), true);
+		assert.equal(hasTeamFeatureAccess(null, 'free', false), true);
 	});
 
 	it('accepts whole numbers including zero and rejects invalid values', () => {
@@ -87,9 +121,9 @@ describe('stored tenant limits', () => {
 		assert.equal(free.limit_projects, 1);
 		assert.equal(free.limit_users, 0);
 		assert.equal(free.limit_ai_workflows_per_day, 25);
-		assert.equal(pro.limit_projects, 0);
-		assert.equal(pro.limit_users, 0);
-		assert.equal(pro.limit_ai_workflows_per_day, 0);
+		assert.equal(pro.limit_projects, 10);
+		assert.equal(pro.limit_users, 3);
+		assert.equal(pro.limit_ai_workflows_per_day, 100);
 	});
 });
 
@@ -108,7 +142,7 @@ describe('tenant limit backfill', () => {
 		};
 		assert.deepEqual(await backfillTenantLimits(), { migrated: 6 });
 		assert.deepEqual(await backfillTenantLimits(), { migrated: 0 });
-		assert.equal(calls.length, 12);
+		assert.equal(calls.length, 18);
 		for (const call of calls) {
 			const field = Object.keys(call.update.$set)[0];
 			assert.deepEqual(call.filter[field], { $exists: false });

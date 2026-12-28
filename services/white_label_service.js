@@ -7,10 +7,11 @@ import { fileTypeFromFile } from 'file-type';
 import sharp from 'sharp';
 
 import config, { isHostedHostname } from '../config.js';
+import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import { createHostname, deleteHostname, getHostnameStatus, isCloudflareConfigured } from '../modules/cloudflare_api.js';
 import { createLogger } from '../modules/logger.js';
-import { hasProFeatureAccess } from './subscription_access_service.js';
+import { hasTeamFeatureAccess } from './subscription_access_service.js';
 
 const log = createLogger('white-label');
 
@@ -20,7 +21,6 @@ const ASSET_CONFIG = {
 	logo: {
 		field: 'logo',
 		label: 'Top navigation logo',
-		proOnly: false,
 		width: 260,
 		height: 48,
 		fit: 'inside',
@@ -28,7 +28,6 @@ const ASSET_CONFIG = {
 	favicon: {
 		field: 'favicon',
 		label: 'Favicon',
-		proOnly: false,
 		width: 64,
 		height: 64,
 		fit: 'contain',
@@ -36,7 +35,6 @@ const ASSET_CONFIG = {
 	login_logo: {
 		field: 'login_logo',
 		label: 'Login logo',
-		proOnly: true,
 		width: 500,
 		height: 120,
 		fit: 'inside',
@@ -150,18 +148,14 @@ export function normalizeCustomDomain(value, options = {}) {
 	return ascii;
 }
 
-function canUseProFeature(billingUser, plan, isHosted) {
-	return hasProFeatureAccess(billingUser, plan || 'free', isHosted);
-}
-
-function assertProFeatureAccess(billingUser, plan, isHosted, message) {
-	if (canUseProFeature(billingUser, plan, isHosted)) return;
+function assertTeamFeatureAccess(billingUser, plan, isHosted, message) {
+	if (hasTeamFeatureAccess(billingUser, plan, isHosted)) return;
 	throw createHttpError(403, message, 'PLAN_LIMIT');
 }
 
 export function serializeWhiteLabelSettings(tenantOrSettings, options = {}) {
-	const settings = tenantOrSettings?.settings?.white_label || tenantOrSettings?.white_label || tenantOrSettings || {};
-	const canUsePro = Boolean(options.canUsePro);
+	const canUseTeam = Boolean(options.canUseTeam);
+	const settings = canUseTeam ? tenantOrSettings?.settings?.white_label || tenantOrSettings?.white_label || tenantOrSettings || {} : {};
 	const cloudflareConfigured = isCloudflareConfigured();
 	return {
 		logo: normalizeAsset(settings.logo),
@@ -180,8 +174,8 @@ export function serializeWhiteLabelSettings(tenantOrSettings, options = {}) {
 		last_error: settings.last_error || '',
 		cname_target: getCnameTarget(),
 		cloudflare_configured: cloudflareConfigured,
-		can_use_custom_domain: canUsePro,
-		can_use_login_logo: canUsePro,
+		can_use_custom_domain: canUseTeam,
+		can_use_login_logo: canUseTeam,
 	};
 }
 
@@ -199,14 +193,8 @@ export async function getSettings(hostId, { billingUser = null, isHosted = false
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.white_label').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
 	return serializeWhiteLabelSettings(tenant, {
-		canUsePro: canUseProFeature(billingUser, tenant.plan || 'free', isHosted),
+		canUseTeam: hasTeamFeatureAccess(billingUser, tenant.plan || 'free', isHosted),
 	});
-}
-
-export async function getPublicSettingsForHost(hostId) {
-	const tenant = await Tenant.findOne({ host_id: hostId }).select('settings.white_label').lean();
-	if (!tenant) return serializePublicWhiteLabel({});
-	return serializePublicWhiteLabel(tenant);
 }
 
 export async function updateSettings(hostId, payload = {}, { billingUser = null, isHosted = false, deleteHostnameFn = deleteHostname } = {}) {
@@ -215,7 +203,7 @@ export async function updateSettings(hostId, payload = {}, { billingUser = null,
 
 	const updates = {};
 	if (Object.hasOwn(payload, 'dns_name_custom')) {
-		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
+		assertTeamFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Team plan');
 		const domain = normalizeCustomDomain(payload.dns_name_custom, { allowEmpty: true });
 		const current = tenant.settings?.white_label || {};
 		if (domain !== (current.dns_name_custom || '')) {
@@ -243,7 +231,7 @@ export async function updateSettings(hostId, payload = {}, { billingUser = null,
 		// Delete the old Cloudflare hostname only after the new domain is saved, so a rejected change keeps it working.
 		if (staleHostnameId) await deleteHostnameFn(staleHostnameId).catch((err) => log.error({ err, host_id: hostId }, 'Failed to delete Cloudflare custom hostname'));
 		return serializeWhiteLabelSettings(updated, {
-			canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+			canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 		});
 	} catch (err) {
 		if (err?.code === 11000) {
@@ -258,9 +246,7 @@ async function assertAssetUploadAllowed(hostId, kind, billingUser, isHosted) {
 	if (!assetConfig) throw createHttpError(404, 'White-label asset type not found', 'ASSET_KIND_NOT_FOUND');
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
-	if (assetConfig.proOnly) {
-		assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, `${assetConfig.label} is available on the Unlimited plan`);
-	}
+	assertTeamFeatureAccess(billingUser, tenant.plan || 'free', isHosted, `${assetConfig.label} is available on the Team plan`);
 	return tenant;
 }
 
@@ -325,7 +311,7 @@ export async function uploadAsset(hostId, kind, file, { billingUser = null, isHo
 	).select('plan settings.white_label').lean();
 
 	return serializeWhiteLabelSettings(updated, {
-		canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+		canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 	});
 }
 
@@ -339,7 +325,7 @@ export async function deleteAsset(hostId, kind, { billingUser = null, isHosted =
 		{ new: true },
 	).select('plan settings.white_label').lean();
 	return serializeWhiteLabelSettings(updated, {
-		canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+		canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 	});
 }
 
@@ -383,7 +369,7 @@ async function updateDomainStatus(hostId, updates) {
 export async function verifyDomain(hostId, { billingUser = null, isHosted = false } = {}) {
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.white_label').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
-	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
+	assertTeamFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Team plan');
 
 	const domain = normalizeCustomDomain(tenant.settings?.white_label?.dns_name_custom, { allowEmpty: false });
 	const dnsResult = await verifyCname(domain);
@@ -397,7 +383,7 @@ export async function verifyDomain(hostId, { billingUser = null, isHosted = fals
 		const err = createHttpError(400, `CNAME must point to ${dnsResult.target}`, 'CNAME_NOT_VERIFIED');
 		err.details = { expected: dnsResult.target, records: dnsResult.records };
 		err.settings = serializeWhiteLabelSettings(updated, {
-			canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+			canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 		});
 		throw err;
 	}
@@ -410,7 +396,7 @@ export async function verifyDomain(hostId, { billingUser = null, isHosted = fals
 		});
 		const err = createHttpError(400, 'Cloudflare custom hostname provisioning is not configured', 'CLOUDFLARE_NOT_CONFIGURED');
 		err.settings = serializeWhiteLabelSettings(updated, {
-			canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+			canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 		});
 		throw err;
 	}
@@ -428,14 +414,14 @@ export async function verifyDomain(hostId, { billingUser = null, isHosted = fals
 		...statusPayload,
 	});
 	return serializeWhiteLabelSettings(updated, {
-		canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+		canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 	});
 }
 
 export async function refreshDomain(hostId, { billingUser = null, isHosted = false } = {}) {
 	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.white_label').lean();
 	if (!tenant) throw createHttpError(404, 'Account not found', 'TENANT_NOT_FOUND');
-	assertProFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Unlimited plan');
+	assertTeamFeatureAccess(billingUser, tenant.plan || 'free', isHosted, 'Custom domains are available on the Team plan');
 
 	const customHostnameId = tenant.settings?.white_label?.cloudflare_custom_hostname_id || '';
 	if (!customHostnameId) {
@@ -450,7 +436,7 @@ export async function refreshDomain(hostId, { billingUser = null, isHosted = fal
 		...cloudflareStatusPayload(result),
 	});
 	return serializeWhiteLabelSettings(updated, {
-		canUsePro: canUseProFeature(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
+		canUseTeam: hasTeamFeatureAccess(billingUser, updated?.plan || tenant.plan || 'free', isHosted),
 	});
 }
 
@@ -479,12 +465,15 @@ export function shouldResolveWhiteLabelHost(hostname) {
 
 export async function findTenantByCustomDomain(hostname) {
 	const domain = normalizeCustomDomain(hostname, { allowEmpty: false, allowPlatformHost: true });
-	return Tenant.findOne({
+	const tenant = await Tenant.findOne({
 		is_active: { $ne: false },
 		'settings.white_label.dns_name_custom': domain,
 		'settings.white_label.dns_verified': true,
 		'settings.white_label.ssl_ready': true,
-	}).select('name host_id settings.white_label').lean();
+	}).select('name host_id owner plan settings.white_label').lean();
+	if (!tenant || !config.isHosted || tenant.plan === 'team') return tenant;
+	const owner = tenant.plan === 'free' && tenant.owner ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').lean() : null;
+	return hasTeamFeatureAccess(owner, tenant.plan, true) ? tenant : null;
 }
 
 export async function resolveWhiteLabelRequest(req, res, next) {

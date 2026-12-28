@@ -53,7 +53,7 @@ async function streamBlobResponse(res, blob, hostId, mimeType) {
 
 export async function requireObsidianAccess(req, res, next) {
 	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
-	if (!hasProFeatureAccess(req.billingUser, tenant?.plan || 'free', req.isHosted)) return res.status(403).json({ error: 'Obsidian Sync requires Streamient Unlimited', code: 'pro_required' });
+	if (!hasProFeatureAccess(req.billingUser, tenant?.plan || 'free', req.isHosted)) return res.status(403).json({ error: 'Obsidian sync requires Pro or Team.', code: 'pro_required' });
 	if (!config.obsidian.enabled) return res.status(403).json({ error: 'Obsidian Sync is disabled', code: 'feature_disabled' });
 	if (!config.obsidian.encryptionKey) return res.status(503).json({ error: 'Obsidian Sync encryption is not configured', code: 'encryption_key_missing' });
 	next();

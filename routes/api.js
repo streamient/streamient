@@ -270,7 +270,7 @@ async function requireGitSyncAccess(req, res, next) {
 	const plan = tenant?.plan || 'free';
 	const enabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
 	if (!enabled) {
-		return res.status(403).json({ error: 'Git Sync is available on the Unlimited plan' });
+		return res.status(403).json({ error: 'Git sync requires Pro or Team.' });
 	}
 	next();
 }
@@ -1955,7 +1955,7 @@ router.post('/tokens', async (req, res) => {
 		if (scope !== undefined) {
 			if (scope !== 'knowledge:read') return res.status(400).json({ error: 'Unknown token scope' });
 			const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
-			if (!tenant || !hasProFeatureAccess(req.billingUser, tenant.plan, req.isHosted)) return res.status(403).json({ error: 'Scoped access tokens require Unlimited.' });
+			if (!tenant || !hasProFeatureAccess(req.billingUser, tenant.plan, req.isHosted)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.' });
 		}
 
 		const user = await queryForSave(User.findById(req.userId));

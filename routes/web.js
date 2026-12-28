@@ -6,10 +6,10 @@ import { listProjects, getProject, getProjectCounts, getProjectDeleteState } fro
 import { listGitRepos } from '../services/git_sync_service.js';
 import { listConnections as listObsidianConnections } from '../services/obsidian_sync_service.js';
 import { hasManagedSubscription } from '../services/billing_service.js';
-import { accountLimits, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
+import { accountLimits, canChoosePro, hasTeamFeatureAccess, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
 import { serializeWhiteLabelSettings } from '../services/white_label_service.js';
 import { getCustomCode } from '../services/custom_code_service.js';
-import { isTenantLimitReached } from '../modules/tenant_limits.js';
+import { isTenantLimitReached, resolvePlanTenantLimits, TENANT_PLANS } from '../modules/tenant_limits.js';
 import managani from '../modules/managani.js';
 import { managaniPages } from '../modules/managani_pages.js';
 import config from '../config.js';
@@ -116,7 +116,7 @@ router.use(async (req, res, next) => {
 		res.locals.user = fixtures.user;
 		res.locals.billing_user = null;
 		res.locals.projects = fixtures.projects;
-		res.locals.plan = 'pro';
+		res.locals.plan = 'team';
 		res.locals.member_role = 'viewer';
 		res.locals.can_manage_team = false;
 		res.locals.can_manage_restricted_settings = false;
@@ -179,7 +179,8 @@ router.use(async (req, res, next) => {
 	res.locals.email_view_enabled = true;
 	res.locals.git_sync_enabled = proOnlyFeatureEnabled;
 	res.locals.scoped_tokens_enabled = proOnlyFeatureEnabled;
-	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUsePro: proOnlyFeatureEnabled });
+	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUseTeam: hasTeamFeatureAccess(billingUser, plan, is_hosted) });
+	res.locals.stored_ai_limit = tenant?.limit_ai_workflows_per_day;
 	res.locals.account_limits = is_hosted
 		? accountLimits(tenant, billingUser)
 		: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 };
@@ -238,9 +239,21 @@ router.get('/settings/typesense', requireRestrictedSettingsAccess, (req, res) =>
 router.get('/settings/usage', (req, res) => renderUsageSettings(req, res, 'settings/usage'));
 router.get('/settings/export', requireRestrictedSettingsAccess, (req, res) => res.render('settings/export', { title: 'Export' }));
 router.get('/settings/activity-logs', requireRestrictedSettingsAccess, (req, res) => res.render('settings/activity_logs', { title: 'Activity Logs' }));
+async function renderSubscription(req, res, view) {
+	const { billing_user, plan, account_limits, can_upgrade } = res.locals;
+	const [defaults, can_choose_pro] = await Promise.all([
+		paidAiLimits(),
+		can_upgrade && canChoosePro({ host_id: req.host_id, owner: req.userId }),
+	]);
+	const plan_limits = Object.fromEntries(TENANT_PLANS.map(key => [key, resolvePlanTenantLimits(key)]));
+	for (const key of Object.keys(defaults)) plan_limits[key].limit_ai_workflows_per_day = defaults[key];
+	account_limits.limit_ai_workflows_per_day = await workspaceAiDailyLimit({ plan, limit_ai_workflows_per_day: res.locals.stored_ai_limit ?? config.plans[plan].aiDaily }, billing_user, defaults);
+	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, plan_prices: config.plans, billing_currency: config.stripe.currency });
+}
+
 router.get('/settings/subscription', (req, res) => {
 	if (!req.isHosted) return res.redirect('/settings/profile');
-	res.render('settings/subscription', { title: 'Subscription' });
+	return renderSubscription(req, res, 'settings/subscription');
 });
 
 // ---- Ajax section partials (SPA navigation) ----
@@ -272,7 +285,7 @@ router.get('/ajax/section/settings/export', requireRestrictedSettingsAccess, (re
 router.get('/ajax/section/settings/activity-logs', requireRestrictedSettingsAccess, (req, res) => res.render('ajax/section/settings/activity_logs', { title: 'Activity Logs' }));
 router.get('/ajax/section/settings/subscription', (req, res) => {
 	if (!req.isHosted) return res.status(403).send('<div class="alert alert-warning mb-0">Subscriptions are managed on the hosted edition.</div>');
-	res.render('ajax/section/settings/subscription', { title: 'Subscription' });
+	return renderSubscription(req, res, 'ajax/section/settings/subscription');
 });
 
 // ---- Ajax partials ----
