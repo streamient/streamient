@@ -32,7 +32,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 async function sendTrialEmail(user, sendEmail, onRejection) {
 	const endDate = new Date(user.trial_ends_at).toLocaleDateString();
 	try {
-		const result = await sendEmail(user.email, user.name, endDate);
+		const result = await sendEmail(user.email, user.name, endDate, user.hosted_trial?.plan === 'pro' ? 'Pro' : 'Team');
 		if (!wasEmailAccepted(result)) {
 			const deliveryConfirmedFailed = result?.accepted?.length === 0 || (!result?.accepted && result?.rejected?.length > 0);
 			throw Object.assign(new Error('Trial email acceptance was not confirmed'), { deliveryConfirmedFailed });

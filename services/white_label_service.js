@@ -11,7 +11,7 @@ import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import { createHostname, deleteHostname, getHostnameStatus, isCloudflareConfigured } from '../modules/cloudflare_api.js';
 import { createLogger } from '../modules/logger.js';
-import { hasTeamFeatureAccess } from './subscription_access_service.js';
+import { hasTeamFeatureAccess, TRIAL_ACCESS_FIELDS } from './subscription_access_service.js';
 
 const log = createLogger('white-label');
 
@@ -472,7 +472,7 @@ export async function findTenantByCustomDomain(hostname) {
 		'settings.white_label.ssl_ready': true,
 	}).select('name host_id owner plan settings.white_label').lean();
 	if (!tenant || !config.isHosted || tenant.plan === 'team') return tenant;
-	const owner = tenant.plan === 'free' && tenant.owner ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').lean() : null;
+	const owner = tenant.plan === 'free' && tenant.owner ? await User.findById(tenant.owner).select(TRIAL_ACCESS_FIELDS).lean() : null;
 	return hasTeamFeatureAccess(owner, tenant.plan, true) ? tenant : null;
 }
 

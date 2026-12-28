@@ -2,7 +2,7 @@ import { requireActiveProject, acquireProjectWrite } from './project_service.js'
 import { isDeepStrictEqual } from 'node:util';
 import { execFile } from 'node:child_process';
 import { removeLinksForItem } from './graph_service.js';
-import { hasProFeatureAccess } from './subscription_access_service.js';
+import { hasProFeatureAccess, TRIAL_ACCESS_FIELDS } from './subscription_access_service.js';
 import { Tenant, acquireTenantWork } from '../modules/tenancy.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1290,7 +1290,7 @@ export async function runScheduledSync() {
 		try {
 			if (config.isHosted) {
 				if (!access.has(repo.host_id)) {
-					const tenant = await Tenant.findOne({ host_id: repo.host_id, is_active: true, 'deletion.requested_at': null }).select('owner plan').populate('owner', 'subscription_status trial_source trial_ends_at').lean();
+					const tenant = await Tenant.findOne({ host_id: repo.host_id, is_active: true, 'deletion.requested_at': null }).select('owner plan').populate('owner', TRIAL_ACCESS_FIELDS).lean();
 					access.set(repo.host_id, tenant && hasProFeatureAccess(tenant.owner, tenant.plan, true, now));
 				}
 				if (!access.get(repo.host_id)) continue;

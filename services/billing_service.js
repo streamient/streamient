@@ -94,18 +94,6 @@ export async function getSubscriptionCancellationPortalStatus(options = {}) {
 
 export const BILLING_SUBSCRIPTION_URL = `${config.appUrl.replace(/\/$/, '')}/settings/subscription`;
 
-/**
- * Build the no-card 7-day Team trial fields. Applied via the in-app
- * "Start Team trial" action (POST /billing/trial), not at signup.
- */
-export function buildHostedTrialFields(now = new Date(), trialDays = config.stripe.trialDays) {
-    return {
-        subscription_status: 'trialing',
-        trial_source: 'no_card',
-        trial_ends_at: new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000),
-    };
-}
-
 function stripeId(reference) {
 	return typeof reference === 'string' ? reference : reference?.id;
 }
@@ -334,6 +322,12 @@ function buildCheckoutApplyUpdate(subscription, stripeCustomerId = undefined) {
 		{
 			$set: {
 				...buildSubscriptionUserUpdate(subscription, stripeCustomerId),
+				// Legacy Team trials only have these dates in the Stripe status fields.
+				hosted_trial: { $ifNull: ['$hosted_trial', { $cond: [
+					{ $eq: ['$trial_source', 'no_card'] },
+					{ plan: 'team', ends_at: '$trial_ends_at' },
+					'$$REMOVE',
+				] }] },
 				stripe_checkout_attempt: '$$REMOVE',
 				stripe_subscription_event_at: {
 					$cond: [

@@ -119,11 +119,9 @@ html(lang="en")
 										!= icon('creditCard', 'me-1')
 										span= trial_ends_text || 'Trial'
 								else if trial_available
-									form.me-3.mb-0(action="/billing/trial" method="post")
-										input(type="hidden" name="_csrf" value=csrf_token)
-										button.btn.btn-warning.btn-sm(type="submit")
-											!= icon('creditCard', 'me-1')
-											span Start 7-day Team trial
+									a.btn.btn-warning.btn-sm.me-3(href="/settings/subscription")
+										!= icon('creditCard', 'me-1')
+										span Try Pro or Team
 								else if can_upgrade
 									a.btn.btn-outline-warning.btn-sm.me-3(href="/settings/subscription")
 										!= icon('creditCard', 'me-1')

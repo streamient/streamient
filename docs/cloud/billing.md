@@ -1,6 +1,6 @@
 ---
 title: Streamient Cloud Pricing and Billing
-description: "Compare Streamient Free, Pro, and Team plans. Check workspace limits, start a seven-day Team trial, and manage payments and invoices in Stripe."
+description: "Compare Streamient Free, Pro, and Team plans. Check workspace limits, start a seven-day Pro or Team trial, and manage payments and invoices in Stripe."
 ---
 
 # Streamient Cloud Pricing and Billing
@@ -23,18 +23,18 @@ Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
 ## Choose a plan at signup
 
-[Start on Free](https://app.streamient.com/signup) or choose a paid plan and billing interval below.
+[Start on Free](https://app.streamient.com/signup) or choose a seven-day Pro or Team trial and your preferred billing interval below.
 
 | Plan | Monthly | Annual |
 |---|---|---|
 | Pro | [Pro monthly](https://app.streamient.com/signup?plan=pro&interval=month) | [Pro annual](https://app.streamient.com/signup?plan=pro&interval=year) |
 | Team | [Team monthly](https://app.streamient.com/signup?plan=team&interval=month) | [Team annual](https://app.streamient.com/signup?plan=team&interval=year) |
 
-Confirm your email within 24 hours. If you chose Pro or Team, Stripe Checkout opens with your selection. Your workspace stays Free until Stripe confirms payment. If you close checkout, you can upgrade later in **Settings > Subscription**.
+Confirm your email within 24 hours to start the trial. Streamient saves your billing interval for **Settings > Subscription** if you decide to subscribe.
 
 ## Daily AI limits
 
-Everyone in your workspace shares the daily allowance for Streamient’s built-in AI. The allowance resets at midnight UTC. Team trials use the Team allowance. The API returns `AI_DAILY_LIMIT` when you reach the cap.
+Everyone in your workspace shares the daily allowance for Streamient’s built-in AI. The allowance resets at midnight UTC. Pro and Team trials use the allowance for the selected plan. The API returns `AI_DAILY_LIMIT` when you reach the cap.
 
 **Use your own API key for unlimited workflows on every plan, including Free.** Add an OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys). You can use it even after you reach the daily limit. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
 
@@ -44,11 +44,11 @@ In **Admin > Settings > AI limits**, enter the daily Pro and Team allowances. Sa
 
 Open **Admin > Accounts > Edit** to review usage for the current UTC month. One workflow can make several model calls. The report separates workspace keys from Streamient keys. Provider charges appear in USD when available. For other calls, Streamient estimates costs from the model’s rates and reported token counts. Calls with insufficient data appear under **Cost unavailable**. The report excludes customer-paid API calls from Streamient spend.
 
-## Team trial
+## Seven-day trials
 
-[Confirm your email](./account) to keep your Free workspace active. If your workspace is eligible, the owner can select **Start 7-day Team trial** under **Settings > Subscription**. Each workspace can try Team once without a credit card.
+[Confirm your email](./account), then open **Settings > Subscription** and select **Start 7-day Pro trial** or **Start 7-day Team trial**. An eligible workspace can start one trial. Only the owner can start it, and no card is required. To choose Pro, your workspace must have at most 10 active projects and 3 members, including the owner.
 
-Streamient sends reminders 3 days and about 24 hours before the trial ends. Your workspace returns to Free automatically if you let the trial expire. Your saved data stays in place.
+Streamient sends reminders 3 days and about 24 hours before the trial ends. Your workspace returns to Free automatically if you let the trial expire. Your projects, data, and members stay in place. Streamient charges you only if you choose a paid plan and complete checkout.
 
 ## Upgrade and manage payments
 

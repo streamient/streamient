@@ -7,15 +7,14 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { generateSecret, verifySync, generateURI } from 'otplib';
-import { queryForSave } from '../model/mongoose.js';
+import mongoose, { queryForSave } from '../model/mongoose.js';
 import { User, compareUserPassword, toSafeUser } from '../model/user.js';
 import { applyTenantContextToSession, initializeSessionTenant } from '../modules/tenancy.js';
 import { ensureCollections } from '../modules/typesense.js';
 import { generateSocketToken, generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
-import { buildHostedTrialFields } from '../services/billing_service.js';
-import { checkoutSelection } from '../services/subscription_access_service.js';
+import { checkoutSelection, startHostedTrial } from '../services/subscription_access_service.js';
 import { sendMagicLink, isMagicLinkValid, verifyMagicLink } from '../services/magic_link_service.js';
 import * as passkeyService from '../services/passkey_service.js';
 import { provisionSignupAccount, initializeSignupBilling } from '../services/account_provisioning_service.js';
@@ -74,9 +73,6 @@ router.post('/api/v1/account/deletion', csrfProtection, async (req, res) => {
 	} catch (error) { return res.status(error.status || 503).json({ error: error.status ? error.message : 'Unable to request account deletion. Please try again.', code: error.code || 'deletion_unavailable' }); }
 });
 
-
-// Re-exported for backward compatibility (now defined in billing_service.js).
-export { buildHostedTrialFields };
 
 async function hydrateSessionForUser(req, user, preferredTenantId = null, preferredHostId = null) {
 	if (req.session.signupExpiresAt) await regenerateSession(req);
@@ -175,6 +171,12 @@ router.post('/signup', signupLimiter, async (req, res) => {
 		}
 
 		const signupCheckout = req.isHosted ? checkoutSelection(req.body) : undefined;
+		if (signupCheckout && req.session?.signupExpiresAt && req.session.userId && !req.session.impersonating) {
+			const result = await User.updateOne({
+				_id: req.session.userId, email, is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() },
+			}, { $set: { signup_checkout: signupCheckout } });
+			if (result.matchedCount) return res.json({ redirect_to: '/dashboard' });
+		}
 		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout });
 		prepareSignupSearch(tenant);
 		await regenerateSession(req);
@@ -214,7 +216,7 @@ router.post('/api/v1/signup/resend', requireAuth, async (req, res) => {
 async function findConfirmation(token) {
 	const match = /^([a-f0-9]{24})\.[a-f0-9]{64}$/.exec(token);
 	if (!match) return PendingSignup.findOne({ token, expires_at: { $gt: new Date() } });
-	const user = await User.findOne({ _id: match[1], is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() } }).select('+verification_token +signup_checkout').lean();
+	const user = await User.findOne({ _id: match[1], is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() } }).select('+verification_token').lean();
 	if (!user?.verification_token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(confirmationToken(user)))) return null;
 	return user;
 }
@@ -238,36 +240,41 @@ router.post('/verify', async (req, res) => {
 		const pending = await findConfirmation(token);
 		if (!pending) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
 
-		const existing = pending.verification_token ? pending : await User.findOne({ email: pending.email }, 'verification_expires_at +signup_checkout').lean();
-		let user;
+		const existing = pending.verification_token ? pending : await User.findOne({ email: pending.email }, 'verification_expires_at').lean();
 		if (existing) {
 			if (!existing.verification_expires_at) return res.redirect('/login?already_verified=true');
 			const filter = { _id: existing._id, email: pending.email, is_active: true, verification_expires_at: { $gt: new Date() } };
 			if (pending.verification_token) filter.verification_token = pending.verification_token;
-			user = await confirmSignup(filter);
-			if (!user) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
-		} else {
-			const account = await provisionSignupAccount(pending);
-			prepareSignupSearch(account.tenant);
-			user = account.user;
+			const confirmed = await confirmSignup(filter, req.isHosted);
+			if (!confirmed) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial));
 		}
-		res.redirect(await completeSignup(req, user, existing?.signup_checkout));
+		const account = await provisionSignupAccount(pending);
+		prepareSignupSearch(account.tenant);
+		res.redirect(await completeSignup(req, account.user));
 	} catch (err) {
 		log.error({ err }, 'Verification error');
 		res.render('auth/verify', { error: 'Verification failed. Please sign in with a magic link.' });
 	}
 });
 
-async function confirmSignup(filter) {
-	const user = await User.findOneAndUpdate({ ...filter, is_verified: false }, {
-		$set: { is_verified: true, is_active: true },
-		$unset: { verification_token: 1, verification_expires_at: 1, verification_sent_at: 1, verification_deactivated: 1, signup_checkout: 1 },
-	}, { new: true }).lean();
-	if (user) await disconnectMemberSockets(user.host_id, user._id).catch((err) => log.warn({ err }, 'Signup socket disconnect failed'));
-	return user;
+async function confirmSignup(filter, isHosted) {
+	const confirm = async (session) => {
+		const unset = { verification_token: 1, verification_expires_at: 1, verification_sent_at: 1, verification_deactivated: 1, signup_checkout: 1 };
+		const verified = { is_verified: true, is_active: true };
+		// Only the verification write can consume the latest selection.
+		const user = await User.findOneAndUpdate({ ...filter, is_verified: false }, { $set: verified, $unset: unset }, { returnDocument: 'before', session }).select('+signup_checkout').lean();
+		if (!user) return null;
+		const trial = user.signup_checkout && await startHostedTrial({ host_id: user.host_id, owner: user._id, selection: user.signup_checkout, isHosted }, session);
+		for (const key of Object.keys(unset)) delete user[key];
+		return { user: Object.assign(user, verified), trial };
+	};
+	const confirmed = isHosted ? await mongoose.connection.transaction(confirm) : await confirm();
+	if (confirmed) await disconnectMemberSockets(confirmed.user.host_id, confirmed.user._id).catch((err) => log.warn({ err }, 'Signup socket disconnect failed'));
+	return confirmed;
 }
 
-async function completeSignup(req, user, selection) {
+async function completeSignup(req, user, trial) {
 	const tenant = { _id: user.tenant, host_id: user.host_id };
 	await regenerateSession(req);
 	await hydrateSessionForUser(req, user, tenant._id.toString(), tenant.host_id);
@@ -287,8 +294,11 @@ async function completeSignup(req, user, selection) {
 		}
 	}
 	sendWelcomeEmail(user.email, user.name).catch((err) => log.warn({ err }, 'Welcome email failed'));
-	const checkout = selection && req.isHosted && req.session.host_id === tenant.host_id && checkoutSelection(selection);
-	return checkout ? `/billing/checkout?plan=${checkout.plan}&interval=${checkout.interval}` : '/dashboard';
+	if (trial && req.session.host_id === tenant.host_id) {
+		if (trial === 'started') return '/dashboard?trial=started';
+		if (trial === 'oversized') return '/settings/subscription?trial=oversized';
+	}
+	return '/dashboard';
 }
 
 // ---- Login ----
@@ -589,9 +599,9 @@ router.post('/magic', async (req, res) => {
 		const user = await verifyMagicLink(token);
 		if (!user) return res.render('auth/magic', { error: 'Invalid or expired magic link' });
 		if (user.verification_expires_at) {
-			const confirmed = await confirmSignup({ _id: user._id, email: user.email, verification_expires_at: user.verification_expires_at, $or: [{ is_active: true }, { verification_deactivated: true }] });
+			const confirmed = await confirmSignup({ _id: user._id, email: user.email, verification_expires_at: user.verification_expires_at, $or: [{ is_active: true }, { verification_deactivated: true }] }, req.isHosted);
 			if (!confirmed) return res.render('auth/magic', { error: 'This account changed. Request another magic link.' });
-			return res.redirect(await completeSignup(req, confirmed, user.signup_checkout));
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial));
 		}
 
 		const tenantContext = await hydrateSessionForUser(req, user);

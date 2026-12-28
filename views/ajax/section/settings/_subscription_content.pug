@@ -8,7 +8,7 @@ h2.h4.mb-5 Subscription
 .card.mb-5
 	.card-body
 		- const status = billing_user && billing_user.subscription_status
-		h3.h5.card-title= is_trialing ? 'Team trial' : planNames[plan] || 'Free'
+		h3.h5.card-title= is_trialing ? planNames[trial_plan || 'team'] + ' trial' : planNames[plan] || 'Free'
 		if has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
 			.alert.alert-warning.mb-3 Check your payment details to keep your paid features.
 		else if is_trialing
@@ -31,10 +31,7 @@ h2.h4.mb-5 Subscription
 			a.btn.btn-outline-primary.btn-sm(href="/billing/portal") Manage subscription
 		else if canSelectPlan
 			if trial_available
-				form.mb-0(action="/billing/trial" method="post")
-					input(type="hidden" name="_csrf" value=csrf_token)
-					button.btn.btn-outline-primary.btn-sm(type="submit") Start 7-day Team trial
-					.form-text Try Team once per workspace without a credit card.
+				p.mb-0 Try Pro or Team for 7 days without a card. Each workspace gets one trial.
 		else
 			p.mb-0 Contact support to change your plan.
 
@@ -93,6 +90,8 @@ h2.h4.mb-5 Subscription
 		p.small.text-muted.mt-3.mb-0#subscription-ai-limits Your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
 		if canSelectPlan
 			hr.my-4
+			if trial_oversized
+				p.alert.alert-warning Your Pro trial did not start because your workspace exceeds a Pro limit. You can choose Team below.
 			.row.g-4
 				each key in ['pro', 'team']
 					.col-md-6
@@ -100,8 +99,14 @@ h2.h4.mb-5 Subscription
 						if key === 'pro' && !can_choose_pro
 							p.text-muted.small.mb-0 To choose Pro, your workspace must have at most 3 members (including the owner) and 10 projects.
 						else
+							if trial_available
+								form.mb-3(action="/billing/trial" method="post")
+									input(type="hidden" name="_csrf" value=csrf_token)
+									button.btn.btn-primary.btn-sm(type="submit" name="plan" value=key)= `Start 7-day ${planNames[key]} trial`
 							.d-grid.d-sm-flex.flex-wrap.gap-2
-								a.btn.btn-outline-primary.btn-sm(href=`/billing/checkout?plan=${key}&interval=month`)= `Choose ${planNames[key]} monthly`
-								a.btn.btn-outline-primary.btn-sm(href=`/billing/checkout?plan=${key}&interval=year`)= `Choose ${planNames[key]} annually`
+								- const preference = billing_user && (is_trialing || billing_user.subscription_status === 'trial_expired') && billing_user.hosted_trial
+								each interval in preference && preference.plan === key && preference.interval === 'year' ? ['year', 'month'] : ['month', 'year']
+									- const preferred = preference && preference.plan === key && preference.interval === interval
+									a.btn.btn-sm(class=preferred ? 'btn-primary' : 'btn-outline-primary' href=`/billing/checkout?plan=${key}&interval=${interval}`)= `Subscribe to ${planNames[key]} ${interval === 'year' ? 'annually' : 'monthly'}`
 
 include _account_deletion

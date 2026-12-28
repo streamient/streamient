@@ -23,6 +23,7 @@ export function toSafeUser(user) {
 	delete obj.totp_secret;
 	delete obj.verification_token;
 	delete obj.signup_checkout;
+	delete obj.hosted_trial;
 	delete obj.password_reset_token;
 	delete obj.password_reset_expires;
 	delete obj.stripe_customer_id;
@@ -85,6 +86,11 @@ const userSchema = new mongoose.Schema(
 		},
 		trial_source: { type: String, enum: ['no_card', 'stripe', null], default: null },
 		trial_ends_at: { type: Date },
+		hosted_trial: { type: new mongoose.Schema({
+			plan: { type: String, enum: ['pro', 'team'] },
+			interval: { type: String, enum: ['month', 'year'] },
+			ends_at: Date,
+		}, { _id: false }) },
 		trial_reminder_3d_sent_at: { type: Date },
 		trial_reminder_24h_sent_at: { type: Date },
 		trial_locked_at: { type: Date },

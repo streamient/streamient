@@ -60,7 +60,9 @@ curl https://your-instance.com/api/v1/notes \
 ```
 :::
 
-Personal tokens stay valid until revoked. On Pro, Team, an active Team trial, or a self-hosted installation, select **Read knowledge in this workspace only** to restrict a token. When creating a token through `POST /api/v1/tokens`, supply `"scope": "knowledge:read"` with the name. Omit the scope for standard access.
+Personal tokens stay valid until revoked. On Pro, Team, an active Pro or Team trial, or a self-hosted installation, select **Read knowledge in this workspace only** to restrict a token. When creating a token through `POST /api/v1/tokens`, supply `"scope": "knowledge:read"` with the name. Omit the scope for standard access.
+
+If a hosted workspace returns to Free, its scoped tokens stay saved and stop working until the workspace has Pro or Team access again.
 
 The read-only token can list, search and read knowledge in the workspace where you created it, including stored emails. It cannot edit content, manage settings or create other tokens. Returning to Free pauses scoped tokens until you upgrade again. They keep their original restrictions.
 

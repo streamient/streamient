@@ -3,11 +3,13 @@ import { getSetting } from './system_settings_service.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
+import mongoose from '../model/mongoose.js';
 import { Tenant } from '../modules/tenancy.js';
 import { TENANT_LIMIT_OVERRIDES, TENANT_PLANS, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
+export const TRIAL_ACCESS_FIELDS = 'subscription_status trial_source trial_ends_at hosted_trial';
+const BILLING_USER_FIELDS = `+stripe_customer_id +stripe_subscription_id ${TRIAL_ACCESS_FIELDS} trial_locked_at host_id tenant email name is_verified is_active verification_expires_at`;
 
 export function pickBillingUser(currentUser, tenantOwnerUser) {
 	return tenantOwnerUser || currentUser || null;
@@ -55,30 +57,84 @@ export function checkoutSelection({ plan, interval = 'month' } = {}) {
 	if (isPaidPlan(plan) && ['month', 'year'].includes(interval)) return { plan, interval };
 }
 
-export async function canChoosePro({ host_id, owner }) {
-	const [projects, members] = await Promise.all([
-		Project.countDocuments({ host_id, is_active: true }),
-		TenantMember.countDocuments({ host_id, user: { $ne: owner } }),
-	]);
-	return projects <= config.planLimits.pro.projects && 1 + members <= config.planLimits.pro.users;
+export async function canChoosePro({ host_id, owner }, session) {
+	const projects = Project.countDocuments({ host_id, is_active: true });
+	const members = TenantMember.countDocuments({ host_id, user: { $ne: owner } });
+	const [projectCount, memberCount] = session
+		? [await projects.session(session).read('primary'), await members.session(session).read('primary')]
+		: await Promise.all([projects, members]);
+	return projectCount <= config.planLimits.pro.projects && 1 + memberCount <= config.planLimits.pro.users;
+}
+
+export function buildHostedTrialFields(now = new Date()) {
+	return {
+		subscription_status: 'trialing',
+		trial_source: 'no_card',
+		trial_ends_at: new Date(now.getTime() + 7 * DAY_MS),
+	};
+}
+
+const unusedTrial = {
+	subscription_status: { $in: ['incomplete', null] },
+	stripe_subscription_id: null,
+	trial_ends_at: null,
+	trial_locked_at: null,
+	trial_source: { $ne: 'no_card' },
+	hosted_trial: null,
+};
+
+export function canStartHostedTrial(user) {
+	return user?.is_active && user.is_verified && !user.verification_expires_at
+		&& (!user.subscription_status || user.subscription_status === 'incomplete')
+		&& !user.stripe_subscription_id && !user.trial_ends_at && !user.trial_locked_at
+		&& user.trial_source !== 'no_card' && !user.hosted_trial;
+}
+
+export async function startHostedTrial({ host_id, owner, selection, isHosted }, session) {
+	const choice = checkoutSelection(selection || undefined);
+	if (!isHosted || !choice) return 'unavailable';
+	if (!session) return mongoose.connection.transaction(tx => startHostedTrial({ host_id, owner, selection: choice, isHosted }, tx));
+
+	// Project and member creation write the same tenant before checking quotas.
+	const tenant = await Tenant.findOneAndUpdate({ host_id, owner, plan: 'free', is_active: true, 'deletion.requested_at': null }, { $inc: { __v: 1 } }, { session, returnDocument: 'after' }).select('owner').lean();
+	if (!tenant) return 'unavailable';
+	if (choice.plan === 'pro' && !await canChoosePro({ host_id, owner }, session)) return 'oversized';
+
+	const trial = buildHostedTrialFields();
+	const result = await User.updateOne({ _id: owner, host_id, is_verified: true, is_active: true, verification_expires_at: null, ...unusedTrial }, {
+		$set: {
+			...trial,
+			hosted_trial: { ...choice, ends_at: trial.trial_ends_at },
+			trial_reminder_3d_sent_at: null,
+			trial_reminder_24h_sent_at: null,
+		},
+	}, { session });
+	return result.matchedCount ? 'started' : 'unavailable';
+}
+
+export function effectiveHostedPlan(user, plan, now = new Date()) {
+	if (plan !== 'free' || user?.subscription_status !== 'trialing' || !hasProductAccess(user, now)) return plan;
+	return user.trial_source === 'no_card' && user.hosted_trial?.plan === 'pro' ? 'pro' : 'team';
 }
 
 export function hasTeamFeatureAccess(user, plan, isHosted, now = new Date()) {
-	return !isHosted || plan === 'team' || (plan === 'free' && user?.subscription_status === 'trialing' && hasProductAccess(user, now));
+	return !isHosted || effectiveHostedPlan(user, plan, now) === 'team';
 }
 
 export function hasProFeatureAccess(user, plan, isHosted, now = new Date()) {
-	return plan === 'pro' || hasTeamFeatureAccess(user, plan, isHosted, now);
+	return !isHosted || isPaidPlan(effectiveHostedPlan(user, plan, now));
 }
 
 // Trials temporarily lift plan defaults, without changing the owner's stored overrides.
 export function accountLimits(tenant, billingUser) {
 	const limits = resolveStoredTenantLimits(tenant || {});
-	if (tenant?.plan === 'free' && billingUser?.subscription_status === 'trialing' && hasProductAccess(billingUser)) {
-		const team = resolvePlanTenantLimits('team');
+	const plan = tenant?.plan || 'free';
+	const effective = effectiveHostedPlan(billingUser, plan);
+	if (tenant && effective !== plan) {
+		const trial = resolvePlanTenantLimits(effective);
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
 			if (tenant[TENANT_LIMIT_OVERRIDES[field]]) continue;
-			if (limits[field] === value) limits[field] = team[field];
+			if (limits[field] === value) limits[field] = trial[field];
 		}
 	}
 	return limits;
@@ -107,7 +163,7 @@ export async function workspaceAiDailyLimit(tenant, billingUser, defaults) {
 	const plan = tenant.plan || 'free';
 	const limit = resolveStoredTenantLimits(tenant).limit_ai_workflows_per_day;
 	if (tenant.ai_limit_override || limit !== config.plans[plan]?.aiDaily) return limit;
-	const effective = hasTeamFeatureAccess(billingUser, plan, true) ? 'team' : plan;
+	const effective = effectiveHostedPlan(billingUser, plan);
 	if (!isPaidPlan(effective)) return limit;
 	return (defaults || await paidAiLimits())[effective];
 }
@@ -132,7 +188,7 @@ export async function requireResourceQuota(host_id, resource, session) {
 	if (!session || !['projects', 'users'].includes(resource)) throw new Error('A transaction and valid resource are required for quota checks');
 	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true }).lean();
 	if (!tenant) throw new Error('Tenant not found');
-	const billingUser = tenant.plan === 'free' && tenant.owner && resource === 'projects' ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').session(session).read('primary').lean() : null;
+	const billingUser = tenant.plan === 'free' && tenant.owner ? await User.findById(tenant.owner).select(TRIAL_ACCESS_FIELDS).session(session).read('primary').lean() : null;
 	const limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
 	if (!limit) return;
 	const count = resource === 'projects'

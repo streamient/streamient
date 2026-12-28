@@ -30,7 +30,7 @@ When your administrator enables Managani, Streamient reports which feature and s
 
 Focusing or changing an eligible field reports its feature and section. The event excludes field values. Passwords, files, and credential fields, including newly generated API tokens, are excluded from field tracking. If the widget is still unavailable after 30 seconds, Streamient discards its pending events.
 
-On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Team trial is reported as a trial with Team access. Self-hosted installations omit hosted billing status.
+On hosted accounts, Streamient signs the billing details for the workspace you are using. An active trial is reported with its selected plan. Self-hosted installations omit hosted billing status.
 
 ## Security
 
@@ -95,7 +95,7 @@ To create a token:
 2. Click Create
 3. Copy the generated token — it is shown only once
 
-On Pro, Team, an active Team trial, or a self-hosted installation, choose **Read knowledge in this workspace only** for integrations that only need to read and search your library. See [API authentication](/api/authentication) for details.
+On Pro, Team, an active Pro or Team trial, or a self-hosted installation, choose **Read knowledge in this workspace only** for integrations that only need to read and search your library. See [API authentication](/api/authentication) for details.
 
 Existing tokens are listed with their names and creation dates. You can revoke any token at any time.
 

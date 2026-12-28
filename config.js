@@ -287,7 +287,6 @@ const config = {
 		proPriceId: process.env.STRIPE_PRO_PRICE_ID || '',
 		freePriceId: process.env.STRIPE_FREE_PRICE_ID || '',
 		portalConfigId: process.env.STRIPE_PORTAL_CONFIG_ID || '',
-		trialDays: parseInt(process.env.STRIPE_TRIAL_DAYS, 10) || 7,
 	},
 
 	openpanel: {

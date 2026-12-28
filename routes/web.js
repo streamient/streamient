@@ -6,7 +6,7 @@ import { listProjects, getProject, getProjectCounts, getProjectDeleteState } fro
 import { listGitRepos } from '../services/git_sync_service.js';
 import { listConnections as listObsidianConnections } from '../services/obsidian_sync_service.js';
 import { hasManagedSubscription } from '../services/billing_service.js';
-import { accountLimits, canChoosePro, hasTeamFeatureAccess, hostedPlanLimits, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
+import { accountLimits, canChoosePro, canStartHostedTrial, effectiveHostedPlan, hasTeamFeatureAccess, hostedPlanLimits, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProFeatureAccess } from '../services/subscription_access_service.js';
 import { serializeWhiteLabelSettings } from '../services/white_label_service.js';
 import { getCustomCode } from '../services/custom_code_service.js';
 import { isTenantLimitReached } from '../modules/tenant_limits.js';
@@ -196,12 +196,14 @@ router.use(async (req, res, next) => {
 	res.locals.impersonating = req.session.impersonating || false;
 	res.locals.impersonatingName = req.session.impersonatingName || '';
 	res.locals.is_hosted = is_hosted;
-	res.locals.is_trialing = is_hosted && billingUser?.subscription_status === 'trialing' && billingUser?.trial_source === 'no_card' && hasProductAccess(billingUser);
+	const effectivePlan = is_hosted ? effectiveHostedPlan(billingUser, plan) : plan;
+	res.locals.is_trialing = effectivePlan !== plan && billingUser?.trial_source === 'no_card';
+	res.locals.trial_plan = res.locals.is_trialing ? effectivePlan : null;
 	res.locals.trial_ends_text = res.locals.is_trialing ? formatTrialEndsIn(billingUser) : '';
 	res.locals.can_manage_billing = is_hosted && req.memberRole === 'owner' && !res.locals.impersonating && !user?.verification_expires_at && String(billingUser?._id) === String(req.userId);
 	res.locals.has_managed_subscription = hasManagedSubscription(billingUser);
 	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !res.locals.has_managed_subscription;
-	res.locals.trial_available = res.locals.can_upgrade && (billingUser?.subscription_status || 'incomplete') === 'incomplete' && !billingUser?.trial_ends_at && !billingUser?.stripe_subscription_id;
+	res.locals.trial_available = res.locals.can_upgrade && canStartHostedTrial(billingUser);
 	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/');
 	res.locals.custom_footer_code = customFooterCode;
 	res.locals.managani_pages = managaniPages;
@@ -247,7 +249,7 @@ async function renderSubscription(req, res, view) {
 	]);
 	const plan_limits = hostedPlanLimits(defaults);
 	account_limits.limit_ai_workflows_per_day = await workspaceAiDailyLimit(res.locals.ai_limit_settings || { plan }, billing_user, defaults);
-	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, plan_prices: config.plans, billing_currency: config.stripe.currency });
+	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, trial_oversized: can_upgrade && !can_choose_pro && req.query.trial === 'oversized', plan_prices: config.plans, billing_currency: config.stripe.currency });
 }
 
 router.get('/settings/subscription', (req, res) => {

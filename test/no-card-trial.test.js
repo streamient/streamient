@@ -6,17 +6,16 @@ import { readFileSync } from 'node:fs';
 import { Cron } from 'croner';
 
 import config from '../config.js';
-import { buildHostedTrialFields } from '../routes/auth.js';
 import { BILLING_SUBSCRIPTION_URL, buildCheckoutSessionParams, buildPortalSessionParams, buildStripeCustomerParams, buildSubscriptionUserUpdate, createCheckoutSession, ensureStripeCustomerForAccountHolder } from '../services/billing_service.js';
 import { formatSignupNotificationDate } from '../services/email_service.js';
 import { runEmailRetentionCleanup, runTrialLifecycle } from '../modules/scheduler.js';
 import { deleteTenantData, getTenantTypesenseCollectionNames } from '../services/account_cleanup_service.js';
-import { formatTrialEndsIn, hasProductAccess, hasProFeatureAccess, pickBillingUser } from '../services/subscription_access_service.js';
+import { buildHostedTrialFields, formatTrialEndsIn, hasProductAccess, hasProFeatureAccess, pickBillingUser } from '../services/subscription_access_service.js';
 
 describe('no-card trial signup and billing helpers', () => {
-	it('builds hosted no-card trial fields from configured trial days', () => {
+	it('builds seven-day hosted no-card trial fields', () => {
 		const now = new Date('2026-01-01T00:00:00.000Z');
-		const fields = buildHostedTrialFields(now, 7);
+		const fields = buildHostedTrialFields(now);
 
 		assert.equal(fields.subscription_status, 'trialing');
 		assert.equal(fields.trial_source, 'no_card');
@@ -253,6 +252,7 @@ describe('no-card trial scheduler lifecycle', () => {
 			email: 'three@example.com',
 			name: 'Three',
 			trial_ends_at: new Date(now.getTime() + 2.5 * 24 * 60 * 60 * 1000),
+			hosted_trial: { plan: 'pro' },
 		};
 		const twentyFourHourUser = {
 			_id: 'user-24h',
@@ -287,8 +287,8 @@ describe('no-card trial scheduler lifecycle', () => {
 		const summary = await runTrialLifecycle({
 			now,
 			userModel,
-			send3DayEmail: async (email) => { threeDayEmails.push(email); return { accepted: [email] }; },
-			send24HourEmail: async (email) => { twentyFourHourEmails.push(email); return { accepted: [email] }; },
+			send3DayEmail: async (email, _name, _date, plan) => { assert.equal(plan, 'Pro'); threeDayEmails.push(email); return { accepted: [email] }; },
+			send24HourEmail: async (email, _name, _date, plan) => { assert.equal(plan, 'Team'); twentyFourHourEmails.push(email); return { accepted: [email] }; },
 			sendExpiredEmail: async (email) => { expiredEmails.push(email); return { accepted: [email] }; },
 		});
 

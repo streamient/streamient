@@ -60,10 +60,10 @@ test('subscription settings distinguish stale status, current plan, role and ver
 	const render = pug.compileFile('views/ajax/section/settings/_subscription_content.pug');
 	const plan_limits = Object.fromEntries(['free', 'pro', 'team'].map(plan => [plan, resolvePlanTenantLimits(plan)]));
 	const data = { billing_user: { subscription_status: 'active' }, user: {}, plan: 'free', account_limits: plan_limits.free, can_upgrade: true, can_manage_billing: true, can_choose_pro: true, billing_currency: 'usd', plan_limits, plan_prices: config.plans };
-	assert.match(render(data), /Choose Pro monthly/);
+	assert.match(render(data), /Subscribe to Pro monthly/);
 	const returning = render({ ...data, billing_user: { subscription_status: 'canceled', stripe_subscription_id: 'sub_old', stripe_intro_ends_at: 100 } });
 	assert.doesNotMatch(returning, /\$49|first 3 years/);
-	assert.match(returning, /Choose Team annually/);
+	assert.match(returning, /Subscribe to Team annually/);
 	assert.doesNotMatch(render({ ...data, can_manage_billing: false }), /billing\/(checkout|portal)/);
 	assert.doesNotMatch(render({ ...data, user: { verification_expires_at: new Date() } }), /billing\/(checkout|portal)/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true }), /billing\/portal/);

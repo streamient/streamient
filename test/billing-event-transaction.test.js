@@ -6,11 +6,14 @@ import { test } from 'node:test';
 import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { User } from '../model/user.js';
+import { Project } from '../model/project.js';
+import { TenantMember } from '../model/tenant_member.js';
 import { Tenant, migrateFreeUserLimit, migrateUnlimitedPlan } from '../modules/tenancy.js';
 import { planTransitionUpdate, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
-import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
+import { requireResourceQuota, startHostedTrial, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { updateAdminAccount } from '../services/admin_account_service.js';
-import { applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
+import { applyCheckoutSubscriptionPlan, applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
+import { runTrialLifecycle } from '../modules/scheduler.js';
 
 async function runTransaction(callback) {
 	const session = await mongoose.connection.startSession();
@@ -20,6 +23,78 @@ async function runTransaction(callback) {
 		await session.endSession();
 	}
 }
+
+test('hosted trial grants, limits, expiry, and paid conversion share the real MongoDB state', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	const uri = new URL(process.env.MONGO_URI);
+	assert.equal(uri.hostname, '127.0.0.1');
+	const dbName = `streamient_billing_test_${crypto.randomUUID().replaceAll('-', '')}`;
+	await mongoose.connect(uri.href, { ...config.mongoOptions, dbName });
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	await Promise.all([User.init(), Tenant.init(), Project.init(), TenantMember.init()]);
+
+	async function workspace(name, fields = {}) {
+		const owner = new mongoose.Types.ObjectId();
+		const tenant = await Tenant.create({ owner, host_id: name, name, plan: 'free' });
+		await User.create({ _id: owner, email: `${name}@example.invalid`, name, password: 'integration-only', is_verified: true, is_active: true, host_id: name, tenant: tenant._id, ...fields });
+		return tenant;
+	}
+	const pro = await workspace('pro-trial');
+	const start = (tenant, plan, isHosted = true) => startHostedTrial({ host_id: tenant.host_id, owner: tenant.owner, selection: { plan, interval: 'year' }, isHosted });
+	assert.equal(await start(pro, 'pro', false), 'unavailable');
+	await TenantMember.create([pro.owner, ...Array.from({ length: 3 }, () => new mongoose.Types.ObjectId())].map(user => ({ host_id: pro.host_id, tenant: pro._id, user })));
+	assert.equal(await start(pro, 'pro'), 'oversized');
+	await TenantMember.deleteOne({ host_id: pro.host_id, user: { $ne: pro.owner } });
+	const attempts = await Promise.all(Array.from({ length: 4 }, () => start(pro, 'pro')));
+	assert.equal(attempts.filter(result => result === 'started').length, 1);
+	assert.equal(await start(pro, 'team'), 'unavailable');
+	const trial = await User.findById(pro.owner).lean();
+	assert.equal(trial.hosted_trial.plan, 'pro');
+	assert.equal(trial.hosted_trial.interval, 'year');
+	assert.equal(+trial.hosted_trial.ends_at, +trial.trial_ends_at);
+	assert.equal((await Tenant.findById(pro._id).lean()).plan, 'free');
+	await assert.rejects(runTransaction(session => requireResourceQuota(pro.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT', limit: 'users' });
+	await Project.create(Array.from({ length: 10 }, (_, i) => ({ host_id: pro.host_id, owner: pro.owner, name: 'Project ' + i })));
+	await assert.rejects(runTransaction(session => requireResourceQuota(pro.host_id, 'projects', session)), { code: 'ACCOUNT_LIMIT', limit: 'projects' });
+
+	const legacyEnd = new Date(Date.now() + 60000);
+	const legacy = await workspace('legacy-team', { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: legacyEnd });
+	assert.equal(await start(legacy, 'pro'), 'unavailable');
+	await runTransaction(session => requireResourceQuota(legacy.host_id, 'projects', session));
+	const paid = { id: 'sub_local_trial', status: 'active', items: subscriptionItems(catalogPrice('team')) };
+	const convert = (tenant, id) => runTransaction(session => applyCheckoutSubscriptionPlan(tenant.owner, { ...paid, id }, undefined, { session }));
+	await convert(legacy, paid.id);
+	assert.deepEqual((await User.findById(legacy.owner).lean()).hosted_trial, { plan: 'team', ends_at: legacyEnd });
+
+	const expires = await workspace('expires');
+	assert.equal(await start(expires, 'team'), 'started');
+	const member = new mongoose.Types.ObjectId();
+	await TenantMember.create({ host_id: expires.host_id, tenant: expires._id, user: member });
+	await Project.create({ host_id: expires.host_id, owner: expires.owner, name: 'Preserved project' });
+	const emails = [];
+	let upgraded = false;
+	const userModel = {
+		find: async filter => {
+			const users = await User.find(filter);
+			if (!upgraded && users.some(user => user._id.equals(pro.owner))) {
+				upgraded = true;
+				await convert(pro, 'sub_pro_converted');
+			}
+			return users;
+		},
+		updateOne: (...args) => User.updateOne(...args),
+	};
+	const results = await runTrialLifecycle({ now: new Date(Date.now() + 8 * 86400000), userModel, sendExpiredEmail: async (email, _, __, plan) => { emails.push([email, plan]); return { accepted: [email] }; } });
+	assert.equal(results.expired, 1);
+	assert.deepEqual(emails, [['expires@example.invalid', 'Team']]);
+	assert.equal((await User.findById(pro.owner).lean()).subscription_status, 'active');
+	assert.deepEqual((await User.findById(pro.owner).lean()).hosted_trial, trial.hosted_trial);
+	assert.equal((await Tenant.findById(pro._id).lean()).plan, 'team');
+	assert.equal((await User.findById(expires.owner).lean()).subscription_status, 'trial_expired');
+	assert.equal((await Tenant.findById(expires._id).lean()).plan, 'free');
+	assert.equal(await TenantMember.countDocuments({ host_id: expires.host_id, user: member }), 1);
+	assert.equal(await Project.countDocuments({ host_id: expires.host_id }), 1);
+	assert.equal(await start(expires, 'pro'), 'unavailable');
+});
 
 test('subscription User/Tenant publication is atomic and cancellation wins ties', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);

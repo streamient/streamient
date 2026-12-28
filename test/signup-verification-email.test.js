@@ -44,6 +44,15 @@ function routes(send = sendVerificationEmail, legacySignup) {
 		sendVerificationEmail: send, wasEmailAccepted,
 		PendingSignup: { findOne: async ({ token }) => token === legacySignup?.token ? legacySignup : null, deleteMany: async () => {} },
 		disconnectMemberSockets: async () => calls.push('disconnect'), User, verifyMagicLink,
+		mongoose: { connection: { transaction: callback => callback('signup-transaction') } },
+		startHostedTrial: async (input, session) => {
+			assert.equal(input.host_id, user.host_id);
+			assert.equal(input.owner, user._id);
+			assert.equal(input.isHosted, true);
+			assert.equal(session, 'signup-transaction');
+			calls.push(['trial', input.selection]);
+			return 'started';
+		},
 	};
 	runInNewContext(source.slice(source.indexOf('async function cleanupPendingSignups'), source.indexOf('// ---- Login ----')) + source.slice(source.indexOf("router.post('/magic'"), source.indexOf("router.all('/magic'")), dependencies);
 	return { handlers, user, calls };
@@ -107,7 +116,7 @@ it('submits the selected plan from a hosted signup link with the registration fo
 		return load(render({ ...res.body, process: { env: { ENABLE_SIGNUP: 'true' } }, openpanel: {} }))('#signup-form');
 	};
 	const annual = form({ plan: 'team', interval: 'year' });
-	assert.match(annual.text(), /Team plan with annual billing/);
+	assert.match(annual.text(), /7-day Team trial.*annual billing choice/);
 	let submit, posted;
 	const signupForm = {
 		dataset: annual.data(),
@@ -128,19 +137,20 @@ it('submits the selected plan from a hosted signup link with the registration fo
 	assert.equal(form({ plan: 'team' }, false).attr('data-plan'), undefined);
 });
 
-it('remembers the paid signup choice across browsers and resends, then consumes it once on confirmation', async t => {
+it('remembers the trial signup choice across browsers and resends, then consumes it once on confirmation', async t => {
 	let user;
 	t.mock.method(User.collection, 'findOne', async (_, { projection }) => {
-		assert.notEqual(projection?.signup_checkout, 0);
+		assert.notEqual(projection?.signup_checkout, 1);
 		return user;
 	});
 	t.mock.method(User, 'findOneAndUpdate', (_, update) => {
+		const prior = { ...user };
 		if (update.$unset) {
 			assert.equal(update.$unset.signup_checkout, 1);
 			user = { ...user, ...update.$set };
 			for (const field of Object.keys(update.$unset)) delete user[field];
 		}
-		return query(user);
+		return query(prior);
 	});
 	for (const plan of ['pro', 'team']) for (const interval of ['month', 'year']) {
 		const tokens = [];
@@ -158,7 +168,8 @@ it('remembers the paid signup choice across browsers and resends, then consumes 
 		const verify = { body: { token: tokens[1], plan: 'free', interval: 'other' }, isHosted: true, session: {} };
 		const res = response();
 		await handlers['/verify'](verify, res);
-		assert.equal(res.location, `/billing/checkout?plan=${plan}&interval=${interval}`);
+		assert.equal(res.location, '/dashboard?trial=started');
+		assert.deepEqual(calls.filter(Array.isArray), [['trial', { plan, interval }]]);
 		assert.equal(user.signup_checkout, undefined);
 		const replay = response();
 		await handlers['/verify'](verify, replay);
@@ -173,26 +184,68 @@ it('uses the current owner’s plan and interval when an older signup email conf
 	let owner;
 	t.mock.method(User.collection, 'findOne', async (filter, { projection }) => {
 		assert.equal(filter.email, email);
-		return { _id: owner._id, verification_expires_at: owner.verification_expires_at, signup_checkout: projection?.signup_checkout ? owner.signup_checkout : undefined };
+		assert.equal(projection?.signup_checkout, undefined);
+		return { _id: owner._id, verification_expires_at: owner.verification_expires_at };
 	});
 	t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
 		assert.equal(String(filter._id), owner._id);
 		assert.equal(filter.is_verified, false);
 		assert.equal(update.$unset.signup_checkout, 1);
-		return query({ ...owner, is_verified: true, signup_checkout: undefined });
+		return query({ ...owner });
 	});
 	for (const [plan, interval, destination] of [
-		['team', 'year', '/billing/checkout?plan=team&interval=year'],
-		['pro', 'month', '/billing/checkout?plan=pro&interval=month'],
+		['team', 'year', '/dashboard?trial=started'],
+		['pro', 'month', '/dashboard?trial=started'],
 		['free', undefined, '/dashboard'],
 	]) {
-		const { handlers, user } = routes(async () => ({ accepted: [email] }), legacy);
+		const { handlers, user, calls } = routes(async () => ({ accepted: [email] }), legacy);
 		await handlers['/signup']({ body: { name, email, plan, interval }, isHosted: true }, response());
 		owner = user;
 		const res = response();
 		await handlers['/verify']({ body: { token: legacy.token }, session: {}, isHosted: true }, res);
 		assert.equal(res.location, destination);
+		assert.deepEqual(calls.filter(Array.isArray), interval ? [['trial', { plan, interval }]] : []);
 	}
+});
+
+it('allows the pending owner to replace a valid selection without changing the confirmation link or deadline', async t => {
+	const tokens = [];
+	const { handlers, user, calls } = routes(async (_, token) => { tokens.push(token); return { accepted: [email] }; });
+	const req = { body: { name, email, plan: 'team', interval: 'month' }, isHosted: true, session: {} };
+	await handlers['/signup'](req, response());
+	const prior = { ...user };
+	let current = { ...user };
+	t.mock.method(User, 'updateOne', async (filter, update) => {
+		assert.equal(filter.is_active, true);
+		assert.equal(filter.is_verified, false);
+		assert.ok(filter.verification_expires_at.$gt < prior.verification_expires_at);
+		if (filter.email !== email || filter._id !== user._id) return { matchedCount: 0 };
+		assert.deepEqual(Object.keys(update.$set), ['signup_checkout']);
+		Object.assign(current, update.$set);
+		return { matchedCount: 1 };
+	});
+	t.mock.method(User, 'findOne', () => query(prior));
+	t.mock.method(User, 'findOneAndUpdate', (filter, update, options) => {
+		assert.equal(options.returnDocument, 'before');
+		assert.equal(options.session, 'signup-transaction');
+		assert.equal(filter.verification_token, prior.verification_token);
+		if (current.is_verified) return query(null);
+		const previous = current;
+		current = { ...current, ...update.$set };
+		delete current.signup_checkout;
+		return query(previous);
+	});
+	const changed = response();
+	await handlers['/signup']({ ...req, body: { name, email, plan: 'pro', interval: 'year' } }, changed);
+	assert.equal(changed.body.redirect_to, '/dashboard');
+	assert.equal(tokens.length, 1);
+	assert.equal(req.session.signupExpiresAt, +prior.verification_expires_at);
+	const confirm = response();
+	const verify = { body: { token: tokens[0] }, isHosted: true, session: {} };
+	await handlers['/verify'](verify, confirm);
+	assert.equal(confirm.location, '/dashboard?trial=started');
+	await handlers['/verify'](verify, response());
+	assert.deepEqual(calls.filter(Array.isArray), [['trial', { plan: 'pro', interval: 'year' }]]);
 });
 
 it('defaults to Free for invalid or non-hosted signup choices and to monthly for a paid plan alone', async () => {
@@ -253,8 +306,8 @@ it('denies expired sessions before cleanup, deactivates only unconfirmed signups
 	assert.equal(lookup.mock.calls[1].arguments[0].verification_expires_at, null);
 	t.mock.method(MagicLink, 'verify', async () => ({ user: user._id, email }));
 	t.mock.method(User, 'findById', async (_, fields) => {
-		assert.match(fields, /\+signup_checkout/);
-		return user;
+		assert.equal(fields, undefined);
+		return { ...user, signup_checkout: { plan: 'pro', interval: 'month' } };
 	});
 	user.is_active = false;
 	user.verification_expires_at = now;
@@ -266,12 +319,12 @@ it('denies expired sessions before cleanup, deactivates only unconfirmed signups
 		assert.equal(filter.email, email);
 		assert.equal(update.$set.is_active, true);
 		assert.equal(update.$unset.verification_deactivated, 1);
-		return query({ ...user, is_verified: true, is_active: true, signup_checkout: undefined });
+		return query({ ...user });
 	});
 	const res = response();
 	await handlers['/magic']({ body: { token: 'magic' }, isHosted: true }, res);
-	assert.equal(res.location, '/billing/checkout?plan=team&interval=year');
-	assert.deepEqual(calls, ['disconnect', 'billing', 'sequence', 'notification', 'welcome']);
+	assert.equal(res.location, '/dashboard?trial=started');
+	assert.deepEqual(calls, [['trial', { plan: 'team', interval: 'year' }], 'disconnect', 'billing', 'sequence', 'notification', 'welcome']);
 });
 
 it('denies sensitive routes before direct session handlers, while leaving workspace routes and existing users alone', async () => {

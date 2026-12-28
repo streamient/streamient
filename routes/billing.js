@@ -2,9 +2,8 @@ import { getStripe } from '../modules/stripe.js';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../modules/tenancy.js';
-import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook, buildHostedTrialFields } from '../services/billing_service.js';
-import { canChoosePro, checkoutSelection, getBillingUserForHost } from '../services/subscription_access_service.js';
-import { User } from '../model/user.js';
+import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook } from '../services/billing_service.js';
+import { canChoosePro, checkoutSelection, getBillingUserForHost, startHostedTrial } from '../services/subscription_access_service.js';
 import { Tenant } from '../modules/tenancy.js';
 import express from 'express';
 import { createLogger } from '../modules/logger.js';
@@ -98,47 +97,18 @@ router.get('/billing/checkout', async (req, res) => {
     }
 });
 
-// Start the in-app 7-day no-card Team trial (once per account).
 router.post('/billing/trial', async (req, res) => {
-    try {
-        if (!req.isHosted) return res.redirect('/settings/subscription');
-
-        const billingUser = req.billingUser;
-
-        const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
-        const status = billingUser.subscription_status || 'incomplete';
-
-        // Already entitled (paid or trialing) → nothing to do.
-        if (tenant?.plan !== 'free' || status === 'active' || status === 'trialing' || status === 'past_due') {
-            return res.redirect('/dashboard');
-        }
-
-        // Trial is one-time: any prior trial/subscription history disqualifies.
-        const usedTrialBefore = Boolean(billingUser.trial_ends_at || billingUser.stripe_subscription_id) || status !== 'incomplete';
-        if (usedTrialBefore) {
-            return res.redirect('/settings/subscription?trial=used');
-        }
-
-        // Checkout or another trial request can complete after the eligibility check.
-        const result = await User.updateOne({
-            _id: billingUser._id,
-            subscription_status: { $in: ['incomplete', null] },
-            stripe_subscription_id: null,
-            trial_ends_at: null,
-        }, {
-            $set: {
-                ...buildHostedTrialFields(),
-                trial_reminder_3d_sent_at: null,
-                trial_reminder_24h_sent_at: null,
-                trial_locked_at: null,
-            },
-        });
-
-        res.redirect(result.matchedCount ? '/dashboard?trial=started' : '/settings/subscription');
-    } catch (err) {
-        log.error({ err, user_id: req.userId }, 'Start trial error');
-        res.redirect('/settings/subscription');
-    }
+	try {
+		const { host_id, userId: owner, isHosted } = req;
+		const result = await startHostedTrial({ host_id, owner, isHosted, selection: req.body });
+		// Re-enter the dashboard with fresh workspace-scoped layout and entitlements.
+		if (result === 'started') return res.redirect('/dashboard?trial=started');
+		if (result === 'oversized') return showBillingConflict(res, { message: 'Pro allows 3 members including the owner and 10 active projects. Choose Team or reduce your workspace to these limits.' });
+		return res.redirect('/settings/subscription');
+	} catch (err) {
+		log.error({ err, user_id: req.userId }, 'Start trial error');
+		return res.redirect('/settings/subscription');
+	}
 });
 
 router.get('/billing/success', async (req, res) => {

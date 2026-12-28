@@ -9800,7 +9800,7 @@
           "Git Sync"
         ],
         "summary": "List git repos for a project",
-        "description": "Returns all configured git repos for the given project. Available with Pro, Team, an active Team trial, or a self-hosted installation.",
+        "description": "Returns all configured git repos for the given project. Available with Pro, Team, an active Pro or Team trial, or a self-hosted installation.",
         "parameters": [
           {
             "name": "id",

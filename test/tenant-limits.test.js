@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { accountLimits, hasTeamFeatureAccess, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
+import { accountLimits, hasProFeatureAccess, hasTeamFeatureAccess, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { SystemSetting } from '../model/system_setting.js';
 import mongoose from '../model/mongoose.js';
 import { Tenant, backfillTenantLimits, migrateFreeUserLimit, migrateUnlimitedPlan } from '../modules/tenancy.js';
@@ -55,6 +55,23 @@ describe('stored tenant limits', () => {
 		assert.deepEqual(migrate.mock.calls[0].arguments.slice(0, 2), [
 			{ plan: 'free', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 }, { $set: { limit_users: 0 } },
 		]);
+	});
+
+	it('uses Pro trial limits and features until expiry while retaining stored overrides', async () => {
+		const tenant = { plan: 'free' };
+		const trial = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 60000), hosted_trial: { plan: 'pro', interval: 'year' } };
+		assert.deepEqual(accountLimits(tenant, trial), resolvePlanTenantLimits('pro'));
+		assert.equal(accountLimits({ ...tenant, user_limit_override: true, limit_users: 0 }, trial).limit_users, 0);
+		assert.equal(hasProFeatureAccess(trial, 'free', true), true);
+		assert.equal(hasTeamFeatureAccess(trial, 'free', true), false);
+		const defaults = { pro: 130, team: 400 };
+		assert.equal(await workspaceAiDailyLimit(tenant, trial, defaults), 130);
+		assert.equal(await workspaceAiDailyLimit({ ...tenant, ai_limit_override: true, limit_ai_workflows_per_day: 25 }, trial, defaults), 25);
+		trial.trial_ends_at = new Date(0);
+		assert.equal(hasProFeatureAccess(trial, 'free', true), false);
+		assert.deepEqual(accountLimits(tenant, trial), resolvePlanTenantLimits('free'));
+		assert.equal(await workspaceAiDailyLimit(tenant, trial, defaults), 25);
+		assert.equal(hasTeamFeatureAccess(trial, 'team', true), true);
 	});
 
 	it('moves legacy Unlimited accounts only once, before new Pro accounts can be created', async (t) => {

@@ -54,10 +54,12 @@ test('shows checkout cadence and the trial only to eligible owners', () => {
 		'/billing/checkout?plan=team&interval=month',
 		'/billing/checkout?plan=team&interval=year',
 	]);
-	assert.equal($('form[action="/billing/trial"] input[name="_csrf"]').val(), 'trial-csrf');
+	assert.deepEqual($('form[action="/billing/trial"] input[name="_csrf"]').map((_, input) => $(input).val()).get(), ['trial-csrf', 'trial-csrf']);
+	assert.deepEqual($('form[action="/billing/trial"] button[name="plan"]').map((_, button) => $(button).val()).get(), ['pro', 'team']);
 
 	const oversized = load(render({ ...locals, can_choose_pro: false }));
 	assert.deepEqual(checkoutLinks(oversized), checkoutLinks($).slice(2));
+	assert.equal(oversized('form[action="/billing/trial"] button[name="plan"]').val(), 'team');
 	assert.match(oversized('body').text(), /at most 3 members/);
 
 	for (const gate of [{ user: { verification_expires_at: new Date() } }, { can_manage_billing: false }, { has_managed_subscription: true }]) {
@@ -73,4 +75,9 @@ test('shows checkout cadence and the trial only to eligible owners', () => {
 	assert.match(trial('.alert-info').text(), /Trial ends in 2 days/);
 	assert.equal(trial('form[action="/billing/trial"]').length, 0);
 	assert.deepEqual(checkoutLinks(trial), checkoutLinks($));
+
+	const pro = load(render({ ...locals, account_limits: planLimits.pro, is_trialing: true, trial_plan: 'pro', trial_available: false, billing_user: { hosted_trial: { plan: 'pro', interval: 'year' } } }));
+	assert.equal(pro('h3.card-title').first().text(), 'Pro trial');
+	assert.equal(pro('a[href^="/billing/checkout"].btn-primary').attr('href'), '/billing/checkout?plan=pro&interval=year');
+	assert.equal(pro('form[action="/billing/trial"]').length, 0);
 });

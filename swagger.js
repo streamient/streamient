@@ -2749,7 +2749,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Git Sync'],
                 summary: 'List git repos for a project',
-                description: 'Returns all configured git repos for the given project. Available with Pro, Team, an active Team trial, or a self-hosted installation.',
+                description: 'Returns all configured git repos for the given project. Available with Pro, Team, an active Pro or Team trial, or a self-hosted installation.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Project ID' }],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repos: { type: 'array', items: { $ref: '#/components/schemas/GitRepo' } } } } } } },

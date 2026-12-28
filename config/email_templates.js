@@ -80,40 +80,43 @@ const emailTemplates = {
 	trial_ending_3_days: {
 		subject: 'Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your Team trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>When your Team trial ends, your workspace returns to Free and keeps your data. Choose Team to keep using all Team features.</p>
+<p>Your {{trialPlan}} trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>Your workspace returns to Free unless you subscribe. Your data and members stay in place.</p>
 <p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p>If you have any questions, just reply to this email.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},
 	trial_ending_24_hours: {
 		subject: 'Final reminder: Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your Team trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>Your {{trialPlan}} trial ends on <strong>{{trialEndDate}}</strong>.</p>
 <p>Your workspace returns to Free unless you choose a paid plan. Your data stays in place.</p>
 <p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},
 	trial_expired: {
 		subject: 'Your Streamient trial has ended',
 		html: `<p>Hi {{name}},</p>
-<p>Your Team trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
+<p>Your {{trialPlan}} trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
 <p>You keep your workspace data. You can choose Pro or Team at any time.</p>
 <p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},

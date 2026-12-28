@@ -8,7 +8,7 @@ description: Synchronize notes, memories, saved URLs, Markdown, Canvas, Bases, d
 Streamient Sync is a first-party Obsidian plugin for scoped two-way synchronization between one vault and multiple Streamient projects. It runs inside Obsidian, connects to hosted or self-hosted Streamient, works on desktop and mobile, and supports multiple devices on each connection.
 
 ::: info Availability
-Obsidian Sync is available with **Pro**, **Team**, an active **Team trial**, or a **self-hosted** installation. The server must enable `OBSIDIAN_SYNC_ENABLED`.
+Obsidian Sync is available with **Pro**, **Team**, an active **Pro or Team trial**, or a **self-hosted** installation. The server must enable `OBSIDIAN_SYNC_ENABLED`.
 
 [Streamient Sync is available in the Obsidian Community directory](https://community.obsidian.md/plugins/streamient-sync) for Obsidian 1.13.0 and newer.
 :::

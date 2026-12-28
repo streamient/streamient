@@ -292,6 +292,12 @@ describe('Project settings API', () => {
 			const trial = await trialResponse.json();
 			assert.equal(trial.features.git_sync, true);
 			assert.equal(trial.features.obsidian_sync, true);
+			billingUser.hosted_trial = { plan: 'pro', interval: 'year' };
+			const proTrial = await (await request(server, 'GET', '/features')).json();
+			assert.deepEqual(proTrial.features, trial.features);
+			billingUser.trial_ends_at = new Date(0);
+			const expired = await (await request(server, 'GET', '/features')).json();
+			assert.deepEqual(expired.features, free.features);
 
 			config.isHosted = false;
 			config.obsidian.enabled = false;

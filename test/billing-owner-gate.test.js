@@ -49,30 +49,67 @@ describe('billing owner-only gate', () => {
 		assert.ok(checkoutIndex > gateIndex);
 	});
 });
-it('starts a no-card trial only if checkout and other trial requests have not won the race', async (t) => {
+it('serializes trial grants against quota changes and checks paid and trial history in the grant write', async (t) => {
 	const { default: router } = await import('../routes/billing.js');
+	const { default: mongoose } = await import('../model/mongoose.js');
 	const { User } = await import('../model/user.js');
+	const { Project } = await import('../model/project.js');
 	const { Tenant } = await import('../modules/tenancy.js');
+	const { TenantMember } = await import('../model/tenant_member.js');
 	const route = router.stack.find(layer => layer.route?.path === '/billing/trial').route.stack[0].handle;
-	const user = { _id: 'owner', subscription_status: 'incomplete' };
-	t.mock.method(Tenant, 'findOne', () => ({ select() { return this; }, lean: async () => ({ owner: 'owner', plan: 'free' }) }));
+	const req = { host_id: 'host', userId: 'owner', isHosted: true, body: { plan: 'pro', interval: 'year' } };
+	const run = (changes = {}) => route({ ...req, ...changes }, { redirect: path => path, status: status => ({ render: () => status }) });
+	const session = {};
+	let eligibleTenant = true;
+	const lock = t.mock.method(Tenant, 'findOneAndUpdate', (filter, update, opts) => {
+		assert.deepEqual(filter, { host_id: 'host', owner: 'owner', plan: 'free', is_active: true, 'deletion.requested_at': null });
+		assert.deepEqual(update, { $inc: { __v: 1 } });
+		assert.equal(opts.session, session);
+		return { select() { return this; }, lean: async () => eligibleTenant ? { owner: 'owner' } : null };
+	});
+	t.mock.method(mongoose.connection, 'transaction', callback => callback(session));
+	let projects = 11;
+	let otherMembers = 2;
+	const lockedCount = count => ({ session(value) { assert.equal(value, session); return this; }, read(value) { assert.equal(value, 'primary'); return count; } });
+	t.mock.method(Project, 'countDocuments', filter => {
+		assert.deepEqual(filter, { host_id: 'host', is_active: true });
+		return lockedCount(projects);
+	});
+	t.mock.method(TenantMember, 'countDocuments', filter => {
+		assert.deepEqual(filter, { host_id: 'host', user: { $ne: 'owner' } });
+		return lockedCount(otherMembers);
+	});
 	let matchedCount = 0;
-	const update = t.mock.method(User, 'updateOne', async (filter, change) => {
-		assert.deepEqual(filter, { _id: 'owner', subscription_status: { $in: ['incomplete', null] }, stripe_subscription_id: null, trial_ends_at: null });
+	const update = t.mock.method(User, 'updateOne', async (filter, change, options) => {
+		assert.deepEqual(filter, {
+			_id: 'owner', host_id: 'host', is_verified: true, is_active: true, verification_expires_at: null,
+			subscription_status: { $in: ['incomplete', null] }, stripe_subscription_id: null, trial_ends_at: null,
+			trial_locked_at: null, trial_source: { $ne: 'no_card' }, hosted_trial: null,
+		});
+		assert.equal(options.session, session);
 		assert.equal(change.$set.trial_source, 'no_card');
+		assert.equal(change.$set.hosted_trial.ends_at, change.$set.trial_ends_at);
 		return { matchedCount };
 	});
-	let redirect;
-	const run = () => route({ host_id: 'h', userId: 'owner', isHosted: true, billingUser: user }, { redirect: path => { redirect = path; } });
-	await run();
-	assert.equal(redirect, '/settings/subscription');
+	assert.equal(await run({ isHosted: false }), '/settings/subscription');
+	assert.equal(await run({ body: { plan: ['pro'] } }), '/settings/subscription');
+	assert.equal(lock.mock.callCount(), 0);
+	assert.equal(await run(), 409);
+	projects = 10;
+	otherMembers = 3;
+	assert.equal(await run(), 409);
+	assert.equal(update.mock.callCount(), 0);
+	otherMembers = 2;
+	assert.equal(await run(), '/settings/subscription');
 	matchedCount = 1;
-	await run();
-	assert.equal(redirect, '/dashboard?trial=started');
-	user.stripe_subscription_id = 'sub_existing';
-	await run();
-	assert.equal(redirect, '/settings/subscription?trial=used');
-	assert.equal(update.mock.callCount(), 2);
+	assert.equal(await run(), '/dashboard?trial=started');
+	const fields = update.mock.calls.at(-1).arguments[1].$set;
+	assert.deepEqual(fields.hosted_trial, { plan: 'pro', interval: 'year', ends_at: fields.trial_ends_at });
+	matchedCount = 0;
+	assert.equal(await run({ body: { plan: 'team' } }), '/settings/subscription');
+	eligibleTenant = false;
+	assert.equal(await run({ body: { plan: 'team' } }), '/settings/subscription');
+	assert.equal(update.mock.callCount(), 3);
 });
 
 it('requires the actual host owner and blocks pending signups before any billing action', async (t) => {

@@ -12,6 +12,7 @@ describe('User.toSafe', () => {
 			totp_secret: 'totp-secret',
 			verification_token: 'verify-token',
 			signup_checkout: { plan: 'pro', interval: 'month' },
+			hosted_trial: { plan: 'pro', interval: 'year', ends_at: new Date() },
 			password_reset_token: 'reset-token',
 			password_reset_expires: new Date(),
 			stripe_customer_id: 'stripe-customer',
@@ -25,6 +26,7 @@ describe('User.toSafe', () => {
 		assert.ok(!safe.totp_secret, 'totp_secret must not be exposed');
 		assert.ok(!safe.verification_token, 'verification_token must not be exposed');
 		assert.equal(safe.signup_checkout, undefined);
+		assert.equal(safe.hosted_trial, undefined);
 		assert.ok(!safe.password_reset_token, 'password_reset_token must not be exposed');
 		assert.ok(!safe.password_reset_expires, 'password_reset_expires must not be exposed');
 		assert.ok(!safe.stripe_customer_id, 'stripe_customer_id must not be exposed');
