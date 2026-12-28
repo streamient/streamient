@@ -12,7 +12,7 @@ Forwarding stores email in a Streamient project.
 Each project has its own forwarding address in the format `<project-id>@<email-forward-domain>`.
 
 1. Open **Emails** in the project where you want to save the message.
-2. Select **Import**, then **Copy address**.
+2. Select **Import**, then **Copy**.
 3. In your mail app, open the message and choose **Forward**.
 4. Paste the address into **To** and send the message.
 

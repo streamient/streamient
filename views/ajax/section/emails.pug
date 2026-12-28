@@ -40,7 +40,7 @@ if canImportEmail
 		.modal-dialog
 			.modal-content
 				.modal-header
-					h2.h5.modal-title#emailImportModalLabel Import email
+					h2.h5.modal-title#emailImportModalLabel Import your emails
 					button.btn-close.cursor-pointer(type="button" data-bs-dismiss="modal" aria-label="Close")
 				.modal-body
 					p Forward an email to this address to save it in the selected project.
@@ -49,7 +49,7 @@ if canImportEmail
 						span.ms-1#email-import-project
 					.input-group
 						input.form-control.form-control-sm#email-import-address(type="text" readonly)
-						button.btn.btn-sm.cursor-pointer#email-import-copy(type="button") Copy address
+						button.btn.btn-sm.cursor-pointer#email-import-copy(type="button") Copy
 					div.small.mt-2#email-import-status(role="status")
 					if can_manage_restricted_settings
 						a.d-inline-block.mt-3#email-import-settings(href="#projectSettingsModal") Advanced settings

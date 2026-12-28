@@ -16,10 +16,10 @@ test('renders the direct Import action for members and gives authorized roles th
 	for (const can_manage_restricted_settings of [false, true]) {
 		const $ = render('section/emails', { ...locals, can_manage_restricted_settings });
 		assert.equal($('#email-import-trigger[disabled][data-bs-target="#emailImportModal"]').text(), 'Import');
-		assert.equal($('#emailImportModalLabel').text(), 'Import email');
+		assert.equal($('#emailImportModalLabel').text(), 'Import your emails');
 		assert.equal($('#emailImportModal').attr('data-forward-domain'), domain);
 		assert.ok($('#email-import-address').is('[readonly]'));
-		assert.equal($('#email-import-copy').text(), 'Copy address');
+		assert.equal($('#email-import-copy').text(), 'Copy');
 		assert.equal($('#email-import-settings').length, Number(can_manage_restricted_settings));
 		if (can_manage_restricted_settings) assert.equal($('#email-import-settings').text(), 'Advanced settings');
 	}
@@ -106,6 +106,8 @@ test('keeps the extension guide next to Add URL outside the empty and populated 
 	const $ = render('section/urls');
 	const link = $('#new-url-btn').prev('a');
 	assert.equal(link.text(), 'Browser extension');
+	assert.equal(link.hasClass('btn'), false);
+	assert.ok(link.parent().is('.d-flex.align-items-center'));
 	assert.equal(link.attr('href'), 'https://docs.streamient.com/guide/browser-extension');
 	assert.equal(link.attr('target'), '_blank');
 	assert.equal(link.attr('rel'), 'noopener noreferrer');
