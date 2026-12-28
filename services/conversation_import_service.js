@@ -84,7 +84,11 @@ function noteData({ project, provider }, { text, label, name, speaker, time }) {
 const days = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b/g;
 const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?(${days.source})`, 'g');
 const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedDays.source}[.!?\s]*$`, 'i');
-const filler = new Set('about after before because choice date day from have instead next only over plan should that then this time today tomorrow until when will with would'.split(' '));
+const filler = new Set('about after agreed approved before because choice confirmed date day from have instead moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until when will with would'.split(' '));
+
+function scheduleTerms(clause) {
+	return new Set((clause.replace(days, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
+}
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
 function schedule(text, subject) {
@@ -94,13 +98,14 @@ function schedule(text, subject) {
 	const clause = clauses[Math.max(0, index)];
 	const value = clause.replace(/\bfrom\s+(?:\w+|\d{4}-\d{2}-\d{2})\s+to\s+/, 'to ');
 	const dates = new Set(value.match(days) || []);
-	const terms = new Set((clause.replace(days, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
+	const terms = scheduleTerms(clause);
 	// A later sentence about a different activity must not replace the date in the title.
-	if (index > 0 && subject?.dates.size && subject.terms.size && terms.size && subject.terms.isDisjointFrom(terms)) {
+	if (index > 0 && subject?.dates.size && subject.terms.size && subject.terms.isDisjointFrom(terms)) {
 		const mentioned = sentences[index].match(days) || [];
 		const rescheduled = /^(?:[-+*•−]\s+)?(?:it\s+)?(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
-		if (rescheduled) return { dates, terms: subject.terms };
-		if (!mentioned.some(day => subject.dates.has(day))) return subject;
+		// “It moved” and a bare “Moved” refer to the preceding activity, if one was named.
+		const activity = rescheduled ? scheduleTerms(clauses[index - 1]) : terms;
+		if (activity.size && subject.terms.isDisjointFrom(activity) && !mentioned.some(day => subject.dates.has(day))) return subject;
 	}
 	return { dates, terms };
 }

@@ -141,7 +141,7 @@ test('a rehearsal date cannot replace the approved release date in the title', a
 const formattedChanges = ['Confirmed. Moved to Friday.', 'Confirmed.\n- Moved to Friday.', 'Confirmed. It moved to Friday.', 'Confirmed.\n− Moved to Friday.'];
 
 test('explicit changes can still supersede a dated title', () => {
-	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Rescheduled to Friday.', ...formattedChanges]) {
+	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Rescheduled to Friday.', 'Approved. Moved to Friday.', 'New plan. It moved to Friday.', ...formattedChanges]) {
 		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
 		assert.equal(decisionConflict('Release Friday', [decision]), undefined, content);
 		assert.equal(decisionConflict('Release Wednesday', [decision]), decision, content);
@@ -157,11 +157,24 @@ test('a shared verb does not connect a separate activity to a release', () => {
 });
 
 test('a named activity keeps its own date even in a list', () => {
-	for (const content of ['Confirmed. Support moved to Friday.', 'Confirmed.\n- Support moved to Friday.']) {
+	for (const content of [
+		'Confirmed. Support moved to Friday.',
+		'Confirmed.\n- Support moved to Friday.',
+		'The release date is final.\nSupport rehearsal:\n- Moved to Friday.',
+		'The release date is final. Support changed its rehearsal date. It moved to Friday.',
+	]) {
 		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
 		assert.equal(decisionConflict('Release Wednesday', [decision]), undefined, content);
 		assert.equal(decisionConflict('Release Friday', [decision]), decision, content);
 	}
+});
+
+test('a reschedule keeps the named rollout without matching another activity by its verb', () => {
+	const decision = { ...approved, current: { title: 'Release Wednesday', content: 'Confirmed. Moved to Friday (Android rollout).' } };
+	assert.equal(decisionConflict('Android rollout Thursday', [decision]), decision);
+	assert.equal(decisionConflict('Android rollout Friday', [decision]), undefined);
+	assert.equal(decisionConflict('Release Wednesday', [decision]), decision);
+	assert.equal(decisionConflict('Support moved to Monday', [decision]), undefined);
 });
 
 test('a date-only correction must identify one approved decision unambiguously', () => {

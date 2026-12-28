@@ -131,8 +131,12 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.equal(await checklist(), 0);
 
 	const friday = ['Release Wednesday', 'Release Friday', 'Thursday instead of Friday'];
+	const wednesday = ['Release Friday', 'Release Wednesday', 'Friday instead of Wednesday'];
 	const schedules = [
 		{ name: 'rehearsal', content: 'The release date is final. Support rehearses Monday.', proposals: ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'] },
+		{ name: 'support-heading', content: 'The release date is final.\nSupport rehearsal:\n- Moved to Friday.', proposals: wednesday },
+		{ name: 'support-pronoun', content: 'The release date is final. Support changed its rehearsal date. It moved to Friday.', proposals: wednesday },
+		{ name: 'android', content: 'Confirmed. Moved to Friday (Android rollout).', proposals: ['Android rollout Thursday', 'Android rollout Friday', 'Release Wednesday'] },
 		{ name: 'plain', content: 'Confirmed. Moved to Friday.', proposals: friday },
 		{ name: 'bullet', content: 'Confirmed.\n- Moved to Friday.', proposals: friday },
 		{ name: 'pronoun', content: 'Confirmed. It moved to Friday.', proposals: friday },
