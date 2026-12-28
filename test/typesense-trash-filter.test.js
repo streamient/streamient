@@ -1,3 +1,4 @@
+import { Note } from '../model/note.js';
 import { describe, it } from 'node:test';
 import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
@@ -7,6 +8,11 @@ import { mockTenantWork } from './helpers/tenant-work.js';
 describe('Typesense trash filters', () => {
 	it('filters active content by default and preserves explicit trash filters', async (t) => {
 		t.after(mockTenantWork());
+		t.mock.method(Note, 'distinct', async (field, query) => {
+			assert.equal(field, '_id');
+			assert.deepEqual(query, { host_id: 'host-1', in_trash: true, is_indexed: false });
+			return ['pending'];
+		});
 		t.mock.method(Decision, 'aggregate', async () => []);
 		const originalClient = Typesense.Client;
 		const collectionSearchCalls = [];
@@ -53,6 +59,7 @@ describe('Typesense trash filters', () => {
 
 			assert.match(collectionSearchCalls[0].params.filter_by, /project_id:=`project-1`/);
 			assert.match(collectionSearchCalls[0].params.filter_by, /in_trash:=false/);
+			assert.ok(collectionSearchCalls[0].params.filter_by.includes('source_id:!=[`pending`]'));
 			assert.equal(collectionSearchCalls[1].params.filter_by, 'in_trash:=true');
 
 			const searches = multiSearchCalls[0].searches.searches;

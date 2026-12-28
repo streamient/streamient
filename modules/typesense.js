@@ -439,9 +439,15 @@ function excludeIndexedAnswer(type, search) {
 	if (search.highlight_fields !== 'none' && (search.highlight_fields || search.query_by?.includes('health_answer'))) search.highlight_fields = QUICK_SEARCH_FIELDS[type].highlight_fields;
 }
 
-function applyActiveTrashFilter(type, filterBy = '') {
-	if (!_trash_filtered_types.has(type) || hasTrashFilter(filterBy)) return filterBy || '';
-	return combineFilters(filterBy, 'in_trash:=false');
+// An undo can commit while Typesense is offline. Exclude pending sources before
+// ranking or generating answers, even when the old chunks are still searchable.
+async function activeTrashFilter(hostId, types) {
+	const pending = types.includes('notes') ? await Note.distinct('_id', { host_id: hostId, in_trash: true, is_indexed: false }) : [];
+	const exclude = pending.length ? `source_id:!=[${pending.map(exactFilterValue).join(',')}]` : '';
+	return (type, filterBy = '') => {
+		if (!_trash_filtered_types.has(type)) return filterBy;
+		return combineFilters(filterBy, hasTrashFilter(filterBy) ? '' : 'in_trash:=false', type === 'notes' && exclude);
+	};
 }
 
 function unixSeconds(value) {
@@ -1431,6 +1437,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	}
 	excludeIndexedAnswer(type, params);
 	if (healthFilter(type)) await ensureCollections(host_id, { types: [type], maxAge: SEARCH_COLLECTION_TTL_MS });
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
 	const filterBy = combineFilters(applyActiveTrashFilter(type, options.filter_by), healthFilter(type));
 	if (filterBy) params.filter_by = filterBy;
 	return withTypesenseResilience(
@@ -1448,6 +1455,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 // of each search in a batch.
 export async function searchGraphSimilarity(host_id, nodes, { client } = {}) {
 	const batchSize = 10;
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, nodes.map(node => node.type));
 	const searches = nodes.map(({ type, name, project_id }) => ({
 		collection: buildCollectionName(type, host_id),
 		q: name,
@@ -1501,6 +1509,7 @@ export async function listDocuments(host_id, type, options = {}) {
 		include_fields: options.include_fields || listIncludeFields,
 		exclude_fields: 'embedding',
 	};
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
 	const filterBy = applyActiveTrashFilter(type, options.filter_by);
 	if (filterBy) baseParams.filter_by = filterBy;
 	if (options.sort_by) baseParams.sort_by = options.sort_by;
@@ -1827,6 +1836,7 @@ export async function searchAll(host_id, query, options = {}) {
 	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const requested = Math.min(TYPESENSE_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.perPage) || 5)));
 	// Rank distinct documents so long files do not consume the entire context.
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, types);
 	const searches = types.map((type) => {
 		const includeFields = resolveIncludeFields(options.include_fields, type);
 		const search = { group_by: 'source_id', group_limit: 1, group_missing_values: false, collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
@@ -2054,6 +2064,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	// Match the original string. Lowercasing can change the number of code points.
 	let pattern;
 	const matchIndex = (value) => query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
+	const [applyActiveTrashFilter] = await Promise.all([activeTrashFilter(hostId, types), !continuation && ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types })]);
 	const searches = types.map((key) => {
 		const fields = QUICK_SEARCH_FIELDS[key];
 		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters), healthFilter(key));
@@ -2074,7 +2085,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 
 	const size = Math.min(perPage, budget ?? perPage);
 	for (let attempt = 0; ; attempt++) {
-		if (!continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types });
+		if (attempt && !continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types });
 		try {
 			// Keyword and filtered searches often have sparse collections. Fetch at most
 			// three candidates per type. For broad queries predict the first rotation.
@@ -2189,6 +2200,7 @@ export async function quickSearch(host_id, query, options = {}) {
 
 	await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	const ts = getTypesenseClient();
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, types);
 	const searches = types.map((type) => {
 		const fields = QUICK_SEARCH_FIELDS[type];
 		const filters = [];
@@ -2257,6 +2269,7 @@ export async function getFilteredCount(host_id, type, projectId) {
 			per_page: 0,
 			exclude_fields: _ts_exlude_default,
 		};
+		const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
 		const filterBy = applyActiveTrashFilter(type, projectId ? `project_id:=${exactFilterValue(projectId)}` : '');
 		if (filterBy) search.filter_by = filterBy;
 		if (_chunk_fields[type]) {
@@ -2956,6 +2969,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
 	if (!types.length) return { results: {}, conversation: { answer: 'No records match the requested filters.', conversationId }, action: null };
 	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
+	const applyActiveTrashFilter = await activeTrashFilter(hostId, types);
 	const searches = types.map((type) => {
 		const filterBy = applyActiveTrashFilter(type, SearchFilters.typesense(filters));
 		return {

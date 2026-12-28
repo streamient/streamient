@@ -1,3 +1,4 @@
+import { Note } from '../model/note.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -41,6 +42,7 @@ function mockModelLock(t) {
 }
 
 async function fixture(t, { search, remove, perform, model } = {}) {
+	t.mock.method(Note, 'distinct', async () => []);
 	t.mock.method(Decision, 'aggregate', async () => []);
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	const original = Typesense.Client;
