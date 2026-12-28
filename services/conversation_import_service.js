@@ -105,14 +105,14 @@ function noticeActivity(notice) {
 }
 
 function refersToShift(text) {
-	const owner = text.search(/\bit['’]s\b/i);
-	if (owner >= 0) {
-		// “IT’s was moved” implies ownership. A shift mentioned after “it’s been confirmed” does not.
-		const [phrase] = text.slice(owner).split(/\b(?:been|being|the|that)\b/, 1);
+	// A confirmation can contain another subject, as in “it’s confirmed IT’s shift moved”.
+	const parts = text.split(/\bit['’]s\b/i);
+	for (let i = 1; i < parts.length; i++) {
+		const [phrase] = parts[i].split(/\b(?:been|being|the|that|it)\b/, 1);
 		if (/\b(?:shifts?|was|were|is|are|has|have|had|will|would|should)\b/.test(phrase)) return false;
 	}
 	// Unlike the general overlap check, keep short team names such as QA.
-	const words = text.replace(/\bit['’]s\b/gi, 'it').replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+	const words = parts.join(' ').replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
 	return words.every(word => shiftContext.has(word));
 }
 
