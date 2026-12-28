@@ -138,7 +138,13 @@ test('a rehearsal date cannot replace the approved release date in the title', a
 	assert.equal(decisionConflict('Release Monday', decisions), decisions[0]);
 });
 
-const formattedChanges = ['Confirmed. Moved to Friday.', 'Confirmed.\n- Moved to Friday.', 'Confirmed. It moved to Friday.', 'Confirmed.\n− Moved to Friday.'];
+const formattedChanges = [
+	'Confirmed by the team. Moved to Friday.',
+	'Confirmed unanimously. Moved to Friday.',
+	'Schedule update:\n- Moved to Friday.',
+	'Final decision. It moved to Friday.',
+	'Confirmed. Moved to Friday.', 'Confirmed.\n- Moved to Friday.', 'Confirmed. It moved to Friday.', 'Confirmed.\n− Moved to Friday.',
+];
 
 test('explicit changes can still supersede a dated title', () => {
 	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Rescheduled to Friday.', 'Approved. Moved to Friday.', 'New plan. It moved to Friday.', ...formattedChanges]) {
@@ -162,6 +168,10 @@ test('a named activity keeps its own date even in a list', () => {
 		'Confirmed.\n- Support moved to Friday.',
 		'The release date is final.\nSupport rehearsal:\n- Moved to Friday.',
 		'The release date is final. Support changed its rehearsal date. It moved to Friday.',
+		'The release date is final.\nSupport rehearsals:\n- Moved to Friday.',
+		'The release date is final. Support changed its drill date. It moved to Friday.',
+		'Support rehearsal confirmed by the team. It moved to Friday.',
+		'Confirmed the Support rehearsal. It moved to Friday.',
 	]) {
 		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
 		assert.equal(decisionConflict('Release Wednesday', [decision]), undefined, content);
@@ -175,6 +185,20 @@ test('a reschedule keeps the named rollout without matching another activity by 
 	assert.equal(decisionConflict('Android rollout Friday', [decision]), undefined);
 	assert.equal(decisionConflict('Release Wednesday', [decision]), decision);
 	assert.equal(decisionConflict('Support moved to Monday', [decision]), undefined);
+});
+
+test('a shared preposition or time does not identify an activity', () => {
+	for (const [content, unrelated, conflict] of [
+		['Moved to Friday for the Android rollout.', 'Support rehearsal scheduled for Monday', 'Android rollout Thursday'],
+		['Moved to Friday at noon.', 'Support training Monday at noon', 'Release Thursday at noon'],
+		['Moved to Friday at 11am.', 'Support training Monday at 11am', 'Release Thursday at 11am'],
+	]) {
+		for (const prefix of ['', 'Confirmed. ']) {
+			const decision = { ...approved, current: { title: 'Release Wednesday', content: prefix + content } };
+			assert.equal(decisionConflict(unrelated, [decision]), undefined, prefix + content);
+			assert.equal(decisionConflict(conflict, [decision]), decision, prefix + content);
+		}
+	}
 });
 
 test('a date-only correction must identify one approved decision unambiguously', () => {
