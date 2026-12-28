@@ -1,4 +1,4 @@
-import { acquireTenantWork, Tenant } from './tenancy.js';
+import { acquireTenantWork, Tenant, withTenantWork } from './tenancy.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
@@ -2650,13 +2650,40 @@ This conversation is read-only. Keep action null. Never claim that a record chan
  * Model ID: convo-{hostId}-{userId}, one per host + user + scope.
  * Collection: conversation_store, a single shared collection for all tenants.
  */
-export async function ensureConversationModel(hostId, userId, options = {}) {
-	const releaseAccountWork = await acquireTenantWork(hostId);
-	try {
-	const ts = getTypesenseClient();
-	const collectionName = CONVERSATION_STORE_COLLECTION;
+export async function ensureConversationModel(hostId, userId, options = {}, execute = (call) => call) {
 	const llmScope = normalizeLlmScope(options.llmScope);
 	const modelId = getConversationModelId(hostId, userId, llmScope);
+	return withTenantWork(hostId, async () => {
+		const ctx = await resolveLlmKeyContext({ hostId, scope: llmScope });
+		// Hosted credentials can change per workflow. Keep the same owner through the actual search.
+		let lock;
+		if (ctx.mode !== 'env') {
+			const waitUntil = Date.now() + 30000;
+			while (!lock) {
+				options.signal?.throwIfAborted();
+				lock = await getMongoCoordinator().acquireLock(modelId, { ttlMs: 600000 });
+				if (lock) break;
+				if (Date.now() >= waitUntil) throw Object.assign(new Error('Conversation model is busy'), { status: 503 });
+				await sleep(100);
+			}
+		}
+		try {
+			// Stop writes and SDK retries before another node can take over an expired lease.
+			const deadline = lock && AbortSignal.timeout(Math.max(0, lock.expiresAt - Date.now() - 30000));
+			const signal = deadline ? AbortSignal.any([deadline, options.signal].filter(Boolean)) : options.signal;
+			signal?.throwIfAborted();
+			const call = await syncConversationModel(hostId, modelId, ctx, options.force, deadline);
+			if (lock && Date.now() >= lock.expiresAt) throw new Error('Conversation model lease expired');
+			return await execute(call, signal);
+		} finally {
+			if (lock) await getMongoCoordinator().releaseLock(lock);
+		}
+	});
+}
+
+async function syncConversationModel(hostId, modelId, ctx, force, signal) {
+	const ts = getTypesenseClient();
+	const collectionName = CONVERSATION_STORE_COLLECTION;
 
 	// 1. Resolve model configuration. Managed (platform-key) tenants get their
 	//    plan's conversation model (config.llm.planModels); BYOK tenants and
@@ -2666,7 +2693,6 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	//    tenant that supplied only a Gemini key still gets a working conversation
 	//    model instead of a null OpenAI key (Typesense: "API key is not a
 	//    string"). This mirrors the LLM client's BYO_FALLBACK_ORDER.
-	const ctx = await resolveLlmKeyContext({ hostId, scope: llmScope });
 	let configuredProvider;
 	let configuredModel;
 	if (ctx.mode === 'managed') {
@@ -2698,10 +2724,12 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	}
 	const call = { host_id: hostId, provider: resolvedProvider, model: resolvedModel, key_source: ctx.mode };
 	const desiredSignature = buildConversationModelSignature(tsModelName, apiKey);
+	const hosted = ctx.mode !== 'env';
+	// Write the fingerprint atomically with the hosted key. A failed cache write cannot leave a stale binding.
+	const credentials = hosted ? { api_key: apiKey, streamient_signature: desiredSignature } : { api_key: apiKey };
 
-	if (options.force) syncedConvoModels.delete(modelId);
-	// Another instance may have changed the same model from managed to BYOK or back.
-	else if (syncedConvoModels.get(modelId) === desiredSignature && await getStoredConversationModelSignature(modelId) === desiredSignature) return call;
+	if (force) syncedConvoModels.delete(modelId);
+	else if (!hosted && syncedConvoModels.get(modelId) === desiredSignature && await getStoredConversationModelSignature(modelId) === desiredSignature) return call;
 
 	// 2. Ensure conversation store collection exists
 	try {
@@ -2739,14 +2767,16 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 
 	if (existing) {
 		const updateFields = {};
-		if (options.force || existing.history_collection !== collectionName) updateFields.history_collection = collectionName;
+		if (force || existing.history_collection !== collectionName) updateFields.history_collection = collectionName;
 		if (existing.model_name !== tsModelName) updateFields.model_name = tsModelName;
 		if (existing.max_bytes !== 102400) updateFields.max_bytes = 102400;
-		if (Object.keys(updateFields).length || await getStoredConversationModelSignature(modelId) !== desiredSignature) {
-			await _updateConversationModel(modelId, { ...updateFields, api_key: apiKey });
-			await setStoredConversationModelSignature(modelId, desiredSignature);
+		if (hosted && !existing.system_prompt) updateFields.system_prompt = buildConversationSystemPrompt();
+		const signature = hosted ? existing.streamient_signature : await getStoredConversationModelSignature(modelId);
+		if (Object.keys(updateFields).length || signature !== desiredSignature) {
+			await _updateConversationModel(modelId, { ...updateFields, ...credentials }, signal);
+			if (!hosted) await setStoredConversationModelSignature(modelId, desiredSignature);
 		}
-		syncedConvoModels.set(modelId, desiredSignature);
+		if (!hosted) syncedConvoModels.set(modelId, desiredSignature);
 		return call;
 	}
 
@@ -2759,49 +2789,36 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	const systemPrompt = buildConversationSystemPrompt();
 
 	const modelBody = {
-		id: modelId,
 		model_name: tsModelName,
-		api_key: apiKey,
+		...credentials,
 		history_collection: collectionName,
 		max_bytes: 102400,
 		ttl: 604800, // 7 days
 	};
 
 	try {
-		const createResp = await fetch(baseUrl, { method: 'POST', headers, body: JSON.stringify(modelBody) });
-		if (!createResp.ok) {
-			const body = await createResp.text();
-			if (createResp.status === 409) {
-				if (options.force) await _updateConversationModel(modelId, { model_name: tsModelName, api_key: apiKey, history_collection: collectionName, max_bytes: 102400 });
-				log.info({ modelId }, 'Conversation model already exists');
-				await setStoredConversationModelSignature(modelId, desiredSignature);
-				syncedConvoModels.set(modelId, desiredSignature);
-				return call;
-			}
-			throw new Error(`Create conversation model failed (${createResp.status}): ${body}`);
-		}
+		const createResp = await fetch(baseUrl, { method: 'POST', headers, body: JSON.stringify({ id: modelId, ...modelBody }), signal });
+		await createResp.body?.cancel();
+		if (!createResp.ok && createResp.status !== 409) throw new Error(`Create conversation model failed (${createResp.status})`);
+		// A conflict confirms only the ID. Replace the winner's configuration before using it.
+		await _updateConversationModel(modelId, { ...(createResp.status === 409 ? modelBody : {}), system_prompt: systemPrompt }, signal);
 
-		// Step 2: PUT system_prompt separately
-		const updateResp = await fetch(`${baseUrl}/${modelId}`, { method: 'PUT', headers, body: JSON.stringify({ system_prompt: systemPrompt }) });
-		if (!updateResp.ok) {
-			log.warn({ modelId, status: updateResp.status }, 'Conversation model created but system_prompt update failed');
+		if (!hosted) {
+			await setStoredConversationModelSignature(modelId, desiredSignature);
+			syncedConvoModels.set(modelId, desiredSignature);
 		}
-
-		await setStoredConversationModelSignature(modelId, desiredSignature);
-		syncedConvoModels.set(modelId, desiredSignature);
-		log.info({ modelId }, 'Created conversation model');
+		log.info({ modelId }, 'Synced conversation model');
 		return call;
 	} catch (err) {
 		log.error({ err, modelId }, 'Error creating conversation model');
 		throw err;
 	}
-	} finally { await releaseAccountWork(); }
 }
 
 /**
  * Update a conversation model via raw HTTP PUT.
  */
-async function _updateConversationModel(modelId, fields) {
+async function _updateConversationModel(modelId, fields, signal) {
 	const ts = getTypesenseClient();
 	const node = ts.configuration.nodes[0];
 	const url = `${node.protocol}://${node.host}:${node.port}/conversations/models/${modelId}`;
@@ -2809,12 +2826,10 @@ async function _updateConversationModel(modelId, fields) {
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json', 'X-TYPESENSE-API-KEY': ts.configuration.apiKey },
 		body: JSON.stringify(fields),
+		signal,
 	});
-	if (!resp.ok) {
-		const body = await resp.text();
-		throw new Error(`Update conversation model failed (${resp.status}): ${body}`);
-	}
-	return resp.json();
+	await resp.body?.cancel();
+	if (!resp.ok) throw new Error(`Update conversation model failed (${resp.status})`);
 }
 
 // A single owner-filtered lookup supplies both thread identity and retrieval context.
@@ -2893,7 +2908,6 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
 	if (!types.length) return { results: {}, conversation: { answer: 'No records match the requested filters.', conversationId }, action: null };
 	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
-	let call = await ensureConversationModel(hostId, userId, { llmScope });
 	const searches = types.map((type) => {
 		const filterBy = applyActiveTrashFilter(type, SearchFilters.typesense(filters));
 		return {
@@ -2925,9 +2939,14 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 			&& message.includes('invalid');
 	}
 
-	async function performConversationMultiSearch() {
+	function performConversationMultiSearch(force = false) {
 		options.signal?.throwIfAborted();
-		const response = await ts.multiSearch.perform({ searches }, searchParams, { abortSignal: options.signal });
+		return ensureConversationModel(hostId, userId, { llmScope, force, signal: options.signal }, search);
+	}
+
+	async function search(call, abortSignal) {
+		abortSignal?.throwIfAborted();
+		const response = await ts.multiSearch.perform({ searches }, searchParams, { abortSignal });
 		// Typesense can return an answer without exposing the underlying model's token usage.
 		if (response?.conversation) await recordAiCall(call, response.conversation);
 		validateMultiSearchResponse(response, searches.length);
@@ -2960,9 +2979,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 		if (needsConversationRepair) {
 			log.warn({ convoModelId }, 'Conversation model needs repair, recreating metadata...');
-			call = await ensureConversationModel(hostId, userId, { llmScope, force: true });
 			try {
-				data = await performConversationMultiSearch();
+				data = await performConversationMultiSearch(true);
 			} catch (retryErr) {
 				if (isInvalidConversationIdError(retryErr)) {
 					data = await retryWithoutConversationId(retryErr);

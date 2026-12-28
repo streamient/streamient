@@ -6,7 +6,9 @@ import { runAiWorkflow } from '../services/byo_ai_service.js';
 import { AiUsage } from '../model/ai_usage.js';
 import { Decision } from '../model/decision.js';
 import config from '../config.js';
-import { getCache } from '../modules/cache.js';
+import { getCache, getMongoCoordinator } from '../modules/cache.js';
+import { encrypt } from '../modules/encryption.js';
+import mongoose from '../model/mongoose.js';
 import { accountWork } from '../modules/tenancy.js';
 
 const host = 'host';
@@ -14,6 +16,29 @@ const user = 'user';
 const id = randomUUID();
 const models = 'model_id:=[`convo-host-user`,`convo-host-user-email`]';
 const empty = { hits: [], found: 0 };
+
+function mockModelLock(t) {
+	const db = mongoose.connection.db;
+	mongoose.connection.db = { collection: () => ({}) };
+	const coordinator = getMongoCoordinator();
+	mongoose.connection.db = db;
+	const waiting = Promise.withResolvers();
+	const locks = new Map();
+	t.mock.method(coordinator, 'acquireLock', async (key, { ttlMs }) => {
+		if (locks.has(key)) {
+			waiting.resolve();
+			return null;
+		}
+		const lock = { key, expiresAt: new Date(Date.now() + ttlMs) };
+		locks.set(key, lock);
+		return lock;
+	});
+	t.mock.method(coordinator, 'releaseLock', async (lock) => {
+		assert.equal(locks.get(lock.key), lock);
+		locks.delete(lock.key);
+	});
+	return { waiting, locks };
+}
 
 async function fixture(t, { search, remove, perform, model } = {}) {
 	t.mock.method(Decision, 'aggregate', async () => []);
@@ -182,6 +207,7 @@ test('cached model repair rechecks history, ignores both signatures and retries 
 });
 
 test('hosted Typesense answers without provider metadata count as unpriced calls', async (t) => {
+	mockModelLock(t);
 	const { llm } = config;
 	config.llm = { ...llm, openaiApiKey: 'fixture', googleApiKey: '' };
 	t.after(() => { config.llm = llm; });
@@ -200,6 +226,94 @@ test('hosted Typesense answers without provider metadata count as unpriced calls
 	assert.equal(key.key_source, 'managed');
 	assert.equal(key.provider, 'openai');
 	assert.equal($inc.unpriced_calls, 1);
+});
+
+test('hosted search fails closed when model coordination is unavailable', async (t) => {
+	mockModelLock(t);
+	getMongoCoordinator().acquireLock.mock.mockImplementation(async () => { throw new Error('coordinator unavailable'); });
+	const model = t.mock.fn();
+	const perform = t.mock.fn();
+	const ts = await fixture(t, { model, perform });
+	await assert.rejects(runAiWorkflow(host, { plan: 'team' }, null, () => ts.conversationSearch(host, user, 'test')), /coordinator unavailable/);
+	assert.equal(model.mock.callCount(), 0);
+	assert.equal(perform.mock.callCount(), 0);
+});
+
+test('a create conflict must install the selected key before search and a failed repair cannot be cached', async (t) => {
+	const { locks } = mockModelLock(t);
+	const { llm } = config;
+	config.llm = { ...llm, openaiApiKey: 'managed-key', googleApiKey: '' };
+	t.after(() => { config.llm = llm; });
+	const cache = new Map();
+	t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+	t.mock.method(getCache(), 'set', async (key, value) => cache.set(key, value));
+	const write = t.mock.method(AiUsage, 'updateOne', async () => {});
+	let key = 'winner-key';
+	let repairs = 0;
+	t.mock.method(global, 'fetch', async (_, { method, body }) => {
+		if (method === 'POST') return new Response(null, { status: 409 });
+		assert.equal(method, 'PUT');
+		if (++repairs === 1) return new Response('provider repeated managed-key', { status: 400 });
+		key = JSON.parse(body).api_key;
+		return Response.json({});
+	});
+	const ts = await fixture(t, {
+		model: async () => { throw Object.assign(new Error('missing'), { httpStatus: 404 }); },
+		perform: async ({ searches }) => {
+			assert.equal(key, 'managed-key');
+			return { results: searches.map(() => empty), conversation: { answer: 'Answer', conversation_id: id } };
+		},
+	});
+	const chat = () => runAiWorkflow(host, { plan: 'team' }, null, () => ts.conversationSearch(host, user, 'test'));
+	await assert.rejects(chat(), { message: 'Update conversation model failed (400)' });
+	assert.equal(write.mock.callCount(), 0);
+	assert.equal(locks.size, 0);
+	await chat();
+	assert.equal(repairs, 2);
+	assert.equal(write.mock.calls[0].arguments[0].key_source, 'managed');
+});
+
+test('separate nodes cannot swap managed and BYOK credentials during a search', { timeout: 5000 }, async (t) => {
+	const { waiting, locks } = mockModelLock(t);
+	const { llm, gitEncryptionKey } = config;
+	config.gitEncryptionKey = 'x'.repeat(32);
+	config.llm = { ...llm, openaiApiKey: 'managed-key', googleApiKey: '', tsConversationProvider: 'openai', tsConversationModel: 'fixture', planModels: { pro: { provider: 'openai', conversation: 'fixture' } } };
+	t.after(() => { config.llm = llm; config.gitEncryptionKey = gitEncryptionKey; });
+	const byok = { plan: 'free', settings: { byo_ai: { global: { openai_api_key: encrypt('byok-key') } } } };
+	const managed = { plan: 'team' };
+	// Simulate a dropped cache update after the first successful sync.
+	const cache = new Map();
+	t.mock.method(getCache(), 'get', async (key) => cache.get(key));
+	t.mock.method(getCache(), 'set', async (key, value) => { if (!cache.has(key)) cache.set(key, value); });
+	const write = t.mock.method(AiUsage, 'updateOne', async () => {});
+	const model = { history_collection: 'conversation_store', max_bytes: 102400 };
+	t.mock.method(global, 'fetch', async (_, { method, body }) => {
+		assert.equal(method, 'PUT');
+		Object.assign(model, JSON.parse(body));
+		return Response.json({});
+	});
+	const started = Promise.withResolvers();
+	const first = await fixture(t, {
+		model: async () => ({ ...model }),
+		perform: async ({ searches }, { q, conversation_model_id }) => {
+			assert.equal(conversation_model_id, 'convo-host-user');
+			if (q === 'first') {
+				started.resolve();
+				await waiting.promise;
+			}
+			if (q === 'second') waiting.resolve();
+			assert.equal(model.api_key, q === 'second' ? 'byok-key' : 'managed-key');
+			return { results: searches.map(() => empty), conversation: { answer: 'Answer', conversation_id: id } };
+		},
+	});
+	const second = await import(`../modules/typesense.js?chat=${randomUUID()}`);
+	const chat = (node, tenant, query) => runAiWorkflow(host, tenant, null, () => node.conversationSearch(host, user, query));
+	const pending = chat(first, managed, 'first');
+	await started.promise;
+	await Promise.all([pending, chat(second, byok, 'second')]);
+	await chat(first, managed, 'third');
+	assert.deepEqual(write.mock.calls.map(({ arguments: [row] }) => row.key_source), ['managed', 'byok', 'managed']);
+	assert.equal(locks.size, 0);
 });
 
 test('strict keyword searches reject partial groups and accept complete last pages', async (t) => {
