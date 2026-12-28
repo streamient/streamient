@@ -1,0 +1,146 @@
+-
+	const duplicate = issue.type === 'duplicate'
+	const resolved = issue.status === 'resolved'
+	const history = issue.history || []
+	const last = history.at(-1)
+	const left = issue.records[0]
+	const right = issue.records[1]
+	const approved = left.type === 'decision'
+	const recordLabel = record => record.type === 'decision' ? 'Approved decision' : record.type === 'notes' ? 'Note' : 'Memory'
+	const labels = { merge: 'Review merge', separate: 'Keep separate', dismiss: 'Dismiss', keep: approved ? 'Keep current decision' : 'Keep first record', proposal: 'Mark as proposal', scope: 'Set separate scopes', replace: 'Replace approved decision', undo: 'Reverse resolution' }
+	const outcomes = { merge: 'Merged', separate: 'Kept separate', dismiss: 'Dismissed', keep: 'Kept current', proposal: 'Marked as proposal', scope: 'Scoped separately', replace: 'Replaced decision', undo: 'Reopened' }
+	const effects = {
+		merge: 'Future search results use the merged text under the selected primary record. Both original records remain in the review history.',
+		separate: 'Both records remain searchable as written.',
+		dismiss: 'This issue closes. The records and search results stay as they are.',
+		keep: approved ? 'The approved decision stays current. The conflicting record remains available as evidence.' : 'The first record stays searchable. The conflicting record remains available as evidence.',
+		proposal: 'The conflicting record becomes a proposal. It remains available as evidence alongside the current record.',
+		scope: 'Each record gets its own scope so future search results can distinguish when it applies.',
+		replace: 'The proposed text becomes the new approved decision. The previous version remains in decision history.',
+		undo: 'The issue reopens and the records return to their previous search behavior. The review remains in history.'
+	}
+	if (resolved && last && last.action === 'replace') effects.undo = 'Restore the previous decision as a new version and reopen the issue. The review and decision versions remain in history.'
+	const actions = resolved ? ['undo'] : duplicate ? ['merge', 'separate', 'dismiss'] : ['proposal', 'keep', 'scope', ...(approved ? ['replace'] : []), 'dismiss']
+
+article.card.st-mh-issue(data-mh-id=issue.id data-mh-revision=issue.revision data-mh-type-of=issue.type data-mh-status-of=issue.status data-mh-updated=issue.updatedAt)
+	button.st-mh-trigger(type="button" data-mh-toggle aria-expanded="false" aria-controls='mh-details-' + issue.id)
+		span.badge.st-mh-badge(class=resolved ? 'st-mh-resolved' : duplicate ? 'st-mh-duplicate' : 'st-mh-conflict')
+			!= icon(resolved ? 'checkCircle' : duplicate ? 'copy' : 'warning')
+			span= resolved ? (outcomes[last && last.action] || 'Resolved') : duplicate ? 'Duplicate' : 'Conflict'
+		span.st-mh-title= issue.title
+		!= icon('arrow_drop_down', 'st-mh-chevron')
+	.st-mh-body(id='mh-details-' + issue.id data-mh-details hidden)
+		p.text-muted.mb-3= issue.explanation
+		.st-mh-evidence.mb-3
+			each record, index in issue.records
+				section.st-mh-source(aria-label=(index ? 'Second record' : 'First record'))
+					.d-flex.flex-wrap.align-items-start.justify-content-between.gap-1.mb-2
+						h3.h6.mb-0
+							!= icon(record.type === 'decision' ? 'checkCircle' : record.type === 'notes' ? 'description' : 'brain', 'me-1')
+							span= resolved && index === 1 && last && last.action === 'proposal' ? 'Proposal' : recordLabel(record)
+						if record.version
+							span.badge.bg-secondary-lt= 'v' + record.version
+					h6.mb-2= record.title
+					blockquote.st-mh-copy.mb-2= record.excerpt || record.content
+					.small.text-muted.d-flex.flex-wrap.gap-2
+						if record.author
+							span= record.author
+						if record.date
+							time(datetime=record.date data-date-format="date-time" data-date-value=record.date)= record.date
+					details.mt-2(data-mh-source)
+						summary.small= record.source || 'Source details'
+						if record.key
+							p.small.text-muted.mt-2.mb-1= record.key
+						if record.content && record.content !== record.excerpt
+							p.st-mh-copy.small.mt-2.mb-1= record.content
+						if record.type === 'memory' || record.type === 'notes'
+							button.btn.btn-sm.btn-link.px-0(type="button" data-mh-record=record.id data-mh-record-type=record.type)
+								!= icon('openInNew', 'me-1')
+								span Open record
+
+		- const defaultImpact = resolved ? (effects[last && last.action] || '') : duplicate ? (issue.suggestion || effects.merge) : effects.proposal
+		.st-mh-impact.mb-3
+			h3.h6.mb-1(data-mh-impact-label data-mh-default-label=resolved ? 'Current result' : duplicate ? 'Suggested merge' : 'If you mark the record as a proposal')
+				= resolved ? 'Current result' : duplicate ? 'Suggested merge' : 'If you mark the record as a proposal'
+			p.mb-0.st-mh-copy(data-mh-impact-text data-mh-default-impact=defaultImpact)= defaultImpact
+			if resolved && last && last.action === 'merge'
+				p.mb-0.mt-2.st-mh-copy= last.content
+		if canResolve
+			.alert.alert-warning.mb-3(data-mh-stale hidden)
+				p.mb-2 This issue changed while you were reviewing it. Open the latest version before confirming.
+				button.btn.btn-sm.btn-outline-warning(type="button" data-mh-latest) Open latest version
+			.st-mh-actions(data-mh-actions)
+				if resolved
+					button.btn.btn-sm.btn-outline-secondary(type="button" data-mh-action="undo" data-mh-effect=effects.undo)
+						!= icon('undo', 'me-1')
+						span= labels.undo
+				else
+					button.btn.btn-sm.btn-ghost-secondary(type="button" data-mh-action="dismiss" data-mh-effect=effects.dismiss) Dismiss
+					.d-flex.flex-wrap.align-items-center.gap-2
+						details.st-mh-more(data-mh-more)
+							summary.btn.btn-sm.btn-outline-secondary
+								span More actions
+								!= icon('arrow_drop_down', 'ms-1')
+							.st-mh-menu.card
+								each action in actions.slice(1, -1)
+									button.btn.btn-sm.btn-ghost-secondary(type="button" data-mh-action=action data-mh-effect=effects[action])= labels[action]
+						button.btn.btn-sm.btn-primary(type="button" data-mh-action=actions[0] data-mh-effect=effects[actions[0]])= labels[actions[0]]
+			form(data-mh-form hidden)
+				if duplicate && !resolved
+					fieldset(data-mh-fields="merge" hidden disabled)
+						label.form-label(for='mh-primary-' + issue.id) Primary record
+						select.form-select.form-select-sm.mb-3(id='mh-primary-' + issue.id name="primary" required)
+							each record, index in issue.records
+								option(value=index)= (index ? 'Second record · ' : 'First record · ') + record.title
+						label.form-label(for='mh-merge-' + issue.id) Merged text
+						textarea.form-control.form-control-sm.mb-3(id='mh-merge-' + issue.id name="content" rows="4" maxlength="16000" required)= issue.suggestion || left.content || left.excerpt
+				if !duplicate && !resolved
+					fieldset(data-mh-fields="scope" hidden disabled)
+						each record, index in issue.records
+							label.form-label(for='mh-scope-' + issue.id + '-' + index)= (index ? 'Scope for second record · ' : 'Scope for first record · ') + record.title
+							input.form-control.form-control-sm.mb-3(id='mh-scope-' + issue.id + '-' + index name="scope" type="text" maxlength="120" required)
+					if approved
+						fieldset(data-mh-fields="replace" hidden disabled)
+							label.form-label(for='mh-replacement-' + issue.id) New decision text
+							textarea.form-control.form-control-sm.mb-3(id='mh-replacement-' + issue.id name="content" rows="4" maxlength="16000" required)= right.content || right.excerpt
+				label.form-label(for='mh-reason-' + issue.id) Reason for the review history
+				input.form-control.form-control-sm.mb-3(id='mh-reason-' + issue.id name="reason" type="text" maxlength="500" required)
+				p.text-danger.small(role="alert" data-mh-form-error hidden)
+				.st-mh-actions
+					button.btn.btn-sm.btn-ghost-secondary(type="button" data-mh-cancel) Cancel
+					button.btn.btn-sm.btn-primary(type="submit" data-mh-confirm) Confirm
+		if history.length
+			details.st-mh-history.mt-3(data-mh-history)
+				summary.fw-semibold Review history
+				ol.list-unstyled.mb-0.mt-2
+					each entry in [...history].reverse()
+						li.small.py-2
+							.fw-semibold= outcomes[entry.action] || entry.action
+							.text-muted.d-flex.flex-wrap.gap-2
+								span= entry.actor
+								if entry.at
+									time(datetime=entry.at data-date-format="date-time" data-date-value=entry.at)= entry.at
+							if entry.reason
+								p.mb-0.st-mh-copy= entry.reason
+							if entry.previousContent
+								details.mb-2
+									summary= 'Previous decision v' + entry.versions[0]
+									p.mb-0.st-mh-copy= entry.previousContent
+							if entry.content
+								p.mb-0.st-mh-copy= entry.content
+							if entry.scopes && entry.scopes.length
+								p.mb-0= entry.scopes.join(' · ')
+							if Array.isArray(entry.versions) && entry.versions.length
+								p.mb-0.text-muted
+									span.me-1 Evidence reviewed
+									each version, index in entry.versions
+										if index
+											span.me-1 ·
+										if /^\d+$/.test(version)
+											span.me-1= 'v' + version
+										else
+											time.me-1(datetime=version data-date-format="date-time" data-date-value=version)= version
+							if entry.decisionVersion
+								p.mb-0= 'Approved decision v' + entry.decisionVersion
+							if entry.action === 'merge' && Number.isInteger(entry.primary)
+								p.mb-0= 'Primary record: ' + issue.records[entry.primary].title

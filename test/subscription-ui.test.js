@@ -28,7 +28,9 @@ test('compares hosted plan prices, features and configured limits in the local b
 		assert.deepEqual(workflows.find('td').map((_, cell) => $(cell).text()).get(), ['25', '100', '375']);
 		assert.deepEqual($('tbody tr').eq(3).find('td').map((_, cell) => $(cell).text()).get(), ['1', '3', 'Unlimited']);
 		assert.match($('dl').text(), /Members \(including the owner\)1/);
-		assert.match($('tbody tr').eq(7).text(), /Memory HealthPlannedBasicFullFull/);
+		const memoryHealth = $('tbody tr').eq(7);
+		assert.equal(memoryHealth.find('th').text(), 'Memory Health');
+		assert.deepEqual(memoryHealth.find('td').map((_, cell) => $(cell).text()).get(), ['Not included', 'Included', 'Included']);
 		assert.match($('#subscription-ai-limits').text(), /own API key for unlimited workflows on every plan, including Free/);
 		assert.match($('#subscription-ai-limits').text(), /short-term rate limits/);
 		assert.match($('body').text(), new RegExp(`per workspace in ${currency.toUpperCase()}`));

@@ -118,9 +118,10 @@ function applyStreamientDemoItemScene() {
 // Persistently highlight the row (name/dashboard or Notes/Memories/URLs/Emails)
 // of the active project that matches the current page.
 function setActiveSection(path) {
-	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails'];
+	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails', '/memory-health'];
 	document.querySelectorAll('#project-list .section-active').forEach((el) => {
 		el.classList.remove('section-active');
+		el.querySelector('[data-memory-health-link]')?.removeAttribute('aria-current');
 	});
 	var activeCard = document.querySelector('#project-list .project-item.active');
 	if (!activeCard) return;
@@ -130,9 +131,10 @@ function setActiveSection(path) {
 		return;
 	}
 	if (!path || SECTION_PATHS.indexOf(path) === -1) return;
-	var link = activeCard.querySelector('.project-item-section a[href="' + path + '"]');
+	var link = activeCard.querySelector(path === '/memory-health' ? '[data-memory-health-link]' : '.project-item-section a[href="' + path + '"]');
 	var section = link && link.closest('.project-item-section');
 	if (section) section.classList.add('section-active');
+	if (path === '/memory-health') link?.setAttribute('aria-current', 'page');
 }
 
 async function importFilesToProject(files, projectId) {
@@ -183,8 +185,9 @@ async function loadProjects() {
 			// Intercept section links (Notes, Memories, URLs, Emails) — SPA navigate with project context
 			el.querySelectorAll('.project-item-section a').forEach((link) => {
 				link.addEventListener('click', (e) => {
+					if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
 					e.preventDefault();
-					navigateTo(link.getAttribute('href'), { projectId: el.dataset.id });
+					navigateTo(link.pathname, { projectId: el.dataset.id });
 				});
 			});
 
@@ -364,6 +367,7 @@ var ROUTES = {
 	'/memories': { section: 'memories', title: 'Memories', partial: '/ajax/section/memories', batch: true },
 	'/urls': { section: 'urls', title: 'URLs', partial: '/ajax/section/urls', batch: true },
 	'/emails': { section: 'emails', title: 'Emails', partial: '/ajax/section/emails', batch: true },
+	'/memory-health': { section: 'memoryHealth', title: 'Memory Health', partial: '/ajax/section/memory-health' },
 	'/trash': { section: 'trash', title: 'Trash', partial: '/ajax/section/trash' },
 	'/settings': { title: 'Profile', partial: '/ajax/section/settings/profile' },
 	'/settings/profile': { title: 'Profile', partial: '/ajax/section/settings/profile' },
@@ -380,7 +384,7 @@ var ROUTES = {
 };
 
 function shouldHideChatSidebar(path) {
-	return path === '/graph' || path === '/settings' || path.indexOf('/settings/') === 0;
+	return path === '/graph' || path === '/memory-health' || path === '/settings' || path.indexOf('/settings/') === 0;
 }
 
 function syncLayoutForPath(path) {
@@ -1235,6 +1239,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 				status.textContent = evt === 'obsidian:sync-requested' ? 'Sync requested' : data?.conflict ? 'Sync conflict' : 'Last sync successful';
 			});
 		}
+		socket.on('memory-health:changed', (data) => {
+			window.dispatchEvent(new CustomEvent('memory-health:changed', { detail: data || {} }));
+		});
 		socket.on('email-counts:updated', (data) => {
 			window.dispatchEvent(new CustomEvent('email-counts:updated', { detail: data || {} }));
 		});
