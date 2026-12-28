@@ -114,7 +114,7 @@ export async function checkImportDialog(t, host, project, ctx, documents, schedu
 			assert.deepEqual((await runTrashRetentionCleanup()).errors, []);
 			const active = await Note.distinct('conversation_source.conversation_id', { host_id: host.host_id, project, in_trash: false, 'conversation_source.import_id': { $in: requests.map(r => r.import_id) } });
 			assert.deepEqual(active, [chats[0].id]);
-			for (const { project: destination, proposals, content } of schedules) {
+			for (const { project: destination, name, title = 'Release Wednesday', proposals, content } of schedules) {
 				await click('Done');
 				await page.locator('.conversation-import').waitFor({ state: 'detached' });
 
@@ -134,10 +134,17 @@ export async function checkImportDialog(t, host, project, ctx, documents, schedu
 				assert.deepEqual(await results.locator('.ci-quote').allTextContents(), proposals);
 				assert.deepEqual((await results.locator('.fw-bold').allTextContents()).map(label => label.split(' · ')[0]), ['conflicted', 'saved', 'conflicted']);
 				for (const i of [0, 2]) {
-					assert.ok((await results.nth(i).textContent()).includes('Current decision: Release Wednesday — ' + content));
+					assert.ok((await results.nth(i).textContent()).includes('Current decision: ' + title + ' — ' + content));
 					assert.ok(await results.nth(i).getByText('Save as evidence only').isVisible());
 				}
 				assert.ok(await results.nth(1).getByText('Open source note').isVisible());
+				if (name === 'night-shift') {
+					await results.first().getByText('Save as evidence only').click();
+					await page.locator('#ci-counts').getByText(/2 saved/).waitFor();
+					assert.ok(await results.first().getByText('Open source note').isVisible());
+					assert.ok((await results.nth(2).textContent()).includes('Current decision: Night shift — Night shift Friday'));
+					assert.deepEqual((await Note.distinct('text_content', { host_id: host.host_id, project: destination, 'conversation_source.conversation_id': chat.id })).sort(), [proposals[1], proposals[0]]);
+				}
 			}
 			assert.deepEqual(errors, []);
 			await page.close();

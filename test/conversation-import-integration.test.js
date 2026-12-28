@@ -136,6 +136,9 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'rehearsal', content: 'The release date is final. Support rehearses Monday.', proposals: ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'] },
 		{ name: 'support-heading', content: 'The release date is final.\nSupport rehearsal:\n- Moved to Friday.', proposals: wednesday },
 		{ name: 'support-pronoun', content: 'The release date is final. Support changed its rehearsal date. It moved to Friday.', proposals: wednesday },
+		{ name: 'attribution-colon', content: 'Confirmed by the team: the Support rehearsal has been rescheduled. It moved to Friday.', proposals: wednesday },
+		{ name: 'attribution-clause', content: 'Confirmed with Support that the rehearsal was postponed. It moved to Friday.', proposals: wednesday },
+		{ name: 'night-shift', title: 'Night shift', content: 'Night shift Friday', proposals: ['Night shift Thursday', 'Night shift Friday', 'Night shift Monday'] },
 		{ name: 'android', content: 'Confirmed. Moved to Friday (Android rollout).', proposals: ['Android rollout Thursday', 'Android rollout Friday', 'Release Wednesday'] },
 		{ name: 'team-confirmation', content: 'Confirmed by the team. Moved to Friday.', proposals: friday },
 		{ name: 'schedule-update', content: 'Schedule update:\n- Moved to Friday.', proposals: friday },
@@ -147,19 +150,22 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'pronoun', content: 'Confirmed. It moved to Friday.', proposals: friday },
 	];
 	for (const scenario of schedules) {
-		const { name, content, proposals } = scenario;
+		const { name, title = 'Release Wednesday', content, proposals } = scenario;
+		const key = name === 'night-shift' ? name : 'release-day';
 		const destination = name === 'rehearsal' ? project : String((await Project.create({ host_id, owner: userId, name }))._id);
 		scenario.project = destination;
-		const decision = await changeDecision(host_id, userId, destination, 'release-day', { expected_version: destination === project ? 1 : 0, title: 'Release Wednesday', content });
+		if (name === 'night-shift') await changeDecision(host_id, userId, destination, 'morning-shift', { expected_version: 0, title: 'Morning shift', content: 'Morning shift Wednesday' });
+		const decision = await changeDecision(host_id, userId, destination, key, { expected_version: destination === project ? 1 : 0, title, content });
 		await t.test(name + ' saves and indexes only ' + proposals[1], async () => {
 			const excerpts = proposals.map((text, i) => ({ message_id: 'proposal-' + i, start: 0, speaker, time, text, label: 'decision' }));
 			const { results } = await importConversationExcerpts(host, { ...input, project: destination, import_id: randomUUID(), conversation_id: name, excerpts }, ctx);
 			assert.deepEqual(results.map(row => row.status), ['conflicted', 'saved', 'conflicted']);
+			for (const i of [0, 2]) assert.equal(results[i].decision.id, decision.id);
 			assert.deepEqual(await Note.distinct('text_content', { host_id, project: destination, 'conversation_source.conversation_id': name }), [proposals[1]]);
 			await runStreamientIndexer({ Note });
 			const indexed = await documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false && tags:=conversation-decision && project_id:=' + destination, include_fields: 'source_id,text_content' });
 			assert.deepEqual(indexed.hits.map(hit => hit.document), [{ source_id: results[1].id, text_content: proposals[1] }]);
-			assert.deepEqual(await readDecision(host_id, destination, 'release-day'), { ...decision, current: decision.current.toObject?.() ?? decision.current });
+			assert.deepEqual(await readDecision(host_id, destination, key), { ...decision, current: decision.current.toObject?.() ?? decision.current });
 		});
 	}
 

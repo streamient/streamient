@@ -86,7 +86,8 @@ const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?($
 const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedDays.source}[.!?\s]*$`, 'i');
 const filler = new Set('about after agreed and approved before because but choice confirmed date day for from have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via when will with would'.split(' '));
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
-const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*)?|\b(?:decision|final|schedule|status|update)\b/g;
+const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
+const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
 
 function scheduleTerms(clause) {
 	return new Set((clause.replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
@@ -109,7 +110,9 @@ function schedule(text, subject) {
 		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(scheduleNotice, '')) : terms;
 		if (activity.size && subject.terms.isDisjointFrom(activity) && !mentioned.some(day => subject.dates.has(day))) return subject;
 	}
-	return { dates, terms };
+	// A time can distinguish two shifts, but cannot identify an activity on its own.
+	const shift = shiftTime.exec(clause)?.[0].replace(/^0(?=\d)|:00|\s+/g, '');
+	return { dates, terms, shift };
 }
 
 export function decisionConflict(text, decisions) {
@@ -122,6 +125,8 @@ export function decisionConflict(text, decisions) {
 		const { title, content } = decision.current;
 		const subject = schedule(title);
 		const choice = schedule(content, subject);
+		const shift = choice.shift ?? subject.shift;
+		if (proposed.shift && shift && proposed.shift !== shift) continue;
 		const dates = choice.dates.size ? choice.dates : subject.dates;
 		if (!dates.size || !proposed.dates.size || [...dates].some((date) => proposed.dates.has(date))) continue;
 		// A selection without a subject can only identify one decision by its rejected date.
