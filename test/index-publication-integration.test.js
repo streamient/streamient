@@ -7,7 +7,7 @@ import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchGraphSimilarity, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchCollection, searchGraphSimilarity, searchMcp } from '../modules/typesense.js';
 
 const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
 
@@ -473,6 +473,8 @@ test('Memory Health keeps originals readable while merged search and undo follow
 	assert.deepEqual(merged.map((d) => [d.content, d.health]), [['Original one', undefined], ['Original two', undefined]]);
 	const restored = await setHealth(true);
 	assert.doesNotMatch(JSON.stringify(await search('Zebratest')), /Zebramerged/);
+	const pending = await searchCollection(hostId, 'memory', 'Zebramerged', { queryBy: 'title,content,health_answer', strict: true });
+	assert.doesNotMatch(JSON.stringify(pending.hits), /Zebramerged/);
 	await publish(restored);
 	assert.equal((await search('Zebratest')).found, 2);
 	assert.equal((await search('Zebramerged')).found, 0);

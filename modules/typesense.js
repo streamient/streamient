@@ -432,6 +432,13 @@ function healthFilter(type) {
 	return type === 'memory' || type === 'notes' ? 'health_merged:!=true' : '';
 }
 
+// Keep lexical matches across index restarts. Only Mongo may supply the verified answer.
+function excludeIndexedAnswer(type, search) {
+	if (!healthFilter(type)) return;
+	search.exclude_fields = [search.exclude_fields, 'health_answer'].filter(Boolean).join(',');
+	if (search.highlight_fields !== 'none' && (search.highlight_fields || search.query_by?.includes('health_answer'))) search.highlight_fields = QUICK_SEARCH_FIELDS[type].highlight_fields;
+}
+
 function applyActiveTrashFilter(type, filterBy = '') {
 	if (!_trash_filtered_types.has(type) || hasTrashFilter(filterBy)) return filterBy || '';
 	return combineFilters(filterBy, 'in_trash:=false');
@@ -563,7 +570,7 @@ const schemas = {
 		enable_nested_fields: true,
 		fields: [
 			{ name: 'health_merged', type: 'bool', optional: true },
-			{ name: 'health_text', type: 'string', optional: true, store: false },
+			{ name: 'health_answer', type: 'string', optional: true },
 			{ name: 'title', type: 'string' },
 			{ name: 'text_content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -595,7 +602,7 @@ const schemas = {
 		enable_nested_fields: true,
 		fields: [
 			{ name: 'health_merged', type: 'bool', optional: true },
-			{ name: 'health_text', type: 'string', optional: true, store: false },
+			{ name: 'health_answer', type: 'string', optional: true },
 			{ name: 'title', type: 'string' },
 			{ name: 'content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -1183,7 +1190,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 			version['health.role'] = prev.health?.role ?? null;
 			if (!doc.in_trash && prev.health && +prev.health.version === +doc.updatedAt) {
 				if (prev.health.role === 'merged') for (const chunk of chunks) chunk.health_merged = true;
-				if (prev.health.role === 'primary') chunks[0].health_text = sanitizeText(prev.health.content || '');
+				if (prev.health.role === 'primary') chunks[0].health_answer = sanitizeText(prev.health.content || '');
 			}
 		}
 		chunkCounts.set(sourceId, chunks.length);
@@ -1421,6 +1428,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	} else {
 		params.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
 	}
+	excludeIndexedAnswer(type, params);
 	if (healthFilter(type)) await ensureCollections(host_id, { types: [type], maxAge: SEARCH_COLLECTION_TTL_MS });
 	const filterBy = combineFilters(applyActiveTrashFilter(type, options.filter_by), healthFilter(type));
 	if (filterBy) params.filter_by = filterBy;
@@ -1829,6 +1837,7 @@ export async function searchAll(host_id, query, options = {}) {
 		} else {
 			search.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
 		}
+		excludeIndexedAnswer(type, search);
 		return search;
 	});
 	const commonSearchParams = { q: query || '*', prefix: false, per_page: requested };
@@ -1853,12 +1862,12 @@ export async function searchAll(host_id, query, options = {}) {
 
 const QUICK_SEARCH_FIELDS = {
 	notes: {
-		query_by: 'title,text_content,tags,health_text',
+		query_by: 'title,text_content,tags,health_answer',
 		include_fields: 'id,source_id,title,text_content,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,text_content,tags',
 	},
 	memory: {
-		query_by: 'title,content,source,tags,health_text',
+		query_by: 'title,content,source,tags,health_answer',
 		include_fields: 'id,source_id,title,content,source,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,content,source,tags',
 	},
@@ -2952,7 +2961,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		query_by: 'embedding',
 		prefix: false,
 		per_page: perPage,
-		exclude_fields: _ts_exlude_default + ',health_text',
+		exclude_fields: _ts_exlude_default + ',health_answer',
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};
