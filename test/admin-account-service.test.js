@@ -10,6 +10,7 @@ import mongoose from '../model/mongoose.js';
 import { Tenant } from '../modules/tenancy.js';
 import { User } from '../model/user.js';
 import { SystemSetting } from '../model/system_setting.js';
+import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { Project } from '../model/project.js';
 import { Note } from '../model/note.js';
@@ -160,13 +161,19 @@ describe('admin tenant accounts', () => {
 		assert.equal(Object.hasOwn(updates[0].update, 'limit_ai_workflows_per_day'), false);
 	});
 
-	it('marks unchanged Team overrides before an admin moves the workspace to Pro', async (t) => {
+	it('preserves custom Team limits through a move to Pro and subsequent admin updates', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
 		const limits = { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100 };
-		Tenant.findById = () => queryResult({ plan: 'team', ...limits });
-		const write = t.mock.method(Tenant, 'findOneAndUpdate', async () => ({}));
-		const result = await updateAdminAccount(new mongoose.Types.ObjectId(), { plan: 'pro', ...limits }, { getAccount: async () => ({}) });
+		const tenant = { plan: 'team', ...limits };
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(SystemSetting, 'findOne', async () => null);
+		const write = t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		const save = fields => updateAdminAccount(tenantId, { plan: 'pro', ...limits, ...fields }, { getAccount: async () => ({}) });
+		const result = await save();
 		assert.deepEqual(write.mock.calls[0].arguments[1], { plan: 'pro', ...limits, project_limit_override: true, user_limit_override: true, ai_limit_override: true });
 		assert.deepEqual(result, { plan: 'pro', ...limits, owner: undefined });
+		await save({ name: 'Renamed' });
+		assert.equal(await workspaceAiDailyLimit(tenant, null, { pro: 130 }), 100);
 	});
 
 	it('clears saved limits on reset without dropping unchanged overrides', async (t) => {

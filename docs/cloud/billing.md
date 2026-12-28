@@ -29,7 +29,7 @@ Everyone in your workspace shares the daily allowance for Streamient’s built-i
 
 ### Administration
 
-In **Admin > Settings > AI limits**, enter the daily Pro and Team allowances. Saving applies the new limits to existing and new workspaces that use the plan defaults. Workspace-specific overrides stay in place.
+In **Admin > Settings > AI limits**, enter the daily Pro and Team allowances. Saving applies the new limits to existing and new workspaces that use the plan defaults. A workspace keeps its custom limit even if it matches the current plan default. Resubmitting that limit through the admin API preserves it.
 
 Open **Admin > Accounts > Edit** to review usage for the current UTC month. One workflow can make several model calls. The report separates workspace keys from Streamient keys. Provider charges appear in USD when available. For other calls, Streamient estimates costs from the model’s rates and reported token counts. Calls with insufficient data appear under **Cost unavailable**. The report excludes customer-paid API calls from Streamient spend.
 

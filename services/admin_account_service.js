@@ -192,9 +192,10 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const defaults = resolvePlanTenantLimits(plan);
 	const previous = resolvePlanTenantLimits(tenant.plan);
 	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
-		// The edit form resubmits unchanged limits, including overrides matching the new plan.
+		// A full account update can repeat a custom limit that matches the plan default.
 		const unchanged = update[field] === undefined || update[field] === tenant[field];
-		if (plan !== tenant.plan && unchanged && tenant[field] !== undefined && (tenant[flag] || tenant[field] !== previous[field])) {
+		if (unchanged && tenant[flag]) continue;
+		if (plan !== tenant.plan && unchanged && tenant[field] !== undefined && tenant[field] !== previous[field]) {
 			update[flag] = true;
 			continue;
 		}
