@@ -156,10 +156,10 @@ export async function sendWelcomeEmail(email, name) {
 	});
 }
 
-async function sendTrialTemplateEmail(templateKey, email, name, trialEndDate) {
+async function sendTrialTemplateEmail(templateKey, email, name, trialEndDate, trialPlan = 'Team') {
 	const subscriptionUrl = `${config.appUrl}/settings/subscription`;
 	const { subject, html } = await resolveTemplate(templateKey);
-	const templateData = { name: name || '', trialEndDate, subscriptionUrl };
+	const templateData = { name: name || '', trialEndDate, trialPlan, subscriptionUrl };
 	return sendMail({
 		to: email,
 		subject: renderTemplate(subject, templateData),
@@ -167,16 +167,16 @@ async function sendTrialTemplateEmail(templateKey, email, name, trialEndDate) {
 	});
 }
 
-export async function sendTrialEnding3DayEmail(email, name, trialEndDate) {
-	return sendTrialTemplateEmail('trial_ending_3_days', email, name, trialEndDate);
+export async function sendTrialEnding3DayEmail(email, name, trialEndDate, trialPlan) {
+	return sendTrialTemplateEmail('trial_ending_3_days', email, name, trialEndDate, trialPlan);
 }
 
-export async function sendTrialEnding24HourEmail(email, name, trialEndDate) {
-	return sendTrialTemplateEmail('trial_ending_24_hours', email, name, trialEndDate);
+export async function sendTrialEnding24HourEmail(email, name, trialEndDate, trialPlan) {
+	return sendTrialTemplateEmail('trial_ending_24_hours', email, name, trialEndDate, trialPlan);
 }
 
-export async function sendTrialExpiredEmail(email, name, trialEndDate) {
-	return sendTrialTemplateEmail('trial_expired', email, name, trialEndDate);
+export async function sendTrialExpiredEmail(email, name, trialEndDate, trialPlan) {
+	return sendTrialTemplateEmail('trial_expired', email, name, trialEndDate, trialPlan);
 }
 
 export function formatSignupNotificationDate(date = new Date()) {

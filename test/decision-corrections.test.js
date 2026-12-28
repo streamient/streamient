@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
@@ -7,9 +8,10 @@ import pug from 'pug';
 import config from '../config.js';
 import { getCache } from '../modules/cache.js';
 import { accountWork, Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, getTypesenseClient, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, getTypesenseClient, quickSearch, searchAll, searchMcp } from '../modules/typesense.js';
 import { SearchResults } from '../modules/search_results.js';
 import mongoose from '../model/mongoose.js';
+import { Memory } from '../model/memory.js';
 import { Decision } from '../model/decision.js';
 import { changeDecision } from '../services/decision_service.js';
 import { projectWork } from '../services/project_service.js';
@@ -25,7 +27,13 @@ const key = 'release-day';
 const choice = (day) => ({ title: 'Release day', content: 'Ship on ' + day, tags: ['release'] });
 const cursor = (value) => ({ select() { return this; }, lean: async () => value });
 
-function index(t, host, { documents = [], decisions = [], history = [] } = {}) {
+function index(t, host, { documents = [], decisions = [], history = [], health = [] } = {}) {
+	noHealth(t);
+	if (health.length) t.mock.method(Memory, 'aggregate', async ([{ $match }, next]) => {
+		const rows = health.filter((row) => row.host_id === $match.host_id && (!$match.project || $match.project.equals(row.project)) && (!$match._id || $match._id.$in.some((id) => id.equals(row._id))) && row.health && +row.updatedAt === +row.health.version);
+		if (!next?.$group) return rows;
+		return rows.filter((row) => row.health.role === 'scoped' && row.health.decision).map(({ health }) => ({ _id: health.decision, scopes: [health.decisionScope] }));
+	});
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	t.mock.method(getCache(), 'get', async () => undefined);
 	t.mock.method(getCache(), 'set', async () => {});
@@ -250,4 +258,82 @@ test('mobile search skips decision retrieval and rejects decision chat reference
 	assert.deepEqual((await searchRecords(host, 'memory', { type: 'memory' })).results.map(({ id }) => id), [document.id]);
 	assert.equal(aggregate.mock.callCount(), 0);
 	assert.equal(normalizeSearchReference({ _type: 'memory', source_id: ref }), null);
+});
+
+test('search immediately reflects an approved merge, changed evidence and undo with an unchanged index', async (t) => {
+	const host = 'health-merge';
+	const updatedAt = new Date();
+	const issue = oid();
+	const rows = ['First', 'Duplicate'].map((title) => ({ _id: oid(), host_id: host, project, title, updatedAt, content: title + ' original' }));
+	const documents = rows.map(({ _id, title, content }) => ({ type: 'memory', document: { id: String(_id), source_id: String(_id), project_id: String(project), title, content, chunk_index: 0, total_chars: content.length } }));
+	index(t, host, { documents, health: rows });
+	t.mock.method(Memory, 'find', ({ host_id, _id }) => cursor(rows.filter((r) => r.host_id === host_id && !r.in_trash && _id.$in.some((id) => r._id.equals(id)))));
+	const search = () => searchMcp(host, { query: 'pricing', project_id: String(project), mode: 'keyword', include_passages: true }, { type: 'memory' });
+	assert.equal((await search()).found, 2);
+	const merged = 'The approved launch plan is available in September.';
+	for (const [i, row] of rows.entries()) row.health = { issue, role: i ? 'merged' : 'primary', content: i ? '' : merged, version: updatedAt, peer: rows[1 - i]._id, peerType: 'memory', peerVersion: updatedAt };
+	const after = await search();
+	assert.equal(after.found, 1);
+	assert.equal(after.hits[0].document.excerpt, merged);
+	assert.equal(after.hits[0].document.source_passage, undefined);
+	assert.equal(after.hits[0].document.match_offset, undefined);
+	for (const run of [quickSearch, searchAll]) {
+		const { memory } = await run(host, 'pricing', { projectId: String(project), types: ['memory'] });
+		assert.deepEqual(memory.hits.map(({ document }) => document.content), [merged]);
+	}
+	assert.deepEqual(rows.map((r) => r.content), ['First original', 'Duplicate original']);
+	rows[1].project = oid();
+	assert.doesNotMatch(JSON.stringify(await search()), /September/);
+	rows[1].project = project;
+	rows[1].in_trash = true;
+	assert.doesNotMatch(JSON.stringify(await search()), /September/);
+	rows[1].in_trash = false;
+	rows[1].updatedAt = new Date(+updatedAt + 1);
+	assert.doesNotMatch(JSON.stringify(await search()), /September/);
+	rows[1].updatedAt = updatedAt;
+	for (const row of rows) delete row.health;
+	assert.deepEqual((await search()).hits.map(({ document }) => document.excerpt), rows.map((row) => row.content));
+});
+
+test('fresh chats follow the active price even when semantic retrieval finds only the proposal', async (t) => {
+	const host = 'health-proposal';
+	const updatedAt = new Date();
+	const decision = { _id: oid(), host_id: host, project, key: 'launch-price', version: 3, updatedAt, current: { title: 'Launch price', content: 'Approved at $49.', tags: [] } };
+	const row = { _id: oid(), host_id: host, project, updatedAt, health: { issue: oid(), role: 'proposal', version: updatedAt, peer: decision._id, peerType: 'decision', peerVersion: updatedAt, decision: decision._id, decisionVersion: 3 } };
+	const document = { id: String(row._id), title: 'Discount offer', content: 'Offer $45.', project_id: String(project) };
+	const { ts, search } = index(t, host, { documents: [{ type: 'memory', document }], decisions: [decision], health: [row] });
+	t.mock.method(Decision, 'find', ({ host_id, _id }) => {
+		assert.equal(host_id, host);
+		assert.deepEqual(_id.$in, [decision._id]);
+		return cursor([decision]);
+	});
+	const filters = { query: 'discount offer', project_id: String(project) };
+	const proposal = await searchMcp(host, filters, { type: 'memory' });
+	assert.equal(proposal.hits[0].document.title, '[Proposal] Discount offer');
+	assert.match(proposal.hits[0].document.excerpt, /\$45/);
+	const { isHosted, llm } = config;
+	config.isHosted = false;
+	config.llm = { ...llm, openaiApiKey: 'fixture', nlSearchProvider: 'openai', chatProvider: 'openai', tsConversationProvider: 'openai', tsConversationModel: 'fixture' };
+	t.after(() => { config.isHosted = isHosted; config.llm = llm; });
+	t.mock.method(ts, 'conversations', () => ({ models: () => ({ retrieve: async () => ({ model_name: 'openai/fixture', history_collection: 'conversation_store', max_bytes: 102400 }) }) }));
+	t.mock.method(global, 'fetch', async (_, { method, body }) => {
+		if (method === 'PUT') return Response.json({});
+		const { messages, stream } = JSON.parse(body);
+		const prompt = messages[0].content;
+		let content = JSON.stringify({ intent: 'conversation', query: 'discount offer' });
+		if (!prompt.startsWith('You classify')) {
+			assert.doesNotMatch(prompt, /\$45/);
+			content = JSON.parse(prompt.split('\n\nCONTEXT:\n')[1]).excerpt;
+		}
+		if (stream) return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+		return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+	});
+	for (const transport of [processChat, processChatStream]) {
+		const turn = await transport({ hostId: host, userId: String(user), projectId: String(project), query: 'What is the current discount offer?' });
+		assert.equal(turn.stream ? (await Array.fromAsync(turn.stream)).join('') : turn.answer, 'Approved at $49.');
+		assert.equal(search.mock.calls.at(-1).arguments[1].conversation, undefined);
+	}
+	row.health.role = 'scoped';
+	row.health.scope = 'Test plan';
+	assert.equal((await searchMcp(host, filters, { type: 'memory' })).hits[0].document.title, '[Scope · Test plan] Discount offer');
 });

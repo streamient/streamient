@@ -1,3 +1,4 @@
+import { catalogPrice, items } from './helpers/billing-prices.js';
 import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,17 +6,16 @@ import { readFileSync } from 'node:fs';
 import { Cron } from 'croner';
 
 import config from '../config.js';
-import { buildHostedTrialFields } from '../routes/auth.js';
-import { BILLING_SUBSCRIPTION_URL, buildCheckoutSessionParams, buildPortalSessionParams, buildStripeCustomerParams, buildSubscriptionUserUpdate, createCheckoutSession, ensureStripeCustomerForAccountHolder, resolveCheckoutPlan, resolveCheckoutPriceId } from '../services/billing_service.js';
+import { BILLING_SUBSCRIPTION_URL, buildCheckoutSessionParams, buildPortalSessionParams, buildStripeCustomerParams, buildSubscriptionUserUpdate, createCheckoutSession, ensureStripeCustomerForAccountHolder } from '../services/billing_service.js';
 import { formatSignupNotificationDate } from '../services/email_service.js';
 import { runEmailRetentionCleanup, runTrialLifecycle } from '../modules/scheduler.js';
 import { deleteTenantData, getTenantTypesenseCollectionNames } from '../services/account_cleanup_service.js';
-import { formatTrialEndsIn, hasProductAccess, hasProFeatureAccess, pickBillingUser } from '../services/subscription_access_service.js';
+import { buildHostedTrialFields, formatTrialEndsIn, hasProductAccess, hasProFeatureAccess, pickBillingUser } from '../services/subscription_access_service.js';
 
 describe('no-card trial signup and billing helpers', () => {
-	it('builds hosted no-card trial fields from configured trial days', () => {
+	it('builds seven-day hosted no-card trial fields', () => {
 		const now = new Date('2026-01-01T00:00:00.000Z');
-		const fields = buildHostedTrialFields(now, 7);
+		const fields = buildHostedTrialFields(now);
 
 		assert.equal(fields.subscription_status, 'trialing');
 		assert.equal(fields.trial_source, 'no_card');
@@ -29,37 +29,23 @@ describe('no-card trial signup and billing helpers', () => {
 	});
 
 	it('creates paid Checkout params without adding a second Stripe trial', () => {
-		const params = buildCheckoutSessionParams({ _id: 'user-1' }, 'cus_123', 'price_123');
+		const params = buildCheckoutSessionParams({ _id: 'user-1', host_id: 'host-1' }, 'cus_123', 'price_123');
 
 		assert.equal(params.mode, 'subscription');
 		assert.equal(params.payment_method_collection, 'always');
+		assert.deepEqual(params.adaptive_pricing, { enabled: false });
 		assert.deepEqual(params.line_items, [{ price: 'price_123', quantity: 1 }]);
 		assert.equal(params.metadata.streamient_user_id, 'user-1');
 		assert.equal(params.cancel_url, BILLING_SUBSCRIPTION_URL);
-		assert.equal(Object.hasOwn(params, 'subscription_data'), false);
+		assert.deepEqual(params.subscription_data, { metadata: { streamient_user_id: 'user-1', host_id: 'host-1' } });
 	});
 
-	it('returns from Stripe portal to the production subscription settings page', () => {
+	it('returns from Stripe portal to this app’s subscription settings page', () => {
 		const params = buildPortalSessionParams({ stripe_customer_id: 'cus_123' });
 
 		assert.equal(params.customer, 'cus_123');
 		assert.equal(params.return_url, BILLING_SUBSCRIPTION_URL);
-	});
-
-	it('always resolves the Pro price for checkout (Pro is the only paid plan)', () => {
-		const original = config.stripe.proPriceId;
-		config.stripe.proPriceId = 'price_pro';
-		try {
-			assert.equal(resolveCheckoutPriceId(), 'price_pro');
-		} finally {
-			config.stripe.proPriceId = original;
-		}
-	});
-
-	it('always resolves the Pro plan for checkout', () => {
-		assert.equal(resolveCheckoutPlan(), 'pro');
-		assert.equal(resolveCheckoutPlan('free'), 'pro');
-		assert.equal(resolveCheckoutPlan('pro'), 'pro');
+		assert.equal(params.return_url, new URL('/settings/subscription', config.appUrl).href);
 	});
 
 	it('clears no-card trial lock fields when Stripe subscription state is applied', () => {
@@ -224,10 +210,11 @@ describe('no-card trial signup and billing helpers', () => {
 			customers: {
 				create: async (payload) => ({ id: payload.id }),
 			},
+			prices: { list: async () => ({ data: [catalogPrice()] }) },
 			checkout: {
 				sessions: {
 					list: async () => ({ data: [], has_more: false }),
-					retrieve: async () => ({ id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
+					retrieve: async () => ({ ...checkoutParams, line_items: items(), id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
 					create: async (params) => {
 						checkoutParams = params;
 						return { id: 'cs_one', status: 'open', url: 'https://checkout.example/session' };
@@ -245,11 +232,11 @@ describe('no-card trial signup and billing helpers', () => {
 		};
 
 		try {
-			const url = await createCheckoutSession(user, { stripe, userModel });
+			const url = await createCheckoutSession(user, { stripe, userModel, plan: 'pro' });
 
 			assert.equal(url, 'https://checkout.example/session');
 			assert.equal(checkoutParams.customer, 'host-1');
-			assert.equal(checkoutParams.line_items[0].price, 'price_pro');
+			assert.equal(checkoutParams.line_items[0].price, catalogPrice().id);
 			assert.deepEqual(updateCall, ['user-1', { stripe_customer_id: 'host-1' }]);
 		} finally {
 			config.stripe.proPriceId = original;
@@ -265,6 +252,7 @@ describe('no-card trial scheduler lifecycle', () => {
 			email: 'three@example.com',
 			name: 'Three',
 			trial_ends_at: new Date(now.getTime() + 2.5 * 24 * 60 * 60 * 1000),
+			hosted_trial: { plan: 'pro' },
 		};
 		const twentyFourHourUser = {
 			_id: 'user-24h',
@@ -299,8 +287,8 @@ describe('no-card trial scheduler lifecycle', () => {
 		const summary = await runTrialLifecycle({
 			now,
 			userModel,
-			send3DayEmail: async (email) => { threeDayEmails.push(email); return { accepted: [email] }; },
-			send24HourEmail: async (email) => { twentyFourHourEmails.push(email); return { accepted: [email] }; },
+			send3DayEmail: async (email, _name, _date, plan) => { assert.equal(plan, 'Pro'); threeDayEmails.push(email); return { accepted: [email] }; },
+			send24HourEmail: async (email, _name, _date, plan) => { assert.equal(plan, 'Team'); twentyFourHourEmails.push(email); return { accepted: [email] }; },
 			sendExpiredEmail: async (email) => { expiredEmails.push(email); return { accepted: [email] }; },
 		});
 
@@ -459,15 +447,15 @@ describe('account deletion requires a durable request', () => {
 
 it('trial expiry rechecks eligibility and skips a paid upgrade, extended trial, or existing lock', async () => {
 	const now = new Date('2026-01-01T09:00:00Z');
-	for (const change of [{ subscription_status: 'active' }, { trial_source: 'stripe' }, { trial_ends_at: new Date('2026-02-01') }, { trial_locked_at: now }, {}]) {
+	for (const change of [{ lifetime_active: true }, { subscription_status: 'active' }, { trial_source: 'stripe' }, { trial_ends_at: new Date('2026-02-01') }, { trial_locked_at: now }, {}]) {
 		const current = { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null, ...change };
 		let reads = 0;
 		let emails = 0;
 		const summary = await runTrialLifecycle({ now, userModel: {
 			find: async () => ++reads === 3 ? [{ _id: 'trial', trial_ends_at: new Date('2025-12-31') }] : [],
 			updateOne: async (filter, update) => {
-				assert.deepEqual(filter, { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null });
-				const matched = current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && +current.trial_ends_at === +filter.trial_ends_at && current.trial_locked_at === null;
+				assert.deepEqual(filter, { _id: 'trial', lifetime_active: { $ne: true }, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null });
+				const matched = current.lifetime_active !== filter.lifetime_active.$ne && current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && +current.trial_ends_at === +filter.trial_ends_at && current.trial_locked_at === null;
 				if (matched) Object.assign(current, update.$set);
 				return { matchedCount: Number(matched) };
 			},
@@ -502,7 +490,7 @@ it('checkout rejects a remote past-due subscription before creating a session', 
 	const original = config.stripe.proPriceId;
 	config.stripe.proPriceId = 'price_pro';
 	try {
-		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due' }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
+		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { plan: 'pro', userModel: {}, stripe: { prices: { list: async () => ({ data: [catalogPrice()] }) }, subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: items() }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
 	} finally { config.stripe.proPriceId = original; }
 });
 

@@ -100,7 +100,7 @@ const swaggerSpec = {
 				description: 'Tenant-wide hosted limits. Zero means unlimited.',
 				properties: {
 					limit_projects: { type: 'integer', minimum: 0 },
-					limit_users: { type: 'integer', minimum: 0 },
+					limit_users: { type: 'integer', minimum: 0, description: 'Member limit including the owner. Hosted defaults are 1 for Free, 3 for Pro, and 0 for unlimited on Team.' },
 					limit_ai_workflows_per_day: { type: 'integer', minimum: 0 },
 				},
 				required: ['limit_projects', 'limit_users', 'limit_ai_workflows_per_day'],
@@ -135,7 +135,7 @@ const swaggerSpec = {
 							host_id: { type: 'string' },
 							name: { type: 'string' },
 							is_active: { type: 'boolean' },
-							plan: { type: 'string', enum: ['free', 'pro'] },
+							plan: { type: 'string', enum: ['free', 'pro', 'team'] },
 							owner: { $ref: '#/components/schemas/AdminAccountOwner' },
 							members: { type: 'array', items: { $ref: '#/components/schemas/AdminAccountMember' } },
 							memberCount: { type: 'integer', minimum: 0 },
@@ -157,7 +157,7 @@ const swaggerSpec = {
 							name: { type: 'string', minLength: 1 },
 							owner_name: { type: 'string', minLength: 1 },
 							owner_email: { type: 'string', format: 'email' },
-							plan: { type: 'string', enum: ['free', 'pro'] },
+							plan: { type: 'string', enum: ['free', 'pro', 'team'] },
 							is_active: { type: 'boolean' },
 						},
 						required: ['name', 'owner_name', 'owner_email', 'plan'],
@@ -470,6 +470,7 @@ const swaggerSpec = {
                 type: 'object',
                 required: ['git_sync', 'email_ingest', 'obsidian_sync', 'obsidian_sync_configured'],
                 properties: {
+                    project_activity: { type: 'boolean', description: 'Present on eligible Pro and Team connections to GET /features.' },
                     git_sync: { type: 'boolean' },
                     email_ingest: { type: 'boolean' },
                     obsidian_sync: { type: 'boolean', description: 'Plan access, matching Git Sync access.' },
@@ -572,7 +573,7 @@ const swaggerSpec = {
         },
         responses: {
             AiDailyLimit: {
-                description: 'The hosted tenant reached its stored daily AI workflow limit. Zero means unlimited.',
+                description: 'The workspace reached its daily AI allowance. Lifetime plans require a customer key and enforce the workspace limit even with that key. On Free, trials and recurring plans, a customer key removes the daily cap. Short-term rate limits still apply. A limit of zero means unlimited.',
                 content: {
                     'application/json': {
                         schema: {
@@ -756,6 +757,24 @@ const swaggerSpec = {
 				},
 			},
 		},
+		'/admin/api/settings/ai-limits': {
+			put: {
+				tags: ['Admin'],
+				summary: 'Set daily AI workflow limits for Pro and Team workspaces',
+				operationId: 'adminSetAiLimits',
+				security: [{ AdminSession: [] }],
+				servers: [{ url: '/', description: 'Root application endpoint' }],
+				requestBody: { required: true, content: { 'application/json': { schema: {
+					type: 'object', required: ['pro', 'team'],
+					properties: { pro: { type: 'integer', minimum: 1, example: 100 }, team: { type: 'integer', minimum: 1, example: 300 } },
+				} } } },
+				responses: {
+					200: { description: 'Updated daily limits' },
+					400: { description: 'Both limits must be positive whole numbers' },
+					403: { description: 'Backend-admin session required' },
+				},
+			},
+		},
 		'/admin/api/settings/custom-code': {
 			get: {
 				tags: ['Admin'],
@@ -895,6 +914,37 @@ const swaggerSpec = {
                 },
 	            },
 	        },
+        '/projects/{id}/activity': {
+            get: {
+                tags: ['Projects'],
+                summary: 'Read project activity',
+                operationId: 'readProjectActivity',
+                description: 'Compare decision versions and read the latest checkpoint for each task, newest first. Requires Pro or Team and full project read access.',
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-f0-9]{24}$' } },
+                    { name: 'cursor', in: 'query', schema: { type: 'string' }, description: 'Pass next_cursor from the same project to read older entries.' },
+                ],
+                responses: {
+                    200: { description: 'A page of activity', content: { 'application/json': { schema: { type: 'object', properties: {
+                        project_id: { type: 'string' },
+                        events: { type: 'array', maxItems: 10, items: { type: 'object', properties: {
+                            id: { type: 'string' }, at: { type: 'string', format: 'date-time' }, version: { type: 'integer' },
+                            type: { type: 'string', enum: ['decision', 'checkpoint'] },
+                            action: { type: 'string', enum: ['created', 'changed', 'revoked', 'restored'] },
+                            key: { type: 'string' }, actor: { type: 'string' }, state: { type: 'string', enum: ['active', 'superseded', 'revoked'] },
+                            current: { type: 'object', nullable: true, description: 'Choice at the time of the event. Check state before using it.' },
+                            previous: { type: 'object', nullable: true }, supporting_record: { type: 'object', nullable: true }, next_task: { type: 'object', nullable: true },
+                            task_key: { type: 'string' }, title: { type: 'string' }, stage: { type: 'string' }, next_step: { type: 'string' },
+                            references: { type: 'array', items: { type: 'string' } }, decision_keys: { type: 'array', items: { type: 'string' } },
+                        } } },
+                        next_cursor: { type: 'string', nullable: true, description: 'Null after the last change.' },
+                    } } } } },
+                    400: { description: 'Invalid project ID or cursor' },
+                    403: { description: 'Paid plan or full profile required' },
+                    404: { description: 'Active project not found' },
+                },
+            },
+        },
 	        '/projects/{id}/settings': {
 	            get: {
 	                tags: ['Projects'],
@@ -927,7 +977,7 @@ const swaggerSpec = {
 	            get: {
 	                tags: ['Projects'],
 	                summary: 'Get account feature availability',
-	                description: 'Returns plan access for Git Sync, email ingestion, and Obsidian Sync plus Obsidian server readiness.',
+	                description: 'Returns access to project activity, Git Sync, email ingestion and Obsidian Sync plus Obsidian server readiness.',
 	                responses: {
 	                    200: {
 	                        description: 'OK',
@@ -1072,6 +1122,7 @@ const swaggerSpec = {
                                     type: 'object',
                                     properties: {
                                         members: { type: 'array', items: { $ref: '#/components/schemas/TeamMember' } },
+                                        can_add_member: { type: 'boolean', description: 'Whether the workspace is below its effective member limit.' },
                                     },
                                 },
                             },
@@ -1082,7 +1133,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Team'],
                 summary: 'Create a team member',
-                description: 'Adds a user to the current account with the member role. Existing Streamient users are linked to the current account; new users are created with email/password login access.',
+                description: 'Adds a user to the current workspace with the member role. The owner counts toward the hosted member limit. The workspace must be below its effective limit to add either an existing Streamient user or a new user.',
                 requestBody: {
                     required: true,
                     content: {
@@ -1103,7 +1154,7 @@ const swaggerSpec = {
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { member: { $ref: '#/components/schemas/TeamMember' } } } } } },
                     400: { description: 'Invalid member payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Team admin access required or stored account user limit reached', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Team admin access is required. If the workspace has reached its member limit, the response includes code ACCOUNT_LIMIT and limit users.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2041,7 +2092,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Settings'],
                 summary: 'Get BYO AI key status',
-                description: 'Returns masked/configured status for hosted Pro account BYO AI API keys. Raw API keys are never returned.',
+                description: 'Returns masked/configured status for hosted account BYO AI API keys. Raw API keys are never returned.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2064,13 +2115,13 @@ const swaggerSpec = {
                             },
                         },
                     },
-                    403: { description: 'Hosted Pro account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Hosted account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             put: {
                 tags: ['Settings'],
                 summary: 'Update BYO AI API keys',
-                description: 'Stores or clears hosted Pro account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.',
+                description: 'Stores or clears hosted account BYO AI API keys. Omitted fields are left unchanged; null or empty string clears a key.',
                 requestBody: {
                     required: true,
                     content: {
@@ -2110,7 +2161,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid key payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Hosted Pro account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Hosted account admin access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2141,7 +2192,7 @@ const swaggerSpec = {
             put: {
                 tags: ['Settings'],
                 summary: 'Update white-label settings',
-                description: 'Updates Pro custom domain configuration. Asset uploads use the asset endpoints.',
+                description: 'Updates custom domain configuration. Hosted workspaces require Team access. Upload assets through the asset endpoints.',
                 requestBody: {
                     required: true,
                     content: {
@@ -2170,7 +2221,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid white-label payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     409: { description: 'Custom domain already mapped', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2179,7 +2230,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Verify white-label custom domain',
-                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires owner/admin and Pro access.',
+                description: 'Checks the CNAME target and provisions or refreshes the Cloudflare Custom Hostname. Requires workspace owner or admin and, on hosted workspaces, Team access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2195,7 +2246,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2203,7 +2254,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Refresh white-label custom domain status',
-                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires owner/admin and Pro access.',
+                description: 'Refreshes Cloudflare Custom Hostname and SSL status. Requires workspace owner or admin and, on hosted workspaces, Team access.',
                 responses: {
                     200: {
                         description: 'OK',
@@ -2219,7 +2270,7 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'DNS or Cloudflare configuration issue', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },
@@ -2227,7 +2278,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Settings'],
                 summary: 'Upload white-label asset',
-                description: 'Uploads and normalizes a white-label image to PNG. `logo` and `favicon` are available on Free. `login_logo` requires Pro.',
+                description: 'Uploads and normalizes a white-label image to PNG. Hosted workspaces require Team access for all asset types.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2260,13 +2311,13 @@ const swaggerSpec = {
                         },
                     },
                     400: { description: 'Invalid image upload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
             delete: {
                 tags: ['Settings'],
                 summary: 'Remove white-label asset',
-                description: 'Removes a white-label asset. `login_logo` requires Pro.',
+                description: 'Removes a white-label asset. Hosted workspaces require Team access for all asset types.',
                 parameters: [
                     { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['logo', 'favicon', 'login_logo'] } },
                 ],
@@ -2284,7 +2335,7 @@ const swaggerSpec = {
                             },
                         },
                     },
-                    403: { description: 'Account admin or Pro access required', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Requires workspace owner or admin and, on hosted workspaces, Team access', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     404: { description: 'Unknown asset kind', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
@@ -2731,7 +2782,7 @@ const swaggerSpec = {
             get: {
                 tags: ['Git Sync'],
                 summary: 'List git repos for a project',
-                description: 'Returns all configured git repos for the given project. Requires Pro plan or self-hosted (free) edition.',
+                description: 'Returns all configured git repos for the given project. Available with Pro, Team, an active Pro or Team trial, or a self-hosted installation.',
                 parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Project ID' }],
                 responses: {
                     200: { description: 'OK', content: { 'application/json': { schema: { type: 'object', properties: { repos: { type: 'array', items: { $ref: '#/components/schemas/GitRepo' } } } } } } },
@@ -3035,7 +3086,7 @@ Object.assign(swaggerSpec.paths, {
 		post: { tags: ['Mobile imports'], summary: 'Verify the complete upload and queue extraction', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 202: { description: 'Extraction queued' }, 409: { description: 'Upload incomplete or invalid state' } } },
 	},
 	'/mobile/chat/stream': {
-		post: { tags: ['Mobile AI'], summary: 'Stream a grounded AI answer as SSE', security: [{ MobileOAuth: ['ai:chat'] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, conversation_id: { type: 'string' }, project_id: { type: 'string' }, all_projects: { type: 'boolean' } } } } } }, responses: { 200: { description: 'SSE token, done, and error events', content: { 'text/event-stream': { schema: { type: 'string' } } } }, 403: { description: 'Insufficient ai:chat scope' }, 429: { description: 'AI daily limit reached' } } },
+		post: { tags: ['Mobile AI'], summary: 'Stream a grounded AI answer as SSE', security: [{ MobileOAuth: ['ai:chat'] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, conversation_id: { type: 'string' }, project_id: { type: 'string' }, all_projects: { type: 'boolean' } } } } } }, responses: { 200: { description: 'SSE token, done, and error events', content: { 'text/event-stream': { schema: { type: 'string' } } } }, 403: { description: 'Insufficient ai:chat scope' }, 429: { description: 'Daily allowance for built-in AI or short-term rate limit reached' } } },
 	},
 	'/mobile/chat/conversations': {
 		get: { tags: ['Mobile AI'], summary: 'List the signed-in user’s AI conversation history', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50 } }], responses: { ...mobileErrorResponses, 200: { description: 'Newest conversations first' } } },
@@ -3100,7 +3151,7 @@ Object.assign(swaggerSpec.components.schemas, {
 
 const obsidianReadSecurity = [{ ObsidianOAuth: ['vault:read'] }];
 const obsidianWriteSecurity = [{ ObsidianOAuth: ['vault:write'] }];
-const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Feature disabled, Pro required, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
+const obsidianErrors = { 400: { description: 'Invalid sync request' }, 401: { description: 'Missing or expired OAuth token' }, 403: { description: 'Sync disabled, Pro or Team access required on hosted workspaces, or insufficient scope' }, 404: { description: 'Connection, upload, or file not found' }, 409: { description: 'Revision, checksum, path, offset, or state conflict' }, 503: { description: 'Obsidian encryption is not configured' } };
 
 Object.assign(swaggerSpec.paths, {
 	'/obsidian/account': { get: { tags: ['Obsidian Sync'], summary: 'Identify the account and user authorized by this token', security: obsidianReadSecurity, responses: { ...obsidianErrors, 200: { description: 'Authorized account identity', content: { 'application/json': { schema: { type: 'object', properties: { account: { $ref: '#/components/schemas/ObsidianAccount' } } } } } } } } },

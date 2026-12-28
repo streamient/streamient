@@ -3,6 +3,7 @@ import mongoose from '../model/mongoose.js';
 import { invalidateMcpCursors } from '../modules/typesense.js';
 import { sanitizeText } from '../modules/text_sanitize.js';
 import { acquireProjectWrite, requireActiveProject } from './project_service.js';
+import { scanChanged } from './memory_health_scan.js';
 
 const keyPattern = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const refPattern = /^decision-([a-f0-9]{24})$/;
@@ -29,18 +30,19 @@ function response(row) {
 	return { id: 'decision-' + row._id, key: row.key, project_id: String(row.project), version: row.version, state: row.current ? 'active' : 'revoked', current: row.current };
 }
 
-export async function changeDecision(host_id, userId, projectId, key, data, { revoke = false } = {}) {
+export async function changeDecision(host_id, userId, projectId, key, data, { revoke = false, session: reviewSession } = {}) {
 	validateKey(key);
 	const expected = data?.expected_version;
 	if (!Number.isSafeInteger(expected) || expected < (revoke ? 1 : 0) || expected >= Number.MAX_SAFE_INTEGER) throw invalid('Provide the expected decision version. Use 0 to create a new key.');
 	const now = new Date();
 	const current = revoke ? null : versionBody(data, userId, expected + 1, now);
-	const write = await acquireProjectWrite(host_id, projectId);
+	// A health review already owns the project gate and must commit its audit entry in the same transaction.
+	const write = reviewSession ? null : await acquireProjectWrite(host_id, projectId);
 	try {
 		// Creation relies on the unique key index. Wait for it before accepting writes.
 		await Decision.init();
-		const scope = { host_id, project: write.projectId, key };
-		const decision = await write.publish(async (session) => {
+		const scope = { host_id, project: write?.projectId ?? projectId, key };
+		const persist = async (session) => {
 			const archived = { $mergeObjects: ['$current', { state: revoke ? 'revoked' : 'superseded', ended_by: new mongoose.Types.ObjectId(userId), ended_at: now }] };
 			const persisted = expected === 0 ? (await Decision.create([{ ...scope, current, version: 1 }], { session }))[0] : await Decision.findOneAndUpdate({ ...scope, version: expected, ...(revoke ? { current: { $ne: null } } : {}) }, [
 				{ $set: {
@@ -50,13 +52,18 @@ export async function changeDecision(host_id, userId, projectId, key, data, { re
 			], { session, updatePipeline: true, timestamps: false, returnDocument: 'after' }).lean();
 			if (persisted && !(await invalidateMcpCursors(host_id, session)).matchedCount) throw Object.assign(new Error('Account access is unavailable'), { status: 403, code: 'account_unavailable' });
 			return persisted;
-		});
-		if (decision) return response(decision);
+		};
+		const decision = reviewSession ? await persist(reviewSession) : await write.publish(persist);
+		if (decision) {
+			if (reviewSession) return decision;
+			void scanChanged(host_id, 'decision', [decision.toObject?.() ?? decision]);
+			return response(decision);
+		}
 	} catch (err) {
 		if (err.code === 10334 || err.code === 17419) throw Object.assign(new Error('This decision has reached MongoDB’s document size limit.'), { status: 409, code: 'decision_history_full' });
 		if (err.code !== 11000 || expected !== 0) throw err;
 	} finally {
-		await write.release();
+		await write?.release();
 	}
 	throw Object.assign(new Error('Decision changed or the requested transition is unavailable. Read the current version before retrying.'), { status: 409, code: 'decision_conflict' });
 }

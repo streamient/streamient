@@ -11,7 +11,7 @@ Save links to articles, documentation, tools, or any webpage. Streamient automat
 
 ### Save a URL
 
-Click **New URL** or paste a link. Streamient fetches the page and extracts:
+Open **URLs** in your project, click **Add URL**, and paste a link. Streamient fetches the page and extracts:
 
 - **Title** and **description** from meta tags
 - **Open Graph image** for a visual preview
@@ -49,7 +49,7 @@ Select multiple URLs with checkboxes to move them between projects or trash them
 
 ### Browser Extension
 
-Use the [Browser Extension](/guide/browser-extension/) to save the current page to Streamient without leaving your browser, or turn on [automatic capture](/guide/browser-extension/url-capture#automatic-capture) so pages you spend time on get saved on their own.
+In **Saved URLs**, click **Browser extension** next to **Add URL** to open the [extension guide](/guide/browser-extension/) in a new tab. You can save the page you’re reading or turn on [automatic capture](/guide/browser-extension/url-capture#automatic-capture) to save pages based on how long you spend on them.
 
 ## How It Works
 

@@ -1,3 +1,4 @@
+import { maintainBilling } from '../services/billing_maintenance_service.js';
 import { recoverAccountDeletions } from '../services/account_cleanup_service.js';
 import { Cron } from 'croner';
 import { reindexDue } from './crawler.js';
@@ -31,7 +32,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 async function sendTrialEmail(user, sendEmail, onRejection) {
 	const endDate = new Date(user.trial_ends_at).toLocaleDateString();
 	try {
-		const result = await sendEmail(user.email, user.name, endDate);
+		const result = await sendEmail(user.email, user.name, endDate, user.hosted_trial?.plan === 'pro' ? 'Pro' : 'Team');
 		if (!wasEmailAccepted(result)) {
 			const deliveryConfirmedFailed = result?.accepted?.length === 0 || (!result?.accepted && result?.rejected?.length > 0);
 			throw Object.assign(new Error('Trial email acceptance was not confirmed'), { deliveryConfirmedFailed });
@@ -43,7 +44,7 @@ async function sendTrialEmail(user, sendEmail, onRejection) {
 }
 
 async function sendTrialReminder(userModel, user, fieldName, now, sendEmail) {
-	const trial = { _id: user._id, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at };
+	const trial = { _id: user._id, lifetime_active: { $ne: true }, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at };
 	const claim = await userModel.updateOne({ ...trial, [fieldName]: null }, { $set: { [fieldName]: now } });
 	if (!claim.matchedCount) return false;
 	await sendTrialEmail(user, sendEmail, () => userModel.updateOne({ ...trial, [fieldName]: now }, { $unset: { [fieldName]: '' } }));
@@ -62,7 +63,7 @@ export async function runTrialLifecycle({
 	const tomorrow = new Date(now.getTime() + DAY_MS);
 
 	const threeDayUsers = await userModel.find({
-		trial_source: 'no_card',
+		lifetime_active: { $ne: true }, trial_source: 'no_card',
 		subscription_status: 'trialing',
 		trial_ends_at: { $gt: twoDaysFromNow, $lte: threeDaysFromNow },
 		trial_reminder_3d_sent_at: null,
@@ -78,7 +79,7 @@ export async function runTrialLifecycle({
 	}
 
 	const twentyFourHourUsers = await userModel.find({
-		trial_source: 'no_card',
+		lifetime_active: { $ne: true }, trial_source: 'no_card',
 		subscription_status: 'trialing',
 		trial_ends_at: { $gt: now, $lte: tomorrow },
 		trial_reminder_24h_sent_at: null,
@@ -97,13 +98,13 @@ export async function runTrialLifecycle({
 	const due = { subscription_status: 'trialing', trial_locked_at: null };
 	const retry = { subscription_status: 'trial_expired', trial_locked_at: { $gt: new Date(now.getTime() - DAY_MS) }, trial_expiry_retry_at: { $lte: now } };
 	const retryAt = new Date(now.getTime() + 30 * 60 * 1000); // Back off until the next hourly scan.
-	const expiredUsers = await userModel.find({ trial_source: 'no_card', trial_ends_at: { $lte: now }, $or: [due, retry] });
+	const expiredUsers = await userModel.find({ lifetime_active: { $ne: true }, trial_source: 'no_card', trial_ends_at: { $lte: now }, $or: [due, retry] });
 
 	let expired = 0;
 	for (const user of expiredUsers) {
 		const retrying = user.subscription_status === 'trial_expired';
 		const lockedAt = retrying ? user.trial_locked_at : now;
-		const trial = { _id: user._id, trial_source: 'no_card', trial_ends_at: user.trial_ends_at };
+		const trial = { _id: user._id, lifetime_active: { $ne: true }, trial_source: 'no_card', trial_ends_at: user.trial_ends_at };
 		const locked = { ...trial, subscription_status: 'trial_expired', trial_locked_at: lockedAt };
 		try {
 			// Downgrade once. A retry only consumes its marker and cannot downgrade a paid account.
@@ -137,6 +138,10 @@ export async function runProductUpdateSync(sync = syncProductUpdates) {
 	}
 }
 
+export async function deactivateExpiredSignups(now = new Date()) {
+	return User.updateMany({ is_active: true, is_verified: false, verification_expires_at: { $lte: now } }, { $set: { is_active: false, verification_deactivated: true }, $unset: { verification_token: 1 } });
+}
+
 /**
  * Schedule crawl reindexing for due URLs every 10 minutes.
  * Check trial reminders and expiry hourly.
@@ -144,6 +149,11 @@ export async function runProductUpdateSync(sync = syncProductUpdates) {
  * Schedule spam/trash email retention cleanup daily.
  */
 export function startScheduler() {
+	new Cron('13 3 * * *', () => maintainBilling().catch((err) => log.error({ err }, 'Billing maintenance failed')));
+	new Cron('* * * * *', async () => {
+		try { await deactivateExpiredSignups(); }
+		catch (err) { log.error({ err }, 'Signup deactivation failed'); }
+	});
 	new Cron('*/30 * * * * *', () => recoverAccountDeletions().catch((error) => console.error('Account deletion recovery failed:', error.message)));
 	void runProductUpdateSync();
 	new Cron('*/15 * * * *', () => runProductUpdateSync());

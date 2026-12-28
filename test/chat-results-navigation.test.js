@@ -78,7 +78,7 @@ describe('chat result navigation', () => {
 		const context = vm.createContext({
 			ROUTES: { '/memories': { title: 'Memories', partial: '/ajax/section/memories' } },
 			JSURL: { stringify() { return ''; } },
-			__isNavigating: false, __spaIndex: 0,
+			__navigation: null, AbortController, __spaIndex: 0,
 			currentProjectId: null,
 			document: { getElementById() { return page; }, title: '' },
 			executeScripts() { events.push('scripts'); },
@@ -93,15 +93,31 @@ describe('chat result navigation', () => {
 			mountCurrent() { events.push('mount'); },
 			openSettingsModal() {},
 			redirectToLogin() {},
+			setActiveProject(id) { events.push(id); },
 			syncLayoutForPath() {},
 			unmountCurrent() { events.push('unmount'); },
 			window: { dismissChatResults() { events.push('dismiss'); }, location: {} },
 		});
 		vm.runInContext(navigateSource, context);
-		await vm.runInContext("navigateTo('/memories')", context);
-		assert.deepEqual(events, ['dismiss', 'unmount', 'fetch', 'scripts', 'mount', 'history']);
+		await vm.runInContext("navigateTo('/memories', { projectId: 'A' })", context);
+		assert.deepEqual(events, ['dismiss', 'fetch', 'unmount', 'A', 'scripts', 'mount', 'history']);
 		assert.equal(page.innerHTML, '<section>Memories</section>');
+		events.length = 0;
+		context.fetch = async () => { throw Object.assign(new Error('Session changed'), { code: 'signup_reauth' }); };
+		assert.equal(await context.navigateTo('/memories', { projectId: 'B' }), false);
+		assert.deepEqual(events, ['dismiss']);
+		assert.equal(page.style.opacity, '');
 		assert.equal(context.window.location.href, undefined);
+
+		const response = Promise.withResolvers();
+		context.fetch = () => response.promise;
+		const loading = context.navigateTo('/memories', { projectId: 'B' });
+		context.window.__sections = { batch: { confirmLeave: async () => { events.push('keep deleting'); return false; } } };
+		response.resolve(new Response('Next section'));
+		assert.equal(await loading, false);
+		assert.deepEqual(events, ['dismiss', 'dismiss', 'keep deleting']);
+		assert.equal(page.style.opacity, '');
+		assert.equal(page.innerHTML, '<section>Memories</section>');
 	});
 });
 
@@ -110,21 +126,23 @@ it('keeps the email project and restores browser history when deletion continues
 	const moves = [];
 	let popstate;
 	const context = vm.createContext({
-		__spaIndex: 2, __currentRoute: '/emails', __isNavigating: false,
-		ROUTES: { '/notes': {}, '/emails': {} },
+		__spaIndex: 2, __currentRoute: '/emails', __navigation: null, AbortController,
+		ROUTES: { '/notes': {}, '/emails': {}, '/settings/subscription': {} },
+		document: { getElementById: () => ({ style: {} }) },
 		URLSearchParams, JSURL: { tryParse: () => ({ project_id: 'other' }) },
-		isStreamientDemoMode: () => false, isSettingsPath: () => false,
+		isStreamientDemoMode: () => false, isSettingsPath: path => path.startsWith('/settings'),
+		openSettingsModal: () => assert.fail('Back to a full Settings page must ask before leaving Emails'),
 		setActiveProject: () => assert.fail('changed project'),
 		history: { go: delta => moves.push(delta) },
 		window: {
 			location: { search: '?g=other' },
 			addEventListener: (name, listener) => { if (name === 'popstate') popstate = listener; },
-			__sections: { batch: { confirmLeave: async () => false } },
+			__sections: { batch: { confirmLeave: async fromHistory => { assert.equal(fromHistory, true); return false; } } },
 		},
 	});
 	vm.runInContext(source.slice(source.indexOf('async function navigateTo('), source.indexOf('// Global link interception')), context);
 	for (const spaIndex of [1, 3]) {
-		context.history.state = { spaPath: '/notes', spaIndex };
+		context.history.state = { spaPath: spaIndex === 1 ? '/settings/subscription' : '/notes', spaIndex };
 		await popstate({ state: context.history.state });
 		await popstate({ state: { spaPath: '/emails', spaIndex: 2 } });
 	}
@@ -136,7 +154,95 @@ it('keeps the email project and restores browser history when deletion continues
 	context.history.state = { spaPath: '/dashboard', spaIndex: 0 };
 	await popstate({ state: context.history.state });
 	context.navigateTo = path => moves.push(path);
+	delete context.window.__sections.batch.confirmLeave;
 	decide(true);
 	await first;
 	assert.deepEqual(moves, [1, -1, '/dashboard']);
+});
+
+it('discards late responses without prompting or redirecting and lets Back supersede a link', async () => {
+	const source = read('public/js/app.js');
+	const page = { style: {}, innerHTML: 'Emails' };
+	const events = [];
+	let popstate;
+	const context = vm.createContext({
+		__spaIndex: 2, __currentRoute: '/emails', __navigation: null, AbortController, URLSearchParams,
+		ROUTES: { '/notes': { partial: 'Notes' }, '/memories': { partial: 'Memories' } },
+		isStreamientDemoMode: () => false, isSettingsPath: () => false, demoFetchOptions: options => options,
+		handleDemoExpiredResponse: () => false, isLoginRedirect: () => false,
+		document: { getElementById: () => page }, makeAvatar: { refresh() {} },
+		unmountCurrent() {}, syncLayoutForPath() {}, executeScripts() {}, mountCurrent(path) { events.push(path); },
+		history: { go(delta) { events.push(delta); } },
+		window: { location: { search: '' }, addEventListener(name, fn) { popstate = fn; } },
+	});
+	vm.runInContext(source.slice(source.indexOf('async function navigateTo('), source.indexOf('// Global link interception')), context);
+	const go = (spaPath, spaIndex) => popstate({ state: context.history.state = { spaPath, spaIndex } });
+	for (const status of [200, 503, 'offline']) {
+		const response = Promise.withResolvers();
+		context.fetch = () => response.promise;
+		const back = go('/memories', 1);
+		context.window.__sections = { batch: { confirmLeave() { events.push('prompt'); return false; } } };
+		await go('/emails', 2);
+		if (status === 'offline') response.reject(new TypeError('Network error'));
+		else response.resolve(new Response('Memories', { status }));
+		await back;
+		assert.deepEqual(events, []);
+		assert.equal(context.window.location.href, undefined);
+		assert.equal(page.innerHTML, 'Emails');
+		delete context.window.__sections;
+	}
+
+	const stale = Promise.withResolvers();
+	context.fetch = path => path === 'Memories' ? stale.promise : new Response(path);
+	const earlier = go('/memories', 1);
+	await go('/notes', 0);
+	stale.reject(Object.assign(new Error('Session changed'), { code: 'signup_reauth' }));
+	await earlier;
+	assert.deepEqual(events, ['/notes']);
+	assert.equal(context.__spaIndex, 0);
+	events.length = 0;
+
+	const late = Promise.withResolvers();
+	let interrupted;
+	context.fetch = (path, { signal }) => {
+		if (path !== 'Memories') return new Response(path);
+		interrupted = signal;
+		return late.promise;
+	};
+	const link = context.navigateTo('/memories');
+	const back = go('/notes', 1);
+	assert.equal(interrupted.aborted, true);
+	late.resolve(new Response('Memories'));
+	assert.equal(await link, false);
+	await back;
+	assert.deepEqual(events, ['/notes']);
+	assert.equal(context.__spaIndex, 1);
+	assert.equal(page.innerHTML, 'Notes');
+	assert.equal(page.style.opacity, '');
+});
+
+it('restores canceled Back and Forward entries including repeated Back', async () => {
+	const source = read('public/js/app.js');
+	const moves = [];
+	let popstate;
+	const context = vm.createContext({
+		__spaIndex: 2, __currentRoute: '/notes', __navigation: null, URLSearchParams,
+		history: { go: delta => moves.push(delta) },
+		window: { location: { search: '' }, addEventListener(name, fn) { popstate = fn; } },
+		navigateTo: async () => false,
+	});
+	vm.runInContext(source.slice(source.indexOf('// Popstate for back/forward'), source.indexOf('// Global link interception')), context);
+	const go = spaIndex => popstate({ state: context.history.state = { spaPath: '/memories', spaIndex } });
+	await go(1);
+	await go(3);
+	assert.deepEqual(moves, [1, -1]);
+	assert.equal(context.__spaIndex, 2);
+	const keep = Promise.withResolvers();
+	context.navigateTo = () => keep.promise;
+	const duringDelete = go(1);
+	context.window.__sections = { batch: { confirmLeave() { assert.fail('Asked twice'); } } };
+	await go(0);
+	keep.resolve(false);
+	await duringDelete;
+	assert.deepEqual(moves, [1, -1, 2]);
 });

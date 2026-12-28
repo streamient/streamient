@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
@@ -112,6 +113,7 @@ test('default, direct, and shared AI retrieval use current Mongo content and dis
 		const offset = $facet.rows[0].$skip;
 		return [{ count: [{ total: 1 }], rows: offset === 0 ? [{ _id: id, key, project, current, version: 2, updatedAt: new Date() }] : [] }];
 	});
+	noHealth(t);
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	const ts = getTypesenseClient();
 	const memory = buildCollectionName('memory', host);

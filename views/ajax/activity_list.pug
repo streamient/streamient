@@ -1,0 +1,165 @@
+-
+	const calendar = new Intl.DateTimeFormat('en', { timeZone: dateFormatPreferences.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+	const dayKey = value => {
+		const parts = Object.fromEntries(calendar.formatToParts(value).map(part => [part.type, part.value]))
+		return parts.year + '-' + parts.month + '-' + parts.day
+	}
+	const today = dayKey(new Date())
+	const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10)
+	const days = new Map()
+	for (const event of events) {
+		const key = dayKey(new Date(event.at))
+		if (!days.has(key)) days.set(key, [])
+		days.get(key).push(event)
+	}
+	const dateOptions = { month: 'short', day: 'numeric' }
+	const timeOptions = { hour: 'numeric', minute: '2-digit' }
+	const stageLabels = { milestone: 'Milestone', handoff: 'Handoff', approval_pause: 'Approval pause', completion: 'Completion' }
+	const previewText = value => {
+		const text = (value || '').replace(/\s+/gu, ' ').trim()
+		return text.length > 180 ? text.slice(0, 179) + '…' : text
+	}
+	const actionLabels = { created: 'set', changed: 'changed', restored: 'restored', revoked: 'revoked' }
+	const firstOpen = firstPage && events.find(event => event.type === 'decision' && event.previous && event.state === 'active')
+
+mixin localTime(at, options)
+	time(datetime=at data-date-value=at data-date-format="locale" data-date-options=JSON.stringify(options))= formatLocaleDate(at, options)
+
+mixin detail(label, value)
+	if value
+		p.st-pa-copy
+			strong= label
+			span= value
+
+mixin reference(id, iconName, label, title)
+	.st-pa-reference
+		button.st-pa-toggle(type="button" aria-expanded="false" aria-controls=id)
+			span.st-pa-ref-label
+				!= icon(iconName)
+				span= label
+			span.st-pa-link= title
+			!= icon('chevron-right', 'st-pa-chevron')
+		.st-pa-inset(id=id hidden)
+			block
+
+each [key, rows] of days
+	- const relative = key === today ? 'Today' : key === yesterday ? 'Yesterday' : ''
+	- const date = { ...dateOptions, ...(key.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }) }
+	section(data-pa-day=key)
+		h2.st-pa-day
+			if relative
+				span= relative
+			+localTime(rows[0].at, date)
+		.st-pa-events(data-pa-events)
+			each event in rows
+				-
+					const id = project_id + '-' + encodeURIComponent(event.id)
+					const checkpoint = event.type === 'checkpoint'
+					const opened = firstOpen === event
+					const title = event.current?.title || event.previous?.title || event.key
+					const historical = event.state !== 'active'
+					const removed = event.action === 'revoked'
+					const stateLabel = removed ? 'Revoked' : event.state === 'superseded' ? (event.superseded_by ? 'Replaced by v' + event.superseded_by : 'Replaced') : event.state === 'revoked' ? 'Revoked' : ''
+					const initials = event.actor?.trim().split(/\s+/u).filter(Boolean).map(word => [...word][0]) || []
+					const record = event.supporting_record
+					const changedTitle = event.previous && event.current && event.previous.title !== event.current.title
+					const tags = item => (item.tags || []).map(tag => /[,"\r\n]/.test(tag) ? JSON.stringify(tag) : tag).join(', ')
+					const changedTags = event.previous && event.current && JSON.stringify(event.previous.tags || []) !== JSON.stringify(event.current.tags || [])
+					const transition = event.state === 'revoked' ? 'revoked' : 'replaced'
+					const preview = previewText(event.current && event.current.content)
+					const task = event.next_task
+				article.st-pa-event(data-pa-event=id)
+					span.st-pa-avatar(aria-hidden="true" class=checkpoint ? 'st-pa-flag' : historical ? 'st-pa-former' : '')
+						if checkpoint
+							!= icon('flag')
+						else if initials.length
+							span= [initials[0], ...(initials.length > 1 ? [initials.at(-1)] : [])].join('').toUpperCase()
+						else
+							!= icon('history')
+					.st-pa-content
+						button.st-pa-toggle.st-pa-heading(type="button" aria-expanded=opened ? 'true' : 'false' aria-controls='pa-detail-' + id)
+							span
+								if checkpoint
+									strong= event.title
+									span.st-pa-tag Checkpoint
+								else if event.actor
+									strong= event.actor
+									span= ' ' + actionLabels[event.action] + ' '
+									strong= title
+								else
+									strong= title
+									span= ' ' + ({ created: 'was set', changed: 'changed', restored: 'was restored', revoked: 'was revoked' }[event.action])
+							+localTime(event.at, timeOptions)
+							!= icon('arrow_drop_down', 'st-pa-chevron')
+						if checkpoint
+							if event.verified_work || event.delta
+								p.st-pa-preview.st-pa-copy= event.verified_work || event.delta
+							.st-pa-extra(id='pa-detail-' + id hidden)
+								small= [stageLabels[event.stage], 'Checkpoint v' + event.version].filter(Boolean).join(' · ')
+								if event.verified_work && event.delta && event.verified_work !== event.delta
+									+detail('What changed', event.delta)
+								if event.references && event.references.length
+									+detail('Evidence', event.references.join('\n'))
+								+detail('Next step', event.next_step)
+								+detail('Blockers', event.blockers)
+								if event.decision_keys && event.decision_keys.length
+									+detail('Related decisions', event.decision_keys.join(', '))
+						else
+							if stateLabel || preview
+								p.st-pa-preview(data-pa-preview hidden=opened)
+									if preview
+										span.st-pa-copy= preview
+									if stateLabel
+										span.st-pa-muted= (preview ? ' · ' : '') + stateLabel
+							.st-pa-record(id='pa-detail-' + id hidden=!opened)
+								.st-pa-diff(class=event.previous ? 'st-pa-comparison' : '')
+									if event.previous
+										.st-pa-old
+											small= 'Previous · v' + event.previous.version
+											if changedTitle
+												s= event.previous.title
+											s.st-pa-copy= event.previous.content
+											if changedTags
+												small= 'Tags: ' + (tags(event.previous) || 'None')
+										span.st-pa-arrow
+											!= icon('arrow-right')
+									.st-pa-new(class=historical ? 'st-pa-historical' : '')
+										if removed
+											small= 'Revoked · v' + event.version
+											strong Decision revoked
+										else if event.current
+											small= (historical ? (event.action === 'created' ? 'Original decision' : 'Decision at the time') : 'Current') + ' · v' + event.version
+											if changedTitle
+												strong= event.current.title
+											strong.st-pa-copy= event.current.content
+											if changedTags
+												small= 'Tags: ' + (tags(event.current) || 'None')
+								if event.ended_at || event.ended_by
+									.st-pa-transition
+										small
+											span= event.ended_by ? event.ended_by + ' ' + transition + ' this decision' : transition[0].toUpperCase() + transition.slice(1)
+											if event.ended_at
+												span= ' · '
+												+localTime(event.ended_at, { ...dateOptions, ...timeOptions })
+								if record
+									+reference('pa-source-' + id, record.type === 'notes' ? 'description' : 'brain', (record.via === 'checkpoint' ? 'Related ' : 'Supporting ') + (record.type === 'notes' ? 'note' : 'memory'), record.title)
+										if record.author || record.at
+											small
+												if record.author
+													span= record.author
+												if record.at
+													if record.author
+														span= ' · '
+													+localTime(record.at, { ...dateOptions, ...timeOptions })
+										if record.excerpt
+											p.st-pa-copy= record.excerpt
+										if record.id
+											button.btn.btn-sm.btn-link.px-0(type="button" data-pa-source=record.id data-pa-source-type=record.type data-source-at=record.at) Open record
+								if task
+									+reference('pa-task-' + id, 'circle-dashed', 'Next open task', previewText(task.next_step) || task.title)
+										- const taskContext = [task.next_step && task.title !== task.next_step ? task.title : '', stageLabels[task.stage]].filter(Boolean)
+										if taskContext.length
+											small= taskContext.join(' · ')
+										if task.next_step
+											p.st-pa-copy= task.next_step
+										+detail('Blockers', task.blockers)

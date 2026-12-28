@@ -229,6 +229,42 @@ it('continues the reviewed email selection by cursor and reports confirmed progr
 	assert.equal(requests.length, 3);
 });
 
+it('keeps failed emails selected after two Back presses and the last batch finishing during the prompt', async () => {
+	const source = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+	const { controls, requests, context, ui } = batchHarness(25, 'emails');
+	const choice = Promise.withResolvers();
+	const moves = [];
+	let popstate;
+	context.window.location = { search: '' };
+	context.window.addEventListener = (name, fn) => { if (name === 'popstate') popstate = fn; };
+	controls['page-content'] = { style: {} };
+	Object.assign(context, {
+		__currentRoute: '/emails', __spaIndex: 2, __navigation: null, AbortController,
+		ROUTES: { '/dashboard': {}, '/memories': {}, '/notes': {} },
+		isStreamientDemoMode: () => false, isSettingsPath: () => false, demoFetchOptions() {},
+		confirmAction: () => choice.promise,
+		history: { state: { spaIndex: 2 }, go: delta => moves.push(delta) },
+		fetch() { moves.push('unexpected navigation'); },
+	});
+	vm.runInContext(source.slice(source.indexOf('async function navigateTo('), source.indexOf('// Global link interception')), context);
+	const all = controls['select-all-cb'];
+	all.checked = true;
+	const counting = all.change();
+	requests[0].resolve({ count: 25 });
+	await counting;
+	const deleting = controls['batch-delete-btn'].click();
+	const link = context.navigateTo('/dashboard');
+	const back = popstate({ state: context.history.state = { spaPath: '/memories', spaIndex: 1 } });
+	await popstate({ state: context.history.state = { spaPath: '/notes', spaIndex: 0 } });
+	requests[1].resolve({ success_count: 24, failed: [{ id: '0', error: 'Conflict' }] });
+	await new Promise(resolve => setImmediate(resolve));
+	choice.resolve(false);
+	await Promise.all([deleting, link, back]);
+	assert.equal(ui.confirmLeave, undefined);
+	assert.deepEqual(moves, [2]);
+	assert.deepEqual([...ui.getSelected()], ['0']);
+});
+
 it('pauses new pages until the user stays or stops, and releases the unload guard', async () => {
 	for (const leave of [true, false]) {
 		const { controls, requests, context, ui } = batchHarness(26, 'emails');
@@ -246,11 +282,14 @@ it('pauses new pages until the user stays or stops, and releases the unload guar
 		unload({ preventDefault() { warned = true; } });
 		assert.equal(warned, true);
 		const choice = ui.confirmLeave();
+		const back = ui.confirmLeave(true);
+		assert.equal(await ui.confirmLeave(), false);
 		requests[1].resolve({ success_count: 25, failed: [] });
 		await new Promise(resolve => setImmediate(resolve));
 		assert.equal(requests.length, 2);
 		decide(leave);
 		assert.equal(await choice, leave);
+		assert.equal(await back, leave);
 		if (!leave) requests[2].resolve({ success_count: 1, failed: [] });
 		await pending;
 		assert.equal(requests.length, leave ? 2 : 3);

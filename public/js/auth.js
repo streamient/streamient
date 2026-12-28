@@ -15,15 +15,23 @@ document.addEventListener('DOMContentLoaded', () => {
 			e.preventDefault();
 			const name = signupForm.querySelector('#name').value.trim();
 			const email = signupForm.querySelector('#email').value.trim();
+			const { plan, interval, code } = signupForm.dataset;
 			if (!name || !email) return;
+			const submit = signupForm.querySelector('button[type=submit]');
+			submit.disabled = true;
 
 			try {
 				const res = await fetch('/signup', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ name, email }),
+					headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+					body: JSON.stringify({ name, email, plan, interval, code }),
 				});
 				const data = await res.json();
+
+				if (data.code === 'lifetime_unavailable') {
+					Swal.fire({ icon: 'warning', title: 'Lifetime signup unavailable', text: data.error });
+					return;
+				}
 
 				if (res.status === 409) {
 					Swal.fire({
@@ -44,11 +52,11 @@ document.addEventListener('DOMContentLoaded', () => {
 					return;
 				}
 
-				signupForm.classList.add('d-none');
-				const html = await fetch('/ajax/signup-success').then(r => r.text());
-				document.getElementById('signup-result').innerHTML = html;
+				window.location.assign(data.redirect_to);
 			} catch (err) {
 				Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+			} finally {
+				submit.disabled = false;
 			}
 		});
 	}

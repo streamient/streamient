@@ -5,11 +5,17 @@ description: "Reference all Streamient MCP tools for projects, notes, memories, 
 
 # MCP Tools Reference
 
-The full profile lists 50 tools when email and Git sync are enabled, plus two checkpoint tools when the connected API supports them. The public app profile lists 12. Read successful results in `structuredContent.data`.
+The full profile lists 50 tools when email and Git sync are enabled, plus two checkpoint tools when the connected API supports them. Pro and Team also have `read_project_activity` on supported connections. The public app profile lists 12. Read successful results in `structuredContent.data`.
 
 Codex and Claude discover tools and parameters when they connect. Use the schema your client receives. Retrieval version 4 adds compact write responses, direct reads of matching URL and attachment passages, and pages of graph links. Version 5 adds bounded note, memory and email reads, retry keys, guarded deletes and email list cursors. Reconnect after a server upgrade to refresh the tool list.
 
 If you cancel a search or chat in Codex or Claude, the server stops the pending request when the client sends a cancellation on the same connection or closes the HTTP request. Cancelling a write cannot undo a change that has already been saved.
+
+## Project activity
+
+Use **`read_project_activity`** on a full connection with read access to a Pro or Team workspace. Pass an explicit `project_id` from `list_projects`. The result contains `project_id`, `events` and `next_cursor`. To read older entries, pass the same `project_id` and the returned value as `cursor`. Stop when `next_cursor` is null.
+
+[Activity](/guide/activity) combines decision versions and the latest checkpoint for each task. A decision event describes the change at that time. Check `state` and reread the current decision before acting. The public app profile and scoped knowledge tokens cannot read this timeline.
 
 ## Task checkpoints
 
@@ -17,6 +23,8 @@ Use the full MCP connection. Each call requires the explicit project ID. Checkpo
 
 - **`read_checkpoint`** takes either `query` (a short title or key phrase) or `task_key` (the exact key). A phrase returns up to five candidates with `has_more`. Narrow the phrase if needed. A key returns the current snapshot, or `checkpoint: null` for an unused key.
 - **`set_checkpoint`** requires write permission. Reuse `task_key` and pass the current `expected_version`, or 0 to create. The snapshot takes `title`, `stage` (`milestone`, `handoff`, `approval_pause`, or `completion`), `verified_work`, `delta`, `blockers`, `do_not_repeat`, `next_step`, `references`, and `decision_keys`. The snapshot is limited to 4096 UTF-8 bytes. The two lists each accept up to eight entries.
+
+To link a task to a decision, include its key in `decision_keys`. To show a related record for the current decision, add `note:<id>` or `memory:<id>` to `references`. Use the 24-character record ID from the same project. Other references, such as a commit or a test result, appear as text in the checkpoint.
 
 One current snapshot is stored per tenant, project and key. Verify the receipt's ID, project, task key and version. If delivery is uncertain, retry the identical request. An unchanged current snapshot can return `deduplicated: true` without creating a revision. If the server reports `checkpoint_conflict`, reread and reconcile before saving again. Use `read_decision` with each applicable decision key and the same project. Current decisions and checkpoints convey context. Acting still requires the applicable authorization.
 

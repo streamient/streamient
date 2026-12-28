@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import config from '../config.js';
-import { resolvePlanTenantLimits } from '../modules/tenant_limits.js';
+import { configureLifetime, lifetimeAdmin, lifetimeCsv, releaseExpiredLifetime, setLifetimePartner } from '../services/lifetime_service.js';
+import { hostedPlanLimits, paidAiLimits } from '../services/subscription_access_service.js';
+import { workspaceAiUsage } from '../services/ai_usage_service.js';
 import { ensureCollections } from '../modules/typesense.js';
 import { isSysadminCredentials, requireAdmin } from '../middleware/sysadmin.js';
 import { createAuthAttemptLimiter } from '../middleware/rate_limit.js';
@@ -59,9 +61,14 @@ router.post('/logout', (req, res) => {
 
 router.use(requireAdmin);
 
+router.get('/lifetime', (req, res) => {
+	if (!req.isHosted || !config.isHosted) return res.sendStatus(404);
+	res.render('admin/lifetime', { title: 'Lifetime pilot', activeNav: 'lifetime' });
+});
+
 router.get('/', async (req, res) => {
 	try {
-		const result = await listAdminAccounts({ status: req.query.status, page: req.query.page });
+		const result = await listAdminAccounts({ status: req.query.status, page: req.query.page, isHosted: req.isHosted });
 		res.render('admin/accounts', { title: 'Accounts', activeNav: 'accounts', ...result });
 	} catch (err) {
 		log.error({ err }, 'Admin accounts page error');
@@ -78,22 +85,24 @@ router.get('/', async (req, res) => {
 	}
 });
 
-router.get('/accounts/new', (req, res) => {
+router.get('/accounts/new', async (req, res) => {
 	res.render('admin/account_new', {
 		title: 'New Account',
 		activeNav: 'accounts',
-		plan_limits: {
-			free: resolvePlanTenantLimits('free'),
-			pro: resolvePlanTenantLimits('pro'),
-		},
+		plan_limits: hostedPlanLimits(await paidAiLimits(), req.isHosted ?? config.isHosted),
 	});
 });
 
 router.get('/accounts/:id/edit', async (req, res) => {
 	try {
-		const account = await getAdminAccount(req.params.id);
+		const account = await getAdminAccount(req.params.id, req.isHosted);
 		if (!account) return res.redirect('/admin');
+		const ai_usage = await workspaceAiUsage(account.host_id).catch(err => {
+			log.error({ err, host_id: account.host_id }, 'Admin AI usage unavailable');
+			return null;
+		});
 		res.render('admin/account_edit', {
+			ai_usage,
 			title: 'Edit Account',
 			activeNav: 'accounts',
 			account,
@@ -104,15 +113,36 @@ router.get('/accounts/:id/edit', async (req, res) => {
 	}
 });
 
-router.get('/settings', (req, res) => {
-	res.render('admin/settings', { title: 'Settings', activeNav: 'settings' });
+router.get('/settings', async (req, res) => {
+	res.render('admin/settings', { title: 'Settings', activeNav: 'settings', ai_limits: await paidAiLimits() });
+});
+
+router.put('/api/settings/ai-limits', async (req, res) => {
+	const { pro, team } = req.body || {};
+	if (![pro, team].every(value => Number.isSafeInteger(value) && value > 0)) return res.status(400).json({ error: 'Enter positive whole numbers for both plans.' });
+	const setting = await setSetting('billing.ai_daily_limits', { pro, team }, 'billing', 'Daily AI workflows per workspace');
+	res.json({ settings: setting.value });
 });
 
 // ---- Admin API ----
 
+router.use('/api/lifetime', (req, res, next) => req.isHosted && config.isHosted ? next() : res.sendStatus(404));
+router.get('/api/lifetime', async (req, res) => res.json(await lifetimeAdmin()));
+router.put('/api/lifetime/offer', async (req, res) => res.json({ offer: await configureLifetime(req.body) }));
+router.put('/api/lifetime/partner', async (req, res) => res.json({ partner: await setLifetimePartner(req.body) }));
+router.post('/api/lifetime/release', async (req, res) => {
+	await releaseExpiredLifetime(req.body?.id);
+	res.json({ released: true });
+});
+router.get('/api/lifetime/sales.csv', async (req, res) => res.attachment('streamient-lifetime.csv').send(await lifetimeCsv()));
+router.use('/api/lifetime', (err, req, res, next) => {
+	if (err.code === 'lifetime_unavailable') return res.status(err.status).json({ error: err.message, code: err.code });
+	return next(err);
+});
+
 router.get('/api/accounts', async (req, res) => {
 	try {
-		res.json(await listAdminAccounts({ status: req.query.status, page: req.query.page }));
+		res.json(await listAdminAccounts({ status: req.query.status, page: req.query.page, isHosted: req.isHosted }));
 	} catch (err) {
 		log.error({ err }, 'Admin list accounts error');
 		res.status(500).json({ error: 'Failed to list accounts' });
@@ -166,9 +196,9 @@ export async function initializeAdminProvisionedAccount(user, tenant, options = 
 
 router.post('/api/accounts', async (req, res) => {
 	try {
-		const { user, tenant } = await provisionAccount(req.body);
+		const { user, tenant } = await provisionAccount(req.body, { isHosted: req.isHosted });
 		const setup = await initializeAdminProvisionedAccount(user, tenant);
-		const account = await getAdminAccount(tenant._id.toString());
+		const account = await getAdminAccount(tenant._id.toString(), req.isHosted);
 		res.status(201).json({ ok: true, account, ...setup });
 	} catch (err) {
 		if (err instanceof AccountProvisioningError) {
@@ -181,7 +211,7 @@ router.post('/api/accounts', async (req, res) => {
 
 router.get('/api/accounts/:id', async (req, res) => {
 	try {
-		const account = await getAdminAccount(req.params.id);
+		const account = await getAdminAccount(req.params.id, req.isHosted);
 		if (!account) return res.status(404).json({ error: 'Not found' });
 		res.json({ account });
 	} catch (err) {
@@ -192,7 +222,7 @@ router.get('/api/accounts/:id', async (req, res) => {
 
 router.put('/api/accounts/:id', async (req, res) => {
 	try {
-		const account = await updateAdminAccount(req.params.id, req.body);
+		const account = await updateAdminAccount(req.params.id, req.body, { isHosted: req.isHosted });
 		if (!account) return res.status(404).json({ error: 'Not found' });
 		res.json({ ok: true, account });
 	} catch (err) {
@@ -217,7 +247,7 @@ router.post('/api/accounts/:id/deletion/retry', async (req, res) => {
 
 router.delete('/api/accounts/:id', async (req, res) => {
 	try {
-		const account = await getAdminAccount(req.params.id);
+		const account = await getAdminAccount(req.params.id, req.isHosted);
 		if (!account) return res.status(404).json({ error: 'Not found' });
 		res.status(202).json(await requestAccountDeletion(account.host_id, { admin: true }, req.body?.confirmation));
 	} catch (err) {

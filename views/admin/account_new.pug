@@ -23,6 +23,7 @@ block content
 							select.form-select.form-select-sm.bg-body-tertiary.border-secondary-subtle#new-plan
 								option(value="free" data-limit-projects=plan_limits.free.limit_projects data-limit-users=plan_limits.free.limit_users data-limit-ai-workflows=plan_limits.free.limit_ai_workflows_per_day) Free
 								option(value="pro" data-limit-projects=plan_limits.pro.limit_projects data-limit-users=plan_limits.pro.limit_users data-limit-ai-workflows=plan_limits.pro.limit_ai_workflows_per_day) Pro
+								option(value="team" data-limit-projects=plan_limits.team.limit_projects data-limit-users=plan_limits.team.limit_users data-limit-ai-workflows=plan_limits.team.limit_ai_workflows_per_day) Team
 
 						h2.mb-3 Limits
 						.row.mb-3
@@ -35,7 +36,7 @@ block content
 							.col-md-4
 								label.form-label(for="new-limit-ai-workflows") AI Workflows / Day
 								input.form-control.form-control-sm.bg-body-tertiary.border-secondary-subtle#new-limit-ai-workflows(type="number" min="0" step="1" value=plan_limits.free.limit_ai_workflows_per_day required)
-						.form-text.mb-5 Zero means unlimited. Selecting a plan loads its defaults; values remain editable.
+						.form-text.mb-5 Zero means unlimited. You can edit the plan defaults. The AI limit applies only to Streamient’s built-in AI.
 
 						.d-flex.justify-content-between.align-items-center
 							a.btn.btn-outline-secondary.btn-sm(href="/admin") Cancel

@@ -15,7 +15,7 @@ for (const resource of ['projects', 'users']) {
 			assert.equal(options.new, true);
 			assert.equal(update.$inc.__v, 1);
 			claimed = true;
-			return { lean: async () => ({ owner: 'owner', limit_projects: 1, limit_users: 1 }) };
+			return { lean: async () => ({ plan: 'pro', owner: 'owner', limit_projects: 1, limit_users: 1 }) };
 		});
 		mock.method(resource === 'projects' ? Project : TenantMember, 'countDocuments', (filter) => {
 			assert.equal(claimed, true);

@@ -21,6 +21,15 @@ function handleDemoExpiredResponse(res) {
 
 // Redirect to login when session is expired
 function redirectToLogin() {
+	const recovery = document.getElementById('signup-confirm-expired');
+	if (recovery) {
+		document.getElementById('signup-confirm-pending').hidden = true;
+		document.getElementById('resend-verification').hidden = true;
+		recovery.hidden = false;
+		const token = document.querySelector('meta[name="csrf-token"]');
+		token.signupError = Object.assign(new Error('Keep this tab open. Sign in with a magic link in another tab, then return to save your draft.'), { code: 'signup_reauth' });
+		throw token.signupError;
+	}
 	window.location.href = '/login';
 }
 
@@ -109,9 +118,10 @@ function applyStreamientDemoItemScene() {
 // Persistently highlight the row (name/dashboard or Notes/Memories/URLs/Emails)
 // of the active project that matches the current page.
 function setActiveSection(path) {
-	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails'];
+	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails', '/activity', '/memory-health'];
 	document.querySelectorAll('#project-list .section-active').forEach((el) => {
 		el.classList.remove('section-active');
+		el.querySelector('a[aria-current]')?.removeAttribute('aria-current');
 	});
 	var activeCard = document.querySelector('#project-list .project-item.active');
 	if (!activeCard) return;
@@ -121,14 +131,19 @@ function setActiveSection(path) {
 		return;
 	}
 	if (!path || SECTION_PATHS.indexOf(path) === -1) return;
-	var link = activeCard.querySelector('.project-item-section a[href="' + path + '"]');
+	var selector = { '/memory-health': '[data-memory-health-link]', '/activity': '[data-activity-link]' }[path];
+	var link = activeCard.querySelector(selector || '.project-item-section a[href="' + path + '"]');
 	var section = link && link.closest('.project-item-section');
 	if (section) section.classList.add('section-active');
+	if (selector) link?.setAttribute('aria-current', 'page');
 }
+
+const conversationFile = /^(?:conversations(?:[-_]?\d+)?\.json|.+\.jsonl)$/i;
 
 async function importFilesToProject(files, projectId) {
 	if (isStreamientDemoMode()) return;
 	if (!files || !files.length || !projectId) return;
+	if (files.some(file => conversationFile.test(file.name))) return showError('Use Notes → Import → AI conversation to review these files locally.');
 	var ok = 0;
 	var fail = 0;
 	for (var i = 0; i < files.length; i++) {
@@ -174,8 +189,9 @@ async function loadProjects() {
 			// Intercept section links (Notes, Memories, URLs, Emails) — SPA navigate with project context
 			el.querySelectorAll('.project-item-section a').forEach((link) => {
 				link.addEventListener('click', (e) => {
+					if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
 					e.preventDefault();
-					navigateTo(link.getAttribute('href'), { projectId: el.dataset.id });
+					navigateTo(link.pathname, { projectId: el.dataset.id });
 				});
 			});
 
@@ -346,7 +362,7 @@ async function logout() {
 
 var __currentRoute = null;
 var __spaIndex = history.state?.spaIndex || 0;
-var __isNavigating = false;
+var __navigation = null;
 
 var ROUTES = {
 	'/search': { section: 'search', title: 'Search results', partial: '/ajax/section/search' },
@@ -355,6 +371,8 @@ var ROUTES = {
 	'/memories': { section: 'memories', title: 'Memories', partial: '/ajax/section/memories', batch: true },
 	'/urls': { section: 'urls', title: 'URLs', partial: '/ajax/section/urls', batch: true },
 	'/emails': { section: 'emails', title: 'Emails', partial: '/ajax/section/emails', batch: true },
+	'/activity': { section: 'activity', title: 'Activity', partial: '/ajax/section/activity' },
+	'/memory-health': { section: 'memoryHealth', title: 'Memory Health', partial: '/ajax/section/memory-health' },
 	'/trash': { section: 'trash', title: 'Trash', partial: '/ajax/section/trash' },
 	'/settings': { title: 'Profile', partial: '/ajax/section/settings/profile' },
 	'/settings/profile': { title: 'Profile', partial: '/ajax/section/settings/profile' },
@@ -371,7 +389,7 @@ var ROUTES = {
 };
 
 function shouldHideChatSidebar(path) {
-	return path === '/graph' || path === '/settings' || path.indexOf('/settings/') === 0;
+	return path === '/graph' || path === '/activity' || path === '/memory-health' || path === '/settings' || path.indexOf('/settings/') === 0;
 }
 
 function syncLayoutForPath(path) {
@@ -813,7 +831,12 @@ function bindProjectSettingsModal(projectId, activeTab) {
 
 
 var __settingsRequestVersion = 0;
-document.getElementById('settingsModal')?.addEventListener('hide.bs.modal', function () { __settingsRequestVersion++; });
+document.getElementById('settingsModal')?.addEventListener('hide.bs.modal', function () {
+	__settingsRequestVersion++;
+	// Bootstrap also omits .show while the dialog is opening.
+	const panel = this.querySelector('.subscription-panel');
+	if (panel) panel.inert = true;
+});
 
 async function openSettingsModal(path) {
 	if (isStreamientDemoMode()) return navigateTo('/dashboard');
@@ -846,6 +869,7 @@ async function openSettingsModal(path) {
 	bodyEl.innerHTML = renderSettingsLoading();
 	Modal.getOrCreateInstance(modalEl, { backdrop: 'static', keyboard: false }).show();
 
+	const pending = path === '/settings/subscription' && document.getElementById('signup-verification');
 	try {
 		var res = await fetch(route.partial);
 		if (isLoginRedirect(res)) return redirectToLogin();
@@ -853,12 +877,14 @@ async function openSettingsModal(path) {
 
 		var html = await res.text();
 		if (requestVersion !== __settingsRequestVersion) return;
+		if (pending && !pending.isConnected) return openSettingsModal(path);
 		bodyEl.innerHTML = html;
 		makeAvatar.refresh(bodyEl);
 		executeScripts(bodyEl);
 		window.streamientTracking?.settingsView(path, bodyEl);
 	} catch (err) {
 		if (requestVersion !== __settingsRequestVersion) return;
+		if (pending && !pending.isConnected) return openSettingsModal(path);
 		console.error('Settings modal error:', err);
 		bodyEl.innerHTML = '<div class="alert alert-danger mb-0">Failed to load settings.</div>';
 	}
@@ -869,7 +895,7 @@ window.openSettingsModal = openSettingsModal;
 async function navigateTo(path, opts) {
 	opts = opts || {};
 	if (isStreamientDemoMode() && isSettingsPath(path)) path = '/dashboard';
-	if (isSettingsPath(path) && !opts.allowSettingsPage) {
+	if (isSettingsPath(path) && !opts.popstate) {
 		await openSettingsModal(path);
 		return;
 	}
@@ -878,31 +904,42 @@ async function navigateTo(path, opts) {
 		window.location.href = path;
 		return;
 	}
-	if (__isNavigating) return;
-	if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
-	if (opts.projectId) setActiveProject(opts.projectId);
-	if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
-	__isNavigating = true;
-	syncLayoutForPath(path);
+	if (__navigation && !__navigation.signal.aborted) return false;
+	const index = history.state?.spaIndex;
+	// Let history follow the newest entry. A canceled link must clear its pending search.
+	const superseded = opts.popstate ? undefined : false;
+	const request = new AbortController();
+	__navigation = request;
+	const stale = () => request.signal.aborted || history.state?.spaIndex !== index;
+	const pageContent = document.getElementById('page-content');
 
 	try {
-		unmountCurrent();
-
-		var pageContent = document.getElementById('page-content');
+		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave(opts.popstate)) return false;
+		if (stale()) return superseded;
+		if (typeof window.dismissChatResults === 'function') window.dismissChatResults();
 		pageContent.style.opacity = '0.5';
 
-		var res = await fetch(route.partial, demoFetchOptions());
+		var res = await fetch(route.partial, demoFetchOptions({ signal: request.signal }));
+		if (stale()) return superseded;
 		if (handleDemoExpiredResponse(res)) return;
 		if (isLoginRedirect(res)) return redirectToLogin();
 		if (!res.ok) throw new Error('Failed to load section');
 
 		var html = await res.text();
+		if (stale()) return superseded;
+		// A delete can start while the next section is loading.
+		if (window.__sections?.batch?.confirmLeave && !await window.__sections.batch.confirmLeave()) return false;
+		if (stale()) return superseded;
+		unmountCurrent();
+		if (opts.projectId) setActiveProject(opts.projectId);
+		syncLayoutForPath(path);
 		pageContent.innerHTML = html;
 		makeAvatar.refresh(pageContent);
-		pageContent.style.opacity = '';
 
 		executeScripts(pageContent);
 		mountCurrent(path);
+		// Back can restore a pending Subscription response after another tab confirmed.
+		if (route.refreshBilling) void route.refreshBilling(pageContent);
 
 		document.title = route.title + ' — Streamient';
 
@@ -913,41 +950,46 @@ async function navigateTo(path, opts) {
 		}
 		window.streamientTracking?.pageview(path);
 	} catch (err) {
+		if (stale()) return superseded;
+		if (err.code === 'signup_reauth') return false;
 		console.error('Navigation error:', err);
-		var pc = document.getElementById('page-content');
-		if (pc) pc.style.opacity = '';
-		window.location.href = path;
+		window.location.href = path === '/activity' && (opts.projectId || currentProjectId)
+			? path + '?g=' + JSURL.stringify({ project_id: opts.projectId || currentProjectId })
+			: path;
 	} finally {
-		__isNavigating = false;
+		if (__navigation === request) {
+			pageContent.style.opacity = '';
+			__navigation = null;
+		}
 	}
 }
 
 window.navigateTo = navigateTo;
 
 // Popstate for back/forward
-var confirmingTraversal = false;
+var traversing = false;
 window.addEventListener('popstate', async function (e) {
 	var state = e.state;
-	if (state && state.productNewsReturn && state.spaPath === __currentRoute) return;
-	if (state && state.spaPath) {
-		// Returning to the current entry after a cancelled Back or Forward must not unmount it.
-		if (state.spaIndex === __spaIndex && state.spaPath === __currentRoute) return;
-		if (confirmingTraversal) return;
-		if (window.__sections?.batch?.confirmLeave) {
-			confirmingTraversal = true;
-			try {
-				var leave = await window.__sections.batch.confirmLeave();
-				// Back or Forward may have moved again while the prompt was open.
-				state = history.state;
-				if (!state?.spaPath || state.spaIndex === __spaIndex) return;
-				if (!leave) return history.go(state.spaIndex == null ? 1 : __spaIndex - state.spaIndex);
-			} finally {
-				confirmingTraversal = false;
+	if (traversing) return;
+	if (state?.spaPath) __navigation?.abort();
+	traversing = true;
+	try {
+		while (state?.spaPath) {
+			if (state.spaPath === __currentRoute && (state.productNewsReturn || state.spaIndex === __spaIndex)) return;
+			const g = new URLSearchParams(window.location.search).get('g');
+			const moved = await navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
+			const latest = history.state;
+			if (!latest?.spaPath || latest.spaIndex === __spaIndex) return;
+			// Keep deleting still applies if the final batch has already removed its guard.
+			if (moved === false) return history.go(latest.spaIndex == null ? 1 : __spaIndex - latest.spaIndex);
+			if (latest.spaIndex === state.spaIndex) {
+				__spaIndex = state.spaIndex || 0;
+				return;
 			}
+			state = latest;
 		}
-		var g = new URLSearchParams(window.location.search).get('g');
-		__spaIndex = state.spaIndex || 0;
-		navigateTo(state.spaPath, { popstate: true, projectId: g && JSURL.tryParse(g, {}).project_id });
+	} finally {
+		traversing = false;
 	}
 });
 
@@ -1042,6 +1084,97 @@ function initMobileBetaModal() {
 
 document.addEventListener('DOMContentLoaded', async () => {
 	initThemeToggle();
+	const resend = document.getElementById('resend-verification');
+	if (resend) {
+		const deadline = document.querySelector('#signup-verification time');
+		const expires = new Date(deadline.dateTime);
+		deadline.textContent = expires.toLocaleString();
+		const banner = document.getElementById('signup-verification');
+		const token = document.querySelector('meta[name="csrf-token"]');
+		const refreshBilling = async (root = document) => {
+			const panels = [...root.querySelectorAll('.subscription-panel')].filter(panel => !panel.inert && panel.querySelector('.subscription-confirmation'));
+			if (!panels.length) return;
+			for (const panel of panels) {
+				panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Loading your subscription…';
+				panel.querySelector('.retry-subscription').hidden = true;
+			}
+			try {
+				const response = await fetch(ROUTES['/settings/subscription'].partial, { signal: AbortSignal.timeout(15000) });
+				const updated = response.ok && new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('.subscription-panel');
+				if (!updated || updated.querySelector('.subscription-confirmation')) throw new Error('Subscription unavailable');
+				for (const panel of panels) {
+					if (!panel.isConnected || panel.inert) continue;
+					panel.replaceChildren(...updated.cloneNode(true).childNodes);
+					executeScripts(panel);
+				}
+			} catch {
+				for (const panel of panels) {
+					const retry = panel.querySelector('.retry-subscription');
+					if (!retry) continue;
+					panel.querySelector('.subscription-confirmation').textContent = 'Email confirmed. Could not load your subscription.';
+					retry.hidden = false;
+					retry.onclick = () => refreshBilling(root);
+				}
+			}
+		};
+		// Confirmation replaces the browser session. Never carry a draft into a different workspace.
+		const refresh = async () => {
+			const session = await api('GET', '/signup/session');
+			if (session.pending) return;
+			if (session.user_id !== __user_id || session.host_id !== __host_id) return redirectToLogin();
+			delete token.signupError;
+			token.content = session.csrf_token;
+			document.querySelectorAll('input[name="_csrf"]').forEach(input => { input.value = token.content; });
+			document.getElementById('new-project-btn')?.classList.toggle('d-none', !session.can_create_project);
+			const projectLimit = document.getElementById('project-limit-link');
+			projectLimit?.classList.toggle('d-none', session.can_create_project);
+			projectLimit?.classList.toggle('d-block', !session.can_create_project);
+			const billingAction = document.getElementById('billing-action');
+			if (billingAction) {
+				document.getElementById('billing-action-label').textContent = session.billing_action_label;
+				billingAction.classList.toggle('d-none', !session.billing_action_label);
+				billingAction.classList.toggle('btn-warning', session.billing_action_highlighted);
+				billingAction.classList.toggle('btn-outline-warning', !session.billing_action_highlighted);
+			}
+			if (window.__kkSocket) {
+				window.__kkSocket.auth.token = session.socket_token;
+				window.__kkSocket.connect();
+			}
+			clearTimeout(timer);
+			window.removeEventListener('focus', checkSession);
+			document.removeEventListener('visibilitychange', checkSession);
+			banner.remove();
+			ROUTES['/settings/subscription'].refreshBilling = refreshBilling;
+			void refreshBilling();
+		};
+		const checkSession = () => {
+			if (document.hidden || token.signupRefresh) return;
+			token.signupRefresh = refresh().finally(() => { delete token.signupRefresh; });
+			token.signupRefresh.catch(async err => {
+				if (err.code !== 'signup_reauth') return console.error('Could not refresh signup status', err);
+				if (!document.querySelector('.modal.show')) return;
+				const { Swal } = await import('/static/js/vendor.js');
+				const result = await Swal.fire({ title: 'Sign in again', text: err.message, confirmButtonText: 'Open login', showCancelButton: true });
+				if (result.isConfirmed) window.open('/login?confirmation=required', '_blank', 'noopener');
+			});
+		};
+		const timer = setTimeout(checkSession, Math.max(0, expires - Date.now()));
+		window.addEventListener('focus', checkSession);
+		document.addEventListener('visibilitychange', checkSession);
+		resend.addEventListener('click', async () => {
+			resend.disabled = true;
+			try {
+				const result = await api('POST', '/signup/resend');
+				if (!result) return;
+				document.getElementById('signup-delivery-failed')?.remove();
+				showSuccess(result.message);
+			} catch (err) {
+				showError(err.message);
+			} finally {
+				resend.disabled = false;
+			}
+		});
+	}
 	if (!isStreamientDemoMode()) initMobileBetaModal();
 	const params = new URLSearchParams(window.location.search);
 	const g = params.get('g');
@@ -1061,7 +1194,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 		history.replaceState({ productNewsDirect: true }, '');
 		mountCurrent('/dashboard');
 	} else if (ROUTES[path]) {
-		history.replaceState({ spaPath: path, spaIndex: __spaIndex }, '');
+		const initialUrl = path === '/activity' && !hasExplicitProject && currentProjectId
+			? path + '?g=' + JSURL.stringify({ project_id: currentProjectId })
+			: undefined;
+		history.replaceState({ spaPath: path, spaIndex: __spaIndex }, '', initialUrl);
 		mountCurrent(path);
 	}
 
@@ -1113,6 +1249,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 				status.textContent = evt === 'obsidian:sync-requested' ? 'Sync requested' : data?.conflict ? 'Sync conflict' : 'Last sync successful';
 			});
 		}
+		socket.on('memory-health:changed', (data) => {
+			window.dispatchEvent(new CustomEvent('memory-health:changed', { detail: data || {} }));
+		});
 		socket.on('email-counts:updated', (data) => {
 			window.dispatchEvent(new CustomEvent('email-counts:updated', { detail: data || {} }));
 		});
@@ -1135,8 +1274,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 	});
 
 	// ── Refresh counts when tab regains focus (catches events missed while backgrounded) ──
-	document.addEventListener('visibilitychange', () => {
+	document.addEventListener('visibilitychange', async () => {
 		if (document.visibilityState === 'visible') {
+			const refreshing = document.querySelector('meta[name="csrf-token"]').signupRefresh;
+			if (refreshing) {
+				try { await refreshing; } catch { return; }
+			}
 			refreshCounts();
 			loadTrashCount();
 		}
@@ -1166,6 +1309,7 @@ const [refreshCounts, loadTrashCount] = (() => {
 				errorShown = false;
 				retries = 0;
 			} catch (err) {
+				if (err.code === 'signup_reauth') return;
 				if (err.status === 429) {
 					const delay = Number(err.retryAfter) * 1000 || Date.parse(err.retryAfter) - Date.now();
 					retryAt = Math.max(retryAt, Date.now() + (delay > 0 ? delay : 1000 * 2 ** retries));

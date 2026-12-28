@@ -19,7 +19,7 @@ Edit your personal information:
 
 Streamient supports multi-account membership.
 
-- Owners and admins can invite teammates from **Settings > My Team**
+- Owners and admins can add teammates from **Settings > My Team**, subject to [Cloud plan limits](/cloud/billing).
 - Accepting an invite adds you to that shared account
 - If your login belongs to multiple accounts, use the account switcher in the navbar to change the active account
 - Projects, saved content, usage, exports, and team management all follow the active account
@@ -30,7 +30,7 @@ When your administrator enables Managani, Streamient reports which feature and s
 
 Focusing or changing an eligible field reports its feature and section. The event excludes field values. Passwords, files, and credential fields, including newly generated API tokens, are excluded from field tracking. If the widget is still unavailable after 30 seconds, Streamient discards its pending events.
 
-On hosted accounts, Streamient signs the billing details for the workspace you are using. An active Pro trial is reported as a trial with Pro access. Self-hosted installations omit hosted billing status.
+On hosted accounts, Streamient signs the billing details for the workspace you are using. An active trial is reported with its selected plan. Self-hosted installations omit hosted billing status.
 
 ## Security
 
@@ -95,6 +95,8 @@ To create a token:
 2. Click Create
 3. Copy the generated token — it is shown only once
 
+On Pro, Team, an active Pro or Team trial, or a self-hosted installation, choose **Read knowledge in this workspace only** for integrations that only need to read and search your library. See [API authentication](/api/authentication) for details.
+
 Existing tokens are listed with their names and creation dates. You can revoke any token at any time.
 
 ## OAuth
@@ -117,6 +119,18 @@ Some settings are available only to account owners and admins.
 - **Visible to owners/admins only:** My Team, Search Index, Export, Activity Logs
 
 Members can still create and manage projects, notes, memories, URLs, and MCP/API credentials inside the accounts they belong to.
+
+## AI provider keys
+
+Save an OpenAI or Gemini key in **Settings > AI**. If you save only one key, Streamient uses that provider for all AI requests. Your provider bills you directly. Short-term rate limits still apply.
+
+On Free, standard trials and recurring plans, using your key removes the [daily AI limit](/cloud/billing#daily-ai-limits). Clear your last key to return to managed AI.
+
+On [Lifetime plans](/cloud/billing#founding-pilot-workspaces), your key is required. The workspace limit resets at midnight UTC. Clearing the last key stops AI workflows.
+
+## White-labeling
+
+Workspace owners and admins on Team, an active Team trial, or a self-hosted installation can manage branding and custom domains in **Settings > White-label**.
 
 ## Search Index
 

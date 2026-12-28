@@ -1,9 +1,12 @@
 (async function () {
-	const button = document.getElementById('request-account-deletion');
-	const status = document.getElementById('account-deletion-status');
+	const panel = document.currentScript?.parentElement;
+	if (!panel?.isConnected || panel.inert) return;
+	const button = panel.querySelector('.request-account-deletion');
+	const status = panel.querySelector('.account-deletion-status');
 	if (!button || button.dataset.bound) return;
 	button.dataset.bound = 'true';
-	let preview;
+	// Both panels use the same confirmation token. A new preview invalidates the previous one.
+	const owner = document.querySelector(`.request-account-deletion[data-preview-url="${button.dataset.previewUrl}"]`);
 	async function read(response) {
 		if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('Session expired. Sign in again.');
 		const data = await response.json();
@@ -11,13 +14,16 @@
 		return data;
 	}
 	try {
-		preview = await read(await fetch(button.dataset.previewUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' }));
+		owner.checking ??= fetch(button.dataset.previewUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' }).then(read);
+		owner.preview = await owner.checking;
 		button.hidden = false;
 		status.textContent = 'Deletion is permanent and signs this account out on all devices.';
 	} catch (error) { status.textContent = error.message; return; }
+	finally { delete owner.checking; }
 	button.addEventListener('click', async () => {
+		const preview = owner.preview;
 		const { Swal } = await import('/static/js/vendor.js');
-		const target = document.getElementById('settingsModal') || document.body;
+		const target = button.closest('.modal') || document.body;
 		const confirmation = await Swal.fire({ target, icon: 'warning', titleText: `Delete “${preview.name}”?`, text: 'All data for this account and its team will be permanently deleted. Type DELETE to confirm.', input: 'text', inputLabel: 'Confirmation', customClass: { input: 'form-control form-control-sm' }, inputAttributes: { autocomplete: 'off' }, showCancelButton: true, reverseButtons: true, confirmButtonText: 'Delete account', inputValidator: (value) => value === 'DELETE' ? undefined : 'Type DELETE to confirm' });
 		if (!confirmation.isConfirmed) return;
 		button.disabled = true;

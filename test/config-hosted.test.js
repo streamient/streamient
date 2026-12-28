@@ -12,6 +12,7 @@ describe('hosted environment detection', () => {
 		// Local hosted-edition dev host.
 		assert.equal(isHostedAppUrl('http://app.s.lan'), true);
 		assert.equal(isHostedHostname('app.s.lan'), true);
+		assert.equal(isHostedAppUrl('https://s.n.lan'), true);
 		assert.equal(isHostedAppUrl('http://app.s.mac.lan'), true);
 		assert.equal(isHostedHostname('app.s.mac.lan'), true);
 	});

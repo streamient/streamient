@@ -1,7 +1,7 @@
 // Notes section - mount/unmount for SPA navigation
 (function () {
 	var PAGE_SIZE = 50;
-	var listEl, newBtn, pond, infiniteScroll;
+	var listEl, newBtn, pond, infiniteScroll, closeImport;
 	var windowListeners = [];
 	var loadingMore = false;
 	var hasMore = false;
@@ -85,6 +85,11 @@
 
 		pond = FilePond.create(filepondInput, {
 			name: 'file',
+			beforeAddFile: function (item) {
+				if (!conversationFile.test(item.filename)) return true;
+				showError('Use Import → AI conversation to review these files locally.');
+				return false;
+			},
 			allowMultiple: true,
 			credits: false,
 			server: {
@@ -102,6 +107,7 @@
 			},
 		});
 
+		document.getElementById('document-import-btn')?.addEventListener('click', () => pond.browse());
 		var pondRoot = dropZone.querySelector('.filepond--root');
 		if (pondRoot) pondRoot.classList.add('d-none');
 		var successCount = 0;
@@ -186,6 +192,15 @@
 		addWindowListener('item-modal-saved', onModalSaved);
 		addWindowListener('item-modal-deleted', onModalDeleted);
 
+		const button = document.getElementById('conversation-import-btn');
+		button?.addEventListener('click', async () => {
+			try {
+				const { openImport } = await import('./conversation_import.js');
+				if (button.isConnected) closeImport = await openImport(itemUpdater, button);
+			} catch {
+				showError('Could not open the importer. Please refresh and try again.');
+			}
+		});
 		setupInfiniteScroll();
 		loadNotes();
 		setupFilePond();
@@ -196,6 +211,8 @@
 
 	function unmount() {
 		loadSeq++;
+		closeImport?.();
+		closeImport = null;
 		itemUpdater?.destroy();
 		for (var i = 0; i < windowListeners.length; i++) {
 			window.removeEventListener(windowListeners[i][0], windowListeners[i][1]);

@@ -103,7 +103,7 @@ async function authenticateSocketBearer(socket) {
 	if (payload.sid) socket.join(`session:${payload.sid}`);
 	const userId = payload.userId || payload.sub;
 	if (!userId) throw new Error('Invalid socket token subject');
-	const context = await resolveActiveTenantContext(userId, payload.tenantId, payload.host_id);
+	const context = await resolveActiveTenantContext(userId, payload.tenantId, payload.host_id, payload.signupExpiresAt);
 	if (!context?.activeTenant) throw new Error('Socket token is not valid for any active account');
 	socket.data.auth = {
 		userId: String(userId),
@@ -111,6 +111,7 @@ async function authenticateSocketBearer(socket) {
 		tenantId: context.activeTenant.tenantId,
 		memberRole: context.activeTenant.role,
 		method: 'bearer',
+		signupExpiresAt: payload.signupExpiresAt,
 	};
 	return socket.data.auth;
 }
@@ -119,6 +120,7 @@ function getSocketIdentity(socket) {
 	return {
 		hostId: String(socket.request?.session?.host_id || socket.data.auth?.host_id || ''),
 		userId: String(socket.request?.session?.userId || socket.data.auth?.userId || ''),
+		signupExpiresAt: socket.request?.session?.signupExpiresAt || socket.data.auth?.signupExpiresAt,
 	};
 }
 
@@ -161,8 +163,8 @@ export async function disconnectMemberSockets(hostId, userId) {
 }
 
 async function authorizeSocketMembership(socket) {
-	const { hostId, userId } = getSocketIdentity(socket);
-	const context = await resolveActiveTenantContext(userId, null, hostId);
+	const { hostId, userId, signupExpiresAt } = getSocketIdentity(socket);
+	const context = await resolveActiveTenantContext(userId, null, hostId, signupExpiresAt);
 	if (!context.activeTenant || context.activeTenant.host_id !== hostId) throw new Error('Socket membership revoked');
 }
 
@@ -230,6 +232,11 @@ export async function setupSocketIO(httpServer, sessionMiddleware, handlers = {}
 		}
 
 		io.on('connection', (socket) => {
+			const deadline = getSocketIdentity(socket).signupExpiresAt;
+			if (deadline) {
+				const timer = setTimeout(() => socket.disconnect(true), Math.max(0, deadline - Date.now()));
+				socket.once('disconnect', () => clearTimeout(timer));
+			}
 			// Room disconnects miss pending handshakes; check again once the socket can be disconnected.
 			const sessionReady = isSessionRevoked(socket.data.sessionId).then(async (revoked) => {
 				if (!revoked) await authorizeSocketMembership(socket);

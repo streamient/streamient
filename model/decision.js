@@ -19,7 +19,7 @@ const schema = new mongoose.Schema({
 	version: { type: Number, required: true },
 	current: { type: versionSchema, default: null },
 	history: { type: [versionSchema], select: false },
-}, { timestamps: true });
+}, { timestamps: true, read: 'secondaryPreferred' });
 
 schema.index({ host_id: 1, project: 1, key: 1 }, { unique: true });
 

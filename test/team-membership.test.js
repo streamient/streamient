@@ -313,6 +313,12 @@ describe('team membership helpers', () => {
 		}
 	});
 
+	it('requires email confirmation before an existing address can be added to another team', async t => {
+		t.mock.method(Tenant, 'findOne', async () => ({ _id: 'tenant-current', host_id: 'host-current' }));
+		t.mock.method(User, 'findOne', () => ({ lean: async () => ({ verification_expires_at: new Date() }) }));
+		await assert.rejects(createTeamMember('actor', 'host-current', { email: 'pending@example.com' }), /confirm their email/);
+	});
+
 	it('rejects an existing user who is already a current tenant member', async () => {
 		const originalTenantFindOne = Tenant.findOne;
 		const originalUserFindOne = User.findOne;

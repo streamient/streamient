@@ -77,6 +77,7 @@ export function isHostedHostname(hostname) {
 	// k.lan is the plain (self-hosted) dev. app.streamient.local is a legacy alias.
 	return normalized === 'app.streamient.local'
 		|| normalized === 'app.s.lan'
+		|| normalized === 's.n.lan'
 		|| normalized === 'app.s.mac.lan'
 		|| normalized.endsWith('streamient.com');
 }
@@ -94,6 +95,8 @@ export function isHostedAppUrl(appUrl) {
 // host (app.s.lan). Falls back to the X-Forwarded-Host header when proxied.
 export function resolveRequestHosted(req) {
 	if (!req) return false;
+	// MCP calls the hosted API through an internal service hostname.
+	if (config.isHosted && /^\/api\/v1(?:\/|$)/i.test(req.path)) return true;
 	const forwarded = String(req.headers?.['x-forwarded-host'] || '').split(',')[0].trim();
 	const host = forwarded || req.headers?.host || req.hostname || '';
 	const hostname = String(host).split(':')[0];
@@ -265,25 +268,27 @@ const config = {
 	},
 
 	// Defaults for stored tenant limits. Runtime enforcement reads the tenant;
-	// changing plans never rewrites existing limits. 0 = unlimited.
+	// Stripe transitions replace plan defaults and retain custom limits. 0 = unlimited.
 	plans: {
 		free: { aiDaily: parseLimitEnv(process.env.FREE_AI_DAILY_LIMIT, 25) },
-		pro: { aiDaily: 0 },
+		pro: { aiDaily: 100, month: 15, year: 150 },
+		team: { aiDaily: 300, month: 45, year: 450 },
 	},
 
 	// Defaults for new tenants and missing-field backfills. 0 = unlimited.
 	planLimits: {
-		free: { projects: 1, users: 5 },
-		pro: { projects: 0, users: 0 },
+		free: { projects: 1, users: 1 },
+		pro: { projects: 10, users: 3 },
+		team: { projects: 0, users: 0 },
 	},
 
 	stripe: {
+		currency: (process.env.APP_LOCATION || process.env.STREAMIENT_APP_LOCATION || 'us').toLowerCase() === 'eu' ? 'eur' : 'usd',
 		secretKey: process.env.STRIPE_SECRET_KEY || '',
 		webhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
 		proPriceId: process.env.STRIPE_PRO_PRICE_ID || '',
 		freePriceId: process.env.STRIPE_FREE_PRICE_ID || '',
 		portalConfigId: process.env.STRIPE_PORTAL_CONFIG_ID || '',
-		trialDays: parseInt(process.env.STRIPE_TRIAL_DAYS, 10) || 7,
 	},
 
 	openpanel: {

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { getRateLimitStore } from '../modules/cache.js';
 import { Tenant } from '../modules/tenancy.js';
-import { resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { reserveAiWorkflow } from '../services/ai_usage_service.js';
+import { runAiWorkflow, tenantHasByoKey } from '../services/byo_ai_service.js';
+import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { createLogger } from '../modules/logger.js';
 import { hasStreamientDemoSessionEntry } from '../services/streamient_demo_service.js';
 import { isPublicAddress } from '../modules/public_url.js';
@@ -23,6 +25,7 @@ const SEARCH_READ_API_PATHS = new Set([
 ]);
 
 const EXPENSIVE_API_METHOD_PATHS = new Set([
+	'POST /memory-health/scan',
 	'POST /chat',
 	'POST /chat/stream',
 	'POST /reindex',
@@ -39,6 +42,7 @@ const EXPENSIVE_API_METHOD_PATHS = new Set([
 ]);
 
 const EXPENSIVE_API_PATTERNS = [
+	{ method: 'POST', pattern: /^\/notes\/conversation-import(?:\/remove)?\/?$/i },
 	{ method: 'POST', pattern: /^\/urls\/[^/]+\/resync$/ },
 	{ method: 'POST', pattern: /^\/git-repos\/[^/]+\/sync$/ },
 	{ method: 'DELETE', pattern: /^\/trash\/[^/]+\/[^/]+$/ },
@@ -111,7 +115,7 @@ function normalizeIp(value) {
 
 export function getRequestPath(request) {
 	const rawPath = (request.originalUrl || request.url || request.path || '').split('?')[0] || '/';
-	const strippedPath = rawPath.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
+	const strippedPath = rawPath.replace(/^\/api\/v1(?=\/|$)/i, '') || '/';
 	return strippedPath;
 }
 
@@ -283,50 +287,42 @@ export function createAuthAttemptLimiter(name, { view = null, account = (request
 	});
 }
 
-async function resolveRequestAiDailyLimit(request) {
-	if (request.aiDailyLimitPromise) return request.aiDailyLimitPromise;
-	request.aiDailyLimitPromise = Tenant.findOne({ host_id: request.host_id })
-		.select('plan limit_ai_workflows_per_day')
-		.lean()
-		.then((tenant) => {
-			const limit = tenant ? resolveStoredTenantLimits(tenant).limit_ai_workflows_per_day : 0;
-			request.aiDailyLimit = limit;
-			return limit;
-		});
-	return request.aiDailyLimitPromise;
-}
-
-/** Daily hosted-account AI cap, keyed per tenant. Zero means unlimited. */
+// Web, mobile and MCP share a workspace counter. Short-term abuse limits run separately.
+// Optional AI features pass no response and retain their deterministic result when denied.
 export function createAiDailyLimiter() {
-	return rateLimit({
-		windowMs: 24 * 60 * 60 * 1000,
-		limit: async (request) => Math.max(1, await resolveRequestAiDailyLimit(request)),
-		keyGenerator: (request) => `host:${request.host_id}`,
-		store: getCacheStore('ai-daily'),
-		passOnStoreError: true,
-		standardHeaders: 'draft-7',
-		legacyHeaders: false,
-		skip: async (request) => {
-			if (!request.isHosted || !request.host_id) return true;
-			try {
-				return (await resolveRequestAiDailyLimit(request)) === 0;
-			} catch (err) {
-				// Fail open: a broken tenant lookup must not take AI down.
-				log.warn({ err, host_id: request.host_id }, 'AI daily limit skip check failed; failing open');
-				return true;
+	return async (request, response, next) => {
+		const { host_id, billingUser } = request;
+		if (!request.isHosted || !host_id) return runAiWorkflow(host_id, null, null, next);
+		const tenant = await Tenant.findOne({ host_id }).select('plan lifetime_state limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
+		if (!tenant) return response?.status(404).json({ error: 'Workspace not found' });
+		const byok = tenantHasByoKey(tenant);
+		const lifetime = tenant.lifetime_state === 'active';
+		if (lifetime && !byok) return response?.status(400).json({ code: 'NO_AI_API_KEY', error: 'Add an OpenAI or Gemini key in Settings to use lifetime AI.' });
+		const limit = byok && !lifetime ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
+		const now = new Date();
+		let used;
+		try {
+			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok, lifetime);
+		} catch (error) {
+			log.warn({ host_id, code: error.code }, 'Could not reserve AI workflow');
+			if (limit) return response?.status(503).json({ error: 'Could not check daily AI limit. Try again later.' });
+		}
+		if (limit) {
+			const reset = Math.ceil((86_400_000 - now.getTime() % 86_400_000) / 1000);
+			response?.set('RateLimit-Policy', limit + ';w=86400');
+			response?.set('RateLimit', `limit=${limit}, remaining=${Math.max(0, limit - used - 1)}, reset=${reset}`);
+			if (used >= limit) {
+				log.warn({ host_id, path: getRequestPath(request) }, 'Daily AI limit reached');
+				return response?.set('Retry-After', String(reset)).status(429).json({
+					error: `Daily AI limit reached. This account allows ${limit} AI workflow${limit === 1 ? '' : 's'} per day.`,
+					code: 'AI_DAILY_LIMIT',
+					limit,
+					upgrade_url: '/settings/subscription',
+				});
 			}
-		},
-		handler: (request, response) => {
-			const limit = request.aiDailyLimit || 0;
-			log.warn({ host_id: request.host_id, path: getRequestPath(request) }, 'Daily AI limit reached');
-			return response.status(429).json({
-				error: `Daily AI limit reached. This account allows ${limit} AI workflow${limit === 1 ? '' : 's'} per day.`,
-				code: 'AI_DAILY_LIMIT',
-				limit,
-				upgrade_url: '/settings/subscription',
-			});
-		},
-	});
+		}
+		return runAiWorkflow(host_id, tenant, billingUser, next);
+	};
 }
 
 /** Pre-auth guard: counts only rejected credentials per IP, so invalid tokens cannot hammer token lookups. */

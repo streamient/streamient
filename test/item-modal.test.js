@@ -52,6 +52,7 @@ function setup(respond, globals = {}) {
 		},
 	};
 	const context = vm.createContext({
+		URLSearchParams,
 		document: {
 			getElementById: element,
 			createElement(tag) {
@@ -97,6 +98,39 @@ function setup(respond, globals = {}) {
 	const writes = () => requests.filter(({ method, path }) => method !== 'GET' && path !== '/resolve');
 	return { element, open, click, select, run, links, requests, writes, events, errors, get hides() { return hides; } };
 }
+
+test('opening evidence checks the current project, trash and reviewed version before displaying a record', async () => {
+	for (const change of [{ project: 'other' }, { updatedAt: nextVersion }, { in_trash: true }, {}]) {
+		const modal = setup(({ path }) => {
+			if (path === '/notes/note') return { note: note('note', { project: 'selected-project', ...change }) };
+		});
+		await modal.open('notes', 'note', { evidence: { projectId: 'selected-project', at: version } });
+		if (!Object.keys(change).length) assert.equal(modal.element('rm-note-title').value, 'note');
+		else {
+			assert.match(modal.element('result-modal-loading').textContent, /source changed or moved/);
+			assert.equal(modal.element('rm-note-title').value, '');
+			assert.equal(modal.element('rm-save-btn').disabled, true);
+		}
+	}
+});
+
+test('a synced source that changes before Markdown loads cannot open as reviewed evidence', async () => {
+	for (const type of ['notes', 'memory']) {
+		const record = note('record', { project: 'selected-project', obsidian_source: { file_id: 'vault-file' } });
+		let download;
+		const modal = setup(({ path }) => {
+			if (path.endsWith('/record') && !path.startsWith('/connections/')) return { [type === 'notes' ? 'note' : 'memory']: record };
+		}, { fetch: async path => {
+			download = new URL(path, 'https://example.org');
+			return { ok: false, status: 409 };
+		} });
+		await modal.open(type, 'record', { evidence: { projectId: record.project, at: version } });
+		assert.deepEqual(Object.fromEntries(download.searchParams), { record_id: 'record', project_id: record.project, expected_updated_at: version });
+		assert.match(modal.element('result-modal-loading').textContent, /source changed or moved/);
+		assert.equal(modal.element('rm-save-btn').disabled, true);
+		assert.equal(modal.element('rm-delete-btn').disabled, true);
+	}
+});
 
 test('save and delete stay disabled during canonical Markdown loading and after a failed read', async () => {
 	const content = deferred();

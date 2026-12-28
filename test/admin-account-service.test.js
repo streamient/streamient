@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import mongoose from '../model/mongoose.js';
 import { Tenant } from '../modules/tenancy.js';
 import { User } from '../model/user.js';
+import { SystemSetting } from '../model/system_setting.js';
+import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { Project } from '../model/project.js';
 import { Note } from '../model/note.js';
@@ -16,6 +18,7 @@ import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import {
 	AdminAccountError,
+	formatAdminAccount,
 	getAdminAccount,
 	listAdminAccounts,
 	updateAdminAccount,
@@ -139,24 +142,122 @@ describe('admin tenant accounts', () => {
 		assert.equal(account.members[0].user.email, 'alice@example.com');
 	});
 
-	it('allows lower limits and does not rewrite them on plan change', async () => {
+	it('allows lower self-hosted limits on plan changes', async () => {
 		const tenantId = new mongoose.Types.ObjectId();
 		const updates = [];
 		Tenant.findById = () => queryResult({ owner: new mongoose.Types.ObjectId() });
 		Tenant.findOneAndUpdate = async (id, update, options) => { updates.push({ id, update, options }); return {}; };
 		User.findByIdAndUpdate = async () => {};
 
-		await updateAdminAccount(tenantId.toString(), {
+		const account = await updateAdminAccount(tenantId.toString(), {
 			plan: 'pro',
 			limit_projects: 1,
 		}, {
+			isHosted: false,
 			transaction: async (callback) => callback('session-1'),
 			getAccount: async () => ({ _id: tenantId.toString() }),
 		});
-		assert.deepEqual(updates[0].update, { plan: 'pro', limit_projects: 1 });
+		assert.deepEqual(updates[0].id, { _id: tenantId.toString(), 'deletion.requested_at': null, plan: null });
+		assert.deepEqual(updates[0].update, {
+			plan: 'pro', limit_projects: 1, project_limit_override: true,
+			$currentDate: { health_paid_since: true }, $unset: { health_initial_done: '' },
+		});
+		assert.deepEqual(account, { _id: tenantId.toString(), plan: 'pro', limit_projects: 1, owner: undefined });
 		assert.equal(updates[0].options.session, 'session-1');
 		assert.equal(Object.hasOwn(updates[0].update, 'limit_users'), false);
 		assert.equal(Object.hasOwn(updates[0].update, 'limit_ai_workflows_per_day'), false);
+	});
+
+	it('rejects a stale admin plan write before changing the owner', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		Tenant.findById = () => queryResult({ owner: new mongoose.Types.ObjectId(), plan: 'free' });
+		const storedPlan = 'pro';
+		Tenant.findOneAndUpdate = async (filter) => filter.plan === undefined || filter.plan === storedPlan ? {} : null;
+		const ownerWrite = t.mock.method(User, 'findByIdAndUpdate', async () => {});
+		await assert.rejects(updateAdminAccount(tenantId, { plan: 'team', owner_name: 'Renamed' }, {
+			isHosted: false,
+			transaction: async callback => callback('session-1'),
+			getAccount: async () => ({}),
+		}), { code: 'ACCOUNT_CHANGED', status: 409 });
+		assert.equal(ownerWrite.mock.callCount(), 0);
+	});
+
+	it('preserves custom Team limits through a move to Pro and subsequent admin updates', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		const limits = { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100 };
+		const tenant = { plan: 'team', ...limits };
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(SystemSetting, 'findOne', async () => null);
+		const write = t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		const save = fields => updateAdminAccount(tenantId, { plan: 'pro', ...limits, ...fields }, { getAccount: async () => ({}) });
+		const result = await save();
+		assert.deepEqual(write.mock.calls[0].arguments[1], { plan: 'pro', ...limits, project_limit_override: true, user_limit_override: true, ai_limit_override: true });
+		assert.deepEqual(result, { plan: 'pro', ...limits, owner: undefined });
+		await save({ name: 'Renamed' });
+		assert.equal(await workspaceAiDailyLimit(tenant, null, { pro: 130 }), 100);
+	});
+
+	it('uses hosted request defaults while preserving explicit zero and legacy overrides', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		const tenant = { plan: 'free', limit_projects: 1, limit_users: 0, limit_ai_workflows_per_day: 25 };
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(SystemSetting, 'findOne', async () => ({ value: { team: 315 } }));
+		t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		const save = (fields) => updateAdminAccount(tenantId, fields, { isHosted: true, getAccount: async (_, hosted) => formatAdminAccount(tenant, {}, hosted) });
+		assert.equal(formatAdminAccount(tenant, {}, true).limit_users, 1);
+		let account = await save({ limit_users: 0 });
+		assert.equal(tenant.user_limit_override, true);
+		assert.equal(account.limit_users, 0);
+		account = await save({ plan: 'team' });
+		assert.deepEqual([account.limit_projects, account.limit_users, account.limit_ai_workflows_per_day], [0, 0, 315]);
+		await save({ plan: 'free' });
+		assert.equal(tenant.user_limit_override, true);
+		assert.equal(tenant.limit_users, 0);
+		Object.assign(tenant, { limit_users: 1, user_limit_override: undefined });
+		account = await save({ plan: 'team' });
+		assert.equal(account.limit_users, 1);
+		assert.equal(tenant.user_limit_override, true);
+	});
+
+	it('preserves member limit provenance across repeated account form saves', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		let tenant;
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		for (const [isHosted, stored, flag, displayed, savedFlag] of [
+			[true, 0, undefined, 1, false],
+			[true, 1, undefined, 1, undefined],
+			[true, 0, true, 0, true],
+			[true, 5, undefined, 5, undefined],
+			[true, 1, false, 1, false],
+			[false, 0, undefined, 0, undefined],
+		]) {
+			tenant = { plan: 'free', limit_projects: 1, limit_users: stored, limit_ai_workflows_per_day: 25, user_limit_override: flag };
+			for (const name of ['Renamed', 'Renamed again']) {
+				const { plan, limit_projects, limit_users } = formatAdminAccount(tenant, {}, isHosted);
+				assert.equal(limit_users, displayed);
+				const saved = await updateAdminAccount(tenantId, { name, plan, limit_projects, limit_users, is_active: true }, { isHosted, getAccount: async (_, hosted) => formatAdminAccount(tenant, {}, hosted) });
+				assert.equal(saved.limit_users, displayed);
+				assert.equal(tenant.limit_users, displayed);
+				assert.equal(tenant.user_limit_override, savedFlag);
+			}
+		}
+	});
+
+	it('clears saved limits on reset without dropping unchanged overrides', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		const tenant = { plan: 'pro', limit_projects: 10, limit_users: 8, limit_ai_workflows_per_day: 50, billing_free_limits: { limit_projects: 10, limit_users: 8, limit_ai_workflows_per_day: 50 } };
+		Tenant.findById = () => queryResult(tenant);
+		t.mock.method(SystemSetting, 'findOne', async () => null);
+		const write = t.mock.method(Tenant, 'findOneAndUpdate', async () => ({}));
+		const result = await updateAdminAccount(tenantId, { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100 }, { getAccount: async () => ({}) });
+		assert.deepEqual(write.mock.calls[0].arguments[1], {
+			limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100,
+			user_limit_override: false, ai_limit_override: false,
+			$unset: { 'billing_free_limits.limit_users': '', 'billing_free_limits.limit_ai_workflows_per_day': '' },
+		});
+		assert.equal(result.$unset, undefined);
+		assert.equal(result.user_limit_override, undefined);
 	});
 
 	it('rejects invalid limits and duplicate owner email', async () => {

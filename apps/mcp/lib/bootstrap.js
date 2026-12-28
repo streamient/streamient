@@ -27,7 +27,7 @@ export function createBootstrap({ limit = 1024, ttlMs = Number(process.env.MCP_B
 			}
 			cache.set(key, { id: defaultProjectId, expires: now + ttlMs });
 		}
-		return { defaultProjectId, ...(features?.task_checkpoints === true ? { checkpointFeatureEnabled: true } : {}), retrievalVersion: Number.isInteger(mcp_retrieval_version) ? Math.min(MCP_RETRIEVAL_VERSION, Math.max(0, mcp_retrieval_version)) : 0, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
+		return { defaultProjectId, ...(features?.task_checkpoints === true ? { checkpointFeatureEnabled: true } : {}), projectActivityFeatureEnabled: features?.project_activity === true, retrievalVersion: Number.isInteger(mcp_retrieval_version) ? Math.min(MCP_RETRIEVAL_VERSION, Math.max(0, mcp_retrieval_version)) : 0, emailFeatureEnabled: features?.email_ingest !== false, gitSyncFeatureEnabled: features?.git_sync !== false, cacheHit };
 	};
 }
 

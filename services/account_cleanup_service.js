@@ -20,6 +20,7 @@ import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { McpWriteReceipt } from '../model/mcp_write_receipt.js';
 import { Decision } from '../model/decision.js';
+import { MemoryIssue } from '../model/memory_issue.js';
 import { TaskCheckpoint } from '../model/task_checkpoint.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
@@ -46,6 +47,7 @@ import { TenantMember } from '../model/tenant_member.js';
 import { UserPasskey } from '../model/user_passkey.js';
 import { MagicLink } from '../model/magic_link.js';
 import { Export } from '../model/export.js';
+import { AiUsage } from '../model/ai_usage.js';
 import { AuditLog } from '../model/audit_log.js';
 import { Tenant } from '../modules/tenancy.js';
 import { getTypesenseClient, deleteConversationDataForHost, buildCollectionName } from '../modules/typesense.js';
@@ -55,7 +57,7 @@ import { createLogger } from '../modules/logger.js';
 
 const log = createLogger('account-cleanup');
 
-export const HOST_SCOPED_MODELS = { Note, Memory, Decision, TaskCheckpoint, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog };
+export const HOST_SCOPED_MODELS = { Note, Memory, Decision, MemoryIssue, TaskCheckpoint, McpWriteReceipt, Url, CrawlState, CrawlPublication, TrashCleanup, IndexCleanup, Email, Project, GraphLink, GitRepo, GitSyncLog, EmailLabel, NoteImportUpload, ObsidianConnection, ObsidianFile, ObsidianChange, ObsidianRevision, ObsidianUpload, ObsidianBlob, ObsidianManifestBatch, OAuthAuthorizationCode, OAuthClient, OAuthConsent, OAuthRefreshToken, TeamInvite, TenantMember, Export, AuditLog, AiUsage };
 
 const TENANT_COLLECTION_TYPES = ['notes', 'memory', 'urls', 'emails', 'pages', 'vault_files'];
 
@@ -127,6 +129,7 @@ export async function previewAccountDeletion(hostId, actor, options = {}) {
 	const tenant = await (options.tenantModel || Tenant).findOne({ host_id: hostId }).lean();
 	if (!tenant) throw Object.assign(new Error('Account not found'), { status: 404 });
 	if (!actor?.admin && (actor?.impersonating || String(tenant.owner) !== String(actor?.userId))) throw Object.assign(new Error('Only the account owner can delete this account'), { status: 403 });
+	if (tenant.lifetime_state === 'pending') throw Object.assign(new Error('Finish or expire lifetime checkout first.'), { status: 409 });
 	if (!tenant.deletion?.requested_at) {
 		await (options.checkBilling || checkAccountDeletionBilling)(tenant);
 		await (options.checkResources || preflightAccountResources)(tenant);
@@ -139,8 +142,9 @@ export async function requestAccountDeletion(hostId, actor, confirmation, option
 	const preview = await previewAccountDeletion(hostId, actor, options);
 	const tenant = preview.deletion
 		? await Tenant.findOneAndUpdate({ host_id: hostId, 'deletion.requested_at': { $ne: null } }, { $set: { is_active: false } }, { returnDocument: 'after' }).lean()
-		: await Tenant.findOneAndUpdate({ host_id: hostId, 'deletion.requested_at': null }, { $set: { is_active: false, deletion: { requested_at: new Date(), stage: 'requested', job_id: `account-deletion:${hostId}`, error: '' } } }, { returnDocument: 'after' }).lean();
+		: await Tenant.findOneAndUpdate({ host_id: hostId, 'deletion.requested_at': null, lifetime_state: { $ne: 'pending' } }, { $set: { is_active: false, deletion: { requested_at: new Date(), stage: 'requested', job_id: `account-deletion:${hostId}`, error: '' } } }, { returnDocument: 'after' }).lean();
 	if (!tenant && preview.deletion) return { host_id: hostId, deletion: { ...preview.deletion, stage: 'complete' }, message: 'Account deletion completed.' };
+	if (!tenant) throw Object.assign(new Error('Billing or deletion state changed. Refresh and retry.'), { status: 409 });
 	await revokeAccountAccess(tenant).catch((error) => log.error({ err: error, host_id: hostId }, 'Account locked; task will finish revocation'));
 	await (options.enqueueDeletion || enqueueAccountDeletion)(tenant).catch((error) => log.error({ err: error, host_id: hostId }, 'Deletion outbox awaits recovery'));
 	return { host_id: hostId, deletion: publicDeletionState(tenant), message: 'Account deletion requested. Cleanup continues in the background.' };
@@ -281,7 +285,7 @@ export async function processAccountDeletion(data, options = {}) {
 				if (membership || owned) {
 					if (user.host_id === hostId || String(user.tenant) === String(tenant._id)) {
 						const next = owned || { _id: membership.tenant, host_id: membership.host_id };
-						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', stripe_free_subscription_attempt: '', subscription_status: '', trial_source: '', trial_ends_at: '' } }, { session });
+						await User.updateOne({ _id: id }, { $set: { tenant: next._id, host_id: next.host_id, access_tokens: [] }, $unset: { lifetime_order: '', lifetime_active: '', stripe_checkout_attempt: '', stripe_customer_id: '', stripe_subscription_id: '', stripe_free_subscription_id: '', stripe_free_subscription_attempt: '', subscription_status: '', trial_source: '', trial_ends_at: '', hosted_trial: '', trial_reminder_3d_sent_at: '', trial_reminder_24h_sent_at: '', trial_locked_at: '', trial_expiry_retry_at: '' } }, { session });
 					}
 					return;
 				}

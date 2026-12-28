@@ -2,9 +2,9 @@ const emailTemplates = {
 	verification: {
 		subject: 'Confirm your Streamient account',
 		html: `<p>Hi {{name}},</p>
-<p>Thanks for signing up for Streamient! Please confirm your email address by clicking the link below:</p>
+<p>Confirm your email address to keep access to Streamient.</p>
 <p><a href="{{url}}">Confirm your account</a></p>
-<p>This link expires in 24 hours. If you did not create an account, you can safely ignore this email.</p>
+<p>The link expires 24 hours after signup. After that, sign in with a magic link to restore access. If you did not sign up, ignore this email.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
@@ -80,40 +80,43 @@ const emailTemplates = {
 	trial_ending_3_days: {
 		subject: 'Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>When your Pro trial ends, your workspace returns to Free. You keep your data. Choose Pro to continue using Pro features.</p>
-<p><a href="{{subscriptionUrl}}">Manage your subscription</a></p>
+<p>Your {{trialPlan}} trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>Your workspace returns to Free unless you subscribe. Your data and members stay in place.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p>If you have any questions, just reply to this email.</p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},
 	trial_ending_24_hours: {
 		subject: 'Final reminder: Your Streamient trial ends on {{trialEndDate}}',
 		html: `<p>Hi {{name}},</p>
-<p>Your free trial ends on <strong>{{trialEndDate}}</strong>.</p>
-<p>Your workspace will return to Free unless you choose Pro. You can still access your account and keep your data.</p>
-<p><a href="{{subscriptionUrl}}">Add billing</a></p>
+<p>Your {{trialPlan}} trial ends on <strong>{{trialEndDate}}</strong>.</p>
+<p>Your workspace returns to Free unless you choose a paid plan. Your data stays in place.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},
 	trial_expired: {
 		subject: 'Your Streamient trial has ended',
 		html: `<p>Hi {{name}},</p>
-<p>Your Pro trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
-<p>You keep your workspace data. You can upgrade to Pro again at any time.</p>
-<p><a href="{{subscriptionUrl}}">Add billing</a></p>
+<p>Your {{trialPlan}} trial ended on <strong>{{trialEndDate}}</strong>. Your workspace is now on the Free plan.</p>
+<p>You keep your workspace data. You can choose Pro or Team at any time.</p>
+<p><a href="{{subscriptionUrl}}">Compare plans</a></p>
 <p></p>`,
 		variables: [
 			{ key: 'name', description: 'User name' },
 			{ key: 'trialEndDate', description: 'Trial end date' },
+			{ key: 'trialPlan', description: 'Trial plan (Pro or Team)' },
 			{ key: 'subscriptionUrl', description: 'Subscription settings URL' },
 		],
 	},

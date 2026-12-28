@@ -65,18 +65,18 @@ describe('project count API', () => {
 	});
 });
 
-it('hosted Free search and counts exclude email while Pro, trials and self-hosted retain access', async () => {
+it('all plans include stored emails in search and counts', async () => {
 	let plan = 'free';
 	mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ plan }) }) }));
 	for (const Model of [Note, Memory, Url, Email]) mock.method(Model, 'aggregate', async () => [{ _id: 'project-one', count: 1 }]);
 	const seen = [];
 	mock.method(SearchResults.prototype, 'list', async function () { seen.push(this.includeEmails); return { items: [], results: {}, total: 0 }; });
 	for (const state of [
-		{ plan: 'free', isHosted: true, expected: false },
+		{ plan: 'free', isHosted: true, expected: true },
 		{ plan: 'pro', isHosted: true, expected: true },
 		{ plan: 'free', isHosted: false, expected: true },
 		{ plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 86400000) }, expected: true },
-		{ plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(0) }, expected: false },
+		{ plan: 'free', isHosted: true, billingUser: { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(0) }, expected: true },
 	]) {
 		plan = state.plan;
 		for (const path of ['/search/quick', '/search/knowledge']) {

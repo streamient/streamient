@@ -1,5 +1,7 @@
+import { items } from './helpers/billing-prices.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { planTransitionUpdate } from '../modules/tenant_limits.js';
 
 import { applyCheckoutSubscriptionPlan } from '../services/billing_service.js';
 
@@ -16,9 +18,9 @@ function makeUserModel(initial) {
 		state,
 		findOneAndUpdate(filter, pipeline, options) {
 			calls.push({ filter, pipeline, options });
-			if (!matchesCheckoutFilter(state, filter)) return null;
-			applyCheckoutPipeline(state, pipeline);
-			return { ...state };
+			const matched = matchesCheckoutFilter(state, filter);
+			if (matched) applyCheckoutPipeline(state, pipeline);
+			return { select() { return this; }, lean: async () => matched ? { ...state } : null };
 		},
 	};
 }
@@ -48,7 +50,8 @@ function applyCheckoutPipeline(state, pipeline) {
 				if (!kept) delete state[field];
 				continue;
 			}
-			state[field] = expr;
+			if (expr === '$$REMOVE') delete state[field];
+			else state[field] = expr;
 		}
 	}
 }
@@ -61,7 +64,7 @@ function makeTenantModel() {
 	};
 }
 
-const activeSub = (id) => ({ id, status: 'active', trial_end: null });
+const activeSub = (id) => ({ id, status: 'active', trial_end: null, items: items() });
 
 test('checkout apply never reactivates a canceled same subscription (deletion already committed)', async () => {
 	const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'canceled', stripe_subscription_event_at: 500 });
@@ -75,6 +78,12 @@ test('checkout apply never reactivates a canceled same subscription (deletion al
 	assert.equal(tenantModel.plans.length, 0);
 });
 
+test('paid checkout retires its reservation so a later portal downgrade permits another checkout', async () => {
+	const userModel = makeUserModel({ stripe_checkout_attempt: { session_id: 'cs_used' } });
+	await applyCheckoutSubscriptionPlan('user-1', activeSub('sub_1'), undefined, { userModel, tenantModel: makeTenantModel() });
+	assert.equal(userModel.state.stripe_checkout_attempt, undefined);
+});
+
 test('checkout apply allows a legitimate different subscription over a canceled one and clears the fence', async () => {
 	const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'canceled', stripe_subscription_event_at: 500 });
 	const tenantModel = makeTenantModel();
@@ -84,7 +93,7 @@ test('checkout apply allows a legitimate different subscription over a canceled 
 	assert.equal(userModel.state.subscription_status, 'active');
 	assert.equal(userModel.state.stripe_subscription_id, 'sub_2');
 	assert.equal(userModel.state.stripe_subscription_event_at, undefined);
-	assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'pro' } });
+	assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
 });
 
 test('checkout apply keeps the event fence when re-applying the current active subscription', async () => {
@@ -95,7 +104,7 @@ test('checkout apply keeps the event fence when re-applying the current active s
 	assert.ok(user);
 	assert.equal(userModel.state.subscription_status, 'active');
 	assert.equal(userModel.state.stripe_subscription_event_at, 100);
-	assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'pro' } });
+	assert.equal(tenantModel.plans.length, 0);
 });
 
 test('checkout apply clears the fence for a first-time subscription (no prior subscription)', async () => {
@@ -107,7 +116,7 @@ test('checkout apply clears the fence for a first-time subscription (no prior su
 	assert.equal(userModel.state.subscription_status, 'active');
 	assert.equal(userModel.state.stripe_subscription_id, 'sub_1');
 	assert.equal(userModel.state.stripe_subscription_event_at, undefined);
-	assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'pro' } });
+	assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
 });
 
 test('checkout apply publishes user and tenant in the same transaction session', async () => {
@@ -115,7 +124,7 @@ test('checkout apply publishes user and tenant in the same transaction session',
 	const userOptions = [];
 	const tenantOptions = [];
 	const userModel = {
-		findOneAndUpdate(filter, pipeline, options) { userOptions.push(options); return { host_id: 'host-1' }; },
+		findOneAndUpdate(filter, pipeline, options) { userOptions.push(options); return { select() { return this; }, lean: async () => ({ host_id: 'host-1' }) }; },
 	};
 	const tenantModel = {
 		updateOne(filter, update, options) { tenantOptions.push(options); return { matchedCount: 1 }; },
@@ -150,7 +159,7 @@ test('stale same-subscription checkout cannot erase a payment failure', async ()
 test('checkout rejects a different Stripe customer and accepts an initial Stripe trial', async () => {
 	const userModel = makeUserModel({ stripe_customer_id: 'cus_owner', subscription_status: 'trialing' });
 	const tenantModel = makeTenantModel();
-	const subscription = { id: 'sub_trial', status: 'trialing' };
+	const subscription = { ...activeSub('sub_trial'), status: 'trialing' };
 	assert.equal(await applyCheckoutSubscriptionPlan('user-1', subscription, 'cus_other', { userModel, tenantModel }), null);
 	assert.ok(await applyCheckoutSubscriptionPlan('user-1', subscription, 'cus_owner', { userModel, tenantModel }));
 	assert.equal(tenantModel.plans.length, 1);

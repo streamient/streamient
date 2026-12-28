@@ -214,8 +214,7 @@ function initChat() {
 				return;
 			}
 			if (res.status === 401 || (res.redirected && new URL(res.url).pathname.startsWith('/login'))) {
-				window.location.href = '/login';
-				return;
+				return redirectToLogin();
 			}
 			if (res.status === 429) {
 				const data = await res.json().catch(() => null);
@@ -597,7 +596,7 @@ function rmCleanupModalBackdrops() {
  * Open the universal item modal.
  * @param {string} type - 'notes' | 'memory' | 'urls'
  * @param {string|null} id - Record ID for edit mode, null for create
- * @param {object} defaults - Optional default values for create mode
+ * @param {object} defaults - Creation defaults or the expected evidence project and revision
  */
 async function openItemModal(type, id, defaults = {}) {
 	const modalEl = document.getElementById('chat-result-modal');
@@ -648,10 +647,15 @@ async function openItemModal(type, id, defaults = {}) {
 			]);
 			if (openSeq !== rmModalSeq) return;
 			const record = res[rmRecordFields[type]] || res;
+			const expected = defaults.evidence;
+			const changed = 'The source changed or moved. Refresh the project to review it.';
+			if (expected && (record.in_trash || record.project !== expected.projectId || record.updatedAt !== expected.at)) throw new Error(changed);
 			if (!rmIsDemoReadOnly() && !Number.isFinite(Date.parse(record.updatedAt))) throw new Error('The record version is unavailable.');
 			if (record.obsidian_source?.file_id && (type === 'notes' || type === 'memory')) {
-				const contentResponse = await fetch(`/api/v1/obsidian/files/${encodeURIComponent(record.obsidian_source.file_id)}/content`);
+				const query = expected ? '?' + new URLSearchParams({ record_id: id, project_id: expected.projectId, expected_updated_at: expected.at }) : '';
+				const contentResponse = await fetch(`/api/v1/obsidian/files/${encodeURIComponent(record.obsidian_source.file_id)}/content${query}`);
 				if (openSeq !== rmModalSeq) return;
+				if (expected && [404, 409].includes(contentResponse.status)) throw new Error(changed);
 				if (!contentResponse.ok || contentResponse.redirected) throw new Error('Failed to load canonical Markdown');
 				record.markdown_content = await contentResponse.text();
 				if (openSeq !== rmModalSeq) return;

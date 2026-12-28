@@ -42,7 +42,7 @@ describe('Email forwarding import route', () => {
 	const originalEmailFind = Email.find;
 	const originalEmailUpdateOne = Email.updateOne;
 	const originalGraphLinkBulkWrite = GraphLink.bulkWrite;
-	const originalTenantFindOne = Tenant.findOne;
+	const originalTenantExists = Tenant.exists;
 	const originalAuditLogCreate = AuditLog.create;
 	const originalProjectUpdateOne = Project.updateOne;
 
@@ -75,12 +75,11 @@ describe('Email forwarding import route', () => {
 		});
 		Email.updateOne = async () => ({ matchedCount: 1 });
 		GraphLink.bulkWrite = async () => ({ upsertedCount: 0 });
-		Tenant.findOne = () => ({
-			select: () => ({
-				read() { return this; },
-				lean: async () => ({ plan: 'pro' }),
-			}),
-		});
+		Tenant.exists = async (filter) => {
+			assert.equal(filter.is_active, true);
+			assert.equal(filter['deletion.requested_at'], null);
+			return { _id: 'tenant' };
+		};
 		AuditLog.create = async () => ({});
 	});
 
@@ -95,7 +94,7 @@ describe('Email forwarding import route', () => {
 		Email.find = originalEmailFind;
 		Email.updateOne = originalEmailUpdateOne;
 		GraphLink.bulkWrite = originalGraphLinkBulkWrite;
-		Tenant.findOne = originalTenantFindOne;
+		Tenant.exists = originalTenantExists;
 		AuditLog.create = originalAuditLogCreate;
 	});
 

@@ -340,9 +340,9 @@
 		event.returnValue = true;
 	}
 
-	async function confirmLeave() {
+	async function confirmLeave(fromHistory = false) {
 		var request = pendingDelete;
-		if (request.leaving) return false;
+		if (request.leaving) return fromHistory ? request.leaving : false;
 		request.leaving = confirmAction('Stop deleting emails?', request.meter.value + ' of ' + request.count + ' deleted. The current batch may still finish. Leaving stops the remaining batches.', 'Stop and leave', 'Keep deleting');
 		try {
 			if (!await request.leaving) return false;

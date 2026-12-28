@@ -22,10 +22,15 @@ export function toSafeUser(user) {
 	delete obj.pending_email_token;
 	delete obj.totp_secret;
 	delete obj.verification_token;
+	delete obj.signup_checkout;
+	delete obj.lifetime_order;
+	delete obj.lifetime_active;
+	delete obj.hosted_trial;
 	delete obj.password_reset_token;
 	delete obj.password_reset_expires;
 	delete obj.stripe_customer_id;
 	delete obj.stripe_checkout_attempt;
+	delete obj.stripe_intro_ends_at;
 	delete obj.stripe_subscription_id;
 	delete obj.stripe_free_subscription_id;
 	delete obj.stripe_free_subscription_attempt;
@@ -52,6 +57,10 @@ const userSchema = new mongoose.Schema(
 		is_active: { type: Boolean, default: false },
 		is_verified: { type: Boolean, default: false },
 		verification_token: { type: String, select: false },
+		verification_expires_at: { type: Date, index: true, sparse: true },
+		verification_sent_at: { type: Date, select: false },
+		verification_deactivated: Boolean,
+		signup_checkout: { type: new mongoose.Schema({ plan: String, interval: String, code: String }, { _id: false }), select: false },
 		// Password reset
 		password_reset_token: { type: String, select: false },
 		password_reset_expires: { type: Date, select: false },
@@ -60,6 +69,9 @@ const userSchema = new mongoose.Schema(
 		totp_enabled: { type: Boolean, default: false },
 		// Billing (hosted edition only)
 		stripe_customer_id: { type: String, select: false },
+		lifetime_order: { type: String, select: false },
+		lifetime_active: { type: Boolean, select: false },
+		stripe_intro_ends_at: { type: Number, select: false },
 		stripe_checkout_attempt: { type: mongoose.Schema.Types.Mixed, select: false },
 		stripe_subscription_id: { type: String, select: false },
 		// $0 tracking subscription for Free accounts — never mirrored into
@@ -73,11 +85,16 @@ const userSchema = new mongoose.Schema(
 		stripe_subscription_event_at: { type: Number, select: false },
 		subscription_status: {
 			type: String,
-			enum: ['incomplete', 'trialing', 'trial_expired', 'active', 'past_due', 'canceled', 'unpaid'],
+			enum: ['incomplete', 'incomplete_expired', 'paused', 'trialing', 'trial_expired', 'active', 'past_due', 'canceled', 'unpaid'],
 			default: 'incomplete',
 		},
 		trial_source: { type: String, enum: ['no_card', 'stripe', null], default: null },
 		trial_ends_at: { type: Date },
+		hosted_trial: { type: new mongoose.Schema({
+			plan: { type: String, enum: ['pro', 'team'] },
+			interval: { type: String, enum: ['month', 'year'] },
+			ends_at: Date,
+		}, { _id: false }) },
 		trial_reminder_3d_sent_at: { type: Date },
 		trial_reminder_24h_sent_at: { type: Date },
 		trial_locked_at: { type: Date },
@@ -87,6 +104,8 @@ const userSchema = new mongoose.Schema(
 			{
 				token: { type: String },
 				token_hash: { type: String },
+				scope: { type: String, enum: ['knowledge:read'] },
+				host_id: { type: String },
 				name: { type: String },
 				created_at: { type: Date, default: Date.now },
 			},

@@ -233,7 +233,7 @@ if (stdio) {
       if (authContext.mode === 'oauth') session.api.setAuth(authContext.apiAuth);
       // Recheck membership and token revocation even for tools/list and ping.
       const current = await resolveBootstrap(session.api, { needsProject: false });
-      if (['retrievalVersion', 'emailFeatureEnabled', 'gitSyncFeatureEnabled'].some(key => current[key] !== session.bootstrap[key])) {
+      if (['retrievalVersion', 'emailFeatureEnabled', 'gitSyncFeatureEnabled', 'projectActivityFeatureEnabled'].some(key => current[key] !== session.bootstrap[key])) {
         return res.status(409).json({ error: 'Streamient capabilities changed. Reconnect before continuing.' });
       }
       // express.json() has already consumed the request stream, so the parsed

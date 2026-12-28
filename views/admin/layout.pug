@@ -38,6 +38,8 @@ html(lang="en")
 							if is_hosted
 								li.nav-item
 									a.nav-link(href="/admin" class=(activeNav === 'accounts' ? 'active' : '')) Accounts
+								li.nav-item
+									a.nav-link(href="/admin/lifetime" class=(activeNav === 'lifetime' ? 'active' : '')) Lifetime
 							li.nav-item
 								a.nav-link(href="/admin/email-templates" class=(activeNav === 'email-templates' ? 'active' : '')) Email Templates
 							li.nav-item
@@ -61,7 +63,7 @@ html(lang="en")
 			block content
 
 		.container-fluid.bg-body.admin-footer.mb-5
-			.d-flex.align-items-center.justify-content-center.fs-9
+			.text-center.fs-9
 				a(href="https://streamient.com?utm_source=streamient_admin&utm_medium=referral" target="_blank") Streamient
 				span.ps-1 &mdash; We also make &mdash;
 				a.ps-1(href="https://helpmonks.com?utm_source=streamient_admin&utm_medium=referral" target="_blank") Helpmonks

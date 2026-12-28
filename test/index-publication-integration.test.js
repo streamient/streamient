@@ -7,7 +7,7 @@ import { Memory } from '../model/memory.js';
 import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchGraphSimilarity, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, bulkIndexDocuments, syncCrawledPageProject, getTypesenseClient, getIndexedPage, reindexHost, searchCollection, searchGraphSimilarity, searchMcp } from '../modules/typesense.js';
 
 const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 60000 };
 
@@ -445,4 +445,37 @@ test('v5 search jumps to matching Unicode text in notes, memories and email bodi
 		const section = await read(hostId, id, type === 'emails' ? { mcp: true, bodyRange: range } : { mcp: true, range });
 		assert.equal((section.body_text || section).text_content, query, type);
 	}
+});
+
+test('Memory Health keeps originals readable while merged search and undo follow live evidence', integration, async (t) => {
+	const { hostId, owner, project } = await isolatedIndex(t);
+	const issue = new mongoose.Types.ObjectId();
+	const originals = await Memory.create(['Original one', 'Original two'].map((content) => ({ host_id: hostId, owner, project: project._id, title: 'Zebratest', content })));
+	const search = (query) => searchMcp(hostId, { query, project_id: String(project._id), mode: 'keyword' }, { type: 'memory' });
+	const publish = async (docs) => assert.ok((await bulkIndexDocuments(hostId, 'memory', docs)).every((r) => r.success));
+	await publish(originals);
+	assert.equal((await search('Zebratest')).found, 2);
+	const setHealth = (undo) => Promise.all(originals.map((doc, i) => {
+		const peer = originals[1 - i];
+		const health = { issue, role: i ? 'merged' : 'primary', version: doc.updatedAt, peer: peer._id, peerType: 'memory', peerVersion: peer.updatedAt, content: i ? '' : 'Zebramerged answer' };
+		const update = undo ? { $unset: { health: 1 }, $set: { is_indexed: false } } : { $set: { health, is_indexed: false } };
+		return Memory.findOneAndUpdate({ host_id: hostId, _id: doc._id }, update, { timestamps: false, returnDocument: 'after' }).lean();
+	}));
+	const merged = await setHealth(false);
+	assert.equal((await search('Zebratest')).found, 1);
+	await publish(merged);
+	for (const query of ['Zebratest', 'Zebramerged']) {
+		const result = await search(query);
+		assert.equal(result.found, 1);
+		assert.equal(result.hits[0].document.id, String(originals[0]._id));
+		assert.equal(result.hits[0].document.excerpt, 'Zebramerged answer');
+	}
+	assert.deepEqual(merged.map((d) => [d.content, d.health]), [['Original one', undefined], ['Original two', undefined]]);
+	const restored = await setHealth(true);
+	assert.doesNotMatch(JSON.stringify(await search('Zebratest')), /Zebramerged/);
+	const pending = await searchCollection(hostId, 'memory', 'Zebramerged', { queryBy: 'title,content,health_answer', strict: true });
+	assert.doesNotMatch(JSON.stringify(pending.hits), /Zebramerged/);
+	await publish(restored);
+	assert.equal((await search('Zebratest')).found, 2);
+	assert.equal((await search('Zebramerged')).found, 0);
 });

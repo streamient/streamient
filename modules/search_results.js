@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import config from '../config.js';
 import { isDecisionRef, searchDecisions } from './decision_search.js';
+import { applyHealth } from './health_search.js';
 import { SearchFilters } from './search_filters.js';
 import { compactSearchHit, searchCollection } from './typesense.js';
 import { Note } from '../model/note.js';
@@ -25,7 +26,7 @@ export class SearchResults {
 		this.secret = secret;
 	}
 
-	static fields = { notes: 'title,text_content,tags', memory: 'title,content,source,tags', urls: 'title,url,description,text_content,tags', emails: 'subject,text_content,attachment_text_content', pages: 'title,url,text_content', vault_files: 'title,path,text_content' };
+	static fields = { notes: 'title,text_content,tags,health_answer', memory: 'title,content,source,tags,health_answer', urls: 'title,url,description,text_content,tags', emails: 'subject,text_content,attachment_text_content', pages: 'title,url,text_content', vault_files: 'title,path,text_content' };
 	static operations = { notes: { update: notes.updateNote, trash: notes.deleteNote }, memory: { update: memories.updateMemory, trash: memories.deleteMemory }, urls: { update: urls.updateUrl, trash: urls.deleteUrl }, emails: { update: emails.updateEmail, trash: emails.deleteEmail } };
 
 	ticket(item, filters) {
@@ -52,9 +53,12 @@ export class SearchResults {
 		const mongo = SearchFilters.mongo(this.hostId, filters);
 		if (this.excludeProjectId && !mongo.project) mongo.project = { $ne: this.excludeProjectId };
 		if (!filters.query && Model) {
+			if (type === 'notes' || type === 'memory') mongo['health.role'] = { $ne: 'merged' };
 			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
 			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip(legacyStart).limit(legacyLimit || 1).lean()]);
-			return { found: found + decisions.found, decisionCount: decisions.found, page, hits: active.concat(docs.slice(0, legacyLimit).map((doc) => ({ document: this.row(type, doc, filters, selectionOnly) }))) };
+			const matches = { found, hits: docs.slice(0, legacyLimit).map((document) => ({ document })) };
+			const resolved = !selectionOnly && (Model === Note || Model === Memory) ? await applyHealth(this.hostId, type, matches) : matches;
+			return { found: resolved.found + decisions.found, decisionCount: decisions.found, page, hits: active.concat(resolved.hits.map(({ document }) => ({ document: this.row(type, document, filters, selectionOnly) }))) };
 		}
 		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
 		const filter_by = [SearchFilters.typesense(filters), this.excludeProjectId && 'project_id:!=' + SearchFilters.exact(this.excludeProjectId)].filter(Boolean).join(' && ');
@@ -68,7 +72,7 @@ export class SearchResults {
 			hits = hits.flatMap((hit) => {
 				const doc = byId.get(String(hit.document.source_id || hit.document.id));
 				if (!doc) return [];
-				const item = this.row(type, doc, filters, selectionOnly);
+				const item = this.row(type, hit.document.health_role ? { ...doc, ...hit.document } : doc, filters, selectionOnly);
 				if (pattern && hit.document.attachment_text_content) {
 					const { match_field, match_offset, excerpt } = compactSearchHit(hit, (text) => text.search(pattern)).document;
 					if (match_field === 'attachment_text_content') Object.assign(item, { match_field, match_offset, excerpt });
@@ -143,7 +147,11 @@ export class SearchResults {
 		if (doc && filters.query && doc.is_indexed !== false) {
 			const matches = await this.search(this.hostId, type, filters.query, { queryBy: SearchResults.fields[type], filter_by: [SearchFilters.typesense(filters), 'source_id:=' + SearchFilters.exact(id)].filter(Boolean).join(' && '), perPage: 1, paginate: true, strict: true });
 			if (!matches.hits?.length) doc = null;
-		} else if (doc && filters.query) {
+			else if (matches.hits[0].document.health_role) doc = { ...doc, ...matches.hits[0].document };
+		} else if (doc && (Model === Note || Model === Memory)) {
+			doc = (await applyHealth(this.hostId, type, { found: 1, hits: [{ document: doc }] })).hits[0]?.document;
+		}
+		if (doc && filters.query && doc.is_indexed === false) {
 			// The existing update operations invalidate the index before reindexing.
 			// Keep matching records visible during that window using their current text.
 			const text = SearchResults.fields[type].split(',').map((field) => String(doc[field] || '')).join(' ').toLowerCase();

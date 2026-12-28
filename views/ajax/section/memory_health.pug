@@ -1,0 +1,46 @@
+section.st-memory-health.mb-5(data-memory-health aria-labelledby="memory-health-title")
+	.d-flex.flex-wrap.align-items-center.justify-content-between.gap-2.mb-3
+		div
+			.small.text-muted.fw-semibold(data-mh-project)
+			h1.mb-0#memory-health-title Memory Health
+		button.btn.btn-sm.btn-outline-primary(type="button" data-mh-scan hidden)
+			!= icon('scan')
+			span Scan project
+	p.small.text-muted(data-mh-last-scan hidden)
+	.alert.alert-info.d-flex.flex-wrap.align-items-center.gap-2(data-mh-notice hidden)
+		span(data-mh-message role="status")
+		button.btn.btn-sm.btn-link(type="button" data-mh-result hidden)
+	.alert.alert-danger(data-mh-error hidden)
+		p.mb-2(data-mh-error-text role="alert")
+		button.btn.btn-sm.btn-outline-danger(type="button" data-mh-retry) Try again
+	.card.text-center(data-mh-locked hidden)
+		.card-body.py-5
+			.st-mh-empty-icon.mb-3
+				!= icon('lock')
+			h2.h4 Memory Health is available on Pro and Team
+			p.text-muted Compare conflicting information, merge duplicates, and keep the sources behind each decision.
+			if is_hosted
+				a.btn.btn-sm.btn-primary(href="/settings/subscription")
+					span View paid plans
+					!= icon('arrow-right', 'ms-1')
+	.st-mh-toolbar.mb-3(data-mh-toolbar hidden)
+		.btn-group(role="group" aria-label="Issue status")
+			each status in ['open', 'resolved']
+				button.btn.btn-sm.btn-outline-primary(type="button" data-mh-status=status aria-pressed=(status === 'open' ? 'true' : 'false'))
+					span= status === 'open' ? 'Open' : 'Resolved'
+					span.badge.ms-2(data-mh-count=status) 0
+		select.form-select.form-select-sm(aria-label="Issue type" data-mh-type)
+			option(value="all") All types
+			option(value="conflict") Conflicts
+			option(value="duplicate") Duplicates
+	.small.text-muted.mb-3(role="status" data-mh-loading) Loading issues…
+	.st-mh-issues(data-mh-issues)
+	.card.text-center(data-mh-empty hidden)
+		.card-body.py-5
+			.st-mh-empty-icon.mb-3
+				!= icon('checkCircle')
+			h2.h4.mb-0(data-mh-empty-title)
+	.d-flex.justify-content-between.align-items-center.mt-3.gap-2(data-mh-pagination hidden)
+		button.btn.btn-sm.btn-outline-secondary(type="button" data-mh-page="-1") Previous
+		span.small.text-muted(data-mh-page-label aria-live="polite")
+		button.btn.btn-sm.btn-outline-secondary(type="button" data-mh-page="1") Next

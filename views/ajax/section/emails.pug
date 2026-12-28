@@ -1,6 +1,10 @@
+- const canImportEmail = email_view_enabled && !streamient_demo_mode && !impersonating && active_tenant && projects.length && emailForwardDomain
+
 .st-list-toolbar
 	.d-flex.justify-content-between.align-items-center.mb-3
 		h4 Emails
+		if canImportEmail
+			button.btn.btn-sm.cursor-pointer#email-import-trigger(type="button" data-bs-toggle="modal" data-bs-target="#emailImportModal" disabled) Import
 
 	if email_view_enabled
 		#batch-toolbar(data-type="emails")
@@ -30,3 +34,22 @@
 						!= icon('close')
 
 #emails-list.list-group
+
+if canImportEmail
+	.modal#emailImportModal(tabindex="-1" aria-labelledby="emailImportModalLabel" aria-hidden="true" data-forward-domain=emailForwardDomain)
+		.modal-dialog
+			.modal-content
+				.modal-header
+					h2.h5.modal-title#emailImportModalLabel Import your emails
+					button.btn-close.cursor-pointer(type="button" data-bs-dismiss="modal" aria-label="Close")
+				.modal-body
+					p Forward an email to this address to save it in the selected project.
+					label.form-label(for="email-import-address")
+						span Forwarding address for
+						span.ms-1#email-import-project
+					.input-group
+						input.form-control.form-control-sm#email-import-address(type="text" readonly)
+						button.btn.btn-sm.cursor-pointer#email-import-copy(type="button") Copy
+					div.small.mt-2#email-import-status(role="status")
+					if can_manage_restricted_settings
+						a.d-inline-block.mt-3#email-import-settings(href="#projectSettingsModal") Advanced settings

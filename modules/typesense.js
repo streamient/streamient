@@ -1,18 +1,21 @@
-import { acquireTenantWork, Tenant } from './tenancy.js';
+import { acquireTenantWork, Tenant, withTenantWork } from './tenancy.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import Typesense from 'typesense';
 import config, { getPlanLlmConfig } from '../config.js';
 import { emitToTenant } from './socket.js';
 import { cacheDelete, cacheGet, cacheSet, getMongoCoordinator } from './cache.js';
+import { recordAiCall } from '../services/ai_usage_service.js';
 import { normalizeLlmScope, resolveLlmKeyContext } from '../services/byo_ai_service.js';
 import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS, searchPreview } from '../apps/mcp/tools/search-results.js';
 import { isDecisionRef, isIndexedDecision, mergeDecisionHits, searchDecisions } from './decision_search.js';
+import { applyHealth } from './health_search.js';
 import { SearchFilters } from './search_filters.js';
 import { readSourcePassage } from './source_passage.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
@@ -218,7 +221,7 @@ function buildConversationModelSignature(modelName, apiKey, maxBytes = 102400) {
 
 async function getStoredConversationModelSignature(modelId) {
 	try {
-		return await cacheGet(getConversationModelSyncKey(modelId));
+		return await cacheGet(getConversationModelSyncKey(modelId), { l1: false });
 	} catch {
 		return null;
 	}
@@ -426,9 +429,31 @@ function combineFilters(...filters) {
 	return filters.filter(Boolean).join(' && ');
 }
 
-function applyActiveTrashFilter(type, filterBy = '') {
-	if (!_trash_filtered_types.has(type) || hasTrashFilter(filterBy)) return filterBy || '';
-	return combineFilters(filterBy, 'in_trash:=false');
+function healthFilter(type) {
+	return type === 'memory' || type === 'notes' ? 'health_merged:!=true' : '';
+}
+
+// Keep lexical matches across index restarts. Only Mongo may supply the verified answer.
+function excludeIndexedAnswer(type, search) {
+	if (!healthFilter(type)) return;
+	search.exclude_fields = [search.exclude_fields, 'health_answer'].filter(Boolean).join(',');
+	if (search.highlight_fields !== 'none' && (search.highlight_fields || search.query_by?.includes('health_answer'))) search.highlight_fields = QUICK_SEARCH_FIELDS[type].highlight_fields;
+}
+
+// An undo can commit while Typesense is offline. Exclude pending sources before
+// ranking or generating answers, even when the old chunks are still searchable.
+async function activeTrashFilter(hostId, types) {
+	let exclude = '';
+	if (types.includes('notes')) {
+		// Read receipts second so a concurrent purge cannot slip between the two checks.
+		const pending = await Note.distinct('_id', { host_id: hostId, in_trash: true, is_indexed: false });
+		const purged = await TrashCleanup.distinct('source_id', { host_id: hostId, type: 'notes' });
+		if (pending.length || purged.length) exclude = `source_id:!=[${pending.concat(purged).map(exactFilterValue).join(',')}]`;
+	}
+	return (type, filterBy = '') => {
+		if (!_trash_filtered_types.has(type)) return filterBy;
+		return combineFilters(filterBy, hasTrashFilter(filterBy) ? '' : 'in_trash:=false', type === 'notes' && exclude);
+	};
 }
 
 function unixSeconds(value) {
@@ -556,6 +581,8 @@ const schemas = {
 		name: buildCollectionName('notes', host_id),
 		enable_nested_fields: true,
 		fields: [
+			{ name: 'health_merged', type: 'bool', optional: true },
+			{ name: 'health_answer', type: 'string', optional: true },
 			{ name: 'title', type: 'string' },
 			{ name: 'text_content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -586,6 +613,8 @@ const schemas = {
 		name: buildCollectionName('memory', host_id),
 		enable_nested_fields: true,
 		fields: [
+			{ name: 'health_merged', type: 'bool', optional: true },
+			{ name: 'health_answer', type: 'string', optional: true },
 			{ name: 'title', type: 'string' },
 			{ name: 'content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -1151,7 +1180,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 					index_cleanup_claims: { $setUnion: [{ $ifNull: ['$index_cleanup_claims', []] }, [{ $ifNull: ['$index_claim', null] }]] },
 				} }],
 				{ timestamps: false, returnDocument: 'before', updatePipeline: true },
-			).select('index_claim index_cleanup_claims').lean();
+			).select('index_claim index_cleanup_claims +health').lean();
 		} catch (err) {
 			if (err?.name !== 'CastError') throw err;
 			prev = null;
@@ -1167,6 +1196,16 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
+		if (type === 'notes' || type === 'memory') {
+			// Approval and undo do not change the source timestamp. Fence both changes.
+			version['health.issue'] = prev.health?.issue ?? null;
+			version['health.role'] = prev.health?.role ?? null;
+			version['health.version'] = prev.health?.version ?? null;
+			if (!doc.in_trash && prev.health && +prev.health.version === +doc.updatedAt) {
+				if (prev.health.role === 'merged') for (const chunk of chunks) chunk.health_merged = true;
+				if (prev.health.role === 'primary') chunks[0].health_answer = sanitizeText(prev.health.content || '');
+			}
+		}
 		chunkCounts.set(sourceId, chunks.length);
 		for (const chunk of chunks) sourceEntries.push({ sourceId, doc: chunk });
 		claimedDocs.push({ doc, sourceId, token, version });
@@ -1375,6 +1414,20 @@ function indexedMemoryOnly(result) {
 	return { ...safe, hits: safe.hits.filter(({ document }) => !isIndexedDecision(document)) };
 }
 
+// Large pending Trash filters must fit in a POST body, not the GET request line.
+async function searchDocuments(ts, collection, params) {
+	if (new URLSearchParams(params).toString().length <= INDEX_FILTER_BYTE_LIMIT) return ts.collections(collection).documents().search(params);
+	const response = await ts.multiSearch.perform({ searches: [{ ...params, collection }] }, {});
+	return validateMultiSearchResponse(response, 1).results[0];
+}
+
+// A combined question needs both kinds of evidence. Expand only the note
+// embedding query with the labels used in source titles, never literal search.
+function noteQuery(query) {
+	if (!/\b(?:why|reason|rationale)\b/i.test(query) || !/\b(?:what remains|what(?:'s| is) (?:still )?(?:left|open|pending)|outstanding (?:work|tasks))\b/i.test(query)) return query;
+	return query + ' decision candidate open task';
+}
+
 export async function searchCollection(host_id, type, query, options = {}) {
 	const ts = getTypesenseClient();
 	const collectionName = buildCollectionName(type, host_id);
@@ -1384,7 +1437,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	const fetchSize = isChunked ? Math.min(requested * 3, 250) : requested;
 	const includeFields = resolveIncludeFields(options.include_fields, type);
 	const params = {
-		q: query,
+		q: type === 'notes' && options.queryBy === 'embedding' ? noteQuery(query) : query,
 		query_by: options.queryBy || 'title',
 		prefix: false,
 		per_page: options.paginate ? requested : fetchSize,
@@ -1402,14 +1455,17 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	} else {
 		params.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
 	}
-	const filterBy = applyActiveTrashFilter(type, options.filter_by);
+	excludeIndexedAnswer(type, params);
+	if (healthFilter(type)) await ensureCollections(host_id, { types: [type], maxAge: SEARCH_COLLECTION_TTL_MS });
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
+	const filterBy = combineFilters(applyActiveTrashFilter(type, options.filter_by), healthFilter(type));
 	if (filterBy) params.filter_by = filterBy;
 	return withTypesenseResilience(
 		`search ${collectionName}`,
 		async () => {
-			const result = await ts.collections(collectionName).documents().search(params);
+			const result = await searchDocuments(ts, collectionName, params);
 			const normalized = options.paginate ? (options.strict ? validateSearchPage(result, params.per_page ?? requested, params.page, options.offset) : normalizeGroupedSearchResult(result)) : isChunked ? dedupeHitsBySourceId(result, requested) : result;
-			return type === 'memory' ? indexedMemoryOnly(normalized) : normalized;
+			return applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(normalized) : normalized);
 		},
 		options.strict ? {} : { fallback: { hits: [], found: 0, out_of: 0, page: params.page || 1 } },
 	);
@@ -1419,6 +1475,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 // of each search in a batch.
 export async function searchGraphSimilarity(host_id, nodes, { client } = {}) {
 	const batchSize = 10;
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, nodes.map(node => node.type));
 	const searches = nodes.map(({ type, name, project_id }) => ({
 		collection: buildCollectionName(type, host_id),
 		q: name,
@@ -1472,6 +1529,7 @@ export async function listDocuments(host_id, type, options = {}) {
 		include_fields: options.include_fields || listIncludeFields,
 		exclude_fields: 'embedding',
 	};
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
 	const filterBy = applyActiveTrashFilter(type, options.filter_by);
 	if (filterBy) baseParams.filter_by = filterBy;
 	if (options.sort_by) baseParams.sort_by = options.sort_by;
@@ -1492,10 +1550,10 @@ export async function listDocuments(host_id, type, options = {}) {
 			async () => {
 				const params = { ...baseParams, per_page: limit, page: options.page || 1 };
 				try {
-					return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(params));
+					return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, params));
 				} catch (err) {
 					if (params.group_by && isMissingSourceIdError(err)) {
-						return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(withoutGrouping(params)));
+						return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, withoutGrouping(params)));
 					}
 					throw err;
 				}
@@ -1514,10 +1572,10 @@ export async function listDocuments(host_id, type, options = {}) {
 			async () => {
 				const params = { ...baseParams, per_page: 250, page };
 				try {
-					return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(params));
+					return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, params));
 				} catch (err) {
 					if (params.group_by && isMissingSourceIdError(err)) {
-						return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(withoutGrouping(params)));
+						return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, withoutGrouping(params)));
 					}
 					throw err;
 				}
@@ -1798,17 +1856,20 @@ export async function searchAll(host_id, query, options = {}) {
 	else await ensureCollections(host_id).catch((err) => log.warn({ err, host_id }, 'Typesense collection ensure failed before search'));
 	const requested = Math.min(TYPESENSE_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.perPage) || 5)));
 	// Rank distinct documents so long files do not consume the entire context.
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, types);
 	const searches = types.map((type) => {
 		const includeFields = resolveIncludeFields(options.include_fields, type);
 		const search = { group_by: 'source_id', group_limit: 1, group_missing_values: false, collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
 		if (query) search.vector_query = 'embedding:([], k:1000)';
-		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters));
+		if (query && type === 'notes') search.q = noteQuery(query);
+		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters), healthFilter(type));
 		if (filterBy) search.filter_by = filterBy;
 		if (includeFields) {
 			search.include_fields = _chunk_fields[type] ? includeSourceIdField(includeFields) : includeFields;
 		} else {
 			search.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
 		}
+		excludeIndexedAnswer(type, search);
 		return search;
 	});
 	const commonSearchParams = { q: query || '*', prefix: false, per_page: requested };
@@ -1822,23 +1883,23 @@ export async function searchAll(host_id, query, options = {}) {
 		},
 		options.strict ? {} : { fallback: { results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })) } },
 	);
-	const merged = {};
-	types.forEach((type, i) => {
+	const merged = Object.fromEntries(types.map((type) => [type, null]));
+	await Promise.all(types.map(async (type, i) => {
 		const { grouped_hits, ...result } = normalizeGroupedSearchResult(results.results[i]);
-		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
-	});
+		merged[type] = await applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(result) : result);
+	}));
 	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { ...filters, query }, 0, requested), merged.memory, requested);
 	return merged;
 }
 
 const QUICK_SEARCH_FIELDS = {
 	notes: {
-		query_by: 'title,text_content,tags',
+		query_by: 'title,text_content,tags,health_answer',
 		include_fields: 'id,source_id,title,text_content,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,text_content,tags',
 	},
 	memory: {
-		query_by: 'title,content,source,tags',
+		query_by: 'title,content,source,tags,health_answer',
 		include_fields: 'id,source_id,title,content,source,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,content,source,tags',
 	},
@@ -2024,12 +2085,13 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	// Match the original string. Lowercasing can change the number of code points.
 	let pattern;
 	const matchIndex = (value) => query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
+	const [applyActiveTrashFilter] = await Promise.all([activeTrashFilter(hostId, types), !continuation && ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types })]);
 	const searches = types.map((key) => {
 		const fields = QUICK_SEARCH_FIELDS[key];
-		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters));
+		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters), healthFilter(key));
 		return {
 			collection: buildCollectionName(key, hostId),
-			q: filters.query || '*',
+			q: semantic && key === 'notes' ? noteQuery(query) : query || '*',
 			query_by: semantic ? 'embedding' : fields.query_by,
 			prefix: false,
 			group_by: 'source_id',
@@ -2044,7 +2106,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 
 	const size = Math.min(perPage, budget ?? perPage);
 	for (let attempt = 0; ; attempt++) {
-		if (!continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types });
+		if (attempt && !continuation) await ensureCollections(hostId, { maxAge: SEARCH_COLLECTION_TTL_MS, types });
 		try {
 			// Keyword and filtered searches often have sparse collections. Fetch at most
 			// three candidates per type. For broad queries predict the first rotation.
@@ -2088,22 +2150,25 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 					results[index].hits.push(...slices[i].hits);
 				});
 			}
-			const output = {};
-			types.forEach((key, index) => {
+			const output = Object.fromEntries(types.map((key) => [key, null]));
+			await Promise.all(types.map(async (key, index) => {
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
 				if (hits.length < Math.min(limit, found - offset)) throw changedMcpSearch();
-				const selected = hits.slice(0, limit).map((hit) => compactSearchHit(hit, query ? matchIndex : null));
-				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
-			});
+				const pageHits = hits.slice(0, limit);
+				const resolved = await applyHealth(hostId, key, { hits: pageHits, found });
+				const selected = resolved.hits.map((hit) => compactSearchHit(hit, query ? matchIndex : null));
+				results[index].resolved = resolved.hits;
+				output[key] = { found: resolved.found, out_of, page, hits: selected, has_more: offset + pageHits.length < found };
+			}));
 			if (input.include_passages === true) {
 				const passageReads = [];
 				for (let i = 0; i < 3 && passageReads.length < 3; i++) {
 					for (const key of ['notes', 'memory']) {
 						const hit = output[key]?.hits[i];
 						if (!hit || passageReads.length === 3) continue;
-						const indexed = results[types.indexOf(key)].hits[i].document;
-						if (isDecisionRef(indexed.source_id || indexed.id)) continue;
+						const indexed = results[types.indexOf(key)].resolved[i].document;
+						if (indexed.health_role === 'primary' || isDecisionRef(indexed.source_id || indexed.id)) continue;
 						signal?.throwIfAborted();
 						passageReads.push(readSourcePassage(INDEXED_TYPE_MODELS[key], _chunk_fields[key][0], hostId, filters, indexed, hit.document.match_offset, query ? matchIndex : null)
 							.catch(() => null).then(passage => { hit.document.source_passage = passage; }));
@@ -2113,7 +2178,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				signal?.throwIfAborted();
 			}
 			if (output.memory) {
-				const raw = results[types.indexOf('memory')].hits;
+				const raw = results[types.indexOf('memory')].resolved;
 				output.memory.hits = output.memory.hits.filter((_, i) => !raw[i].invalidDecisionHit);
 			}
 			// A publication may complete while the continuation or refill is in flight.
@@ -2156,11 +2221,12 @@ export async function quickSearch(host_id, query, options = {}) {
 
 	await ensureCollections(host_id, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
 	const ts = getTypesenseClient();
+	const applyActiveTrashFilter = await activeTrashFilter(host_id, types);
 	const searches = types.map((type) => {
 		const fields = QUICK_SEARCH_FIELDS[type];
 		const filters = [];
 		if (options.projectId) filters.push(`project_id:=${exactFilterValue(options.projectId)}`);
-		const filterBy = applyActiveTrashFilter(type, filters.join(' && '));
+		const filterBy = combineFilters(applyActiveTrashFilter(type, filters.join(' && ')), healthFilter(type));
 		return {
 			collection: buildCollectionName(type, host_id),
 			q,
@@ -2200,11 +2266,11 @@ export async function quickSearch(host_id, query, options = {}) {
 		},
 	);
 
-	const merged = {};
-	types.forEach((type, i) => {
+	const merged = Object.fromEntries(types.map((type) => [type, null]));
+	await Promise.all(types.map(async (type, i) => {
 		const result = dedupeHitsBySourceId(results[i], perPage);
-		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
-	});
+		merged[type] = await applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(result) : result);
+	}));
 	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { project_id: options.projectId, query: q }, 0, perPage), merged.memory, perPage);
 	return merged;
 }
@@ -2224,6 +2290,7 @@ export async function getFilteredCount(host_id, type, projectId) {
 			per_page: 0,
 			exclude_fields: _ts_exlude_default,
 		};
+		const applyActiveTrashFilter = await activeTrashFilter(host_id, [type]);
 		const filterBy = applyActiveTrashFilter(type, projectId ? `project_id:=${exactFilterValue(projectId)}` : '');
 		if (filterBy) search.filter_by = filterBy;
 		if (_chunk_fields[type]) {
@@ -2234,10 +2301,10 @@ export async function getFilteredCount(host_id, type, projectId) {
 			`count search ${collectionName}`,
 			async () => {
 				try {
-					return await ts.collections(collectionName).documents().search(search);
+					return await searchDocuments(ts, collectionName, search);
 				} catch (err) {
 					if (search.group_by && isMissingSourceIdError(err)) {
-						return ts.collections(collectionName).documents().search(withoutGrouping(search));
+						return searchDocuments(ts, collectionName, withoutGrouping(search));
 					}
 					throw err;
 				}
@@ -2527,6 +2594,7 @@ export async function runStreamientIndexer(models) {
 				log.warn({ err, host_id }, 'Streamient indexer: host lock unavailable, continuing unsynchronized');
 			}
 			if (coordinatorAvailable && !hostLock) continue;
+			let changed;
 			try {
 				const docs = await model
 					.find({ host_id, ...typeQuery, is_indexed: { $ne: true } })
@@ -2542,6 +2610,7 @@ export async function runStreamientIndexer(models) {
 				// protocol guarantees a stale worker can never erase a newer
 				// publisher's chunks or mark a concurrent edit indexed.
 				const results = await publishClaimedDocuments(host_id, type, model, docs);
+				if (model.db?.readyState === 1 && (type === 'notes' || type === 'memory')) changed = docs.filter((_, index) => results[index]?.success);
 				let progress = hostProgress.get(host_id);
 				if (!progress) {
 					progress = {
@@ -2572,6 +2641,10 @@ export async function runStreamientIndexer(models) {
 			} finally {
 				if (hostLock) await getMongoCoordinator().releaseLock(hostLock).catch(() => {});
 			}
+			if (changed?.length) {
+				const { scanChanged } = await import('../services/memory_health_scan.js');
+				await scanChanged(host_id, type, changed);
+			}
 		}
 	}
 
@@ -2593,6 +2666,16 @@ export async function runStreamientIndexer(models) {
 			}
 		} catch (err) {
 			log.error({ err, host_id }, 'Streamient indexer: failed to report host progress');
+		}
+	}
+
+	// Paid projects may have finished indexing long before their first health scan.
+	if (models.Note?.db?.readyState === 1 && models.Memory?.db?.readyState === 1) {
+		try {
+			const { runInitialScans } = await import('../services/memory_health_service.js');
+			await runInitialScans();
+		} catch (err) {
+			log.warn({ err }, 'Initial Memory Health checks deferred to the next index run');
 		}
 	}
 
@@ -2649,13 +2732,40 @@ This conversation is read-only. Keep action null. Never claim that a record chan
  * Model ID: convo-{hostId}-{userId}, one per host + user + scope.
  * Collection: conversation_store, a single shared collection for all tenants.
  */
-export async function ensureConversationModel(hostId, userId, options = {}) {
-	const releaseAccountWork = await acquireTenantWork(hostId);
-	try {
-	const ts = getTypesenseClient();
-	const collectionName = CONVERSATION_STORE_COLLECTION;
+export async function ensureConversationModel(hostId, userId, options = {}, execute = (call) => call) {
 	const llmScope = normalizeLlmScope(options.llmScope);
 	const modelId = getConversationModelId(hostId, userId, llmScope);
+	return withTenantWork(hostId, async () => {
+		const ctx = await resolveLlmKeyContext({ hostId, scope: llmScope });
+		// Hosted credentials can change per workflow. Keep the same owner through the actual search.
+		let lock;
+		if (ctx.mode !== 'env') {
+			const waitUntil = Date.now() + 30000;
+			while (!lock) {
+				options.signal?.throwIfAborted();
+				lock = await getMongoCoordinator().acquireLock(modelId, { ttlMs: 600000 });
+				if (lock) break;
+				if (Date.now() >= waitUntil) throw Object.assign(new Error('Conversation model is busy'), { status: 503 });
+				await sleep(100);
+			}
+		}
+		try {
+			// Stop writes and SDK retries before another node can take over an expired lease.
+			const deadline = lock && AbortSignal.timeout(Math.max(0, lock.expiresAt - Date.now() - 30000));
+			const signal = deadline ? AbortSignal.any([deadline, options.signal].filter(Boolean)) : options.signal;
+			signal?.throwIfAborted();
+			const call = await syncConversationModel(hostId, modelId, ctx, options.force, deadline);
+			if (lock && Date.now() >= lock.expiresAt) throw new Error('Conversation model lease expired');
+			return await execute(call, signal);
+		} finally {
+			if (lock) await getMongoCoordinator().releaseLock(lock);
+		}
+	});
+}
+
+async function syncConversationModel(hostId, modelId, ctx, force, signal) {
+	const ts = getTypesenseClient();
+	const collectionName = CONVERSATION_STORE_COLLECTION;
 
 	// 1. Resolve model configuration. Managed (platform-key) tenants get their
 	//    plan's conversation model (config.llm.planModels); BYOK tenants and
@@ -2665,7 +2775,6 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	//    tenant that supplied only a Gemini key still gets a working conversation
 	//    model instead of a null OpenAI key (Typesense: "API key is not a
 	//    string"). This mirrors the LLM client's BYO_FALLBACK_ORDER.
-	const ctx = await resolveLlmKeyContext({ hostId, scope: llmScope });
 	let configuredProvider;
 	let configuredModel;
 	if (ctx.mode === 'managed') {
@@ -2695,10 +2804,14 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	if (!tsModelName.includes('/')) {
 		tsModelName = `${resolvedProvider}/${tsModelName}`;
 	}
+	const call = { host_id: hostId, provider: resolvedProvider, model: resolvedModel, key_source: ctx.mode };
 	const desiredSignature = buildConversationModelSignature(tsModelName, apiKey);
+	const hosted = ctx.mode !== 'env';
+	// Write the fingerprint atomically with the hosted key. A failed cache write cannot leave a stale binding.
+	const credentials = hosted ? { api_key: apiKey, streamient_signature: desiredSignature } : { api_key: apiKey };
 
-	if (options.force) syncedConvoModels.delete(modelId);
-	else if (syncedConvoModels.get(modelId) === desiredSignature) return;
+	if (force) syncedConvoModels.delete(modelId);
+	else if (!hosted && syncedConvoModels.get(modelId) === desiredSignature && await getStoredConversationModelSignature(modelId) === desiredSignature) return call;
 
 	// 2. Ensure conversation store collection exists
 	try {
@@ -2736,15 +2849,17 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 
 	if (existing) {
 		const updateFields = {};
-		if (options.force || existing.history_collection !== collectionName) updateFields.history_collection = collectionName;
+		if (force || existing.history_collection !== collectionName) updateFields.history_collection = collectionName;
 		if (existing.model_name !== tsModelName) updateFields.model_name = tsModelName;
 		if (existing.max_bytes !== 102400) updateFields.max_bytes = 102400;
-		if (Object.keys(updateFields).length || await getStoredConversationModelSignature(modelId) !== desiredSignature) {
-			await _updateConversationModel(modelId, { ...updateFields, api_key: apiKey });
-			await setStoredConversationModelSignature(modelId, desiredSignature);
+		if (hosted && !existing.system_prompt) updateFields.system_prompt = buildConversationSystemPrompt();
+		const signature = hosted ? existing.streamient_signature : await getStoredConversationModelSignature(modelId);
+		if (Object.keys(updateFields).length || signature !== desiredSignature) {
+			await _updateConversationModel(modelId, { ...updateFields, ...credentials }, signal);
+			if (!hosted) await setStoredConversationModelSignature(modelId, desiredSignature);
 		}
-		syncedConvoModels.set(modelId, desiredSignature);
-		return;
+		if (!hosted) syncedConvoModels.set(modelId, desiredSignature);
+		return call;
 	}
 
 	// 4. Create new conversation model
@@ -2756,48 +2871,36 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	const systemPrompt = buildConversationSystemPrompt();
 
 	const modelBody = {
-		id: modelId,
 		model_name: tsModelName,
-		api_key: apiKey,
+		...credentials,
 		history_collection: collectionName,
 		max_bytes: 102400,
 		ttl: 604800, // 7 days
 	};
 
 	try {
-		const createResp = await fetch(baseUrl, { method: 'POST', headers, body: JSON.stringify(modelBody) });
-		if (!createResp.ok) {
-			const body = await createResp.text();
-			if (createResp.status === 409) {
-				if (options.force) await _updateConversationModel(modelId, { model_name: tsModelName, api_key: apiKey, history_collection: collectionName, max_bytes: 102400 });
-				log.info({ modelId }, 'Conversation model already exists');
-				await setStoredConversationModelSignature(modelId, desiredSignature);
-				syncedConvoModels.set(modelId, desiredSignature);
-				return;
-			}
-			throw new Error(`Create conversation model failed (${createResp.status}): ${body}`);
-		}
+		const createResp = await fetch(baseUrl, { method: 'POST', headers, body: JSON.stringify({ id: modelId, ...modelBody }), signal });
+		await createResp.body?.cancel();
+		if (!createResp.ok && createResp.status !== 409) throw new Error(`Create conversation model failed (${createResp.status})`);
+		// A conflict confirms only the ID. Replace the winner's configuration before using it.
+		await _updateConversationModel(modelId, { ...(createResp.status === 409 ? modelBody : {}), system_prompt: systemPrompt }, signal);
 
-		// Step 2: PUT system_prompt separately
-		const updateResp = await fetch(`${baseUrl}/${modelId}`, { method: 'PUT', headers, body: JSON.stringify({ system_prompt: systemPrompt }) });
-		if (!updateResp.ok) {
-			log.warn({ modelId, status: updateResp.status }, 'Conversation model created but system_prompt update failed');
+		if (!hosted) {
+			await setStoredConversationModelSignature(modelId, desiredSignature);
+			syncedConvoModels.set(modelId, desiredSignature);
 		}
-
-		await setStoredConversationModelSignature(modelId, desiredSignature);
-		syncedConvoModels.set(modelId, desiredSignature);
-		log.info({ modelId }, 'Created conversation model');
+		log.info({ modelId }, 'Synced conversation model');
+		return call;
 	} catch (err) {
 		log.error({ err, modelId }, 'Error creating conversation model');
 		throw err;
 	}
-	} finally { await releaseAccountWork(); }
 }
 
 /**
  * Update a conversation model via raw HTTP PUT.
  */
-async function _updateConversationModel(modelId, fields) {
+async function _updateConversationModel(modelId, fields, signal) {
 	const ts = getTypesenseClient();
 	const node = ts.configuration.nodes[0];
 	const url = `${node.protocol}://${node.host}:${node.port}/conversations/models/${modelId}`;
@@ -2805,12 +2908,10 @@ async function _updateConversationModel(modelId, fields) {
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json', 'X-TYPESENSE-API-KEY': ts.configuration.apiKey },
 		body: JSON.stringify(fields),
+		signal,
 	});
-	if (!resp.ok) {
-		const body = await resp.text();
-		throw new Error(`Update conversation model failed (${resp.status}): ${body}`);
-	}
-	return resp.json();
+	await resp.body?.cancel();
+	if (!resp.ok) throw new Error(`Update conversation model failed (${resp.status})`);
 }
 
 // A single owner-filtered lookup supplies both thread identity and retrieval context.
@@ -2889,7 +2990,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 	const types = Object.keys(QUICK_SEARCH_FIELDS).filter((type) => (includeEmails || type !== 'emails') && SearchFilters.includesType(filters, type));
 	if (!types.length) return { results: {}, conversation: { answer: 'No records match the requested filters.', conversationId }, action: null };
 	await ensureCollections(hostId, { types, maxAge: SEARCH_COLLECTION_TTL_MS });
-	await ensureConversationModel(hostId, userId, { llmScope });
+	const applyActiveTrashFilter = await activeTrashFilter(hostId, types);
 	const searches = types.map((type) => {
 		const filterBy = applyActiveTrashFilter(type, SearchFilters.typesense(filters));
 		return {
@@ -2906,7 +3007,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		query_by: 'embedding',
 		prefix: false,
 		per_page: perPage,
-		exclude_fields: _ts_exlude_default,
+		exclude_fields: _ts_exlude_default + ',health_answer',
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};
@@ -2921,9 +3022,17 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 			&& message.includes('invalid');
 	}
 
-	async function performConversationMultiSearch() {
+	function performConversationMultiSearch(force = false) {
 		options.signal?.throwIfAborted();
-		const response = validateMultiSearchResponse(await ts.multiSearch.perform({ searches }, searchParams, { abortSignal: options.signal }), searches.length);
+		return ensureConversationModel(hostId, userId, { llmScope, force, signal: options.signal }, search);
+	}
+
+	async function search(call, abortSignal) {
+		abortSignal?.throwIfAborted();
+		const response = await ts.multiSearch.perform({ searches }, searchParams, { abortSignal });
+		// Typesense can return an answer without exposing the underlying model's token usage.
+		if (response?.conversation) await recordAiCall(call, response.conversation);
+		validateMultiSearchResponse(response, searches.length);
 		for (const result of response.results) validateSearchPage(result, perPage);
 		return response;
 	}
@@ -2953,9 +3062,8 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 
 		if (needsConversationRepair) {
 			log.warn({ convoModelId }, 'Conversation model needs repair, recreating metadata...');
-			await ensureConversationModel(hostId, userId, { llmScope, force: true });
 			try {
-				data = await performConversationMultiSearch();
+				data = await performConversationMultiSearch(true);
 			} catch (retryErr) {
 				if (isInvalidConversationIdError(retryErr)) {
 					data = await retryWithoutConversationId(retryErr);

@@ -2,7 +2,8 @@ import { requireActiveProject, acquireProjectWrite } from './project_service.js'
 import { isDeepStrictEqual } from 'node:util';
 import { execFile } from 'node:child_process';
 import { removeLinksForItem } from './graph_service.js';
-import { acquireTenantWork } from '../modules/tenancy.js';
+import { hasProFeatureAccess, TRIAL_ACCESS_FIELDS } from './subscription_access_service.js';
+import { Tenant, acquireTenantWork } from '../modules/tenancy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1274,6 +1275,7 @@ async function findMarkdownFiles(git, dir, syncBase) {
 export async function runScheduledSync() {
 	const now = new Date();
 	const repos = await GitRepo.find({ enabled: true }).lean();
+	const access = new Map();
 	const summary = {
 		checked: repos.length,
 		due: 0,
@@ -1285,9 +1287,15 @@ export async function runScheduledSync() {
 		const intervalMs = (repo.sync_interval || 10) * 60 * 1000;
 		const lastSync = repo.last_synced_at ? new Date(repo.last_synced_at).getTime() : 0;
 		if (now.getTime() - lastSync < intervalMs) continue;
-		summary.due++;
-
 		try {
+			if (config.isHosted) {
+				if (!access.has(repo.host_id)) {
+					const tenant = await Tenant.findOne({ host_id: repo.host_id, is_active: true, 'deletion.requested_at': null }).select('owner plan').populate('owner', TRIAL_ACCESS_FIELDS).lean();
+					access.set(repo.host_id, tenant && hasProFeatureAccess(tenant.owner, tenant.plan, true, now));
+				}
+				if (!access.get(repo.host_id)) continue;
+			}
+			summary.due++;
 			await syncRepo(repo._id.toString(), repo.owner.toString(), repo.host_id);
 			summary.synced++;
 		} catch (err) {

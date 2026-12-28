@@ -1,15 +1,16 @@
+import { items, catalogPrice } from './helpers/billing-prices.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { planTransitionUpdate } from '../modules/tenant_limits.js';
 
 import {
 	applySubscriptionDeletedEvent,
 	applySubscriptionUpdatedEvent,
 	applySubscriptionPlanEvent,
-	applyInvoicePaymentFailed,
 } from '../services/billing_service.js';
 
 function sub(status = 'active', id = 'sub_1') {
-	return { id, status, trial_end: null };
+	return { id, status, trial_end: null, items: items() };
 }
 
 /** A thenable doc that also supports the deleted handler's `.select(...)` chain. */
@@ -151,7 +152,21 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 		assert.ok(user);
 		assert.equal(user.subscription_status, 'active');
 		assert.equal(tenantModel.plans.length, 1);
-		assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'pro' } });
+		assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
+	});
+
+	it('publishes plan changes once and ignores older prices, unknown prices and invalid statuses', async () => {
+		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
+		const tenantModel = makeTenantModel();
+		const publish = (price, time, status = 'active') => applySubscriptionPlanEvent({ ...sub(status), items: items(price) }, time, { userModel, tenantModel });
+		await publish(catalogPrice('team', 'year'), 200);
+		await publish(catalogPrice('team', 'year'), 200);
+		await publish(catalogPrice(), 199);
+		await publish({ ...catalogPrice(), unit_amount: 1 }, 201);
+		await publish(catalogPrice(), 202, 'unknown');
+		assert.equal(userModel.state.stripe_subscription_event_at, 200);
+		await publish(catalogPrice(), 203);
+		assert.deepEqual(tenantModel.plans.map(row => row.update[0].$set.plan), ['team', 'pro']);
 	});
 
 	it('does not write the tenant when the update event is stale', async () => {
@@ -170,7 +185,7 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 
 		assert.ok(user);
 		assert.equal(user.subscription_status, 'canceled');
-		assert.deepEqual(tenantModel.plans[0].update, { $set: { plan: 'free' } });
+		assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('free'));
 	});
 
 	it('passes the transaction session to both user and tenant writes', async () => {
@@ -191,9 +206,24 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 });
 
 describe('invoice.payment_failed conditional past_due', () => {
+	const fail = (userModel, at, tenantModel = makeTenantModel()) => applySubscriptionPlanEvent(sub('past_due'), at, { userModel, tenantModel, paymentFailed: true });
+
+	it('publishes the current Pro price when a payment failure arrives before the downgrade event', async () => {
+		for (const at of [200, 201]) {
+			const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
+			const tenantModel = makeTenantModel();
+			await applySubscriptionPlanEvent({ ...sub(), items: items(catalogPrice('team')) }, 100, { userModel, tenantModel });
+			await fail(userModel, at, tenantModel);
+			assert.equal(await applySubscriptionPlanEvent(sub(), 200, { userModel, tenantModel }), null);
+			assert.deepEqual(tenantModel.plans.map(row => row.update[0].$set.plan), ['team', 'pro']);
+			assert.equal(userModel.state.subscription_status, 'past_due');
+			assert.equal(userModel.state.stripe_subscription_event_at, at);
+		}
+	});
+
 	it('marks an active subscription past_due for a newer failure', async () => {
 		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active', stripe_subscription_event_at: 100 });
-		const user = await applyInvoicePaymentFailed('sub_1', 200, { userModel });
+		const user = await fail(userModel, 200);
 
 		assert.ok(user);
 		assert.equal(user.subscription_status, 'past_due');
@@ -202,27 +232,27 @@ describe('invoice.payment_failed conditional past_due', () => {
 
 	it('advances the timestamp on repeated failures so an older recovery cannot clear past_due', async () => {
 		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
-		await applyInvoicePaymentFailed('sub_1', 20, { userModel });
-		await applyInvoicePaymentFailed('sub_1', 40, { userModel });
+		await fail(userModel, 20);
+		await fail(userModel, 40);
 
 		assert.equal(await applySubscriptionUpdatedEvent(sub('active'), 30, { userModel }), null);
 		assert.equal(userModel.state.subscription_status, 'past_due');
 		assert.equal(userModel.state.stripe_subscription_event_at, 40);
-		assert.equal(await applyInvoicePaymentFailed('sub_1', 40, { userModel }), null);
+		assert.equal(await fail(userModel, 40), null);
 		assert.equal((await applySubscriptionUpdatedEvent(sub('active'), 50, { userModel })).subscription_status, 'active');
 	});
 
 	it('does not restore past_due after a cancellation (delayed failure)', async () => {
 		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'canceled', stripe_subscription_event_at: 300 });
-		const user = await applyInvoicePaymentFailed('sub_1', 150, { userModel });
-
-		assert.equal(user, null);
+		const tenantModel = makeTenantModel();
+		assert.equal(await fail(userModel, 301, tenantModel), null);
+		assert.equal(tenantModel.plans.length, 0);
 		assert.equal(userModel.state.subscription_status, 'canceled');
 	});
 
 	it('ignores a payment_failed older than the last applied subscription event', async () => {
 		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active', stripe_subscription_event_at: 300 });
-		const user = await applyInvoicePaymentFailed('sub_1', 150, { userModel });
+		const user = await fail(userModel, 150);
 
 		assert.equal(user, null);
 		assert.equal(userModel.state.subscription_status, 'active');

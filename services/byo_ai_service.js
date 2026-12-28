@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import config from '../config.js';
 import { Tenant } from '../modules/tenancy.js';
 import { encrypt, decrypt } from '../modules/encryption.js';
-import { hasProFeatureAccess, getBillingUserForHost } from './subscription_access_service.js';
+import { hasProFeatureAccess, getBillingUserForHost, isPaidPlan } from './subscription_access_service.js';
 
 export const BYO_AI_SCOPES = ['global'];
 export const BYO_AI_PROVIDERS = ['openai', 'gemini'];
@@ -49,6 +50,7 @@ export function summarizeByoAiSettings(tenant) {
 			summary[scope][PROVIDER_FIELDS[provider]] = summarizeProvider(tenant, scope, provider);
 		}
 	}
+	summary.managed_ai = config.isHosted && tenant?.lifetime_state !== 'active' && !tenantHasByoKey(tenant);
 	summary.instructions = {
 		global: tenant?.settings?.ai_instructions?.global || '',
 	};
@@ -56,7 +58,7 @@ export function summarizeByoAiSettings(tenant) {
 }
 
 export async function getByoAiSettings(hostId) {
-	const tenant = await Tenant.findOne({ host_id: hostId }).select('settings.byo_ai settings.ai_instructions').lean();
+	const tenant = await Tenant.findOne({ host_id: hostId }).select('lifetime_state settings.byo_ai settings.ai_instructions').lean();
 	return summarizeByoAiSettings(tenant);
 }
 
@@ -125,7 +127,7 @@ export async function updateByoAiSettings(hostId, payload = {}) {
 		{ host_id: hostId },
 		{ $set: update },
 		{ returnDocument: 'after' },
-	).select('settings.byo_ai settings.ai_instructions').lean();
+	).select('lifetime_state settings.byo_ai settings.ai_instructions').lean();
 
 	return summarizeByoAiSettings(tenant);
 }
@@ -215,31 +217,43 @@ export async function getStoredProviderKey(hostId, provider, scope = 'global') {
 	return value ? decryptStoredValue(value) : '';
 }
 
+// Pin the quota decision and provider credentials to the same snapshot, even if a key changes mid-chat.
+const workflow = new AsyncLocalStorage();
+
+export function runAiWorkflow(hostId, tenant, billingUser, next) {
+	return workflow.run({ hostId, tenant, billingUser }, next);
+}
+
 /**
  * Resolve LLM key material + routing context for a host.
  *
  *  - mode 'env'     — self-hosted install or no hostId: deployment env keys and
  *                     the global model config apply; plan is null.
  *  - mode 'byok'    — hosted tenant with at least one stored key: the tenant's
- *                     own (decrypted) keys are used — their cost, no daily cap,
+ *                     own keys are used (lifetime has a daily ceiling),
  *                     deployment-global model config applies.
  *  - mode 'managed' — hosted tenant on our platform keys: env keys plus the
  *                     plan's managed model matrix (config.llm.planModels);
- *                     plan is 'pro' (Pro or active trial) or 'free'.
+ *                     plan is 'pro' (Pro, Team or active trial) or 'free'.
  *
  * keys.openai / keys.google are '' when unavailable — callers keep their
  * provider-fallback behavior for one-key tenants.
  */
 export async function resolveLlmKeyContext({ hostId = null, scope = 'global' } = {}) {
 	const envKeys = { openai: config.llm.openaiApiKey, google: config.llm.googleApiKey };
-	if (!hostId || !config.isHosted) return { mode: 'env', plan: null, keys: envKeys };
+	const current = workflow.getStore();
+	hostId ??= current?.hostId;
+	const request = current?.hostId === hostId ? current : null;
+	const hosted = request ? Boolean(request.tenant) : config.isHosted;
+	if (!hostId || !hosted) return { mode: 'env', plan: null, keys: envKeys };
 
-	const tenant = await Tenant.findOne({ host_id: hostId }).select('plan settings.byo_ai').lean();
-	if (!tenant) return { mode: 'env', plan: null, keys: envKeys };
+	const tenant = request?.tenant || await Tenant.findOne({ host_id: hostId }).select('plan lifetime_state settings.byo_ai').lean();
+	if (!tenant) throw Object.assign(new Error('Workspace unavailable.'), { code: 'NO_AI_API_KEY', status: 404 });
 
 	const normalizedScope = normalizeLlmScope(scope);
 	const storedOpenai = getStoredValue(tenant, normalizedScope, 'openai');
 	const storedGemini = getStoredValue(tenant, normalizedScope, 'gemini');
+	if (tenant.lifetime_state === 'active' && !storedOpenai && !storedGemini) throw Object.assign(new Error('Add an OpenAI or Gemini key in Settings to use lifetime AI.'), { code: 'NO_AI_API_KEY', status: 400 });
 	if (storedOpenai || storedGemini) {
 		return {
 			mode: 'byok',
@@ -251,13 +265,13 @@ export async function resolveLlmKeyContext({ hostId = null, scope = 'global' } =
 		};
 	}
 
-	// Managed (platform-key) AI: every hosted plan falls back to our env keys —
+	// Managed AI for ordinary plans uses our env keys —
 	// the plan only decides which managed model matrix applies.
 	let plan = 'free';
-	if (tenant.plan === 'pro') {
+	if (isPaidPlan(tenant.plan)) {
 		plan = 'pro';
 	} else {
-		const billingUser = await getBillingUserForHost(hostId);
+		const billingUser = request ? request.billingUser : await getBillingUserForHost(hostId);
 		if (hasProFeatureAccess(billingUser, tenant.plan, true)) plan = 'pro';
 	}
 	return { mode: 'managed', plan, keys: envKeys };

@@ -1,0 +1,20 @@
+section.st-project-activity.mb-5(data-project-activity aria-labelledby="activity-title")
+	.st-pa-project(data-pa-project-label hidden)
+		span.st-pa-dot(data-pa-color aria-hidden="true")
+		span(data-pa-project)
+	h1#activity-title Activity
+	.st-pa-state(role="status" data-pa-status) Loading activity…
+	.alert.alert-danger.mt-3(data-pa-error hidden)
+		p.mb-2(role="alert" data-pa-error-message)
+		button.btn.btn-sm.btn-outline-danger(type="button" data-pa-retry) Try again
+	.st-pa-locked(data-pa-locked hidden)
+		span.st-pa-lock
+			!= icon('lock')
+		h2 Activity is available on Pro and Team
+		p See who changed a decision, what it replaced, and which task is still open. Follow the link to the supporting record.
+		if is_hosted
+			a.st-pa-upgrade(href="/settings/subscription")
+				span View paid plans
+				!= icon('arrow-right')
+	.st-pa-feed(data-pa-feed)
+	button.btn.btn-sm.btn-outline-secondary.mt-3(type="button" data-pa-more hidden) Load older activity

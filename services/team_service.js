@@ -51,16 +51,6 @@ export async function listTeamMembers(host_id) {
 	return members.map(formatTeamMember).sort(sortTeamMembers);
 }
 
-/**
- * Count users on a tenant. The owner is represented as a TenantMember (role
- * `owner`), but that membership row is created lazily, so treat the count as at
- * least 1 to be safe.
- */
-export async function countMembers(host_id) {
-	const count = await TenantMember.countDocuments({ host_id });
-	return Math.max(count, 1);
-}
-
 export async function createTeamMember(userId, host_id, data, ctx = {}, { isHosted = config.isHosted } = {}) {
 	const tenant = await Tenant.findOne({ host_id, is_active: true });
 	if (!tenant) throw new Error('Tenant not found');
@@ -72,6 +62,7 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 	let user = existingUser;
 	let newUser;
 	if (existingUser) {
+		if (existingUser.verification_expires_at) throw new Error('This user must confirm their email address before joining a team');
 		const existingMembership = await TenantMember.findOne({ tenant: tenant._id, user: existingUser._id }).lean();
 		if (existingMembership) throw new Error('User is already a member of this account');
 	} else {
@@ -94,7 +85,7 @@ export async function createTeamMember(userId, host_id, data, ctx = {}, { isHost
 		if (isHosted) await requireResourceQuota(host_id, 'users', session);
 		if (newUser) user = (await User.create([newUser], { session }))[0];
 		// Conflict with orphan cleanup before linking an existing user to another account.
-		const current = await User.updateOne({ _id: user._id, is_active: true }, { $inc: { __v: 1 } }, { session });
+		const current = await User.updateOne({ _id: user._id, is_active: true, verification_expires_at: null }, { $inc: { __v: 1 } }, { session });
 		if (!current.matchedCount) throw new Error('User is no longer available');
 		const [member] = await TenantMember.create([{
 			tenant: tenant._id, user: user._id, host_id, role: 'member', invited_by: userId, joined_at: new Date(),

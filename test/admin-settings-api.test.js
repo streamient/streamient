@@ -49,6 +49,29 @@ describe('backend admin settings API', () => {
 		SystemSetting.findOneAndUpdate = originalFindOneAndUpdate;
 	});
 
+	it('updates paid workspace defaults only for admins and rejects invalid caps', async (t) => {
+		const admin = await createServer();
+		const visitor = await createServer(false);
+		t.after(() => { admin.close(); visitor.close(); });
+		const path = '/api/settings/ai-limits';
+		const caps = { pro: 101, team: 305 };
+		assert.equal((await request(visitor, 'PUT', path, caps)).status, 403);
+		for (const pro of [0, -1, 5.5, '10', null]) assert.equal((await request(admin, 'PUT', path, { pro, team: 305 })).status, 400);
+		assert.equal(values.size, 0);
+		const response = await request(admin, 'PUT', path, caps);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { settings: caps });
+		const { aiLimitFields, workspaceAiDailyLimit } = await import('../services/subscription_access_service.js');
+		assert.equal(await workspaceAiDailyLimit({ plan: 'pro', limit_ai_workflows_per_day: 100 }), 101);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'team', limit_ai_workflows_per_day: 300 }), 305);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'team', limit_ai_workflows_per_day: 700 }), 700);
+		const fixed = await aiLimitFields('pro', 100);
+		const inherited = await aiLimitFields('pro', 101);
+		const later = { pro: 200, team: 400 };
+		assert.equal(await workspaceAiDailyLimit({ plan: 'pro', ...fixed }, null, later), 100);
+		assert.equal(await workspaceAiDailyLimit({ plan: 'pro', ...inherited }, null, later), 200);
+	});
+
 	it('keeps the team invitation template available and reports no SMTP delivery', async (t) => {
 		const originalSmtp = config.smtp;
 		config.smtp = { servers: [] };

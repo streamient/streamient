@@ -11,6 +11,9 @@ block content
 					span Managani
 				button.list-group-item.list-group-item-action.cursor-pointer#settings-nav-custom-code(type="button" role="tab" aria-selected="false" aria-controls="settings-panel-custom-code" data-settings-panel="custom-code")
 					span Custom Code
+				if ai_limits
+					button.list-group-item.list-group-item-action.cursor-pointer#settings-nav-ai-limits(type="button" role="tab" aria-selected="false" aria-controls="settings-panel-ai-limits" data-settings-panel="ai-limits")
+						span AI limits
 
 		.col-md-9.col-lg-10
 			#settings-panel-managani(role="tabpanel" aria-labelledby="settings-nav-managani")
@@ -64,6 +67,20 @@ block content
 					.d-flex.justify-content-end.mb-5
 						button.btn.btn-primary.btn-sm.cursor-pointer(type="submit")
 							span Save Custom Code
+
+			if ai_limits
+				#settings-panel-ai-limits.d-none(role="tabpanel" aria-labelledby="settings-nav-ai-limits")
+					h2.mb-3 Daily AI workflows
+					p.text-muted.mb-5 Each workspace shares one daily allowance. Changes apply immediately to workspaces using plan defaults. Custom limits stay in place.
+					form#ai-limits-form
+						each label, key in { pro: 'Pro', team: 'Team' }
+							.mb-3
+								label.form-label(for='ai-limit-' + key)= label
+								input.form-control.form-control-sm(id='ai-limit-' + key name=key type="number" min="1" step="1" value=ai_limits[key] required)
+						p.form-text Trials use the allowance for the selected plan. Workflows that use a workspace’s own API key never count toward the daily allowance.
+						.d-flex.justify-content-end.mb-5
+							button.btn.btn-primary.btn-sm.cursor-pointer(type="submit")
+								span Save AI limits
 
 block scripts
 	script(src=`/static/v-${v}/js/admin_settings.js`)

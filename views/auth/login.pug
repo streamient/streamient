@@ -7,6 +7,8 @@ block body
 	#login-form
 		if error
 			.my-3.alert.alert-danger= error
+		if confirmationRequired
+			.alert.alert-warning Sign in with a magic link to confirm your email and restore access.
 		if oauth_continue
 			.alert.alert-secondary.small.login-header Sign in to continue authorizing an app for this account.
 		.text-secondary.small.mb-2 Sign in with

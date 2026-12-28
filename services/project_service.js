@@ -29,7 +29,7 @@ export async function requireActiveProject(hostId, projectId) {
 // Normal drain is limited to ten seconds. A stalled deleter must still own
 // its request when it commits, even if another process reclaimed the gate.
 const deletionCutoff = () => new Date(Date.now() - 60_000);
-const availableProject = () => ({ $or: [{ 'deletion.requested_at': null }, { 'deletion.requested_at': { $lte: deletionCutoff() } }] });
+export const availableProject = () => ({ $or: [{ 'deletion.requested_at': null }, { 'deletion.requested_at': { $lte: deletionCutoff() } }] });
 
 // Shared project write gate. A create/move/restore acquires a lease on the
 // destination project and holds it across the record insert. `deleteProject`

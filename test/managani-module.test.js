@@ -158,11 +158,15 @@ describe('reusable Managani module', () => {
 		function billing(plan, status, isHosted = true, fields = {}) {
 			return streamientPrivate.mapStreamientUser(user, { req: { host_id: 'active-host', isHosted }, res: { locals: { plan } }, billingUser: { subscription_status: status, ...fields } }).metadata.billing_context;
 		}
+		const lifetime = streamientPrivate.mapStreamientUser(user, { req: { host_id: 'active-host', isHosted: true }, res: { locals: { plan: 'pro', lifetime_state: 'active' } }, billingUser: { subscription_status: 'trialing' } }).metadata.billing_context;
+		assert.deepEqual([lifetime.plan, lifetime.is_paid, lifetime.is_trial], ['pro', true, false]);
 		assert.equal(billing('free', 'active').is_paid, false);
 		assert.equal(billing('pro', 'past_due').is_paid, true);
 		assert.equal(billing('pro', 'active').billing_account_id, 'active-host');
 		const trial = billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2100-01-01' });
-		assert.deepEqual([trial.plan, trial.is_trial, trial.is_paid], ['pro', true, false]);
+		assert.deepEqual([trial.plan, trial.is_trial, trial.is_paid], ['team', true, false]);
+		const pro = billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2100-01-01', hosted_trial: { plan: 'pro' } });
+		assert.deepEqual([pro.plan, pro.is_trial, pro.is_paid], ['pro', true, false]);
 		assert.equal(billing('free', 'trialing', true, { trial_source: 'no_card', trial_ends_at: '2001-01-01' }).is_trial, false);
 		assert.equal(billing('pro', 'active', false), undefined);
 		assert.equal(billing('pro', undefined), undefined);

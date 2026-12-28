@@ -1,4 +1,6 @@
+import config from '../config.js';
 import mongoose from '../model/mongoose.js';
+import { aiLimitFields, isPaidPlan, paidAiLimits, workspaceAiDailyLimit } from './subscription_access_service.js';
 import { User } from '../model/user.js';
 import { TenantMember, TEAM_MEMBER_ROLE_RANK } from '../model/tenant_member.js';
 import { Project } from '../model/project.js';
@@ -6,7 +8,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Tenant } from '../modules/tenancy.js';
-import { TENANT_PLANS, normalizeTenantLimit, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 export class AdminAccountError extends Error {
 	constructor(message, status = 400, code = 'ADMIN_ACCOUNT_INVALID') {
@@ -59,7 +61,7 @@ function sortMembers(a, b) {
 	return (a.user?.name || '').localeCompare(b.user?.name || '');
 }
 
-export function formatAdminAccount(tenant, counts = {}) {
+export function formatAdminAccount(tenant, counts = {}, isHosted) {
 	return {
 		_id: tenant._id?.toString() || '',
 		host_id: tenant.host_id || '',
@@ -67,7 +69,8 @@ export function formatAdminAccount(tenant, counts = {}) {
 		deletion: tenant.deletion?.requested_at ? { requested_at: tenant.deletion.requested_at, stage: tenant.deletion.stage, error: tenant.deletion.error || '', job_id: tenant.deletion.job_id } : null,
 		is_active: tenant.is_active !== false,
 		plan: tenant.plan || 'free',
-		...resolveStoredTenantLimits(tenant),
+		...(tenant.lifetime_state && { lifetime_state: tenant.lifetime_state }),
+		...resolveStoredTenantLimits(tenant, isHosted),
 		owner: formatUser(tenant.owner),
 		memberCount: counts.memberCount ?? 0,
 		projectCount: counts.projectCount ?? 0,
@@ -87,13 +90,13 @@ async function countAccountItems(hostId) {
 	return counts.reduce((sum, count) => sum + count, 0);
 }
 
-export async function listAdminAccounts({ status = 'active', page = 1, limit = 50 } = {}) {
+export async function listAdminAccounts({ status = 'active', page = 1, limit = 50, isHosted } = {}) {
 	const normalizedPage = Math.max(1, Number.parseInt(page, 10) || 1);
 	const normalizedStatus = status === 'inactive' ? 'inactive' : 'active';
 	const filter = normalizedStatus === 'inactive' ? { is_active: false } : { is_active: { $ne: false } };
 	const [tenants, total] = await Promise.all([
 		Tenant.find(filter)
-			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day createdAt updatedAt')
+			.select('deletion host_id name owner is_active plan lifetime_state limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 			.populate('owner', 'name email is_active last_login createdAt')
 			.sort({ createdAt: -1 })
 			.skip((normalizedPage - 1) * limit)
@@ -102,13 +105,16 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 		Tenant.countDocuments(filter),
 	]);
 
+	const defaults = tenants.some(t => isPaidPlan(t.plan)) ? await paidAiLimits() : null;
 	const accounts = await Promise.all(tenants.map(async (tenant) => {
 		const [projectCount, itemCount, memberCount] = await Promise.all([
 			Project.countDocuments({ host_id: tenant.host_id, is_active: { $ne: false } }),
 			countAccountItems(tenant.host_id),
 			TenantMember.countDocuments({ tenant: tenant._id }),
 		]);
-		return formatAdminAccount(tenant, { projectCount, itemCount, memberCount });
+		const account = formatAdminAccount(tenant, { projectCount, itemCount, memberCount }, isHosted);
+		account.limit_ai_workflows_per_day = await workspaceAiDailyLimit(tenant, null, defaults);
+		return account;
 	}));
 
 	return {
@@ -120,10 +126,10 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 	};
 }
 
-export async function getAdminAccount(tenantId) {
+export async function getAdminAccount(tenantId, isHosted) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId)
-		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day createdAt updatedAt')
+		.select('deletion host_id name owner is_active plan lifetime_state limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 		.populate('owner', 'name email is_active last_login createdAt')
 		.lean();
 	if (!tenant) return null;
@@ -149,14 +155,16 @@ export async function getAdminAccount(tenantId) {
 	}
 
 	return {
-		...formatAdminAccount(tenant, { projectCount, itemCount, memberCount: members.length }),
+		...formatAdminAccount(tenant, { projectCount, itemCount, memberCount: members.length }, isHosted),
+		limit_ai_workflows_per_day: await workspaceAiDailyLimit(tenant),
 		members: members.sort(sortMembers),
 	};
 }
 
 export async function updateAdminAccount(tenantId, input = {}, options = {}) {
+	const isHosted = options.isHosted ?? config.isHosted;
 	if (!mongoose.isValidObjectId(tenantId)) return null;
-	const tenant = await Tenant.findById(tenantId).select('owner deletion').lean();
+	const tenant = await Tenant.findById(tenantId).select('owner deletion lifetime_state plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits').lean();
 	if (!tenant) return null;
 	if (tenant.deletion?.requested_at) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 
@@ -173,7 +181,7 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		if (!TENANT_PLANS.includes(input.plan)) throw new AdminAccountError('Invalid plan');
 		tenantUpdate.plan = input.plan;
 	}
-	for (const field of ['limit_projects', 'limit_users', 'limit_ai_workflows_per_day']) {
+	for (const field of TENANT_LIMIT_FIELDS) {
 		if (input[field] === undefined) continue;
 		try {
 			tenantUpdate[field] = normalizeTenantLimit(input[field], field);
@@ -182,6 +190,48 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		}
 	}
 
+	const plan = tenantUpdate.plan || tenant.plan || 'free';
+	const update = { ...tenantUpdate };
+	const filter = { _id: tenantId, 'deletion.requested_at': null };
+	if (tenantUpdate.plan) filter.plan = tenant.plan ?? null;
+	if (isPaidPlan(tenantUpdate.plan) && (tenant.plan ?? 'free') === 'free') {
+		update.$currentDate = { health_paid_since: true };
+		update.$unset = { health_initial_done: '' };
+	}
+	const defaults = resolvePlanTenantLimits(plan, isHosted);
+	const previous = resolvePlanTenantLimits(tenant.plan, isHosted);
+	const stored = resolveStoredTenantLimits(tenant, isHosted);
+	const planChanged = plan !== (tenant.plan || 'free');
+	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
+		// A full account update can repeat a custom limit that matches the plan default.
+		const unchanged = update[field] === undefined || (tenant[field] !== undefined && update[field] === stored[field]);
+		if (unchanged && tenant[flag]) continue;
+		const legacyMemberOverride = isHosted && field === 'limit_users' && hasLegacyMemberLimitOverride(tenant);
+		if (planChanged && unchanged && tenant[field] !== undefined && (stored[field] !== previous[field] || legacyMemberOverride)) {
+			update[flag] = true;
+			continue;
+		}
+		if (isHosted && planChanged && unchanged) {
+			tenantUpdate[field] = update[field] = defaults[field];
+			update[flag] = false;
+			continue;
+		}
+		if (update[field] === undefined) continue;
+		if (unchanged && field !== 'limit_ai_workflows_per_day') {
+			// The displayed hosted Free default can differ from the stored legacy zero.
+			if (field === 'limit_users' && update[field] !== tenant[field]) update[flag] = false;
+			continue;
+		}
+		if (field === 'limit_ai_workflows_per_day') Object.assign(update, await aiLimitFields(plan, update[field]));
+		else update[flag] = update[field] !== defaults[field];
+		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
+	}
+	const billingEdit = input.plan !== undefined || TENANT_LIMIT_FIELDS.some(field => input[field] !== undefined);
+	if (billingEdit && !tenant.lifetime_state && (isHosted || config.isHosted)) filter.lifetime_state = null;
+	if (tenant.lifetime_state && billingEdit) {
+		if (planChanged || TENANT_LIMIT_FIELDS.some(field => input[field] !== undefined && tenantUpdate[field] !== stored[field])) throw new AdminAccountError('Lifetime billing controls this plan and its limits.', 409, 'lifetime_locked');
+		for (const field of ['plan', ...TENANT_LIMIT_FIELDS, ...Object.values(TENANT_LIMIT_OVERRIDES), '$unset']) delete update[field];
+	}
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {
 		throw new AdminAccountError('Account owner not found', 409, 'ACCOUNT_OWNER_MISSING');
@@ -194,8 +244,9 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const transaction = options.transaction || ((callback) => mongoose.connection.transaction(callback));
 	try {
 		await transaction(async (session) => {
-			if (Object.keys(tenantUpdate).length) {
-				const updated = await Tenant.findOneAndUpdate({ _id: tenantId, 'deletion.requested_at': null }, tenantUpdate, { session, runValidators: true });
+			if (Object.keys(update).length) {
+				const updated = await Tenant.findOneAndUpdate(filter, update, { session, runValidators: true });
+				if (!updated && billingEdit) throw new AdminAccountError('Account changed while it was being updated. Reload and retry.', 409, 'ACCOUNT_CHANGED');
 				if (!updated) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 			}
 			if (Object.keys(ownerUpdate).length) {
@@ -210,6 +261,10 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	}
 
 	const loadAccount = options.getAccount || getAdminAccount;
-	const account = await loadAccount(tenantId);
-	return account ? { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner } : account;
+	const account = await loadAccount(tenantId, isHosted);
+	if (!account) return null;
+	if (update.ai_limit_override === false && isPaidPlan(plan)) {
+		tenantUpdate.limit_ai_workflows_per_day = (await paidAiLimits())[plan];
+	}
+	return { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner };
 }

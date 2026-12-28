@@ -14,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { formidable } from 'formidable';
 
 import * as projectService from '../services/project_service.js';
+import { canReadActivity, listProjectActivity } from '../services/project_activity_service.js';
 import * as noteService from '../services/note_service.js';
+import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
 import { getMarkdownContent } from '../services/obsidian_sync_service.js';
 import { extractText } from '../services/import_service.js';
 import { detectFileType } from '../modules/file_detect.js';
@@ -22,6 +24,7 @@ import { changeDecision, readDecision, readDecisionHistory, readDecisionMemory }
 import { findTaskCheckpoint, setTaskCheckpoint } from '../services/task_checkpoint_service.js';
 import { isDecisionRef } from '../modules/decision_search.js';
 import * as memoryService from '../services/memory_service.js';
+import { listIssues, getIssue, runScan, resolveIssue } from '../services/memory_health_service.js';
 import * as urlService from '../services/url_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
 import { parseStreamChunks } from '../modules/llm_client.js';
@@ -54,7 +57,7 @@ import * as oauthService from '../services/oauth_service.js';
 import * as teamService from '../services/team_service.js';
 import * as byoAiService from '../services/byo_ai_service.js';
 import * as whiteLabelService from '../services/white_label_service.js';
-import { getBillingUserForHost, hasProFeatureAccess, effectiveResourceLimits, isAtLimit } from '../services/subscription_access_service.js';
+import { getBillingUserForHost, hasProFeatureAccess, isPaidPlan, effectiveResourceLimits, isAtLimit, countWorkspaceMembers } from '../services/subscription_access_service.js';
 import { createAiDailyLimiter } from '../middleware/rate_limit.js';
 import { decorateEmailForClient } from '../modules/email_display.js';
 import config from '../config.js';
@@ -74,6 +77,12 @@ const router = Router();
 router.use(requireAuth, requireTenant);
 router.use(streamientDemoApiMiddleware);
 
+async function hasScopedTokenAccess(req) {
+	if (!req.isHosted) return true;
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
+	return tenant && hasProFeatureAccess(req.billingUser, tenant.plan, true);
+}
+
 // Free is a permanent, fully-usable plan, so the API is not subscription-gated.
 // For hosted requests we resolve the billing user for per-feature gates and quotas.
 router.use(async (req, res, next) => {
@@ -84,6 +93,7 @@ router.use(async (req, res, next) => {
 			log.error({ err, host_id: req.host_id }, 'Billing user resolution error');
 			req.billingUser = null;
 		}
+		if (req.tokenScope && !await hasScopedTokenAccess(req)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.', code: 'pro_required' });
 	}
 	next();
 });
@@ -141,8 +151,7 @@ function sendWhiteLabelError(res, err, fallback = 'White-label settings failed')
 }
 
 function isByoAiSettingsAccessEnabled(req) {
-	// All hosted plans can configure their own keys (Free is BYOK; Pro may
-	// override managed keys). Self-hosted uses env vars in production.
+	// All hosted plans support managed keys and BYOK.
 	return req.isHosted || config.env !== 'production';
 }
 
@@ -154,8 +163,8 @@ async function requireByoAiAccess(req, res, next) {
 // ---- Stored tenant resource limits (hosted only; 0 = unlimited) ----
 
 async function requireProjectQuota(req, res, next) {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
-	const limits = effectiveResourceLimits(tenant, req.isHosted);
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override').lean();
+	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
 	if (limits.projects) {
 		const count = await projectService.countActiveProjects(req.host_id);
 		if (isAtLimit(limits.projects, count)) {
@@ -169,18 +178,21 @@ async function requireProjectQuota(req, res, next) {
 	next();
 }
 
+async function reachedMemberLimit(req) {
+	if (!req.isHosted) return 0;
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('owner plan limit_projects limit_users user_limit_override limit_ai_workflows_per_day +billing_free_limits').lean();
+	const { users } = effectiveResourceLimits(tenant, true, req.billingUser);
+	return users && isAtLimit(users, await countWorkspaceMembers(req.host_id, tenant?.owner)) ? users : 0;
+}
+
 async function requireUserQuota(req, res, next) {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
-	const limits = effectiveResourceLimits(tenant, req.isHosted);
-	if (limits.users) {
-		const count = await teamService.countMembers(req.host_id);
-		if (isAtLimit(limits.users, count)) {
-			return res.status(403).json({
-				error: `User limit reached. This account allows ${limits.users} user${limits.users === 1 ? '' : 's'}.`,
-				code: 'ACCOUNT_LIMIT',
-				limit: 'users',
-			});
-		}
+	const limit = await reachedMemberLimit(req);
+	if (limit) {
+		return res.status(403).json({
+			error: `User limit reached. This account allows ${limit} user${limit === 1 ? '' : 's'}.`,
+			code: 'ACCOUNT_LIMIT',
+			limit: 'users',
+		});
 	}
 	next();
 }
@@ -203,6 +215,11 @@ router.get('/projects/:id', async (req, res) => {
 	res.json({ project });
 });
 
+router.get('/projects/:id/activity', requireOAuthScopes('mcp:read'), async (req, res) => {
+	res.set('Cache-Control', 'private, no-store');
+	res.json(await listProjectActivity(req, req.params.id));
+});
+
 router.get('/projects/:id/settings', requireProjectSettingsAccess, async (req, res) => {
 	const project = await projectService.getProject(req.host_id, req.params.id);
 	if (!project) return res.status(404).json({ error: 'Project not found' });
@@ -217,7 +234,7 @@ router.get('/projects/:id/settings', requireProjectSettingsAccess, async (req, r
 		project,
 		features: {
 			git_sync: proOnlyFeatureEnabled,
-			email_ingest: proOnlyFeatureEnabled,
+			email_ingest: getEmailFeatureAccess(req),
 			obsidian_sync: proOnlyFeatureEnabled,
 			obsidian_sync_configured: obsidianSyncConfigured,
 		},
@@ -234,7 +251,8 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), email_ingest: proOnlyFeatureEnabled, git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	const activity = isPaidPlan(plan) && canReadActivity(req);
+	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), ...(activity && { project_activity: true }), email_ingest: getEmailFeatureAccess(req), git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {
@@ -271,23 +289,19 @@ async function requireGitSyncAccess(req, res, next) {
 	const plan = tenant?.plan || 'free';
 	const enabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
 	if (!enabled) {
-		return res.status(403).json({ error: 'Git Sync is available on the Pro plan' });
+		return res.status(403).json({ error: 'Git sync requires Pro or Team.' });
 	}
 	next();
 }
 
-async function getEmailFeatureAccess(req) {
-	if (req.authMethod === 'mcp-bridge' && !hasRequiredScopes(req.oauthScopes, ['mcp:email'])) return false;
-	const { host_id, billingUser: user, isHosted } = req;
-	if (!isHosted) return true;
-	const tenant = await Tenant.findOne({ host_id }).select('plan').lean();
-	return hasProFeatureAccess(user, tenant?.plan || 'free', isHosted);
+function getEmailFeatureAccess(req) {
+	return req.authMethod !== 'mcp-bridge' || hasRequiredScopes(req.oauthScopes, ['mcp:email']);
 }
 
-async function requireEmailFeatureAccess(req, res, next) {
-	const enabled = await getEmailFeatureAccess(req);
+function requireEmailFeatureAccess(req, res, next) {
+	const enabled = getEmailFeatureAccess(req);
 	if (!enabled) {
-		return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		return res.status(403).json({ error: 'Email access required' });
 	}
 	next();
 }
@@ -362,6 +376,21 @@ router.get('/git-repos/:id/status', requireProjectSettingsAccess, requireGitSync
 
 // ---- Notes ----
 
+for (const [suffix, action] of [['', importConversationExcerpts], ['/remove', removeConversationImport]]) {
+	router.post('/notes/conversation-import' + suffix, requireOwnBrowserSession, async (req, res) => {
+		if (req.authMethod !== 'session') return res.status(403).json({ error: 'Sign in from a browser to import excerpts.' });
+		if (!req.is('application/json')) return res.status(415).json({ error: 'Use application/json.' });
+		res.set('Cache-Control', 'no-store');
+		try {
+			res.json(await action(req, req.body, { ...auditCtx(req), channel: 'web', mcp_client: undefined, compact: true }));
+		} catch (error) {
+			if ([400, 403, 404].includes(error.status)) return res.status(error.status).json({ error: error.message });
+			log.error({ error_code: error.code }, 'Conversation import request failed');
+			res.status(500).json({ error: 'Could not complete the conversation import request. Try again.' });
+		}
+	});
+}
+
 // A keyed retry must never fall through to an older, unconditional create.
 for (const [path, field, create] of [['/notes', 'note', noteService.createNote], ['/memories', 'memory', memoryService.storeMemory]]) {
 	const save = (keyed) => async (req, res) => {
@@ -432,6 +461,17 @@ router.post('/notes/search', async (req, res) => {
 	if (filters.project_id) options.filter_by = SearchFilters.typesense(filters);
 	const results = await noteService.searchNotes(req.host_id, req.body.query, options);
 	res.json({ results });
+});
+
+// ---- Memory Health ----
+
+router.get('/memory-health', async (req, res) => res.json(await listIssues(req)));
+router.get('/memory-health/:id', async (req, res) => res.json(await getIssue(req)));
+router.post('/memory-health/scan', async (req, res) => res.json(await runScan(req)));
+router.post('/memory-health/:id', async (req, res, next) => {
+	const result = await resolveIssue(req);
+	if (req.get('X-Memory-Health-Fragment') !== '1') return res.json(result);
+	res.render('ajax/memory_health_issue', result, (err, html) => err ? next(err) : res.json({ ...result, html }));
 });
 
 // ---- Decisions ----
@@ -989,8 +1029,8 @@ router.get('/batch/count', async (req, res) => {
 	try {
 		const { type, project } = req.query;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'valid type required' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		const selectedAt = new Date();
 		const count = await BATCH_MODELS[type].countDocuments(batchFilter(req.host_id, project, selectedAt));
@@ -1005,8 +1045,8 @@ router.post('/batch/delete', async (req, res) => {
 	try {
 		const { type } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 
 		const deleteFn = { notes: noteService.deleteNote, memories: memoryService.deleteMemory, urls: urlService.deleteUrl, emails: emailIngestService.deleteEmail }[type];
@@ -1024,8 +1064,8 @@ router.post('/batch/move', async (req, res) => {
 	try {
 		const { type, project } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		if (!project) return res.status(400).json({ error: 'project required' });
 
@@ -1046,8 +1086,8 @@ router.post('/batch/copy', async (req, res) => {
 	try {
 		const { type, project } = req.body;
 		if (!type || !BATCH_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type' });
-		if (type === 'emails' && !(await getEmailFeatureAccess(req))) {
-			return res.status(403).json({ error: 'Email ingestion is available on the Pro plan' });
+		if (type === 'emails' && !getEmailFeatureAccess(req)) {
+			return res.status(403).json({ error: 'Email access required' });
 		}
 		if (!project) return res.status(400).json({ error: 'project required' });
 
@@ -1069,7 +1109,7 @@ router.post('/search/all', async (req, res) => {
 	try {
 		const query = req.body.query;
 		if (!query) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		// One batched multiSearch across collections instead of N serial calls.
 		const merged = await searchKnowledge(req.host_id, query, { perPage: 5, includeEmails: emailEnabled, includeDecisions: false });
@@ -1096,7 +1136,7 @@ router.post('/search/all', async (req, res) => {
 router.post('/resolve', async (req, res) => {
 	const ids = req.body.ids;
 	if (!ids?.length) return res.json({ items: [] });
-	const emailEnabled = await getEmailFeatureAccess(req);
+	const emailEnabled = getEmailFeatureAccess(req);
 
 	const [notes, memories, urls, emails] = await Promise.all([
 		Note.find({ _id: { $in: ids }, host_id: req.host_id }, 'title').lean(),
@@ -1182,7 +1222,7 @@ router.get('/graph', async (req, res) => {
 router.get('/counts', async (req, res) => {
 	res.setHeader('Cache-Control', 'no-store');
 	try {
-		const counts = await getProjectCounts(req.host_id, { includeEmails: await getEmailFeatureAccess(req) });
+		const counts = await getProjectCounts(req.host_id, { includeEmails: getEmailFeatureAccess(req) });
 		res.json(counts);
 	} catch (err) {
 		log.error({ err }, 'Counts error');
@@ -1233,11 +1273,7 @@ router.post('/reindex', requireRestrictedSettingsAccess, async (req, res) => {
 
 router.get('/settings/byo-ai', requireRestrictedSettingsAccess, requireByoAiAccess, async (req, res) => {
 	try {
-		const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
 		const settings = await byoAiService.getByoAiSettings(req.host_id);
-		// managed_ai controls turnkey provider access only. Stored tenant limits
-		// remain authoritative regardless of provider or plan.
-		settings.managed_ai = hasProFeatureAccess(req.billingUser, tenant?.plan || 'free', req.isHosted);
 		res.json({ settings });
 	} catch (err) {
 		log.error({ err }, 'BYO AI settings read error');
@@ -1375,7 +1411,7 @@ router.delete('/settings/white-label/assets/:kind', requireRestrictedSettingsAcc
 
 router.post(['/search/results', '/search/selection', '/search/actions', '/search/item'], async (req, res) => {
 	try {
-		const search = new SearchResults(req.host_id, { includeEmails: await getEmailFeatureAccess(req) });
+		const search = new SearchResults(req.host_id, { includeEmails: getEmailFeatureAccess(req) });
 		if (req.path === '/search/selection') return res.json({ items: await search.selection(req.body) });
 		let payload;
 		if (req.path === '/search/actions') payload = { outcomes: await search.apply(req.body, auditCtx(req)) };
@@ -1412,7 +1448,7 @@ router.post('/search/quick', async (req, res) => {
 		const query = String(req.body.query || '').trim();
 		const filters = SearchFilters.parse(req.body);
 		if (!query && !filters.tags.length && !filters.types) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 		if (filters.tags.length || filters.types) {
 			const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, per_page: 6 });
 			return res.json({ query, found: data.total, filters, results: data.items.slice(0, 12).map((item) => ({ ...item, label: item.type, subtitle: item.tags.join(', '), open_target: { kind: 'modal', type: item.type, id: item.id, project_id: item.project_id } })) });
@@ -1441,7 +1477,7 @@ router.post('/search/mcp', requireOAuthScopes('mcp:read'), async (req, res) => {
 	const type = req.body.type;
 	if (type !== undefined && !['notes', 'memory', 'urls', 'emails'].includes(type)) return res.status(400).json({ error: 'Invalid collection' });
 	const filters = SearchFilters.parse(req.body, { strictTypes: true, endpointType: type });
-	const includeEmails = (type === 'emails' || (!type && SearchFilters.includesType(filters, 'emails'))) && await getEmailFeatureAccess(req);
+	const includeEmails = (type === 'emails' || (!type && SearchFilters.includesType(filters, 'emails'))) && getEmailFeatureAccess(req);
 	if (type === 'emails' && !includeEmails) return res.status(403).json({ error: 'Email access required' });
 	return sendMcpSearch(req, res, { type, filters, includeEmails });
 });
@@ -1450,7 +1486,7 @@ router.post('/search/knowledge', requireOAuthScopes('mcp:read'), async (req, res
 	const filters = SearchFilters.parse(req.body);
 	const mcp = req.body.options?.mcp === true;
 	const canSearchEmail = !mcp || SearchFilters.includesType(filters, 'emails');
-	const emailEnabled = canSearchEmail && await getEmailFeatureAccess(req);
+	const emailEnabled = canSearchEmail && getEmailFeatureAccess(req);
 	if (mcp) return sendMcpSearch(req, res, { filters, includeEmails: emailEnabled });
 	if (filters.tags.length || filters.types || req.body.page) {
 		const data = await new SearchResults(req.host_id, { includeEmails: emailEnabled }).list({ ...filters, page: req.body.page, per_page: req.body.per_page });
@@ -1467,8 +1503,7 @@ router.post('/search/knowledge', requireOAuthScopes('mcp:read'), async (req, res
 
 // ---- AI Chat ----
 
-// Stored daily tenant cap. It applies to every hosted plan/provider; self-hosted
-// and zero-limit tenants are unlimited. MCP chat proxies here and is covered.
+// MCP chat proxies here and shares the workspace quota with web and mobile.
 const aiDailyLimiter = createAiDailyLimiter();
 
 function responseSignal(res) {
@@ -1483,7 +1518,7 @@ router.post('/chat', aiDailyLimiter, async (req, res) => {
 	try {
 		const { query, conversation_id, project_id, context_results } = req.body;
 		if (!query) return res.status(400).json({ error: 'query required' });
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		const result = await processChat({
 			signal,
@@ -1539,7 +1574,7 @@ router.post('/chat/stream', aiDailyLimiter, async (req, res) => {
 			sendSSE('error', { error: 'query required' });
 			return res.end();
 		}
-		const emailEnabled = await getEmailFeatureAccess(req);
+		const emailEnabled = getEmailFeatureAccess(req);
 
 		const { stream, answer, metadata } = await processChatStream({
 			signal,
@@ -1627,7 +1662,7 @@ router.post('/chat/search', aiDailyLimiter, async (req, res) => {
 	if (!query) return res.status(400).json({ error: 'query required' });
 	const signal = responseSignal(res);
 	try {
-		const includeEmails = await getEmailFeatureAccess(req);
+		const includeEmails = getEmailFeatureAccess(req);
 		const answer = await aiChatSearch(req.host_id, query, { stream: Boolean(stream), includeEmails, signal });
 		if (!stream) return res.json({ answer });
 
@@ -1773,8 +1808,8 @@ router.post('/account/switch', async (req, res) => {
 
 router.get('/team/members', requireTeamManager, async (req, res) => {
 	try {
-		const members = await teamService.listTeamMembers(req.host_id);
-		res.json({ members });
+		const [members, limit] = await Promise.all([teamService.listTeamMembers(req.host_id), reachedMemberLimit(req)]);
+		res.json({ members, can_add_member: !limit });
 	} catch (err) {
 		log.error({ err }, 'List team members error');
 		res.status(500).json({ error: 'Failed to list team members' });
@@ -1947,6 +1982,7 @@ router.get('/tokens', async (req, res) => {
 		const tokens = (user.access_tokens || []).map((t) => ({
 			_id: t._id,
 			name: t.name,
+			scope: t.scope,
 			created_at: t.created_at,
 		}));
 		res.json({ tokens });
@@ -1958,18 +1994,22 @@ router.get('/tokens', async (req, res) => {
 
 router.post('/tokens', async (req, res) => {
 	try {
-		const { name } = req.body;
-		if (!name?.trim()) return res.status(400).json({ error: 'Token name required' });
+		const { name, scope } = req.body;
+		if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Token name required' });
+		if (scope !== undefined) {
+			if (scope !== 'knowledge:read') return res.status(400).json({ error: 'Unknown token scope' });
+			if (!await hasScopedTokenAccess(req)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.' });
+		}
 
 		const user = await queryForSave(User.findById(req.userId));
 		if (!user) return res.status(404).json({ error: 'User not found' });
 
 		const token = crypto.randomBytes(32).toString('hex');
-		user.access_tokens.push({ token_hash: crypto.createHash('sha256').update(token).digest('hex'), name: name.trim() });
+		user.access_tokens.push({ token_hash: crypto.createHash('sha256').update(token).digest('hex'), name: name.trim(), ...(scope && { scope, host_id: req.host_id }) });
 		await user.save();
 
 		const entry = user.access_tokens[user.access_tokens.length - 1];
-		res.status(201).json({ token, _id: entry._id, name: entry.name, created_at: entry.created_at });
+		res.status(201).json({ token, _id: entry._id, name: entry.name, scope: entry.scope, created_at: entry.created_at });
 	} catch (err) {
 		log.error({ err }, 'Create token error');
 		res.status(500).json({ error: 'Failed to create token' });

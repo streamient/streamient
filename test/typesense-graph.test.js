@@ -1,8 +1,10 @@
+import { noPendingTrash } from './helpers/no-health.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCollectionName, searchGraphSimilarity } from '../modules/typesense.js';
 
-test('graph similarity uses bounded grouped searches and preserves individual failures', async () => {
+test('graph similarity uses bounded grouped searches and preserves individual failures', async (t) => {
+	noPendingTrash(t);
 	const requests = [];
 	const nodes = Array.from({ length: 25 }, (_, index) => ({
 		type: index % 2 ? 'notes' : 'memory',

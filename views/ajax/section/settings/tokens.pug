@@ -14,6 +14,12 @@
 				.card.mb-4
 					.card-body
 						h5.card-title Create New Token
+						if scoped_tokens_enabled
+							.mb-3
+								label.form-label(for="token-scope") Access
+								select.form-select.form-select-sm#token-scope
+									option(value="") Standard access
+									option(value="knowledge:read") Read knowledge in this workspace only
 						label.form-label(for="token-name") Token name
 						.input-group
 							input.form-control.form-control-sm#token-name(type="text" autocomplete="off")

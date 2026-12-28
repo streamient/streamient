@@ -1,0 +1,82 @@
+template#conversation-dialog
+	.modal.conversation-import.rr-block(tabindex="-1" aria-labelledby="conversation-heading" data-managani-ignore data-private)
+		.modal-dialog.modal-lg.modal-dialog-centered.modal-dialog-scrollable.modal-fullscreen-sm-down
+			.modal-content
+				.modal-header
+					h2.modal-title#conversation-heading Import AI conversation
+					button.btn-close(type="button" data-bs-dismiss="modal" aria-label="Close")
+				.modal-body
+					.d-flex.flex-wrap.gap-2.align-items-center.mb-3
+						span.fw-bold= active_tenant.name
+						span.text-muted /
+						label.visually-hidden(for="ci-project") Destination project
+						select.form-select.form-select-sm.w-auto.mw-100#ci-project
+							option(value="") Choose a project
+							each project in projects
+								option(value=project._id)= project.name
+					.small.text-muted.mb-3= 'Visible to workspace members. Imported by ' + user.name + '.'
+					#ci-choose
+						label.form-label(for="ci-files") Choose your files
+						input.form-control.form-control-sm.mb-3#ci-files(type="file" accept=".json,.jsonl" multiple disabled)
+						p.small.text-muted Unzip your ChatGPT export on this device. Select conversations.json or all numbered parts together. For Codex, choose one session JSONL file.
+						p.small Only the excerpts you confirm leave this device.
+						#ci-list(hidden)
+							label.form-label(for="ci-search") Find a conversation by title or text
+							input.form-control.form-control-sm.mb-3#ci-search(type="search" autocomplete="off")
+							.list-group#ci-chats
+							button.btn.btn-sm.mt-2#ci-more-chats(type="button" hidden) Show more conversations
+					#ci-select(hidden)
+						h3.mb-1#ci-title
+						p.text-muted.small#ci-branch
+						p Highlight text in a message or add the whole message. You can redact it before saving.
+						#ci-turns
+						button.btn.btn-sm#ci-more(type="button") Show more messages
+					#ci-review(hidden)
+						h3#ci-review-heading Review excerpts
+						p.small These notes record what was said. Saving them gives no approval to act.
+						#ci-drafts
+					#ci-receipt(hidden)
+						h3#ci-counts(aria-live="polite")
+						#ci-results
+						button.btn.btn-sm.btn-outline-danger#ci-remove(type="button") Remove this import
+					.mt-3.small.text-muted#ci-status(role="status")
+				.modal-footer.d-flex.justify-content-between.gap-2
+					button.btn.btn-sm#ci-back(type="button") Cancel
+					button.btn.btn-sm.btn-primary#ci-next(type="button" hidden) Review excerpts
+		template#ci-chat
+			button.list-group-item.list-group-item-action.text-start.text-break(type="button")
+				.d-block.fw-bold
+				.small.text-muted
+		template#ci-turn
+			.mb-3.border.rounded.p-3
+				.d-flex.align-items-center.justify-content-between.flex-wrap.gap-2.mb-2
+					span.fw-bold.text-break
+					button.btn.btn-sm(type="button") Add excerpt
+				textarea.form-control.form-control-sm(readonly rows="3" spellcheck="false")
+				.small.text-warning.mt-1(hidden) Check for sensitive or personal information.
+		template#ci-draft
+			.mb-3.border.rounded.p-3
+				.d-flex.align-items-center.justify-content-between.flex-wrap.gap-2.mb-3
+					span.fw-bold.text-break
+					button.btn.btn-sm(type="button") Remove
+				.ci-privacy.small.text-muted.mb-2(hidden) Sensitive speaker name omitted.
+				details.mb-2
+					summary Original selection on this device
+					.text-break.ci-quote.mt-2
+				label.form-label.d-flex.align-items-center.gap-3
+					span Label
+					select.form-select.form-select-sm
+						option(value="reference") Reference
+						option(value="decision") Decision candidate
+						option(value="task") Open task
+				label.form-label.d-block.mb-0
+					span Text to save
+					textarea.form-control.form-control-sm.mt-1(rows="2" maxlength="8000" spellcheck="false" autocomplete="off")
+				.small.text-warning.mt-2(hidden) Possible secret or personal data. Redact it before saving.
+		template#ci-result
+			.border.rounded.p-3.mb-3.text-break
+				.fw-bold
+				.ci-quote.my-2
+				.small.text-muted
+				a.d-inline-block.mt-1(target="_blank" rel="noopener" hidden) Open source note
+				button.btn.btn-sm.mt-2(type="button" hidden) Save as evidence only

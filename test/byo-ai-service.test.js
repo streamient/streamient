@@ -116,6 +116,17 @@ describe('BYO AI service', () => {
 		assert.equal(settings.global.gemini_api_key.configured, false);
 	});
 
+	it('never gives a lifetime workspace managed credentials, even after key removal', async () => {
+		tenant.lifetime_state = 'active';
+		const resolve = () => resolveLlmKeyContext({ hostId: tenant.host_id });
+		assert.equal((await getByoAiSettings(tenant.host_id)).managed_ai, false);
+		await assert.rejects(resolve, { code: 'NO_AI_API_KEY' });
+		await updateByoAiSettings(tenant.host_id, { global: { gemini_api_key: 'custom' } });
+		assert.deepEqual((await resolve()).keys, { google: 'custom', openai: '' });
+		await updateByoAiSettings(tenant.host_id, { global: { gemini_api_key: null } });
+		await assert.rejects(resolve, { code: 'NO_AI_API_KEY' });
+	});
+
 	it('prefers stored tenant keys (byok mode) over environment keys', async () => {
 		await updateByoAiSettings('host-1', {
 			global: {

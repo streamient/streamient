@@ -7,16 +7,21 @@ description: "Create and manage a Streamient Cloud account with email/password o
 
 ## Signup, invites, and login
 
-Create your Streamient Cloud account at [app.streamient.com](https://app.streamient.com). You can sign up with:
+[Sign up for Streamient Cloud](https://app.streamient.com/signup) with your name and email address. You can use your Free workspace right away. No credit card is required.
 
-- **Email & Password** — Standard registration
-- **Magic Link** — Passwordless login via email
+If you [choose Pro or Team](./billing#choose-a-plan-at-signup) when you sign up, confirm your email to start your seven-day trial. You can confirm on another device. If you subscribe later, your chosen billing interval appears in **Settings > Subscription**.
 
-Open the confirmation link in your email and confirm your account. If a new signup attempt fails to send the email, you can still use your previous link until it expires. After confirmation, you can create projects, store knowledge, and connect AI tools.
+To stay on Free before you confirm, submit the [Free signup form](https://app.streamient.com/signup) again with the same email in the browser where you signed up. Your original confirmation link still works.
 
-On Streamient Cloud, new accounts start with a 7-day free trial after email confirmation. No credit card is required to start the trial.
+**Confirm your email within 24 hours.** Open the link in your email and confirm the address. Until you do, the workspace shows your deadline. Select **Resend email** if needed. You can request a message once a minute. The deadline stays the same.
 
-Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
+You can confirm in another tab and return to your draft. You can save it even if your subscription details are still loading. If you confirm on a different device, leave the draft open. Sign in with a magic link in a new tab of the original browser, then return to your draft and save it.
+
+Confirm your address before inviting teammates, managing security, connecting apps or changing your subscription. If time runs out, Streamient deactivates your login and keeps your workspace data. Request a magic link on the sign-in page to confirm your address and regain access.
+
+When you return to the original tab after confirmation, the project creation control and trial indicator update for your workspace. If **Settings > Subscription** is open or still loading when you confirm, the available plans update automatically. If they fail to load, select **Retry loading subscription**. The workspace owner can start a [7-day Pro or Team trial](./billing) without a card.
+
+Account owners and admins can add teammates directly from **Settings > My Team** when the workspace has room. The owner occupies one member seat. See [Cloud plan limits](./billing).
 
 If the mail server rejects a replacement password reset or email confirmation message, your previous link stays valid until you use it or it expires.
 

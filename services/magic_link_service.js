@@ -8,12 +8,12 @@ const log = createLogger('magic-link');
 export async function sendMagicLink(email, baseUrl = null, options = {}) {
 	let userId = options.userId || null;
 	if (!userId) {
-		const user = await User.findOne({ email, is_active: true }).select('_id');
+		const user = await User.findOne({ email, $or: [{ is_active: true }, { verification_deactivated: true, is_verified: false, verification_expires_at: { $lte: new Date() } }] }).select('_id');
 		if (!user) return false; // silent fail to prevent enumeration
 		userId = user._id;
 	}
 
-	const generateLink = options.generateLink || ((id) => MagicLink.generate(id));
+	const generateLink = options.generateLink || ((id) => MagicLink.generate(id, { email: email.trim().toLowerCase() }));
 	const sendEmail = options.sendEmail || sendMagicLinkEmail;
 	const link = await generateLink(userId);
 	try {
@@ -40,7 +40,9 @@ export async function verifyMagicLink(token) {
 	if (!link) return null;
 
 	const user = await User.findById(link.user);
-	if (!user || !user.is_active) return null;
+	if (!user || (link.email && link.email !== user.email)) return null;
+	const expiredSignup = user.verification_deactivated && !user.is_verified && user.verification_expires_at && user.verification_expires_at <= new Date();
+	if (!user.is_active && !expiredSignup) return null;
 
 	return user;
 }

@@ -13,7 +13,7 @@ import { connectDB } from './db.js';
 import { setupSocketIO } from './modules/socket.js';
 import { initTypesense } from './modules/typesense.js';
 import { initCache } from './modules/cache.js';
-import { resolveTenant, backfillStarterPlan, backfillTenantLimits } from './modules/tenancy.js';
+import { resolveTenant, backfillStarterPlan, backfillTenantLimits, migrateFreeUserLimit, migrateUnlimitedPlan } from './modules/tenancy.js';
 import { resolveRequestHosted } from './config.js';
 import { installIconLocals } from './modules/icons.js';
 import managani from './modules/managani.js';
@@ -31,7 +31,7 @@ import { createLogger, getPinoMiddleware } from './modules/logger.js';
 import authRoutes from './routes/auth.js';
 import oauthRoutes from './routes/oauth.js';
 import apiRoutes from './routes/api.js';
-import webRoutes from './routes/web.js';
+import webRoutes, { signupSession } from './routes/web.js';
 import adminRoutes from './routes/admin.js';
 import billingRoutes, { billingWebhook } from './routes/billing.js';
 import healthRoutes from './routes/health.js';
@@ -137,6 +137,12 @@ app.use((req, res, next) => {
 
 // Stripe verifies the exact request bytes. Let Express match the endpoint before parsing JSON.
 app.use(billingWebhook);
+const excerptJson = express.json({ limit: '384kb' });
+app.post(['/api/v1/notes/conversation-import', '/api/v1/notes/conversation-import/remove'], (req, res, next) => {
+	if (!req.is('application/json')) return res.status(415).json({ error: 'Send confirmed excerpts as JSON.' });
+	// Parser errors can contain the submitted text. Keep them out of error logs.
+	excerptJson(req, res, err => err ? res.status(err.status || 400).json({ error: 'Invalid or oversized excerpt request.' }) : next());
+});
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
@@ -227,6 +233,15 @@ app.use((req, res, next) => {
 
 app.use(resolveTenant);
 
+// Some account and OAuth endpoints use the session directly, before requireAuth.
+app.use(['/oauth/authorize', '/reset-password', '/passkey/register', '/2fa/setup', '/2fa/confirm', '/profile/email-confirm',
+	'/api/v1/account', '/api/v1/team', '/api/v1/profile', '/api/v1/oauth', '/api/v1/tokens', '/api/v1/2fa', '/api/v1/passkeys',
+	'/api/v1/sessions', '/api/v1/settings', '/api/v1/export', '/api/v1/mobile', '/api/v1/obsidian', '/api/v1/git-repos', '/api/v1/projects/:id/git-repos'], (req, res, next) => {
+	if (!req.session.signupExpiresAt) return next();
+	if (req.baseUrl.toLowerCase() === '/oauth/authorize') return res.redirect('/dashboard');
+	return res.status(403).json({ code: 'confirmation_required', error: 'Confirm your email address before using this feature.' });
+});
+
 app.use((req, res, next) => {
 	if (hasStreamientDemoSessionEntry(req)) req.managaniSkip = true;
 	next();
@@ -268,6 +283,7 @@ app.get('/api/v1/screenshots/:filename', (req, res) => {
 });
 
 app.use('/', authRoutes);
+app.get('/api/v1/signup/session', signupSession);
 app.use('/', billingRoutes);
 app.use('/admin', adminRoutes);
 // Usage limiters run after auth so each verified user or token owner gets its own bucket.
@@ -293,6 +309,10 @@ async function start() {
 	await backfillGitSyncMode();
 	await backfillTypesenseTrashFields();
 	await backfillStarterPlan();
+	if (SERVER_MODE === 'app' && config.isHosted) {
+		await migrateFreeUserLimit();
+		await migrateUnlimitedPlan();
+	}
 	await backfillTenantLimits();
 	if (SERVER_MODE === 'app') await backfillProductUpdatesSeenAt();
 	await initCache();

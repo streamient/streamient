@@ -194,8 +194,8 @@ describe('White-label API', () => {
 		}
 	});
 
-	it('lets Pro account admins save a normalized custom domain without Cloudflare config', async () => {
-		tenant.plan = 'pro';
+	it('lets Team account admins save a normalized custom domain without Cloudflare config', async () => {
+		tenant.plan = 'team';
 		const server = await createServer();
 		try {
 			const response = await request(server, 'PUT', '/settings/white-label', {

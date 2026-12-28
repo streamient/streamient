@@ -1,0 +1,13 @@
+if user && user.verification_expires_at
+	- const confirmBy = new Date(user.verification_expires_at)
+	#signup-verification.alert.alert-warning.d-flex.flex-wrap.align-items-center.justify-content-between.gap-2.rounded-0.mb-0.py-2(role="status")
+		span#signup-confirm-pending
+			if signupDeliveryFailed
+				strong.me-1#signup-delivery-failed We couldn't confirm email delivery.
+			span= 'Confirm ' + user.email + ' by '
+			time(datetime=confirmBy.toISOString())= confirmBy.toUTCString()
+			span  to keep access.
+		button#resend-verification.btn.btn-sm.btn-warning(type="button") Resend email
+		span#signup-confirm-expired(hidden)
+			span Keep this tab open to preserve your draft.
+			a.alert-link.ms-1(href="/login?confirmation=required" target="_blank" rel="noopener") Sign in with a magic link in another tab.

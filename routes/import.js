@@ -4,11 +4,9 @@ import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { Project } from '../model/project.js';
 import { Tenant } from '../modules/tenancy.js';
-import { getBillingUserForHost, hasProFeatureAccess } from '../services/subscription_access_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
 
 const router = Router();
-const is_hosted = config.isHosted;
 
 function parseJsonBody(req) {
 	if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
@@ -142,15 +140,6 @@ function findForwardRecipient(payload, email) {
 	return { error: 'Forwarded email recipient must use EMAIL_FORWARD_DOMAIN' };
 }
 
-async function emailForwardingEnabled(host_id) {
-	if (!is_hosted) return true;
-	const [tenant, billingUser] = await Promise.all([
-		Tenant.findOne({ host_id }).select('plan').lean(),
-		getBillingUserForHost(host_id),
-	]);
-	return hasProFeatureAccess(billingUser, tenant?.plan || 'free', is_hosted);
-}
-
 router.post('/email', raw({ type: () => true, limit: '25mb' }), async (req, res) => {
 	let payload;
 	try {
@@ -185,7 +174,7 @@ router.post('/email', raw({ type: () => true, limit: '25mb' }), async (req, res)
 		return res.json({ accepted: false });
 	}
 
-	if (!(await emailForwardingEnabled(project.host_id))) {
+	if (!(await Tenant.exists({ host_id: project.host_id, is_active: true, 'deletion.requested_at': null }))) {
 		return res.json({ accepted: false });
 	}
 

@@ -76,9 +76,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
 	const editForm = document.getElementById('edit-account-form');
 	if (editForm) {
+		const planInput = document.getElementById('plan');
+		const projectInput = document.getElementById('limit-projects');
+		const memberInput = document.getElementById('limit-users');
+		const aiInput = document.getElementById('limit-ai-workflows');
+		const lifetimeLock = document.getElementById('account-lifetime-lock');
+		let savedLimit = aiInput.valueAsNumber;
 		editForm.addEventListener('submit', async (event) => {
 			event.preventDefault();
 			const id = document.getElementById('account-id').value;
+			const plan = planInput.value;
+			const limit = aiInput.valueAsNumber;
 			const submit = editForm.querySelector('[type="submit"]');
 			submit.disabled = true;
 			try {
@@ -90,13 +98,26 @@ document.addEventListener('DOMContentLoaded', () => {
 						owner_name: document.getElementById('owner-name').value.trim(),
 						owner_email: document.getElementById('owner-email').value.trim(),
 						is_active: document.getElementById('is-active').checked,
-						plan: document.getElementById('plan').value,
-						limit_projects: Number(document.getElementById('limit-projects').value),
-						limit_users: Number(document.getElementById('limit-users').value),
-						limit_ai_workflows_per_day: Number(document.getElementById('limit-ai-workflows').value),
+						...(!planInput.disabled && {
+							plan,
+							limit_projects: projectInput.valueAsNumber,
+							limit_users: memberInput.valueAsNumber,
+							limit_ai_workflows_per_day: limit === savedLimit ? undefined : limit,
+						}),
 					}),
 				});
-				await parseResponse(response);
+				const { account } = await parseResponse(response);
+				planInput.value = account.plan;
+				projectInput.value = account.limit_projects;
+				memberInput.value = account.limit_users;
+				aiInput.value = account.limit_ai_workflows_per_day;
+				savedLimit = aiInput.valueAsNumber;
+				const locked = Boolean(account.lifetime_state);
+				for (const input of [planInput, projectInput, memberInput, aiInput]) input.disabled = locked;
+				lifetimeLock.hidden = !locked;
+				lifetimeLock.textContent = locked ? 'Lifetime billing (' + account.lifetime_state + ') controls this plan and its limits.' : '';
+				document.getElementById('account-plan-help').hidden = locked;
+				document.getElementById('account-limit-help').hidden = locked;
 				await showToast('Account updated');
 			} catch (err) {
 				console.error('Update account error:', err);

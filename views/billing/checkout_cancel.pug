@@ -14,9 +14,6 @@ block body
 						h3.mb-3= title || 'Checkout'
 						p.text-muted.mb-4= message || 'Something went wrong.'
 						.d-flex.justify-content-center.gap-3
-							a.btn.btn-primary(href="/billing/checkout")
-								!= icon('sync', 'me-2')
-								| Try Again
-							a.btn.btn-outline-secondary(href="/login")
-								!= icon('signIn', 'me-2')
-								| Log In
+							if retry_url && retry_url !== '/settings/subscription'
+								a.btn.btn-outline-primary.btn-sm(href=retry_url) Try again
+							a.btn.btn-outline-secondary.btn-sm(href="/settings/subscription") Back to subscription settings

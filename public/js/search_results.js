@@ -275,6 +275,10 @@
 	window.__sections.search = {
 		async open(input) {
 			if (busy) return;
+			if (pending) {
+				pending = input;
+				return;
+			}
 			pending = input;
 			if (await navigateTo('/search') === false) pending = null;
 		},

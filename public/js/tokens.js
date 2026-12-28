@@ -15,7 +15,8 @@
 		if (!name) return showError('Enter a token name');
 
 		try {
-			const data = await api('POST', '/tokens', { name });
+			const scope = document.getElementById('token-scope')?.value || undefined;
+			const data = await api('POST', '/tokens', { name, scope });
 			nameInput.value = '';
 
 			tokensList.insertBefore(renderNewTokenAlert(data), tokensList.firstChild);
@@ -115,7 +116,7 @@
 		var createdEl = rowEl.querySelector('.token-row-created');
 		var deleteBtn = rowEl.querySelector('.delete-token');
 
-		nameEl.textContent = token.name;
+		nameEl.textContent = token.scope === 'knowledge:read' ? token.name + ' (read only)' : token.name;
 		createdEl.textContent = `Created ${window.StreamientDateFormat?.formatLocale(token.created_at) || ''}`;
 		deleteBtn.dataset.id = token._id;
 

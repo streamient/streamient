@@ -24,7 +24,7 @@ script.
 				} else if (managed) {
 					el.textContent = 'Using managed AI';
 				} else {
-					el.textContent = 'No key set — required to use AI';
+					el.textContent = 'No custom key set';
 				}
 				el.classList.toggle('text-success', configured);
 				el.classList.toggle('text-warning', !configured && !managed);

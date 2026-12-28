@@ -75,6 +75,18 @@ describe('Streamient CLI application', () => {
 		}
 	});
 
+	it('calls optional project activity through the generic command', async () => {
+		const name = 'read_project_activity';
+		const tool = { name, annotations: { readOnlyHint: true, destructiveHint: false }, inputSchema: { type: 'object', properties: { project_id: { type: 'string' }, cursor: { type: 'string' } }, required: ['project_id'] } };
+		const project_id = '507f1f77bcf86cd799439011';
+		const cursor = 'opaque+cursor';
+		const data = { project_id, events: [{ id: 'checkpoint-1', type: 'checkpoint' }], next_cursor: null };
+		const { application, client, stdout } = harness({ tools: [tool], result: { structuredContent: { data } } });
+		assert.equal(await application.run(['tools', 'call', name, '--project-id', project_id, '--cursor', cursor]), EXIT_CODES.SUCCESS);
+		assert.deepEqual(client.calls, [{ name, args: { project_id, cursor } }]);
+		assert.deepEqual(JSON.parse(stdout.value), data);
+	});
+
 	it('prints the complete search cursor below the table', async () => {
 		const cursor = 'opaque_'.repeat(20) + 'ab';
 		const data = { notes: { hits: [] }, next_cursor: cursor };

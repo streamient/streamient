@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import { EventEmitter } from 'node:events';
 import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
@@ -25,6 +26,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 	});
 	const calls = [];
 	const names = types.map((key) => buildCollectionName(key, host));
+	noHealth(t);
 	t.mock.method(accountWork, 'acquire', async () => async ({ indexChanged } = {}) => {
 		if (indexChanged) revision = 'published';
 	});
@@ -112,9 +114,9 @@ test('tag-only returns indexed evidence, keyword mode uses highlights, type and 
 	assert.equal((await request('/emails/search', { query: 'specific' }, bridge)).code, 'insufficient_scope');
 	t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => ({ plan: 'free' }) }) }));
 	const authorized = { ...bridge, oauthScopes: 'mcp:read mcp:email' };
-	assert.deepEqual((await request('/search/knowledge', { types: ['emails'] }, { ...authorized, isHosted: true })).results, {});
+	assert.ok((await request('/search/knowledge', { types: ['emails'] }, { ...authorized, isHosted: true })).results.emails.found > 0);
 	await assert.rejects(request('/notes/search', { types: ['emails'] }), { status: 400 });
-	assert.equal(calls.length, 2);
+	assert.equal(calls.length, 3);
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 1, grouped_hits: [{ hits: [{ document: { id: 'mail', text_content: 'unrelated' }, highlight: { attachment_text_content: { snippet: 'a <mark>keyword</mark> hit' } } }] }] }] }));
 	const { results } = await request('/emails/search', { query: 'keyword', mode: 'keyword' }, authorized);
 	assert.equal(results.hits[0].document.excerpt, 'a keyword hit');
@@ -329,6 +331,19 @@ test('search preserves complete URLs and omits oversized addresses before sendin
 	perform.mock.mockImplementationOnce(async () => ({ results: [{ found: 2, hits }] }));
 	const { urls } = await searchMcp('url-size', { query: 'example', types: ['urls'] });
 	assert.deepEqual(urls.hits.map((hit) => hit.document), [{ id: 'url0', url }, { id: 'url1', metadata_truncated: true }]);
+});
+
+test('only semantic notes expand a question about a rationale and unfinished work', async t => {
+	const { calls } = fixture(t, 'combined');
+	const query = 'Why did the schedule change and what is still pending?';
+	const search = (query, mode) => searchMcp('combined', { query, mode, project_id: project, types: ['notes', 'memory'] });
+	await search(query, 'semantic');
+	assert.match(calls[0][0].q, /decision candidate open task/);
+	assert.equal(calls[0][1].q, query);
+	await search(query, 'keyword');
+	assert.ok(calls[1].every(request => request.q === query));
+	await search('Why did the schedule change?', 'semantic');
+	assert.ok(calls[2].every(request => request.q === 'Why did the schedule change?'));
 });
 
 test('a restricted knowledge search sets up and queries only its selected collection', async (t) => {

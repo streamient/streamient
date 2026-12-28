@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import config from '../config.js';
+import { getSetting, setSetting } from '../services/system_settings_service.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { TenantMember } from '../model/tenant_member.js';
-import { TENANT_PLANS, normalizeTenantLimits, resolvePlanTenantLimits } from './tenant_limits.js';
+import { LEGACY_FIVE_MEMBER_FREE_LIMITS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, normalizeTenantLimits, planTransitionUpdate, resolvePlanTenantLimits } from './tenant_limits.js';
 
 const whiteLabelAssetSchema = new mongoose.Schema(
 	{
@@ -28,6 +30,11 @@ const tenantSchema = new mongoose.Schema(
 		index_revision: { type: String, select: false },
 		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
+		lifetime_order: { type: String, select: false },
+		lifetime_state: String,
+		health_paid_since: { type: Date, select: false },
+		health_initial_done: { type: Boolean, select: false },
+		billing_free_limits: { type: mongoose.Schema.Types.Mixed, select: false },
 		limit_projects: {
 			type: Number,
 			default: function () {
@@ -44,6 +51,9 @@ const tenantSchema = new mongoose.Schema(
 			min: 0,
 			validate: Number.isSafeInteger,
 		},
+		project_limit_override: Boolean,
+		user_limit_override: Boolean,
+		ai_limit_override: Boolean,
 		limit_ai_workflows_per_day: {
 			type: Number,
 			default: function () {
@@ -95,6 +105,8 @@ tenantSchema.index(
 		},
 	},
 );
+
+tenantSchema.index({ plan: 1, is_active: 1, health_initial_done: 1, _id: 1 });
 
 export const Tenant = mongoose.model('Tenant', tenantSchema);
 
@@ -160,15 +172,38 @@ export async function backfillTenantLimits() {
 			? { $or: [{ plan: 'free' }, { plan: { $exists: false } }] }
 			: { plan };
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits(plan))) {
+			const defaults = { [field]: value };
+			if (plan === 'free' && field === 'limit_users' && config.isHosted) defaults.user_limit_override = false;
 			const result = await Tenant.updateMany(
 				{ ...planFilter, [field]: { $exists: false } },
-				{ $set: { [field]: value } },
+				{ $set: defaults },
 				{ timestamps: false },
 			);
 			migrated += result?.modifiedCount || 0;
 		}
 	}
 	return { migrated };
+}
+
+export async function migrateFreeUserLimit() {
+	const key = 'billing.unlimited_free_users_v1';
+	if (await getSetting(key)) return;
+	const oldDefaults = LEGACY_FIVE_MEMBER_FREE_LIMITS;
+	await Tenant.updateMany({ plan: 'free', ...oldDefaults, user_limit_override: { $ne: true }, 'billing_free_limits.limit_users': { $ne: 5 } }, { $set: { limit_users: 0 } }, { timestamps: false });
+	// Older upgrades changed only the plan, so the full Free tuple could survive payment.
+	const noOverrides = Object.fromEntries(Object.values(TENANT_LIMIT_OVERRIDES).map(flag => [flag, { $ne: true }]));
+	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, ...noOverrides, billing_free_limits: null }, { $set: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 } }, { timestamps: false });
+	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
+}
+
+// Before three-tier billing, the stored 'pro' plan meant Unlimited.
+export async function migrateUnlimitedPlan() {
+	const key = 'billing.unlimited_to_team_v1';
+	if (await getSetting(key)) return;
+	await Tenant.updateMany({ plan: 'pro' }, planTransitionUpdate('team', { fromUnlimited: true }), { timestamps: false, updatePipeline: true });
+	const free = resolvePlanTenantLimits('free');
+	await Tenant.updateMany({ plan: 'free', limit_ai_workflows_per_day: { $exists: true, $ne: free.limit_ai_workflows_per_day } }, { $set: { ai_limit_override: true } }, { timestamps: false });
+	await setSetting(key, true, 'backfill', 'Moved legacy Unlimited workspaces to Team');
 }
 
 function mapAccessibleTenant(user, membership) {
@@ -229,8 +264,10 @@ export async function ensureOwnerMembershipForUser(userOrId) {
 	} finally { await release(); }
 }
 
-export async function listAccessibleTenantsForUser(userId) {
-	const user = await leanTenantQuery(User.findOneAndUpdate({ _id: userId, is_active: { $ne: false } }, { $set: { is_active: true } }, { timestamps: false, returnDocument: 'after' }).select('tenant host_id is_active'));
+export async function listAccessibleTenantsForUser(userId, signupExpiresAt = null) {
+	// Provisional sessions and socket tokens must stop working on confirmation, even before expiry.
+	if (signupExpiresAt && signupExpiresAt <= Date.now()) return [];
+	const user = await leanTenantQuery(User.findOneAndUpdate({ _id: userId, is_active: { $ne: false }, verification_expires_at: signupExpiresAt ? new Date(signupExpiresAt) : null }, { $set: { is_active: true } }, { timestamps: false, returnDocument: 'after' }).select('tenant host_id is_active'));
 	if (!user || user.is_active === false) return [];
 
 	if (user.tenant && user.host_id) {
@@ -249,8 +286,8 @@ export async function listAccessibleTenantsForUser(userId) {
 		});
 }
 
-export async function resolveActiveTenantContext(userId, preferredTenantId = null, preferredHostId = null) {
-	const accessibleTenants = await listAccessibleTenantsForUser(userId);
+export async function resolveActiveTenantContext(userId, preferredTenantId = null, preferredHostId = null, signupExpiresAt = null) {
+	const accessibleTenants = await listAccessibleTenantsForUser(userId, signupExpiresAt);
 	const activeTenant = pickActiveTenantContext(accessibleTenants, preferredTenantId, preferredHostId);
 
 	if (!activeTenant) {
@@ -285,7 +322,7 @@ export function applyTenantContextToSession(session, activeTenant) {
 }
 
 export async function initializeSessionTenant(session, userId, preferredTenantId = null, preferredHostId = null) {
-	const context = await resolveActiveTenantContext(userId, preferredTenantId, preferredHostId);
+	const context = await resolveActiveTenantContext(userId, preferredTenantId, preferredHostId, session?.signupExpiresAt);
 	applyTenantContextToSession(session, context.activeTenant);
 	return context;
 }
@@ -304,8 +341,10 @@ export function resolveTenant(req, res, next) {
 }
 
 export async function createTenant(userId, name, data = {}, options = {}) {
+	const isHosted = options.isHosted ?? config.isHosted;
 	const plan = TENANT_PLANS.includes(data.plan) ? data.plan : 'free';
-	const limits = normalizeTenantLimits(data, resolvePlanTenantLimits(plan));
+	const defaults = resolvePlanTenantLimits(plan, isHosted);
+	const limits = normalizeTenantLimits(data, defaults);
 	const host_id = new mongoose.Types.ObjectId().toString();
 	const payload = {
 		host_id,
@@ -313,6 +352,9 @@ export async function createTenant(userId, name, data = {}, options = {}) {
 		owner: userId,
 		plan,
 		...limits,
+		...(data.ai_limit_override && { ai_limit_override: true }),
+		...(isHosted && limits.limit_projects !== defaults.limit_projects && { project_limit_override: true }),
+		...(isHosted && { user_limit_override: limits.limit_users !== defaults.limit_users }),
 	};
 	if (!options.session) return Tenant.create(payload);
 	const [tenant] = await Tenant.create([payload], { session: options.session });

@@ -270,6 +270,33 @@ describe('Project settings API', () => {
 			assert.equal(response.status, 200);
 			const { features } = await response.json();
 			assert.equal(Object.hasOwn(features, 'task_checkpoints'), false);
+			assert.equal(Object.hasOwn(features, 'project_activity'), false);
+			const activity = await request(server, 'GET', '/projects/507f1f77bcf86cd799439014/activity', undefined, { authorization: `Bearer ${token}` });
+			assert.equal(activity.status, 403);
+			assert.equal((await activity.json()).code, 'activity_forbidden');
+		} finally {
+			await new Promise(resolve => server.close(resolve));
+		}
+	});
+
+	it('limits activity to stored Pro and Team plans, even when a Free workspace starts a trial', async () => {
+		const server = await createServer();
+		try {
+			memberRole = 'member';
+			const path = '/projects/507f1f77bcf86cd799439014/activity';
+			for (const plan of ['pro', 'team']) {
+				tenant.plan = plan;
+				assert.equal((await (await request(server, 'GET', '/features')).json()).features.project_activity, true);
+				assert.equal((await request(server, 'GET', path)).status, 404);
+			}
+			tenant.plan = 'free';
+			for (const trial of [false, true]) {
+				if (trial) Object.assign(billingUser, { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date('2099-01-01') });
+				assert.equal((await (await request(server, 'GET', '/features')).json()).features.project_activity, undefined);
+				const response = await request(server, 'GET', path);
+				assert.equal(response.status, 403);
+				assert.equal((await response.json()).code, 'pro_required');
+			}
 		} finally {
 			await new Promise(resolve => server.close(resolve));
 		}
@@ -285,13 +312,19 @@ describe('Project settings API', () => {
 			tenant.plan = 'free';
 			const freeResponse = await request(server, 'GET', '/features');
 			const free = await freeResponse.json();
-			assert.deepEqual(free.features, { task_checkpoints: true, email_ingest: false, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
+			assert.deepEqual(free.features, { task_checkpoints: true, email_ingest: true, git_sync: false, obsidian_sync: false, obsidian_sync_configured: true });
 
 			billingUser = { ...billingUser, subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date('2099-01-01T00:00:00.000Z') };
 			const trialResponse = await request(server, 'GET', '/features');
 			const trial = await trialResponse.json();
 			assert.equal(trial.features.git_sync, true);
 			assert.equal(trial.features.obsidian_sync, true);
+			billingUser.hosted_trial = { plan: 'pro', interval: 'year' };
+			const proTrial = await (await request(server, 'GET', '/features')).json();
+			assert.deepEqual(proTrial.features, trial.features);
+			billingUser.trial_ends_at = new Date(0);
+			const expired = await (await request(server, 'GET', '/features')).json();
+			assert.deepEqual(expired.features, free.features);
 
 			config.isHosted = false;
 			config.obsidian.enabled = false;

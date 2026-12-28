@@ -1,6 +1,9 @@
 import config, { getPlanLlmConfig } from '../config.js';
 import { resolveLlmKeyContext } from '../services/byo_ai_service.js';
+import { recordAiCall } from '../services/ai_usage_service.js';
 import * as OtelRuntime from './otel_runtime.js';
+
+const streamCalls = new WeakMap();
 
 const PROVIDERS = {
 	openai: {
@@ -144,49 +147,39 @@ export async function chatCompletion({ messages, stream = false, provider: provi
 
 		const deadline = AbortSignal.timeout(120_000);
 		const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-		if (name === 'google') {
-			const result = await googleChat({ signal: requestSignal, messages, model, stream, apiKey, maxTokens, thinkingLevel: googleThinkingLevel });
-			if (!stream) span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(result));
-			return result;
+		const call = { host_id: hostId, provider: name, model, key_source: ctx.mode };
+		const args = { signal: requestSignal, messages, model, stream, apiKey, maxTokens };
+		let data;
+		let streaming = false;
+		try {
+			const response = name === 'google'
+				? await googleChat({ ...args, thinkingLevel: googleThinkingLevel })
+				: await openAiChat({ ...args, provider, name });
+			span.setAttribute('http.response.status_code', response.status);
+			if (!response.ok) {
+				const detail = await response.text();
+				throw new Error(`${name === 'google' ? 'Gemini' : 'LLM'} API error (${response.status}): ${detail}`);
+			}
+			if (stream) {
+				streamCalls.set(response.body, call);
+				streaming = true;
+				return response.body;
+			}
+			data = await response.json();
+			const candidate = data?.candidates?.[0];
+			const choice = data?.choices?.[0];
+			const content = name === 'google' ? geminiText(candidate) : choice?.message?.content;
+			const finished = name === 'google' ? candidate?.finishReason === 'STOP' : choice?.finish_reason === 'stop';
+			if (data?.error || !finished || typeof content !== 'string' || !content.trim()) throw new Error('AI response stopped before completion');
+			span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(content));
+			if (data.usage) {
+				span.setAttribute('gen_ai.usage.input_tokens', data.usage.prompt_tokens || 0);
+				span.setAttribute('gen_ai.usage.output_tokens', data.usage.completion_tokens || 0);
+			}
+			return content;
+		} finally {
+			if (!streaming) await recordAiCall(call, data ?? {});
 		}
-
-		// OpenAI-compatible API (OpenAI, Groq, Cerebras)
-		const body = applyTokenLimit({
-			model,
-			messages,
-			stream,
-		}, name, model, maxTokens);
-		const reasoningEffort = getOpenAiReasoningEffort(name, model);
-		if (reasoningEffort) body.reasoning_effort = reasoningEffort;
-		const response = await fetch(`${provider.baseUrl}/chat/completions`, {
-			method: 'POST',
-			signal: requestSignal,
-			headers: {
-				'Content-Type': 'application/json',
-				Authorization: `Bearer ${apiKey}`,
-			},
-			body: JSON.stringify(body),
-		});
-
-		span.setAttribute('http.response.status_code', response.status);
-
-		if (!response.ok) {
-			const err = await response.text();
-			throw new Error(`LLM API error (${response.status}): ${err}`);
-		}
-
-		if (stream) return response.body;
-
-		const data = await response.json();
-		const choice = data?.choices?.[0];
-		const content = choice?.message?.content;
-		if (data?.error || choice?.finish_reason !== 'stop' || typeof content !== 'string' || !content.trim()) throw new Error('AI response stopped before completion');
-		span.setAttribute('gen_ai.output.estimated_tokens', estimateTextTokens(content));
-		if (data.usage) {
-			span.setAttribute('gen_ai.usage.input_tokens', data.usage.prompt_tokens || 0);
-			span.setAttribute('gen_ai.usage.output_tokens', data.usage.completion_tokens || 0);
-		}
-		return content;
 	});
 }
 
@@ -198,7 +191,27 @@ function estimateMessageTokens(messages = []) {
 	return messages.reduce((sum, message) => sum + estimateTextTokens(message.content), 0);
 }
 
-async function googleChat({ signal, messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
+function openAiChat({ signal, messages, model, stream, apiKey, maxTokens, provider, name }) {
+	const body = applyTokenLimit({
+		model,
+		messages,
+		stream,
+	}, name, model, maxTokens);
+	if (stream && name === 'openai') body.stream_options = { include_usage: true };
+	const reasoningEffort = getOpenAiReasoningEffort(name, model);
+	if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+	return fetch(`${provider.baseUrl}/chat/completions`, {
+		method: 'POST',
+		signal,
+		headers: {
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${apiKey}`,
+		},
+		body: JSON.stringify(body),
+	});
+}
+
+function googleChat({ signal, messages, model, stream, apiKey, maxTokens = 4096, thinkingLevel = '' }) {
 	// Convert OpenAI format to Gemini format
 	const contents = messages
 		.filter((m) => m.role !== 'system')
@@ -218,25 +231,12 @@ async function googleChat({ signal, messages, model, stream, apiKey, maxTokens =
 		body.systemInstruction = { parts: [{ text: systemInstruction.content }] };
 	}
 
-	const response = await fetch(url, {
+	return fetch(url, {
 		signal,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
 	});
-
-	if (!response.ok) {
-		const err = await response.text();
-		throw new Error(`Gemini API error (${response.status}): ${err}`);
-	}
-
-	if (stream) return response.body;
-
-	const data = await response.json();
-	const candidate = data?.candidates?.[0];
-	const content = geminiText(candidate);
-	if (data?.error || candidate?.finishReason !== 'STOP' || !content.trim()) throw new Error('AI response stopped before completion');
-	return content;
 }
 
 function geminiText(candidate) {
@@ -283,9 +283,21 @@ export async function chatModelCompletion({ signal, messages, stream = false, ma
  * Handles both OpenAI-compatible SSE and Google Gemini SSE formats.
  */
 export async function* parseStreamChunks(body) {
+	const call = streamCalls.get(body);
+	streamCalls.delete(body);
+	const usage = {};
+	try {
+		yield* readStream(body, usage);
+	} finally {
+		if (call) await recordAiCall(call, usage);
+	}
+}
+
+async function* readStream(body, usage) {
 	const decoder = new TextDecoder();
 	let buffer = '';
 	let finished = false;
+	let incomplete = false;
 	let visible = false;
 
 	for await (const chunk of body) {
@@ -296,16 +308,21 @@ export async function* parseStreamChunks(body) {
 			if (!line.startsWith('data:')) continue;
 			const payload = line.slice(5).trim();
 			if (payload === '[DONE]') {
-				if (!visible) throw new Error('AI response stopped before completion');
+				if (incomplete || !visible) throw new Error('AI response stopped before completion');
 				return;
 			}
 			if (!payload) continue;
 			const json = JSON.parse(payload);
+			// Provider frames are cumulative. Keep only the latest totals, including usage-only frames.
+			if (json.usage || json.usageMetadata) usage.usage = json.usage ?? json.usageMetadata;
+			if (json.cost_usd != null || json.billed_cost_usd != null) usage.cost_usd = json.billed_cost_usd ?? json.cost_usd;
 			if (json.error) throw new Error(json.error.message || 'AI provider stream failed');
 			const candidate = json.candidates?.[0];
 			const choice = json.choices?.[0];
 			const reason = candidate?.finishReason || choice?.finish_reason;
-			if (reason && reason.toLowerCase() !== 'stop') throw new Error('AI response stopped before completion');
+			// OpenAI sends its final usage after the finish reason, even for truncated answers.
+			if (reason && reason.toLowerCase() !== 'stop') incomplete = true;
+			if (incomplete) continue;
 			if (reason) finished = true;
 			const text = choice?.delta?.content || geminiText(candidate);
 			if (text.trim()) visible = true;
@@ -313,7 +330,7 @@ export async function* parseStreamChunks(body) {
 		}
 	}
 	// Gemini closes after a finishReason. Compatible providers may send [DONE].
-	if (!finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
+	if (incomplete || !finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
 }
 
 /**

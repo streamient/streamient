@@ -80,7 +80,7 @@ describe('stored account project limit', () => {
 		TenantMember.findOneAndUpdate = async (filter) => filter._id ? { role: 'owner' } : null;
 		Tenant.findOne = (filter) => {
 			if (filter?.is_active === true) return tenant;
-			return { select: () => ({ lean: async () => tenant }) };
+			return { select: (fields) => ({ lean: async () => Object.fromEntries(fields.split(' ').map(field => [field, tenant[field]])) }) };
 		};
 		Project.countDocuments = async () => 1;
 	});
@@ -93,6 +93,16 @@ describe('stored account project limit', () => {
 		TenantMember.find = originalTenantMemberFind;
 		TenantMember.findOneAndUpdate = originalTenantMemberFindOneAndUpdate;
 		Project.countDocuments = originalProjectCountDocuments;
+	});
+
+	it('preserves a custom one-project cap during a Free trial', async (t) => {
+		tenant.plan = 'free';
+		tenant.project_limit_override = true;
+		const server = await createServer();
+		t.after(() => server.close());
+		const response = await createProject(server);
+		assert.equal(response.status, 403);
+		assert.equal((await response.json()).limit, 'projects');
 	});
 
 	it('blocks creation at the stored limit despite Pro and active trial state', async () => {

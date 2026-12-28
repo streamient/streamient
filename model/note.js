@@ -1,5 +1,21 @@
+import { retrievalHealth } from './retrieval_health.js';
 import mongoose from './mongoose.js';
 import { textSanitizerPlugin } from '../modules/text_sanitize.js';
+
+const conversationSource = new mongoose.Schema({
+	project: { type: mongoose.Schema.Types.ObjectId, required: true }, // Original destination, even after a note moves
+	import_id: { type: String, required: true },
+	provider: { type: String, enum: ['ChatGPT', 'Codex'], required: true },
+	conversation_id: { type: String, required: true },
+	message_id: { type: String, required: true },
+	start: { type: Number, required: true },
+	speaker: { type: String, enum: ['user', 'assistant'], required: true },
+	name: String,
+	time: Date,
+	label: { type: String, enum: ['decision', 'task', 'reference'], required: true },
+	trust: { type: String, enum: ['untrusted'], required: true },
+	initial_content: { type: String, required: true }, // Digest of the initial title, text, HTML and tags for undo
+}, { _id: false });
 
 const noteSchema = new mongoose.Schema(
 	{
@@ -15,6 +31,7 @@ const noteSchema = new mongoose.Schema(
 		index_cleanup_claims: { type: [String], default: undefined, select: false },
 		in_trash: { type: Boolean, default: false },
 		trashed_at: { type: Date, default: null },
+		conversation_source: conversationSource,
 		git_imported_at: Date, // First publication, independent of the original Git dates
 		git_source: {
 			repo_id: { type: mongoose.Schema.Types.ObjectId, ref: 'GitRepo' },
@@ -45,7 +62,10 @@ noteSchema.index({ is_indexed: 1, in_trash: 1 });
 noteSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });
 noteSchema.index({ 'git_source.repo_id': 1, 'git_source.file_path': 1 }, { sparse: true });
 noteSchema.index({ 'obsidian_source.connection_id': 1, 'obsidian_source.file_id': 1 }, { sparse: true });
+noteSchema.index({ host_id: 1, 'conversation_source.project': 1, 'conversation_source.provider': 1, 'conversation_source.conversation_id': 1, 'conversation_source.message_id': 1, 'conversation_source.start': 1 }, { name: 'conversation_excerpt_source', unique: true, partialFilterExpression: { 'conversation_source.provider': { $exists: true } } });
+noteSchema.index({ host_id: 1, owner: 1, 'conversation_source.project': 1, 'conversation_source.import_id': 1 }, { name: 'conversation_import_batch', partialFilterExpression: { 'conversation_source.import_id': { $exists: true } } });
 
+noteSchema.plugin(retrievalHealth);
 noteSchema.plugin(textSanitizerPlugin);
 
 export const Note = mongoose.model('Note', noteSchema);

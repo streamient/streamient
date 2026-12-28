@@ -7,21 +7,22 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { generateSecret, verifySync, generateURI } from 'otplib';
-import { queryForSave } from '../model/mongoose.js';
+import mongoose, { queryForSave } from '../model/mongoose.js';
 import { User, compareUserPassword, toSafeUser } from '../model/user.js';
 import { applyTenantContextToSession, initializeSessionTenant } from '../modules/tenancy.js';
 import { ensureCollections } from '../modules/typesense.js';
 import { generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
-import { buildHostedTrialFields } from '../services/billing_service.js';
+import { lifetimeCode, validateLifetimeSignup } from '../services/lifetime_service.js';
+import { checkoutSelection, startHostedTrial } from '../services/subscription_access_service.js';
 import { sendMagicLink, isMagicLinkValid, verifyMagicLink } from '../services/magic_link_service.js';
 import * as passkeyService from '../services/passkey_service.js';
-import { provisionSignupAccount } from '../services/account_provisioning_service.js';
+import { provisionSignupAccount, initializeSignupBilling } from '../services/account_provisioning_service.js';
 import { enqueueHelpmonksSignupSequence } from '../services/helpmonks_signup_sequence_service.js';
 import { createLogger } from '../modules/logger.js';
 import { publicSessionId, revokeCurrentUserSession } from '../services/user_session_service.js';
-import { disconnectSessionSockets } from '../modules/socket.js';
+import { disconnectMemberSockets, disconnectSessionSockets } from '../modules/socket.js';
 
 const log = createLogger('auth');
 
@@ -29,6 +30,7 @@ import { PendingSignup } from '../model/pending_signup.js';
 import { isSysadminCredentials, requireSysadmin } from '../middleware/sysadmin.js';
 
 const router = Router();
+const signupLimiter = createAuthAttemptLimiter('auth-signup', { account: () => '' });
 const loginLimiter = createAuthAttemptLimiter('auth-login', { view: 'auth/login' });
 const twoFactorLimiter = createAuthAttemptLimiter('auth-2fa', { account: (req) => req.session?.pending2FA?.userId });
 const MAX_2FA_FAILURES = 5;
@@ -73,10 +75,8 @@ router.post('/api/v1/account/deletion', csrfProtection, async (req, res) => {
 });
 
 
-// Re-exported for backward compatibility (now defined in billing_service.js).
-export { buildHostedTrialFields };
-
 async function hydrateSessionForUser(req, user, preferredTenantId = null, preferredHostId = null) {
+	if (req.session.signupExpiresAt) await regenerateSession(req);
 	req.session.userId = user._id.toString();
 	const targetHostId = req.whiteLabelHostId || preferredHostId || user.host_id || null;
 	const targetTenantId = req.whiteLabelHostId ? null : (preferredTenantId || user.tenant?.toString() || null);
@@ -128,7 +128,11 @@ function getRequestBaseUrl(req) {
 	return domain ? `https://${domain}` : config.appUrl;
 }
 
-// ---- Registration (email confirmation required before account creation) ----
+// ---- Registration ----
+
+async function regenerateSession(req) {
+	await new Promise((resolve, reject) => req.session.regenerate((err) => err ? reject(err) : resolve()));
+}
 
 // Every pending link also has a TTL. Cleanup must never undo a successful delivery or sign-in.
 async function cleanupPendingSignups(filter) {
@@ -139,77 +143,95 @@ async function cleanupPendingSignups(filter) {
 	}
 }
 
-router.post('/signup', async (req, res) => {
+// Bind the link to this address. A resend keeps the same secret and deadline.
+function confirmationToken(user) {
+	return user._id + '.' + crypto.createHmac('sha256', user.verification_token).update(user.email).digest('hex');
+}
+
+async function deliverConfirmation(user) {
 	try {
-		const email = asString(req.body.email);
-		const name = asString(req.body.name);
-		if (!email || !name) {
-			return res.status(400).json({ error: 'email and name are required' });
-		}
-
-		const existing = await User.findOne({ email });
-		if (existing) {
-			return res.status(409).json({ error: 'Email already registered' });
-		}
-
-		// Generate a random password (user never sees it; they use magic link / passkey / reset)
-		const password = crypto.randomBytes(24).toString('base64url');
-		const verificationToken = crypto.randomBytes(32).toString('hex');
-
-		// Give each request its own credentials. An older link must still verify its original signup.
-		const pending = await PendingSignup.create({
-			email,
-			name,
-			password,
-			token: verificationToken,
-			expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
-		});
-
-		try {
-			const delivery = await sendVerificationEmail(email, verificationToken, name);
-			if (!wasEmailAccepted(delivery)) throw new Error('Signup verification was not accepted by SMTP');
-		} catch (err) {
-			await cleanupPendingSignups({ _id: pending._id });
-			log.warn({ err }, 'Signup verification delivery failed');
-			return res.status(503).json({ error: 'We could not send the confirmation email. Please try again.' });
-		}
-
-		// A slow response may arrive after a newer signup. Never retire the newer link.
-		await cleanupPendingSignups({ email: pending.email, $or: [
-			{ createdAt: { $lt: pending.createdAt } },
-			{ createdAt: pending.createdAt, _id: { $lt: pending._id } },
-		] });
-
-		res.status(200).json({
-			message: 'We sent a confirmation link to your email. Please verify to activate your account.',
-		});
+		const delivery = await sendVerificationEmail(user.email, confirmationToken(user), user.name);
+		if (wasEmailAccepted(delivery)) return true;
 	} catch (err) {
-		log.error({ err, email: req.body?.email }, 'Registration error');
+		log.warn({ err, user_id: user._id }, 'Signup verification delivery failed');
+	}
+	return false;
+}
+
+function prepareSignupSearch(tenant) {
+	ensureCollections(tenant.host_id).catch((err) => log.warn({ err, host_id: tenant.host_id }, 'Typesense collection setup deferred'));
+}
+
+function signupSelection(input, isHosted) {
+	if (!isHosted) return;
+	if (input.interval !== 'lifetime') return checkoutSelection(input);
+	if (!config.isHosted || !['pro', 'team'].includes(input.plan)) return;
+	return { plan: input.plan, interval: 'lifetime', code: lifetimeCode(input.code) };
+}
+
+router.post('/signup', signupLimiter, async (req, res) => {
+	try {
+		if (process.env.ENABLE_SIGNUP !== 'true' || req.whiteLabelHostId) return res.status(403).json({ error: 'Sign up is disabled.' });
+		const email = asString(req.body.email).trim().toLowerCase();
+		const name = asString(req.body.name).trim();
+		if (!name || name.length > 200 || email.length > 254 || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email)) {
+			return res.status(400).json({ error: 'Enter your name and a valid email address.' });
+		}
+
+		const signupCheckout = signupSelection(req.body, req.isHosted);
+		if (signupCheckout?.interval === 'lifetime' && req.body.code === undefined && req.session?.lifetimeSignup?.plan === signupCheckout.plan) signupCheckout.code = req.session.lifetimeSignup.code;
+		if (signupCheckout?.interval === 'lifetime') await validateLifetimeSignup(signupCheckout);
+		const session = req.session;
+		if (req.isHosted && (signupCheckout || req.body.plan === 'free') && session?.signupExpiresAt && session.userId && session.host_id && session.memberRole === 'owner' && !session.impersonating) {
+			const result = await User.updateOne({
+				_id: session.userId, host_id: session.host_id, email, is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() },
+			}, signupCheckout ? { $set: { signup_checkout: signupCheckout } } : { $unset: { signup_checkout: 1 } });
+			if (result.matchedCount) return res.json({ redirect_to: '/dashboard' });
+		}
+		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout, isHosted: req.isHosted });
+		prepareSignupSearch(tenant);
+		await regenerateSession(req);
+		req.session.userId = user._id.toString();
+		req.session.signupExpiresAt = user.verification_expires_at.getTime();
+		applyTenantContextToSession(req.session, { tenantId: tenant._id.toString(), host_id: tenant.host_id, role: 'owner' });
+		await recordSuccessfulLogin(req, user);
+		req.session.signupDeliveryFailed = !await deliverConfirmation(user);
+		return res.json({ redirect_to: '/dashboard' });
+	} catch (err) {
+		if (err.code === 'lifetime_unavailable') return res.status(err.status).json({ error: err.message, code: err.code });
+		if (err.code === 'ACCOUNT_EMAIL_EXISTS') return res.status(409).json({ error: 'This email is registered. Sign in with a magic link.' });
+		log.error({ err }, 'Registration error');
 		res.status(500).json({ error: 'Registration failed' });
 	}
 });
 
-// ---- Email Verification (two-step: GET shows confirm page, POST creates account) ----
-// GET only renders a button so that email-client prefetch / link-preview cannot consume the token.
+router.post('/api/v1/signup/resend', requireAuth, async (req, res) => {
+	if (!req.session.signupExpiresAt || req.authMethod !== 'session') return res.status(403).json({ error: 'Sign in with a magic link to confirm your email.' });
+	const now = new Date();
+	const user = await User.findOneAndUpdate({
+		_id: req.userId, is_active: true, is_verified: false,
+		verification_expires_at: { $gt: now }, verification_sent_at: { $lte: new Date(now.getTime() - 60000) },
+	}, { $set: { verification_sent_at: now } }, { new: true }).select('+verification_token').lean();
+	if (!user) return res.status(429).json({ error: 'Wait a minute between confirmation emails.' });
+	req.session.signupDeliveryFailed = !await deliverConfirmation(user);
+	if (req.session.signupDeliveryFailed) return res.status(503).json({ error: 'We could not confirm delivery. Try again in a minute or sign in with a magic link.' });
+	res.json({ message: 'Confirmation email sent' });
+});
+
+// Legacy pending signups used a bare token. GET must never consume either link.
+async function findConfirmation(token) {
+	const match = /^([a-f0-9]{24})\.[a-f0-9]{64}$/.exec(token);
+	if (!match) return PendingSignup.findOne({ token, expires_at: { $gt: new Date() } });
+	const user = await User.findOne({ _id: match[1], is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() } }).select('+verification_token').lean();
+	if (!user?.verification_token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(confirmationToken(user)))) return null;
+	return user;
+}
 
 router.get('/verify', async (req, res) => {
+	res.set('Referrer-Policy', 'no-referrer');
 	try {
 		const token = asString(req.query.token);
-		if (!token) return res.render('auth/verify', { error: 'Token required' });
-
-		const pending = await PendingSignup.findOne({ token, expires_at: { $gt: new Date() } });
-		if (!pending) {
-			// Token may already have been used — check if account exists
-			return res.render('auth/verify', { error: 'This verification link has already been used or has expired.' });
-		}
-
-		// Check if email was taken in the meantime
-		const existing = await User.findOne({ email: pending.email });
-		if (existing) {
-			await cleanupPendingSignups({ _id: pending._id });
-			return res.redirect('/login?already_verified=true');
-		}
-
+		if (!token || !await findConfirmation(token)) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
 		res.render('auth/verify', { token });
 	} catch (err) {
 		log.error({ err }, 'Verification page error');
@@ -221,56 +243,71 @@ router.post('/verify', async (req, res) => {
 	try {
 		const token = asString(req.body.token);
 		if (!token) return res.render('auth/verify', { error: 'Token required' });
+		const pending = await findConfirmation(token);
+		if (!pending) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
 
-		const pending = await PendingSignup.findOne({ token, expires_at: { $gt: new Date() } });
-		if (!pending) return res.render('auth/verify', { error: 'This verification link has already been used or has expired.' });
-
-		// Check again if email was taken in the meantime
-		const existing = await User.findOne({ email: pending.email });
+		const existing = pending.verification_token ? pending : await User.findOne({ email: pending.email }, 'verification_expires_at').lean();
 		if (existing) {
-			await cleanupPendingSignups({ _id: pending._id });
-			return res.redirect('/login?already_verified=true');
+			if (!existing.verification_expires_at) return res.redirect('/login?already_verified=true');
+			const filter = { _id: existing._id, email: pending.email, is_active: true, verification_expires_at: { $gt: new Date() } };
+			if (pending.verification_token) filter.verification_token = pending.verification_token;
+			const confirmed = await confirmSignup(filter, req.isHosted);
+			if (!confirmed) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial, confirmed.lifetime));
 		}
-
-		// New accounts start on Free with stored tenant defaults. Core records are
-		// committed atomically before external services are initialized.
-		const { user, tenant } = await provisionSignupAccount(pending);
-
-		ensureCollections(tenant.host_id).catch((e) =>
-			log.warn({ err: e, host_id: tenant.host_id }, 'Typesense collection setup deferred'),
-		);
-
-		// The account now exists, so no outstanding link for this email should remain.
-		await cleanupPendingSignups({ email: pending.email });
-
-		if (req.isHosted) {
-			try {
-				await enqueueHelpmonksSignupSequence(user, tenant);
-			} catch (e) {
-				log.error({ err: e, user_id: user._id.toString(), host_id: tenant.host_id }, 'Helpmonks signup sequence enqueue failed');
-			}
-			try {
-				await sendSignupNotificationEmail({ email: user.email, name: user.name, hostId: tenant.host_id });
-			} catch (e) {
-				log.warn({ err: e, email: user.email, host_id: tenant.host_id }, 'Signup notification email failed');
-			}
-		}
-
-		// Send welcome email (fire-and-forget)
-		sendWelcomeEmail(user.email, user.name).catch((e) =>
-			log.warn({ err: e, email: user.email }, 'Welcome email failed'),
-		);
-
-		// Sign the user in directly
-		await hydrateSessionForUser(req, user, tenant._id.toString(), tenant.host_id);
-		await recordSuccessfulLogin(req, user);
-
-		res.redirect('/dashboard');
+		const account = await provisionSignupAccount(pending, { isHosted: req.isHosted });
+		prepareSignupSearch(account.tenant);
+		res.redirect(await completeSignup(req, account.user));
 	} catch (err) {
 		log.error({ err }, 'Verification error');
-		res.render('auth/verify', { error: 'Verification failed. Please try again.' });
+		res.render('auth/verify', { error: 'Verification failed. Please sign in with a magic link.' });
 	}
 });
+
+async function confirmSignup(filter, isHosted) {
+	const confirm = async (session) => {
+		const unset = { verification_token: 1, verification_expires_at: 1, verification_sent_at: 1, verification_deactivated: 1, signup_checkout: 1 };
+		const verified = { is_verified: true, is_active: true };
+		// Only the verification write can consume the latest selection.
+		const user = await User.findOneAndUpdate({ ...filter, is_verified: false }, { $set: verified, $unset: unset }, { returnDocument: 'before', session }).select('+signup_checkout').lean();
+		if (!user) return null;
+		const lifetime = isHosted && user.signup_checkout?.interval === 'lifetime' ? user.signup_checkout : null;
+		const trial = !lifetime && user.signup_checkout && await startHostedTrial({ host_id: user.host_id, owner: user._id, selection: user.signup_checkout, isHosted }, session);
+		for (const key of Object.keys(unset)) delete user[key];
+		return { user: Object.assign(user, verified), trial, lifetime };
+	};
+	const confirmed = isHosted ? await mongoose.connection.transaction(confirm) : await confirm();
+	if (confirmed) await disconnectMemberSockets(confirmed.user.host_id, confirmed.user._id).catch((err) => log.warn({ err }, 'Signup socket disconnect failed'));
+	return confirmed;
+}
+
+async function completeSignup(req, user, trial, lifetime) {
+	const tenant = { _id: user.tenant, host_id: user.host_id };
+	await regenerateSession(req);
+	await hydrateSessionForUser(req, user, tenant._id.toString(), tenant.host_id);
+	await recordSuccessfulLogin(req, user);
+	await cleanupPendingSignups({ email: user.email });
+	if (req.isHosted) {
+		await initializeSignupBilling(user, tenant);
+		try {
+			await enqueueHelpmonksSignupSequence(user, tenant);
+		} catch (err) {
+			log.error({ err, user_id: user._id.toString(), host_id: tenant.host_id }, 'Helpmonks signup sequence enqueue failed');
+		}
+		try {
+			await sendSignupNotificationEmail({ email: user.email, name: user.name, hostId: tenant.host_id });
+		} catch (err) {
+			log.warn({ err, host_id: tenant.host_id }, 'Signup notification email failed');
+		}
+	}
+	sendWelcomeEmail(user.email, user.name).catch((err) => log.warn({ err }, 'Welcome email failed'));
+	if (lifetime && req.session.host_id === tenant.host_id) return '/settings/subscription?' + new URLSearchParams({ plan: lifetime.plan, interval: 'lifetime', ...(lifetime.code && { code: lifetime.code }) });
+	if (trial && req.session.host_id === tenant.host_id) {
+		if (trial === 'started') return '/dashboard?trial=started';
+		if (trial === 'oversized') return '/settings/subscription?trial=oversized';
+	}
+	return '/dashboard';
+}
 
 // ---- Login ----
 
@@ -284,13 +321,13 @@ router.post('/login', loginLimiter, async (req, res) => {
 
 		// ---- Sysadmin check (env-var based, no DB record) ----
 		if (isSysadminCredentials(email, password)) {
-			await new Promise((resolve, reject) => req.session.regenerate((err) => err ? reject(err) : resolve()));
+			await regenerateSession(req);
 			req.session.isSysadmin = true;
 			if (req.is('application/x-www-form-urlencoded')) return res.redirect('/sysadmin');
 			return res.json({ isSysadmin: true });
 		}
 
-		const user = await User.findOne({ email, is_active: true }).select('+password +totp_secret');
+		const user = await User.findOne({ email, is_active: true, verification_expires_at: null }).select('+password +totp_secret');
 		if (!user || !(await compareUserPassword(user, password))) {
 			if (req.is('application/x-www-form-urlencoded')) return res.render('auth/login', { error: 'Invalid credentials', oauth_continue: !!req.session?.oauthLoginReturnTo, redirect_to: peekPostAuthRedirect(req) });
 			return res.status(401).json({ error: 'Invalid credentials' });
@@ -354,7 +391,7 @@ router.post('/forgot-password', async (req, res) => {
 		const email = asString(req.body.email);
 		if (!email) return res.status(400).json({ error: 'email is required' });
 
-		const user = await User.findOne({ email, is_active: true }).select('_id password_reset_token').lean();
+		const user = await User.findOne({ email, is_active: true, verification_expires_at: null }).select('_id password_reset_token').lean();
 		// Keep the public response independent of account existence and mail delivery.
 		res.json({ message: 'If an account exists with that email, a password reset link has been sent.' });
 		if (!user) return;
@@ -437,7 +474,7 @@ router.post('/2fa/verify', twoFactorLimiter, async (req, res) => {
 		}
 
 		const user = await User.findById(pending.userId).select('+totp_secret');
-		if (!user) return res.status(401).json({ error: 'User not found' });
+		if (!user || user.verification_expires_at || user.is_active === false) return res.status(401).json({ error: 'User not found' });
 
 		// Malformed codes make verifySync throw; count them as failures instead of a 500.
 		const valid = /^\d{6}$/.test(code) && Boolean(user.totp_secret) && verifySync({ token: code, secret: user.totp_secret }).valid;
@@ -569,6 +606,11 @@ router.post('/magic', async (req, res) => {
 
 		const user = await verifyMagicLink(token);
 		if (!user) return res.render('auth/magic', { error: 'Invalid or expired magic link' });
+		if (user.verification_expires_at) {
+			const confirmed = await confirmSignup({ _id: user._id, email: user.email, verification_expires_at: user.verification_expires_at, $or: [{ is_active: true }, { verification_deactivated: true }] }, req.isHosted);
+			if (!confirmed) return res.render('auth/magic', { error: 'This account changed. Request another magic link.' });
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial, confirmed.lifetime));
+		}
 
 		const tenantContext = await hydrateSessionForUser(req, user);
 		if (!tenantContext?.activeTenant) {
@@ -652,7 +694,7 @@ router.post('/passkey/login/verify', async (req, res) => {
 			return res.status(401).json({ error: 'Passkey authentication failed' });
 		}
 
-		const user = await User.findById(passkey.user);
+		const user = await User.findOne({ _id: passkey.user, is_active: true, verification_expires_at: null });
 		if (!user) return res.status(404).json({ error: 'User not found' });
 
 		const tenantContext = await hydrateSessionForUser(req, user);
@@ -700,8 +742,21 @@ router.post('/logout', async (req, res) => {
 
 // ---- Render auth pages ----
 
-router.get('/login', (req, res) => res.render('auth/login', { oauth_continue: !!req.session?.oauthLoginReturnTo, redirect_to: peekPostAuthRedirect(req) }));
-router.get('/signup', (req, res) => res.render('auth/register'));
+router.get('/login', (req, res) => res.render('auth/login', { confirmationRequired: req.query.confirmation === 'required', oauth_continue: !!req.session?.oauthLoginReturnTo, redirect_to: peekPostAuthRedirect(req) }));
+router.get('/signup', async (req, res) => {
+	if (req.whiteLabelHostId) return res.redirect(new URL('/signup', config.appUrl).href);
+	let checkout;
+	try { checkout = signupSelection(req.query, req.isHosted); } catch { return res.status(400).send('Invalid signup selection.'); }
+	if (checkout?.interval === 'lifetime') {
+		try { await validateLifetimeSignup(checkout); }
+		catch (err) {
+			if (err.code === 'lifetime_unavailable') return res.status(err.status).render('auth/register', { error: err.message });
+			throw err;
+		}
+		req.session.lifetimeSignup = checkout;
+	} else if (req.session) delete req.session.lifetimeSignup;
+	res.render('auth/register', { checkout });
+});
 router.get('/forgot-password', (req, res) => res.render('auth/forgot_password'));
 
 // ---- Sysadmin: account picker page ----
@@ -768,7 +823,6 @@ router.post('/api/v1/admin/exit-impersonation', csrfProtection, requireSysadmin,
 
 // ---- Ajax partials ----
 
-router.get('/ajax/signup-success', (req, res) => res.render('ajax/signup_success'));
 router.get('/ajax/forgot-password-success', (req, res) => res.render('ajax/forgot_password_success'));
 
 export default router;

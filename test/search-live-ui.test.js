@@ -43,7 +43,7 @@ class SearchUI {
 		const checkbox = {};
 		return { dataset: { searchKey: key }, querySelector: () => checkbox, contains: () => false, remove: () => this.rows.delete(key), replaceWith: (next) => this.rows.set(key, next) };
 	}
-	async mount(data = results) {
+	async mount(data = results, beforeMount) {
 		const ui = this;
 		const list = this.control('search-list');
 		Object.defineProperty(list, 'innerHTML', { set(keys) {
@@ -60,8 +60,11 @@ class SearchUI {
 		const history = { replaceState: (state, _, url) => { this.saved = JSON.parse(url.searchParams.get('search')); } };
 		const context = { window: this.window, document, api, history, URL, URLSearchParams, location: new URL('https://example.org/search'), CSS: { escape: (key) => key }, Picker, showError: (message) => this.errors.push(message), setActiveProject: (id) => { this.window.currentProjectId = id; }, openResultModal: (item) => { this.preview = item; } };
 		vm.runInNewContext(script.replace("import('/static/js/vendor.js')", '({ TomSelect: Picker })'), context);
+		await beforeMount?.(context, this.window.__sections.search);
 		this.window.__sections.search.mount();
-		await this.resolveResults(this.requests.shift(), data);
+		const initial = this.requests.shift();
+		await this.resolveResults(initial, data);
+		return initial.body;
 	}
 	async resolveResults(request, data) {
 		request.resolve({ ...data, html: data.items.map((item) => item.type + ':' + item.id) });
@@ -84,6 +87,22 @@ class SearchUI {
 }
 
 describe('search requests and live reconciliation', () => {
+	it('keeps the latest palette query while the search page is loading', async () => {
+		const ui = new SearchUI();
+		let starts = 0;
+		const request = await ui.mount(results, async (context, search) => {
+			const loading = Promise.withResolvers();
+			context.navigateTo = () => ++starts === 1 ? loading.promise : false;
+			const first = search.open({ query: 'first' });
+			await search.open({ query: 'latest', project_id: 'chosen' });
+			loading.resolve();
+			await first;
+		});
+		assert.equal(starts, 1);
+		assert.equal(request.query, 'latest');
+		assert.equal(request.project_id, 'chosen');
+	});
+
 	it('preserves the applied filters, page and selection on failure and ignores late responses', async () => {
 		const ui = new SearchUI();
 		await ui.mount();

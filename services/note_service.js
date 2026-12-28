@@ -20,7 +20,7 @@ function noteSearchText(data, ctx) {
 	return data.text_content ?? plainTextFromHtml(data.content);
 }
 
-export async function createNote(userId, host_id, data, { idempotency_key, ...ctx } = {}) {
+export async function createNote(userId, host_id, data, { idempotency_key, conversationSource, beforeConversationCreate, ...ctx } = {}) {
 	ctx.signal?.throwIfAborted();
 	await ctx.assertOwnership?.();
 	const tags = normalizeMcpWriteTags(data.tags, ctx);
@@ -30,9 +30,11 @@ export async function createNote(userId, host_id, data, { idempotency_key, ...ct
 	let result;
 	try {
 		const payload = { ...(ctx.idempotency_id ? { _id: ctx.idempotency_id } : {}), title: data.title, content: data.content || '', text_content: noteSearchText(data, ctx), tags: tags || [], project, owner: userId, host_id, is_indexed: false };
+		if (conversationSource) payload.conversation_source = { ...conversationSource, project };
 		const persist = async (session) => {
 			ctx.signal?.throwIfAborted();
 			if (!session) await ctx.assertOwnership?.();
+			await beforeConversationCreate?.(project, session);
 			if (ctx.idempotency_id) return Note.findOneAndUpdate({ _id: ctx.idempotency_id, host_id, project }, { $setOnInsert: { ...payload, createdAt: new Date(), updatedAt: new Date() } }, { upsert: true, returnDocument: 'after', session, timestamps: false }).lean();
 			if (session) return (await Note.create([payload], { session }))[0];
 			return Note.create(payload);
@@ -53,7 +55,7 @@ export async function createNote(userId, host_id, data, { idempotency_key, ...ct
 	invalidateGraphCache(host_id).catch(() => {});
 	audit.log({ action: 'create', resource: 'note', resource_id: note._id.toString(), user_id: userId, host_id, ...ctx });
 	return syncStreamientItem('note', note._id, host_id, { item: note }).then(() => response).catch((err) => {
-		log.error({ err, note_id: note._id }, 'Obsidian note export deferred');
+		log.error({ ...(conversationSource ? { error_code: err.code } : { err }), note_id: note._id }, 'Obsidian note export deferred');
 		return { ...response, sync_warning: 'The item was saved. Obsidian sync is pending.' };
 	});
 }

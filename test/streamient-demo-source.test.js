@@ -51,12 +51,12 @@ describe('Streamient demo integration', () => {
 		const webhookIndex = billing.indexOf("'/billing/webhook'");
 		const demoGuardIndex = billing.indexOf("router.use('/billing', requireAuth, requireTenant");
 		const checkoutIndex = billing.indexOf("router.get('/billing/checkout'");
-		const liveBillingIndex = billing.indexOf('getBillingUserForHost(req.host_id, req.userId)', checkoutIndex);
+		const liveBillingIndex = billing.indexOf('getBillingUserForHost(req.host_id)', demoGuardIndex);
 
 		assert.ok(webhookIndex >= 0);
 		assert.ok(demoGuardIndex > webhookIndex);
 		assert.ok(checkoutIndex > demoGuardIndex);
-		assert.ok(liveBillingIndex > checkoutIndex);
+		assert.ok(liveBillingIndex > demoGuardIndex && liveBillingIndex < checkoutIndex);
 	});
 
 	it('keeps sockets, uploads, editing, and account controls out of demo mode', async () => {
