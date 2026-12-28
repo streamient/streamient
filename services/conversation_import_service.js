@@ -108,7 +108,7 @@ function refersToShift(text) {
 	// A confirmation can contain another subject, as in “it’s confirmed IT’s shift moved”.
 	const parts = text.split(/\bit['’]s\b/i);
 	for (let i = 1; i < parts.length; i++) {
-		const [phrase] = parts[i].split(/\b(?:been|being|the|that|it)\b/, 1);
+		const [phrase] = parts[i].split(/\b(?:been|being|the|that|it|this\s+(?:shift|was))\b/, 1);
 		if (/\b(?:shifts?|was|were|is|are|has|have|had|will|would|should)\b/.test(phrase)) return false;
 	}
 	// Unlike the general overlap check, keep short team names such as QA.

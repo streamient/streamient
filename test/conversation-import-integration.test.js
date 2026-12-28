@@ -20,7 +20,7 @@ import { getNote } from '../services/note_service.js';
 const oid = () => String(new mongoose.Types.ObjectId());
 const file = async name => new File([await readFile(new URL('./fixtures/conversations/' + name, import.meta.url))], name);
 
-test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: process.env.PLAYWRIGHT_MODULE ? 240000 : 120000 }, async t => {
+test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: process.env.PLAYWRIGHT_MODULE ? 300000 : 120000 }, async t => {
 	// Only opt in on disposable loopback servers. Never inherit a development target.
 	const uri = new URL(process.env.MONGO_URI);
 	assert.equal(uri.protocol, 'mongodb:');
@@ -168,6 +168,11 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'confirmed-shift-curly', title: 'Night shift Friday', content: 'Night shift Friday, but it’s been confirmed that the shift was moved to the morning shift on Monday.', proposals: morning },
 		{ name: 'confirmed-without-that', title: 'Night shift Friday', content: "Night shift Friday, but it's confirmed it was moved to the morning shift on Monday.", proposals: morning },
 		{ name: 'confirmed-without-that-curly', title: 'Night shift Friday', content: 'Night shift Friday, but it’s confirmed it was moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'confirmed-this-shift', title: 'Night shift Friday', content: "Night shift Friday, but it's confirmed this shift was moved to the morning shift on Monday.", proposals: morning },
+		{ name: 'confirmed-this-shift-curly', title: 'Night shift Friday', content: 'Night shift Friday, but it’s confirmed this shift was moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'confirmed-this', title: 'Night shift Friday', content: "Night shift Friday, but it's confirmed this was moved to the morning shift on Monday.", proposals: morning },
+		{ name: 'confirmed-this-curly', title: 'Night shift Friday', content: 'Night shift Friday, but it’s confirmed this was moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'confirmed-other-shift', title: 'Night shift Friday', content: 'Our night shift stays on Friday, but it’s confirmed this afternoon shift was moved to the morning shift on Monday.', proposals: night },
 		{ name: 'confirmed-it-team', title: 'Night shift Friday', content: "Our night shift stays on Friday, but it's been confirmed that IT's afternoon shift was moved to the morning shift on Monday.", proposals: night },
 		{ name: 'confirmed-it-team-curly', title: 'Night shift Friday', content: 'Our night shift stays on Friday, but it’s been confirmed that IT’s afternoon shift was moved to the morning shift on Monday.', proposals: night },
 		{ name: 'postponed-move', title: 'Night shift Friday', content: 'Night shift Friday, but it’s postponed to Monday and moved to the morning shift.', proposals: morning },
