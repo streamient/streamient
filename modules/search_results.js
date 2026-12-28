@@ -53,10 +53,11 @@ export class SearchResults {
 		const mongo = SearchFilters.mongo(this.hostId, filters);
 		if (this.excludeProjectId && !mongo.project) mongo.project = { $ne: this.excludeProjectId };
 		if (!filters.query && Model) {
+			if (type === 'notes' || type === 'memory') mongo['health.role'] = { $ne: 'merged' };
 			const projection = selectionOnly ? '_id updatedAt' : '-embedding -content -text_content -attachment_text_content -html_content';
 			const [found, docs] = await Promise.all([knownCount ?? Model.countDocuments(mongo), Model.find(mongo).select(projection).sort({ updatedAt: -1, _id: -1 }).skip(legacyStart).limit(legacyLimit || 1).lean()]);
 			const matches = { found, hits: docs.slice(0, legacyLimit).map((document) => ({ document })) };
-			const resolved = Model === Note || Model === Memory ? await applyHealth(this.hostId, type, matches) : matches;
+			const resolved = !selectionOnly && (Model === Note || Model === Memory) ? await applyHealth(this.hostId, type, matches) : matches;
 			return { found: resolved.found + decisions.found, decisionCount: decisions.found, page, hits: active.concat(resolved.hits.map(({ document }) => ({ document: this.row(type, document, filters, selectionOnly) }))) };
 		}
 		const projection = selectionOnly ? { include_fields: Model ? 'id,source_id' : 'id,source_id,crawled_at', extra: { highlight_fields: 'none' } } : {};
@@ -147,11 +148,10 @@ export class SearchResults {
 			const matches = await this.search(this.hostId, type, filters.query, { queryBy: SearchResults.fields[type], filter_by: [SearchFilters.typesense(filters), 'source_id:=' + SearchFilters.exact(id)].filter(Boolean).join(' && '), perPage: 1, paginate: true, strict: true });
 			if (!matches.hits?.length) doc = null;
 			else if (matches.hits[0].document.health_role) doc = { ...doc, ...matches.hits[0].document };
-		} else if (doc && filters.query) {
-			if (Model === Note || Model === Memory) {
-				doc = (await applyHealth(this.hostId, type, { found: 1, hits: [{ document: doc }] })).hits[0]?.document;
-				if (!doc) return { id, type, success: true, removed: true, item: null };
-			}
+		} else if (doc && (Model === Note || Model === Memory)) {
+			doc = (await applyHealth(this.hostId, type, { found: 1, hits: [{ document: doc }] })).hits[0]?.document;
+		}
+		if (doc && filters.query && doc.is_indexed === false) {
 			// The existing update operations invalidate the index before reindexing.
 			// Keep matching records visible during that window using their current text.
 			const text = SearchResults.fields[type].split(',').map((field) => String(doc[field] || '')).join(' ').toLowerCase();

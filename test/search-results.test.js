@@ -143,6 +143,16 @@ describe('search selection and bulk actions', () => {
 		assert.equal(count.mock.callCount(), 1);
 		assert.equal(reads.mock.callCount(), 3);
 	});
+	it('excludes merged sources before counting, paging and selecting tag matches', async () => {
+		const records = Array.from({ length: 102 }, (_, i) => Records.record(i, i === 0 ? { 'health.role': 'merged' } : {}));
+		const search = Records.search(records);
+		const filters = { types: ['notes'], tags: ['api'], per_page: 100 };
+		const first = await search.list(filters);
+		assert.equal(first.total, 101);
+		assert.equal(first.items[0].id, records[1]._id);
+		assert.equal((await search.list({ ...filters, page: 2 })).items[0].id, records[101]._id);
+		assert.equal((await search.selection(filters)).length, 101);
+	});
 	it('retains read-only page identities and versions in projected selections', async () => {
 		const search = new SearchResults('tenant-one', { models: {}, search: async (host, type, query, options) => {
 			assert.equal(options.include_fields, 'id,source_id,crawled_at');
