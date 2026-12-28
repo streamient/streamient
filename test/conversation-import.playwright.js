@@ -7,7 +7,7 @@ import { quickSearch, runStreamientIndexer } from '../modules/typesense.js';
 import { emptyTrash } from '../services/trash_service.js';
 import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
 
-export async function checkImportDialog(t, host, project, ctx, documents) {
+export async function checkImportDialog(t, host, project, ctx, documents, proposals) {
 	const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
 	const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--no-first-run'] });
 	try {
@@ -44,12 +44,13 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 			});
 			await page.goto('http://127.0.0.1/');
 			await page.addStyleTag({ path: 'node_modules/@tabler/core/dist/css/tabler.min.css' });
-			await page.evaluate(async id => {
+			const open = () => page.evaluate(async id => {
 				window.currentProjectId = id;
 				window.ensureBootstrapModal = async () => (await import('/tabler.js')).Modal;
 				const { openImport } = await import('/dialog.js');
 				await openImport({ update() {}, remove() {} }, document.body);
 			}, project);
+			await open();
 			const chats = Array.from({ length: 101 }, (_, i) => ({
 				id: 'chat-' + width + '-' + i, title: 'Standup', create_time: 1700000000 + i * 86400,
 				mapping: {
@@ -113,6 +114,29 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 			assert.deepEqual((await runTrashRetentionCleanup()).errors, []);
 			const active = await Note.distinct('conversation_source.conversation_id', { host_id: host.host_id, project, in_trash: false, 'conversation_source.import_id': { $in: requests.map(r => r.import_id) } });
 			assert.deepEqual(active, [chats[0].id]);
+			await click('Done');
+			await page.locator('.conversation-import').waitFor({ state: 'detached' });
+
+			await open();
+			const mapping = Object.fromEntries(proposals.map((text, i) => ['day-' + i, {
+				parent: i ? 'day-' + (i - 1) : null, message: { author: { role: 'user' }, content: { content_type: 'text', parts: [text] } },
+			}]));
+			const chat = { id: 'dates-' + width, title: 'Release schedule', mapping };
+			await page.locator('#ci-files').setInputFiles({ name: 'conversations.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([chat])) });
+			await rows.first().click();
+			const add = page.getByRole('button', { name: 'Add excerpt' });
+			for (let i = 0; i < proposals.length; i++) await add.nth(i).click();
+			await click('Review excerpts (3)');
+			await click('Save source notes');
+			await page.locator('#ci-receipt').waitFor();
+			const results = page.locator('#ci-results > div');
+			assert.deepEqual(await results.locator('.ci-quote').allTextContents(), proposals);
+			assert.deepEqual((await results.locator('.fw-bold').allTextContents()).map(label => label.split(' · ')[0]), ['conflicted', 'saved', 'conflicted']);
+			for (const i of [0, 2]) {
+				assert.match(await results.nth(i).innerText(), /Current decision: Release Wednesday.*Support rehearses Monday/);
+				assert.ok(await results.nth(i).getByText('Save as evidence only').isVisible());
+			}
+			assert.ok(await results.nth(1).getByText('Open source note').isVisible());
 			assert.deepEqual(errors, []);
 			await page.close();
 		}

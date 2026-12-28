@@ -21,7 +21,7 @@ Use **Notes → Import → AI conversation** in a browser. Check the workspace a
 
 Each confirmed excerpt creates a searchable note. The note identifies the speaker separately from the member who imported it. Use **Open source note** to check the evidence or copy its link. Search can take a moment to include a new note.
 
-An excerpt cannot change a decision, update a task or authorize an action. If a proposed release date conflicts with a current decision, compare both texts. **Save as evidence only** keeps the existing decision in effect.
+An excerpt cannot change a decision, update a task or authorize an action. If a proposed release date conflicts with a current decision, compare the excerpt with the decision title and text. **Save as evidence only** keeps the existing decision in effect.
 
 To find a proposal and its follow-up work, select the project and ask a question such as “Why did the release date move and what remains open?” Check the cited notes against the current project decision before acting.
 

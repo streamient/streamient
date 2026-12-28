@@ -159,7 +159,8 @@ export async function openImport(updater, trigger) {
 			const row = clone('result'), link = row.querySelector('a'), button = row.querySelector('button');
 			row.firstElementChild.textContent = [result.status, label, speaker(turn)].join(' · ');
 			row.querySelector('.ci-quote').textContent = text;
-			row.querySelector('.small').textContent = [result.message, result.existing && 'Existing source: ' + result.existing, result.decision && 'Current decision: ' + result.decision.text].filter(Boolean).join(' ');
+			const decision = result.decision && [result.decision.title, result.decision.text].filter(Boolean).join(' — ');
+			row.querySelector('.small').textContent = [result.message, result.existing && 'Existing source: ' + result.existing, decision && 'Current decision: ' + decision].filter(Boolean).join(' ');
 			if (result.id) {
 				link.hidden = false;
 				link.href = '/notes?open=' + encodeURIComponent(result.id);

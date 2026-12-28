@@ -12,7 +12,7 @@ import { Tenant } from '../modules/tenancy.js';
 import { buildCollectionName, getTypesenseClient, listDocuments, quickSearch, runStreamientIndexer, searchAll, searchMcp } from '../modules/typesense.js';
 import { parseConversations } from '../public/js/conversation_parser.js';
 import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
-import { changeDecision } from '../services/decision_service.js';
+import { changeDecision, readDecision } from '../services/decision_service.js';
 import { emptyTrash } from '../services/trash_service.js';
 import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
 import { getNote } from '../services/note_service.js';
@@ -130,8 +130,21 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.equal((await raw()).found, 8);
 	assert.equal(await checklist(), 0);
 
+	const decision = await changeDecision(host_id, userId, project, 'release-day', { expected_version: 1, title: 'Release Wednesday', content: 'The release date is final. Support rehearses Monday.' });
+	const proposals = ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'];
+	await t.test('only the approved release date is saved and indexed before acknowledgement', async () => {
+		const excerpts = proposals.map((text, i) => ({ message_id: 'proposal-' + i, start: 0, speaker, time, text, label: 'decision' }));
+		const { results } = await importConversationExcerpts(host, { ...input, import_id: randomUUID(), conversation_id: 'rehearsal', excerpts }, ctx);
+		assert.deepEqual(results.map(row => row.status), ['conflicted', 'saved', 'conflicted']);
+		assert.deepEqual(await Note.distinct('text_content', { host_id, project, 'conversation_source.conversation_id': 'rehearsal' }), ['Release Wednesday']);
+		await runStreamientIndexer({ Note });
+		const indexed = await documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false && tags:=conversation-decision', include_fields: 'source_id,text_content' });
+		assert.deepEqual(indexed.hits.map(hit => hit.document), [{ source_id: results[1].id, text_content: 'Release Wednesday' }]);
+		assert.deepEqual(await readDecision(host_id, project, 'release-day'), decision);
+	});
+
 	if (process.env.PLAYWRIGHT_MODULE) {
 		const { checkImportDialog } = await import('./conversation-import.playwright.js');
-		await t.test('desktop and mobile keep lost responses, retries and pagination scoped to the selected conversation', browserTest => checkImportDialog(browserTest, host, project, ctx, documents));
+		await t.test('desktop and mobile verify release conflicts, scoped retries, undo and pagination', browserTest => checkImportDialog(browserTest, host, project, ctx, documents, proposals));
 	}
 });

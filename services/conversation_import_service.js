@@ -87,13 +87,20 @@ const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedD
 const filler = new Set('about after before because choice date day from have instead next only over plan should that then this time today tomorrow until when will with would'.split(' '));
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
-function schedule(text) {
-	const sentences = text.toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/);
-	const clauses = sentences.map((sentence) => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0].replace(rejectedDays, ''));
-	const clause = clauses.find((part) => part.search(days) >= 0) || clauses[0];
+function schedule(text, subject) {
+	const sentences = text.trim().toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/).map(sentence => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0]);
+	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
+	const index = clauses.findIndex((part) => part.search(days) >= 0);
+	const clause = clauses[Math.max(0, index)];
 	const value = clause.replace(/\bfrom\s+(?:\w+|\d{4}-\d{2}-\d{2})\s+to\s+/, 'to ');
 	const dates = new Set(value.match(days) || []);
 	const terms = new Set((clause.replace(days, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
+	// A later sentence about a different activity must not replace the date in the title.
+	if (index > 0 && subject?.dates.size && subject.terms.size && terms.size && subject.terms.isDisjointFrom(terms)) {
+		const mentioned = sentences[index].match(days) || [];
+		const rescheduled = /^(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
+		if (!rescheduled && !mentioned.some(day => subject.dates.has(day))) return subject;
+	}
 	return { dates, terms };
 }
 
@@ -106,7 +113,7 @@ export function decisionConflict(text, decisions) {
 		if (!decision.current) continue;
 		const { title, content } = decision.current;
 		const subject = schedule(title);
-		const choice = schedule(content);
+		const choice = schedule(content, subject);
 		const dates = choice.dates.size ? choice.dates : subject.dates;
 		if (!dates.size || !proposed.dates.size || [...dates].some((date) => proposed.dates.has(date))) continue;
 		// A selection without a subject can only identify one decision by its rejected date.
@@ -144,7 +151,7 @@ function decisionResult(host, input, excerpt, decision) {
 	const { project, import_id, provider, conversation_id } = input;
 	const token = createHmac('sha256', config.sessionSecret).update(JSON.stringify(['conversation-import', host.host_id, String(host.userId), project, import_id, provider, conversation_id, message_id, start, text, label, String(decision._id), decision.version])).digest('hex');
 	if (acknowledge && timingSafeEqual(Buffer.from(token), Buffer.from(acknowledge))) return;
-	return { status: 'conflicted', decision: { id: 'decision-' + decision._id, key: decision.key, text: decision.current.content || decision.current.title }, token, message: 'This excerpt conflicts with an active decision.' };
+	return { status: 'conflicted', decision: { id: 'decision-' + decision._id, key: decision.key, title: decision.current.title, text: decision.current.content }, token, message: 'This excerpt conflicts with an active decision.' };
 }
 
 export async function importConversationExcerpts(host, body, ctx) {

@@ -122,6 +122,31 @@ test('compares the selected date and ignores explicitly rejected alternatives', 
 	assert.equal(decisionConflict('Move the release from 2026-12-30 to 2026-12-29', [dated]), dated);
 });
 
+test('a rehearsal date cannot replace the approved release date in the title', async t => {
+	const { rows, decisions } = fixture(t);
+	decisions[0].current = { title: 'Release Wednesday', content: 'The release date is final. Support rehearses Monday.' };
+	const texts = ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'];
+	const { results } = await importConversationExcerpts(host, record(texts.map((text, i) => ({ ...example, message_id: 'day-' + i, text }))), context);
+	assert.deepEqual(results.map(row => row.status), ['conflicted', 'saved', 'conflicted']);
+	assert.deepEqual(rows.map(row => row.text_content), ['Release Wednesday']);
+	for (const i of [0, 2]) {
+		assert.ok(results[i].token);
+		assert.equal(results[i].decision.title, 'Release Wednesday');
+	}
+	assert.equal(decisionConflict('Support rehearses Monday', decisions), undefined);
+	decisions[0].current.content = 'Confirmed. Support rehearses Monday so the team is ready Wednesday.';
+	assert.equal(decisionConflict('Release Monday', decisions), decisions[0]);
+});
+
+test('explicit changes can still supersede a dated title', () => {
+	for (const content of ['New plan. Release moved to Friday.', 'Moved from Wednesday to Friday.', 'Friday instead of Wednesday.', 'Confirmed. Friday, not Wednesday.', 'Moved to Friday.', 'Confirmed. Moved to Friday.', 'Confirmed. Rescheduled to Friday.']) {
+		const decision = { ...approved, current: { title: 'Release Wednesday', content } };
+		assert.equal(decisionConflict('Release Friday', [decision]), undefined, content);
+		assert.equal(decisionConflict('Release Wednesday', [decision]), decision, content);
+		assert.equal(decisionConflict('Thursday instead of Friday', [decision]), decision, content);
+	}
+});
+
 test('a date-only correction must identify one approved decision unambiguously', () => {
 	const other = { ...approved, key: 'meeting', current: { title: 'Meeting', content: 'Meet Wednesday' } };
 	assert.equal(decisionConflict('Tuesday, not Wednesday', [approved]), approved);
