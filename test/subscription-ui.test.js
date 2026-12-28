@@ -59,6 +59,16 @@ test('AI settings explain unlimited BYOK, provider billing and short-term limits
 	assert.match(text, /short-term rate limits/);
 });
 
+test('Lifetime AI settings show the purchased ceiling and what happens without a key', () => {
+	const account_limits = { limit_ai_workflows_per_day: 5000 };
+	const html = pug.renderFile('views/ajax/section/settings/_ai_settings_content.pug', { lifetime_state: 'active', account_limits });
+	const text = load(html)('#byo-ai-form').text();
+	assert.match(text, /requires your own OpenAI or Gemini key/);
+	assert.match(text, /Removing the last key stops AI workflows/);
+	assert.match(text, /5,000 workflows per day.*midnight UTC/);
+	assert.doesNotMatch(text, /unlimited|works without a key/);
+});
+
 test('shows checkout cadence and the trial only to eligible owners', () => {
 	const $ = load(render(locals));
 	const checkoutLinks = page => page('a[href^="/billing/checkout"]').map((_, link) => page(link).attr('href')).get();
@@ -113,6 +123,8 @@ test('offers lifetime only in eligible owner sessions and withholds recurring ch
 	for (const state of ['pending', 'active', 'disputed']) {
 		const $ = load(render({ ...owner, lifetime_state: state, is_trialing: true, has_managed_subscription: true }));
 		assert.equal($('[data-lifetime]:not([hidden])').attr('data-can-upgrade'), 'false');
+		assert.match($('#subscription-ai-limits').text(), /Lifetime plans require your own API key/);
+		assert.doesNotMatch($('#subscription-ai-limits').text(), /unlimited workflows/);
 		assert.equal($('a[href^="/billing/"], form[action="/billing/trial"]').length, 0);
 		assert.doesNotMatch($('h3.card-title').first().text(), /trial/);
 	}

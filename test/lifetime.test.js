@@ -15,8 +15,9 @@ import { getStripe } from '../modules/stripe.js';
 import { updateAdminAccount } from '../services/admin_account_service.js';
 import { buildCheckoutSessionParams, createCheckoutSession, handleWebhook, fulfillCheckoutSession } from '../services/billing_service.js';
 import { canStartHostedTrial, checkoutSelection, getBillingUserForHost, hasProFeatureAccess, hasTeamFeatureAccess, requireResourceQuota, startHostedTrial } from '../services/subscription_access_service.js';
-import { configureLifetime, createLifetimeCheckout, lifetimeAdmin, lifetimeAmounts, lifetimeCsv, lifetimeQuote, lifetimeStatus, releaseExpiredLifetime, setLifetimePartner } from '../services/lifetime_service.js';
+import { configureLifetime, createLifetimeCheckout, lifetimeAdmin, lifetimeAmounts, lifetimeCsv, lifetimeQuote, lifetimeStatus, releaseExpiredLifetime, setLifetimePartner, validateLifetimeSignup } from '../services/lifetime_service.js';
 
+const defaults = { team_projects: 20, pro_ai_daily: 1000, team_ai_daily: 5000 };
 const offer = { enabled: true, confirm_enable: true, team_projects: 32, pro_ai_daily: 7, team_ai_daily: 13 };
 const partner = { code: 'founder', partner: '=partner', cap: 1, expires_at: '2099-01-01T00:00:00Z' };
 const buyer = host_id => ({ host_id, _id: host_id, stripe_customer_id: host_id, is_active: true, is_verified: true, subscription_status: 'incomplete' });
@@ -47,6 +48,12 @@ function stripeFixture(t) {
 	t.mock.method(stripe.checkout.sessions, 'create', async (params, options) => {
 		assert.equal(options.idempotencyKey, params.metadata.lifetime_order);
 		assert.equal(params.mode, 'payment');
+		assert.deepEqual(params.automatic_tax, { enabled: true });
+		assert.deepEqual(params.adaptive_pricing, { enabled: false });
+		assert.equal(params.line_items.length, 1);
+		assert.equal(params.line_items[0].quantity, 1);
+		assert.equal(params.line_items[0].price_data.tax_behavior, 'exclusive');
+		assert.equal(params.line_items[0].price_data.recurring, undefined);
 		assert.equal(params.allow_promotion_codes, undefined);
 		assert.deepEqual(params.metadata, params.payment_intent_data.metadata);
 		const price = { ...params.line_items[0].price_data, type: 'one_time' };
@@ -64,9 +71,10 @@ function stripeFixture(t) {
 	t.mock.method(stripe.charges, 'retrieve', async () => data.intent.latest_charge);
 	data.pay = (checkout = data.sessions[0]) => {
 		const { customer, metadata, currency, amount_total: amount } = checkout;
-		Object.assign(checkout, { status: 'complete', payment_status: 'paid', payment_intent: 'pi_one' });
-		const charge = { id: 'ch_one', status: 'succeeded', metadata, customer, currency, amount_captured: amount, paid: true, captured: true, payment_intent: 'pi_one', amount_refunded: 0, created: 1780000000 };
-		data.intent = { id: 'pi_one', status: 'succeeded', customer, metadata, currency, amount, amount_received: amount, latest_charge: charge };
+		const payment_intent = 'pi_' + checkout.id;
+		Object.assign(checkout, { status: 'complete', payment_status: 'paid', payment_intent });
+		const charge = { id: 'ch_' + checkout.id, status: 'succeeded', metadata, customer, currency, amount_captured: amount, paid: true, captured: true, payment_intent, amount_refunded: 0, created: 1780000000 };
+		data.intent = { id: payment_intent, status: 'succeeded', customer, metadata, currency, amount, amount_received: amount, latest_charge: charge };
 		return charge;
 	};
 	data.send = (type, object = data.sessions[0], valid = true) => {
@@ -136,11 +144,87 @@ async function fixture(t) {
 	return { data, db, buy };
 }
 
+test('admin defaults are suggestions only and stale setup cannot replace stored terms', async t => {
+	const { db, buy, data } = await fixture(t);
+	await buy();
+	delete db.ledger.offer;
+	const before = structuredClone(db.ledger);
+	const admin = await lifetimeAdmin();
+	assert.deepEqual(admin.offer, { enabled: false });
+	assert.deepEqual(admin.defaults, defaults);
+	assert.deepEqual(db.ledger, before);
+	const setup = { ...admin.defaults, expected_offer: admin.offer };
+	assert.deepEqual(await configureLifetime(setup), { ...defaults, enabled: false });
+	assert.deepEqual(db.ledger.codes, before.codes);
+	assert.deepEqual(db.ledger.orders, before.orders);
+	await assert.rejects(validateLifetimeSignup({ plan: 'team' }), { status: 409 });
+	await assert.rejects(buy('two', { plan: 'team' }), { status: 409 });
+	await assert.rejects(configureLifetime({ ...setup, enabled: true, confirm_enable: true }), { status: 409 });
+	const saved = (await lifetimeAdmin()).offer;
+	await configureLifetime({ ...defaults, enabled: true, confirm_enable: true });
+	await assert.rejects(configureLifetime({ ...defaults, expected_offer: saved }), { status: 409 });
+	await configureLifetime(offer);
+	await assert.rejects(configureLifetime({ ...defaults, expected_offer: saved }), { status: 409 });
+	assert.equal((await lifetimeAdmin()).offer.team_projects, 32);
+	data.pay();
+	await data.send('checkout.session.completed');
+	await configureLifetime(defaults);
+	assert.equal(db.tenants.one.limit_ai_workflows_per_day, 7);
+	assert.deepEqual((await lifetimeStatus(db.users.one)).order.limits, before.orders[0].limits);
+	db.ledger.offer = { enabled: true, team_projects: 37 };
+	assert.deepEqual((await lifetimeAdmin()).offer, db.ledger.offer);
+	assert.equal((await lifetimeStatus(buyer('two'))).enabled, false);
+	assert.equal((await configureLifetime({ ...defaults, team_projects: 37 })).enabled, false);
+});
+
+for (const currency of ['usd', 'eur']) for (const plan of ['pro', 'team']) test(`founding ${plan} ${currency} checkout, tax verification and refund`, async t => {
+	const { db, buy, data } = await fixture(t);
+	config.stripe.currency = currency;
+	await configureLifetime(defaults);
+	await validateLifetimeSignup({ plan });
+	const list = plan === 'pro' ? 19900 : 59900;
+	const limits = plan === 'pro' ? { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 1000 } : { limit_projects: 20, limit_users: 10, limit_ai_workflows_per_day: 5000 };
+	const prices = getStripe().prices.list;
+	const lookup_key = `streamient_${plan}_lifetime_${currency}`;
+	for (const invalid of [null, { type: 'recurring' }, { unit_amount: list + 1 }, { currency: currency === 'usd' ? 'eur' : 'usd' }]) {
+		prices.mock.mockImplementationOnce(async () => ({ data: invalid ? [{ active: true, lookup_key, currency, product: 'product', type: 'one_time', billing_scheme: 'per_unit', unit_amount: list, ...invalid }] : [] }));
+		await assert.rejects(buy('one', { plan }), /price unavailable/);
+	}
+	assert.equal(db.ledger.orders.length, 0);
+	await buy('one', { plan });
+	assert.deepEqual(prices.mock.calls.at(-1).arguments[0], { active: true, lookup_keys: [lookup_key], limit: 1 });
+	const [checkout] = data.sessions;
+	assert.equal(checkout.currency, currency);
+	assert.equal(checkout.amount_subtotal, list);
+	assert.deepEqual(db.ledger.orders[0].limits, limits);
+	await configureLifetime(offer);
+	const charge = data.pay();
+	checkout.automatic_tax.status = 'failed';
+	await assert.rejects(data.send('checkout.session.completed'), /verification/);
+	checkout.automatic_tax.status = 'complete';
+	checkout.total_details.amount_tax++;
+	await assert.rejects(data.send('checkout.session.completed'), /verification/);
+	assert.equal(db.tenants.one.plan, 'free');
+	checkout.total_details.amount_tax--;
+	await data.send('checkout.session.async_payment_succeeded');
+	assert.equal(db.tenants.one.plan, plan);
+	for (const [field, limit] of Object.entries(limits)) assert.equal(db.tenants.one[field], limit);
+	assert.equal(db.ledger.orders[0].tax, 100);
+	charge.amount_refunded = list + 100;
+	const refund = { id: 're_one', object: 'refund', charge: charge.id, amount: charge.amount_refunded, currency, status: 'succeeded' };
+	data.refunds.push(refund);
+	await data.send('refund.created', refund);
+	assert.equal(db.tenants.one.plan, 'free');
+	assert.equal(db.ledger.orders[0].state, 'refunded');
+	assert.equal((await lifetimeAdmin()).sold, 1);
+});
+
 test('limit edits serialize with stops and only confirmed enable requests reopen sales', async t => {
 	const { db } = await fixture(t);
 	const limits = { team_projects: 10, pro_ai_daily: 8, team_ai_daily: 12 };
-	assert.equal((await configureLifetime(limits)).enabled, true);
-	await Promise.all([configureLifetime({ enabled: false }), configureLifetime({ ...limits, team_projects: 12 })]);
+	const expected_offer = await configureLifetime(limits);
+	assert.equal(expected_offer.enabled, true);
+	await Promise.all([configureLifetime({ enabled: false }), configureLifetime({ ...limits, team_projects: 12, expected_offer })]);
 	assert.deepEqual(db.ledger.offer, { ...limits, team_projects: 12, enabled: false });
 	await assert.rejects(configureLifetime({ ...limits, enabled: true }), { status: 400 });
 	assert.equal(db.ledger.offer.enabled, false);
@@ -469,7 +553,7 @@ test('admin settings and CSV require the hosted admin session and owner routes r
 });
 
 const mongo = { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1' };
-async function mongoFixture(t) {
+async function mongoFixture(t, setup = true) {
 	hosted(t);
 	const uri = new URL(process.env.MONGO_URI);
 	assert.equal(uri.hostname, '127.0.0.1');
@@ -479,10 +563,50 @@ async function mongoFixture(t) {
 	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
 	await Promise.all([LifetimePilot.init(), User.init(), Tenant.init(), Project.init(), TenantMember.init()]);
 	const data = stripeFixture(t);
+	if (!setup) return data;
 	await configureLifetime(offer);
 	await setLifetimePartner(partner);
 	return data;
 }
+
+test('fresh pilot saves closed, then USD and EUR workspaces share one cap and enforce the purchased limits', mongo, async t => {
+	const data = await mongoFixture(t, false);
+	const admin = await lifetimeAdmin();
+	assert.equal(await LifetimePilot.countDocuments(), 0);
+	assert.deepEqual(admin.defaults, defaults);
+	const saved = await configureLifetime({ ...admin.defaults, expected_offer: admin.offer });
+	assert.deepEqual(saved, { ...defaults, enabled: false });
+	assert.equal((await lifetimeStatus(buyer('one'))).enabled, false);
+	await configureLifetime({ ...defaults, expected_offer: saved, enabled: true, confirm_enable: true });
+	await LifetimePilot.updateOne({ _id: 'founding-v1' }, { $set: { orders: Array.from({ length: 98 }, () => ({ paid_at: 'past' })) } });
+	for (const [plan, currency, projects, members] of [['pro', 'usd', 10, 3], ['team', 'eur', 20, 10]]) {
+		config.stripe.currency = currency;
+		const host_id = plan;
+		const owner = new mongoose.Types.ObjectId();
+		const tenant = await Tenant.create({ host_id, owner, name: plan });
+		const user = await User.create({ ...buyer(host_id), _id: owner, name: plan, password: 'fixture', email: plan + '@example.invalid' });
+		const quote = (await lifetimeStatus(user)).quotes.find(item => item.plan === plan);
+		await createLifetimeCheckout(user, { plan, quote });
+		const checkout = data.sessions.at(-1);
+		assert.equal(checkout.currency, currency);
+		data.pay(checkout);
+		await data.send('checkout.session.completed', checkout);
+		const quota = resource => mongoose.connection.transaction(session => requireResourceQuota(host_id, resource, session));
+		const member = () => ({ host_id, tenant: tenant._id, user: new mongoose.Types.ObjectId() });
+		await Project.create(Array.from({ length: projects - 1 }, (_, i) => ({ host_id, owner, name: 'Project ' + i })));
+		await TenantMember.create(Array.from({ length: members - 2 }, member));
+		for (const resource of ['projects', 'users']) await quota(resource);
+		await Project.create({ host_id, owner, name: 'Last' });
+		await TenantMember.create(member());
+		for (const limit of ['projects', 'users']) await assert.rejects(quota(limit), { code: 'ACCOUNT_LIMIT', limit });
+	}
+	assert.equal((await lifetimeAdmin()).sold, 100);
+	for (const currency of ['usd', 'eur']) {
+		config.stripe.currency = currency;
+		await assert.rejects(validateLifetimeSignup({ plan: 'pro' }), /spots/);
+		assert.equal((await lifetimeStatus(buyer('more'))).enabled, false);
+	}
+});
 
 test('pending Pro caps Team trial creation until verified release and pending Team cannot lift Free limits', mongo, async t => {
 	const data = await mongoFixture(t);

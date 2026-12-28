@@ -38,6 +38,7 @@ describe('stored daily AI limit', () => {
 	const hostPrefix = `${Date.now()}-${process.pid}`;
 	let hostSequence = 0;
 	let tenant;
+	let counts;
 
 	const hostedAccount = (req, hostId = 'host-1') => {
 		req.isHosted = true;
@@ -45,7 +46,7 @@ describe('stored daily AI limit', () => {
 	};
 
 	beforeEach((t) => {
-		const counts = new Map();
+		counts = new Map();
 		t.mock.method(AiUsage.collection, 'findOneAndUpdate', async (filter, update, options) => {
 			assert.equal(options.upsert, true);
 			assert.equal(options.returnDocument, 'before');
@@ -169,6 +170,27 @@ describe('stored daily AI limit', () => {
 		assert.equal((await (await post(server)).json()).code, 'NO_AI_API_KEY');
 		tenant.settings.byo_ai.global.gemini_api_key = 'fixture';
 		await assertCapped();
+	});
+
+	for (const [plan, limit] of [['pro', 1000], ['team', 5000]]) it(`shares the last ${plan} lifetime workflow until midnight UTC`, async t => {
+		t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-28T23:59:59Z') });
+		Object.assign(tenant, { plan, lifetime_state: 'active', ai_limit_override: true, limit_ai_workflows_per_day: limit });
+		tenant.settings.byo_ai.global.openai_api_key = 'fixture';
+		const servers = ['owner', 'member'].map(userId => createServer(req => {
+			hostedAccount(req);
+			req.userId = userId;
+		}));
+		t.after(() => Promise.all(servers.map(closeServer)));
+		const key = JSON.stringify({ host_id: tenant.host_id, day: '2026-12-28', key_source: 'workspace', provider: '', model: '' });
+		counts.set(key, limit - 1);
+		assert.equal((await post(servers[0])).status, 200);
+		const denied = await post(servers[1]);
+		assert.equal(denied.status, 429);
+		assert.equal((await denied.json()).limit, limit);
+		assert.equal(denied.headers.get('retry-after'), '1');
+		assert.equal(counts.get(key), limit);
+		t.mock.timers.tick(1000);
+		assert.equal((await post(servers[1])).status, 200);
 	});
 
 	it('is unlimited for self-hosted requests', async () => {

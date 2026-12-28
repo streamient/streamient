@@ -13,7 +13,9 @@ const origin = 'http://127.0.0.1:9817';
 const checkoutUrl = 'https://checkout.example.invalid/fixture';
 const code = 'EXAMPLE';
 const orderId = 'b121d510-7d5f-4377-98ca-0995cb90b64f';
-const limits = { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 47 };
+const defaults = { team_projects: 20, pro_ai_daily: 1000, team_ai_daily: 5000 };
+const limits = { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 1000 };
+const teamLimits = { limit_projects: 20, limit_users: 10, limit_ai_workflows_per_day: 5000 };
 const planLimits = hostedPlanLimits({ pro: 100, team: 300 });
 const locals = { v: 'fixture', csrf_token: 'fixture-csrf', is_hosted: true, icon: () => '', openpanel: {} };
 const subscription = pug.compileFile('views/ajax/section/settings/_subscription_content.pug');
@@ -75,7 +77,7 @@ async function fixture(width, currency) {
 			if (enabled && !order && entered && entered !== code) return json({ error: 'Partner code unavailable.', code: 'lifetime_unavailable' }, 409);
 			const quotes = enabled && !order ? ['pro', 'team'].map(plan => {
 				const list = plan === 'pro' ? 19900 : 59900;
-				return { plan, currency, list, subtotal: entered ? list - list * discount / 10000 : list, limits, code: entered, discount_bps: entered ? discount : 0 };
+				return { plan, currency, list, subtotal: entered ? list - list * discount / 10000 : list, limits: plan === 'pro' ? limits : teamLimits, code: entered, discount_bps: entered ? discount : 0 };
 			}) : [];
 			return json({ enabled: enabled && !order, order, quotes });
 		}
@@ -88,9 +90,10 @@ async function fixture(width, currency) {
 		if (path === '/admin/lifetime') return render('admin/lifetime', { activeNav: 'lifetime' });
 		if (path === '/admin/accounts/fixture/edit') return render('admin/account_edit', { account: { _id: 'fixture', name: 'Fixture workspace', plan: 'free', lifetime_state: 'pending', owner: { name: 'Fixture Owner', email: 'owner@example.invalid' }, ...limits } });
 		if (path === '/admin/api/accounts/fixture') return json({ account: { lifetime_state: 'pending', plan: 'free', ...limits } });
-		if (path === '/admin/api/lifetime') return json({ offer, cap: 100, reserved: Number(releaseConflict), sold: 7, codes: partner ? [{ ...partner, used: Number(releaseConflict) }] : [] });
+		if (path === '/admin/api/lifetime') return json({ offer, defaults, cap: 100, reserved: Number(releaseConflict), sold: 7, codes: partner ? [{ ...partner, used: Number(releaseConflict) }] : [] });
 		if (path === '/admin/api/lifetime/offer') {
-			offer = { ...offer, ...req.postDataJSON() };
+			const { expected_offer, confirm_enable, ...fields } = req.postDataJSON();
+			offer = { ...offer, ...fields };
 			return json({ offer });
 		}
 		if (path === '/admin/api/lifetime/partner') {
@@ -131,6 +134,10 @@ async function fixture(width, currency) {
 		await page.waitForURL('**/settings/subscription?*');
 		await visible(currency === 'eur' ? '€179.10 EUR before tax' : '$179.10 USD before tax');
 		await visible('10% off');
+		await visible('midnight UTC');
+		for (const [plan, expected] of [['pro', limits], ['team', teamLimits]]) {
+			for (const [field, value] of Object.entries(expected)) assert.equal(await page.locator(`[data-quote="${plan}"] [data-limit="${field}"]`).textContent(), value.toLocaleString('en'));
+		}
 		assert.equal(writes.filter(write => write.path === '/billing/lifetime/checkout').length, 0);
 		await fits();
 
@@ -188,6 +195,20 @@ async function fixture(width, currency) {
 
 		await open('/admin/lifetime');
 		await visible('New sales are off.');
+		await visible('Unsaved fields');
+		await page.locator('#team_projects').press('Enter');
+		await visible('Offer saved. Sales are off.');
+		assert.deepEqual(payload(), { ...defaults, expected_offer: { enabled: false } });
+		assert.equal(offer.enabled, false);
+		offer.team_projects = 37;
+		delete offer.team_ai_daily;
+		await open('/admin/lifetime');
+		await visible('Unsaved fields');
+		assert.equal(await page.getByLabel('Team projects').inputValue(), '37');
+		assert.equal(await page.getByLabel('Team daily AI workflows').inputValue(), '5000');
+		await press('Save limits and enable sales');
+		await press('Cancel');
+		assert.equal(writes.filter(write => write.path.endsWith('/offer')).length, 1);
 		await fits();
 		await fill('Team projects', '35');
 		await fill('Pro daily AI workflows', '47');
@@ -195,12 +216,12 @@ async function fixture(width, currency) {
 		await press('Save limits and enable sales');
 		await press('Enable sales');
 		await visible('New sales are enabled.');
-		assert.deepEqual(payload(), { enabled: true, confirm_enable: true, team_projects: 35, pro_ai_daily: 47, team_ai_daily: 90 });
+		assert.deepEqual(payload(), { enabled: true, confirm_enable: true, team_projects: 35, pro_ai_daily: 47, team_ai_daily: 90, expected_offer: { team_projects: 37, pro_ai_daily: 1000, enabled: false } });
 		offer.enabled = false;
 		await fill('Team projects', '10');
 		await press('Save offer limits');
 		await visible('Offer saved. Sales are off.');
-		assert.deepEqual(payload(), { team_projects: 10, pro_ai_daily: 47, team_ai_daily: 90 });
+		assert.deepEqual(payload(), { team_projects: 10, pro_ai_daily: 47, team_ai_daily: 90, expected_offer: { enabled: true, team_projects: 35, pro_ai_daily: 47, team_ai_daily: 90 } });
 		await press('Save limits and enable sales');
 		await press('Enable sales');
 		await visible('New sales are enabled.');

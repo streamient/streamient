@@ -28,12 +28,14 @@ A trial or plan change applies the new plan’s defaults to standard limits. Wor
 
 ## Founding pilot workspaces
 
-The hosted pilot is closed by default. Pro and Team share 100 places across both currencies. A pending checkout reserves a place. There is no automatic second batch.
+The hosted pilot is closed by default. Pro and Team share 100 places across both regions and currencies. A pending checkout reserves a place. There is no automatic second batch.
 
-| One-time purchase | Price before applicable tax | Active projects | Members including owner |
-|---|---|---|---|
-| Pro | $199 or €199 | 10 | 3 |
-| Team | $599 or €599 | As specified in your offer | 10 |
+| Founding offer | One-time price before tax | Active projects | Members including owner | AI workflows per workspace per UTC day |
+|---|---|---|---|---|
+| Pro | $199 or €199 | 10 | 3 | 1,000 |
+| Team | $599 or €599 | 20 | 10 | 5,000 |
+
+These are the starting limits for new offers. Check the terms in **Settings > Subscription** before checkout. Your reservation keeps the limits you accepted. Everyone in the workspace shares the AI allowance, which resets at midnight UTC.
 
 A pilot signup starts on Free. Confirm your email, then open **Settings > Subscription** as the workspace owner. If sales are open and your workspace is eligible, **Founding lifetime plans** shows your region’s current USD or EUR price before tax and the limits for each offer. A current subscription or pending subscription checkout blocks the purchase.
 
@@ -41,7 +43,7 @@ Enter an optional partner code and select **Apply partner code** to see the disc
 
 Returning from Checkout can show a pending payment. Use **Refresh lifetime status** to check for confirmed access, or **Resume checkout** to reopen an unfinished payment for the same offer. Closing Checkout leaves the reservation in place until expiry and payment status are verified.
 
-After payment verification, the workspace gets the selected plan’s features. The project and daily AI limits in the offer apply. AI workflows require your own OpenAI or Gemini key. Your provider bills you directly. Removing your key stops those workflows. Streamient does not supply a backup key.
+After payment verification, the workspace gets the selected plan’s features. Add your own OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys) to run AI workflows. Your provider bills you directly. Removing the last key stops those workflows. Streamient does not supply a backup key.
 
 A full refund or lost dispute ends pilot access. Access pauses during a dispute. A partial refund alone leaves access in place. Your data stays in the workspace. These terms apply only to the pilot.
 

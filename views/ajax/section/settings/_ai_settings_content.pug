@@ -28,7 +28,10 @@ h4.mb-4 AI
 				.col-lg-5
 					h6.mb-3 AI provider keys
 					p.text-muted.small
-						span Streamient’s built-in AI works without a key. Add your own OpenAI or Gemini key for unlimited workflows on every plan, including Free. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
+						if lifetime_state === 'active'
+							span Lifetime AI requires your own OpenAI or Gemini key. Removing the last key stops AI workflows. Your workspace shares #{account_limits.limit_ai_workflows_per_day.toLocaleString('en')} workflows per day. The limit resets at midnight UTC. Your provider bills you directly.
+						else
+							span Streamient’s built-in AI works without a key. Add your own OpenAI or Gemini key for unlimited workflows on every plan, including Free, except Lifetime. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
 					.mb-3
 						label.form-label(for="byo-global-openai") OpenAI API key
 						.input-group.input-group-sm

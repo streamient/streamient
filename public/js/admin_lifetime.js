@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	const retry = document.getElementById('lifetime-load');
 	const offerForm = document.getElementById('lifetime-offer');
 	const offerSave = offerForm.querySelector('[type="submit"]');
+	const enable = document.getElementById('lifetime-enable');
 	const stop = document.getElementById('lifetime-stop');
 	const releaseForm = document.getElementById('lifetime-release');
 	const addPartner = document.getElementById('lifetime-new-partner');
@@ -16,7 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	const limitNames = ['team_projects', 'pro_ai_daily', 'team_ai_daily'];
 	const codes = new Map();
 	const rows = new Map();
-	let offerEnabled = false;
+	let currentOffer, defaults;
 	let editing;
 	let dialogTrigger;
 
@@ -30,11 +31,14 @@ document.addEventListener('DOMContentLoaded', () => {
 	}
 
 	function updateOffer(offer) {
-		offerEnabled = offer.enabled === true;
+		currentOffer = offer;
+		const offerEnabled = offer.enabled === true && limitNames.every(name => Number.isSafeInteger(offer[name]) && offer[name] > 0);
 		document.getElementById('lifetime-sales-status').textContent = offerEnabled ? 'New sales are enabled.' : 'New sales are off.';
-		offerSave.textContent = offerEnabled ? 'Save offer limits' : 'Save limits and enable sales';
+		offerSave.textContent = offerEnabled ? 'Save offer limits' : 'Save limits with sales off';
+		enable.hidden = offerEnabled;
 		stop.hidden = !offerEnabled;
-		for (const name of limitNames) offerForm.elements[name].value = offer[name] ?? '';
+		document.getElementById('lifetime-defaults').hidden = limitNames.every(name => Object.hasOwn(offer, name));
+		for (const name of limitNames) offerForm.elements[name].value = Object.hasOwn(offer, name) ? offer[name] : defaults[name];
 	}
 
 	function updateCounts(data) {
@@ -66,6 +70,7 @@ document.addEventListener('DOMContentLoaded', () => {
 		retry.disabled = true;
 		try {
 			const data = await request();
+			defaults = data.defaults;
 			updateOffer(data.offer);
 			updateCounts(data);
 			data.codes.forEach(updatePartner);
@@ -117,17 +122,18 @@ document.addEventListener('DOMContentLoaded', () => {
 	retry.addEventListener('click', load);
 	offerForm.addEventListener('submit', event => {
 		event.preventDefault();
-		run(offerSave, async () => {
-			if (stop.disabled) return;
-			if (!offerEnabled && !await confirm('Enable new lifetime sales?', 'Confirm the shared regional ledger and Stripe test checks are complete.', 'Enable sales')) return;
+		if (stop.disabled || offerSave.disabled || enable.disabled) return;
+		const opening = event.submitter === enable;
+		run(opening ? enable : offerSave, async () => {
+			if (opening && !await confirm('Enable new lifetime sales?', 'Confirm the shared regional ledger and Stripe test checks are complete.', 'Enable sales')) return;
 			const limits = Object.fromEntries(limitNames.map(name => [name, offerForm.elements[name].valueAsNumber]));
-			const { offer } = await request('/offer', 'PUT', offerEnabled ? limits : { ...limits, enabled: true, confirm_enable: true });
+			const { offer } = await request('/offer', 'PUT', { ...limits, expected_offer: currentOffer, ...(opening && { enabled: true, confirm_enable: true }) });
 			updateOffer(offer);
 			status.textContent = offer.enabled ? 'Offer saved. Sales are enabled.' : 'Offer saved. Sales are off.';
 		});
 	});
 	stop.addEventListener('click', () => run(stop, async () => {
-		if (offerSave.disabled) return;
+		if (offerSave.disabled || enable.disabled) return;
 		const { offer } = await request('/offer', 'PUT', { enabled: false });
 		updateOffer(offer);
 		status.textContent = 'New sales stopped.';

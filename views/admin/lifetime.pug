@@ -17,6 +17,8 @@ block content
 						p#lifetime-sales-status(role="status")
 						p#lifetime-counts(role="status")
 						p Pro includes 10 projects and 3 members. Team includes 10 members. Member counts include the owner. Changes apply to new reservations.
+						p Each workspace shares its daily AI limit. It resets at midnight UTC. Customers must supply their own OpenAI or Gemini key.
+						p#lifetime-defaults(hidden) Unsaved fields show the founding defaults. Review the limits and save them with sales off.
 						form#lifetime-offer
 							.row
 								each label, name in { team_projects: 'Team projects', pro_ai_daily: 'Pro daily AI workflows', team_ai_daily: 'Team daily AI workflows' }
@@ -25,7 +27,8 @@ block content
 										input.form-control.form-control-sm(id=name name=name type="number" min="1" step="1" required)
 							.d-flex.flex-wrap.justify-content-between.gap-2
 								button.btn.btn-sm.btn-outline-danger#lifetime-stop(type="button" hidden) Stop new sales
-								button.btn.btn-sm.btn-primary.ms-auto(type="submit") Save limits and enable sales
+								button.btn.btn-sm.btn-primary.ms-auto(type="submit") Save limits with sales off
+								button.btn.btn-sm.btn-outline-danger#lifetime-enable(type="submit" hidden) Save limits and enable sales
 
 				section.card.mb-5
 					.card-body

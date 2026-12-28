@@ -21,7 +21,7 @@ h2.h4.mb-5 Subscription
 			dd.col-4= showLimit(account_limits.limit_projects)
 			dt.col-8 Members (including the owner)
 			dd.col-4= showLimit(account_limits.limit_users)
-				dt.col-8= lifetime_state === 'active' ? 'AI workflows per day (own key required)' : 'Built-in AI workflows per day'
+			dt.col-8= lifetime_state === 'active' ? 'AI workflows per UTC day (own key required)' : 'Built-in AI workflows per day'
 			dd.col-4= showLimit(account_limits.limit_ai_workflows_per_day)
 
 		if user && user.verification_expires_at
@@ -93,7 +93,11 @@ if showLifetime
 						td No
 						td No
 						td Yes
-		p.small.text-muted.mt-3.mb-0#subscription-ai-limits For the plans in this table, your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
+		p.small.text-muted.mt-3.mb-0#subscription-ai-limits
+			if lifetime_state
+				span This table covers Free and recurring subscriptions. Lifetime plans require your own API key and keep their daily workflow limits.
+			else
+				span For the plans in this table, your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
 		if canSelectPlan
 			//- Hide these actions when a newer status response reports a lifetime order.
 			div(data-recurring-action)

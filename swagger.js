@@ -573,7 +573,7 @@ const swaggerSpec = {
         },
         responses: {
             AiDailyLimit: {
-                description: 'The workspace reached its daily allowance for built-in AI. Workflows using your own API key have no daily cap on any plan. Short-term rate limits still apply. A limit of zero means unlimited.',
+                description: 'The workspace reached its daily AI allowance. Lifetime plans require a customer key and enforce the workspace limit even with that key. On Free, trials and recurring plans, a customer key removes the daily cap. Short-term rate limits still apply. A limit of zero means unlimited.',
                 content: {
                     'application/json': {
                         schema: {

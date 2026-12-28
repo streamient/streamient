@@ -15,6 +15,7 @@ import { BILLING_SUBSCRIPTION_URL, ensureStripeCustomerForAccountHolder, isDelet
 const pilot = 'founding-v1';
 const cap = 100;
 const prices = { pro: 19900, team: 59900 };
+const defaults = { team_projects: 20, pro_ai_daily: 1000, team_ai_daily: 5000 };
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const reference = object => typeof object === 'string' ? object : object?.id;
 const noSubscription = {
@@ -78,8 +79,15 @@ export async function configureLifetime(input = {}) {
 	check(enabled === undefined || enabled === false || (enabled === true && input.confirm_enable === true), 'Confirm before enabling lifetime sales.', 400);
 	check(enabled === false || [team_projects, pro_ai_daily, team_ai_daily].every(positive), 'Set positive Team projects and daily AI limits for both plans.', 400);
 	return changePilot(ledger => {
-		if (enabled === false) ledger.offer = { ...ledger.offer, enabled: false };
-		else ledger.offer = { enabled: enabled ?? (ledger.offer?.enabled === true), team_projects, pro_ai_daily, team_ai_daily };
+		const current = ledger.offer || { enabled: false };
+		if (enabled === false) ledger.offer = { ...current, enabled: false };
+		else {
+			// A stale form must not replace another admin's limits or edit a newly opened offer.
+			const expected = input.expected_offer;
+			const stopped = enabled === undefined && expected?.enabled === true && current.enabled === false;
+			if (expected !== undefined) check(isDeepStrictEqual(stopped ? { ...expected, enabled: false } : expected, current), 'Offer changed. Reload Lifetime and review the current limits.');
+			ledger.offer = { ...current, enabled: enabled ?? configured(current), team_projects, pro_ai_daily, team_ai_daily };
+		}
 		return ledger.offer;
 	}, true);
 }
@@ -127,7 +135,7 @@ export async function lifetimeAdmin() {
 	const ledger = await LifetimePilot.findById(pilot).lean();
 	const orders = ledger?.orders || [];
 	const codes = (ledger?.codes || []).map(item => ({ ...item, used: orders.filter(order => order.code === item.code).length }));
-	return { offer: ledger?.offer || { enabled: false }, cap, reserved: orders.filter(order => !order.paid_at).length, sold: orders.filter(order => order.paid_at).length, codes };
+	return { offer: ledger?.offer || { enabled: false }, defaults, cap, reserved: orders.filter(order => !order.paid_at).length, sold: orders.filter(order => order.paid_at).length, codes };
 }
 
 export async function lifetimeCsv() {
