@@ -140,6 +140,9 @@ test('a rehearsal date cannot replace the approved release date in the title', a
 
 const formattedChanges = [
 	'Confirmed by the team. Moved to Friday.',
+	'Confirmed by the team: it was postponed. It moved to Friday.',
+	'Confirmed with Support that it has been postponed. It moved to Friday.',
+	'Confirmed by the team at 10:30 UTC. Moved to Friday.',
 	'Confirmed by Alice, Bob and Carol. Moved to Friday.',
 	'Confirmed unanimously. Moved to Friday.',
 	'Schedule update:\n- Moved to Friday.',
@@ -173,6 +176,7 @@ test('a named activity keeps its own date even in a list', () => {
 		'The release date is final. Support changed its drill date. It moved to Friday.',
 		'Support rehearsal confirmed by the team. It moved to Friday.',
 		'Confirmed the Support rehearsal. It moved to Friday.',
+		'Confirmed by the team at 10:30 UTC: the Support rehearsal was postponed. It moved to Friday.',
 		'Confirmed by the team: the Support rehearsal has been rescheduled. It moved to Friday.',
 		'Confirmed with Support that the rehearsal was postponed. It moved to Friday.',
 	]) {
@@ -219,6 +223,32 @@ test('different spellings of one shift time still match', () => {
 	const shift = { ...approved, current: { title: '9am shift', content: '9am shift Wednesday' } };
 	assert.equal(decisionConflict('09:00 am shift Monday', [shift]), shift);
 	assert.equal(decisionConflict('9:30 am shift Monday', [shift]), undefined);
+});
+
+test('noon and midnight shifts match their clock equivalents in either direction', () => {
+	for (const times of [['Noon', 'Midday', '12 pm', '12:00 PM'], ['Midnight', '12am', '12:00 AM']]) {
+		for (const time of times) {
+			const shift = { ...approved, current: { title: time + ' shift', content: time + ' shift Friday' } };
+			for (const alias of times) {
+				assert.equal(decisionConflict(alias + ' shift Thursday', [shift]), shift, alias);
+				assert.equal(decisionConflict(alias + ' shift Friday', [shift]), undefined, alias);
+			}
+			const other = times.includes('Noon') ? 'Midnight' : 'Noon';
+			assert.equal(decisionConflict(other + ' shift Thursday', [shift]), undefined);
+		}
+	}
+});
+
+test('staff covering a shift do not change which shift the decision schedules', () => {
+	const night = { ...approved, current: { title: 'Night shift Friday', content: 'Staff from the morning shift will cover Friday.' } };
+	assert.equal(decisionConflict('Night shift Thursday', [night]), night);
+	assert.equal(decisionConflict('Night shift Friday', [night]), undefined);
+	assert.equal(decisionConflict('Morning shift Thursday', [night]), undefined);
+	for (const content of ['Moved to the morning shift on Monday.', 'Shifted to the morning shift on Monday.', 'Morning shift Monday instead of the night shift.', 'Switched from the night shift to the morning shift on Monday.']) {
+		night.current.content = content;
+		assert.equal(decisionConflict('Morning shift Thursday', [night]), night, content);
+		assert.equal(decisionConflict('Night shift Thursday', [night]), undefined, content);
+	}
 });
 
 test('a date-only correction must identify one approved decision unambiguously', () => {

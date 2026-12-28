@@ -84,10 +84,20 @@ function noteData({ project, provider }, { text, label, name, speaker, time }) {
 const days = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b/g;
 const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?(${days.source})`, 'g');
 const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedDays.source}[.!?\s]*$`, 'i');
-const filler = new Set('about after agreed and approved before because but choice confirmed date day for from have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via when will with would'.split(' '));
+const filler = new Set('about after agreed and approved are before because been being but choice confirmed date day for from had has have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via was were when will with would'.split(' '));
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
 const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
-const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
+const shiftChange = new RegExp(String.raw`\bfrom\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift\s+to\s+(?:the\s+)?(${shiftTime.source})`);
+const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:(?!\d)|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
+
+function shiftName(clause, titleShift) {
+	// The shift providing cover does not replace the one being scheduled.
+	if (titleShift && /\bcover(?:s|ed|ing)?\b/.test(clause)) return titleShift;
+	const time = shiftChange.exec(clause)?.[1] ?? shiftTime.exec(clause)?.[0] ?? titleShift;
+	if (time === 'noon' || time === 'midday') return '12pm';
+	if (time === 'midnight') return '12am';
+	return time?.replace(/^0(?=\d)|:00|\s+/g, '');
+}
 
 function scheduleTerms(clause) {
 	return new Set((clause.replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]{3,}/gu) || []).filter((term) => !filler.has(term)));
@@ -110,9 +120,7 @@ function schedule(text, subject) {
 		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(scheduleNotice, '')) : terms;
 		if (activity.size && subject.terms.isDisjointFrom(activity) && !mentioned.some(day => subject.dates.has(day))) return subject;
 	}
-	// A time can distinguish two shifts, but cannot identify an activity on its own.
-	const shift = shiftTime.exec(clause)?.[0].replace(/^0(?=\d)|:00|\s+/g, '');
-	return { dates, terms, shift };
+	return { dates, terms, shift: shiftName(clause, subject?.shift) };
 }
 
 export function decisionConflict(text, decisions) {
@@ -125,8 +133,7 @@ export function decisionConflict(text, decisions) {
 		const { title, content } = decision.current;
 		const subject = schedule(title);
 		const choice = schedule(content, subject);
-		const shift = choice.shift ?? subject.shift;
-		if (proposed.shift && shift && proposed.shift !== shift) continue;
+		if (proposed.shift && choice.shift && proposed.shift !== choice.shift) continue;
 		const dates = choice.dates.size ? choice.dates : subject.dates;
 		if (!dates.size || !proposed.dates.size || [...dates].some((date) => proposed.dates.has(date))) continue;
 		// A selection without a subject can only identify one decision by its rejected date.

@@ -23,7 +23,9 @@ Each confirmed excerpt creates a searchable note. The note identifies the speake
 
 An excerpt cannot change a decision, update a task or authorize an action. If the importer flags a conflict, compare the excerpt with the current decision before choosing **Save as evidence only**. The decision stays in effect.
 
-For example, if “Release Wednesday” moves to Friday, the importer flags a Wednesday release. If the team confirms that only the Support rehearsal moved, the release stays on Wednesday. Two activities can share a time such as noon. When morning and night shifts have separate decisions, the warning names the shift in the excerpt.
+For example, if “Release Wednesday” moves to Friday, the importer flags a Wednesday release. If the team confirms that only the Support rehearsal moved, the release stays on Wednesday. A confirmation time such as 10:30 UTC does not set the release date.
+
+For shifts, noon and midday mean 12 pm. Midnight means 12 am. If morning staff cover a night shift, the importer still checks the night shift unless the decision explicitly moves it.
 
 To find a proposal and its follow-up work, select the project and ask a question such as “Why did the release date move and what remains open?” Check the cited notes against the current project decision before acting.
 
