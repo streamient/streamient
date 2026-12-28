@@ -40,7 +40,6 @@ each p in projects
 				.d-flex.align-items-center.py-1.pe-3.bg-hover-light.project-item-section.position-relative
 					a.stretched-link(href=activityHref(p._id) data-activity-link aria-label=activityLocked ? 'Activity, upgrade to Pro or Team' : 'Activity')
 					.pe-2.section-link
-						!= icon('history', 'me-1')
 						span Activity
 					if activityLocked
 						.ms-auto.section-link
@@ -50,7 +49,6 @@ each p in projects
 				.d-flex.align-items-center.py-1.pe-3.bg-hover-light.project-item-section.position-relative
 					a.stretched-link(href=healthHref(p._id) data-memory-health-link aria-label=locked ? 'Memory Health, upgrade to Pro or Team' : 'Memory Health')
 					.pe-2.section-link
-						!= icon('activity', 'me-1')
 						span Memory Health
 					.ms-auto.section-link
 						if locked
