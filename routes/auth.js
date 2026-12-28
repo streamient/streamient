@@ -238,7 +238,7 @@ router.post('/verify', async (req, res) => {
 		const pending = await findConfirmation(token);
 		if (!pending) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
 
-		const existing = pending.verification_token ? pending : await User.findOne({ email: pending.email });
+		const existing = pending.verification_token ? pending : await User.findOne({ email: pending.email }, 'verification_expires_at +signup_checkout').lean();
 		let user;
 		if (existing) {
 			if (!existing.verification_expires_at) return res.redirect('/login?already_verified=true');
@@ -251,7 +251,7 @@ router.post('/verify', async (req, res) => {
 			prepareSignupSearch(account.tenant);
 			user = account.user;
 		}
-		res.redirect(await completeSignup(req, user, pending.signup_checkout));
+		res.redirect(await completeSignup(req, user, existing?.signup_checkout));
 	} catch (err) {
 		log.error({ err }, 'Verification error');
 		res.render('auth/verify', { error: 'Verification failed. Please sign in with a magic link.' });

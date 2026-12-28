@@ -24,7 +24,7 @@ const name = 'Chrome QA A&B <tag> " $&';
 const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; }, set() {}, render(_view, data) { this.body = data; }, redirect(url) { this.location = url; } });
 const query = (value) => ({ select() { return this; }, lean: async () => value });
 
-function routes(send = sendVerificationEmail) {
+function routes(send = sendVerificationEmail, legacySignup) {
 	const handlers = {};
 	const calls = [];
 	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
@@ -41,7 +41,8 @@ function routes(send = sendVerificationEmail) {
 		regenerateSession: async (req) => { req.session = {}; }, recordSuccessfulLogin: async () => {}, hydrateSessionForUser: async (req, owner) => { req.session.userId = owner._id; req.session.host_id = owner.host_id; },
 		initializeSignupBilling: async () => calls.push('billing'), enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
 		sendSignupNotificationEmail: async () => calls.push('notification'), sendWelcomeEmail: async () => calls.push('welcome'),
-		sendVerificationEmail: send, wasEmailAccepted, PendingSignup: { deleteMany: async () => {} },
+		sendVerificationEmail: send, wasEmailAccepted,
+		PendingSignup: { findOne: async ({ token }) => token === legacySignup?.token ? legacySignup : null, deleteMany: async () => {} },
 		disconnectMemberSockets: async () => calls.push('disconnect'), User, verifyMagicLink,
 	};
 	runInNewContext(source.slice(source.indexOf('async function cleanupPendingSignups'), source.indexOf('// ---- Login ----')) + source.slice(source.indexOf("router.post('/magic'"), source.indexOf("router.all('/magic'")), dependencies);
@@ -164,6 +165,33 @@ it('remembers the paid signup choice across browsers and resends, then consumes 
 		assert.ok(replay.body.error);
 		assert.equal(replay.location, undefined);
 		assert.equal(calls.filter(call => call === 'billing').length, 1);
+	}
+});
+
+it('uses the current owner’s plan and interval when an older signup email confirms the account', async t => {
+	const legacy = { email, token: 'a'.repeat(64) };
+	let owner;
+	t.mock.method(User.collection, 'findOne', async (filter, { projection }) => {
+		assert.equal(filter.email, email);
+		return { _id: owner._id, verification_expires_at: owner.verification_expires_at, signup_checkout: projection?.signup_checkout ? owner.signup_checkout : undefined };
+	});
+	t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
+		assert.equal(String(filter._id), owner._id);
+		assert.equal(filter.is_verified, false);
+		assert.equal(update.$unset.signup_checkout, 1);
+		return query({ ...owner, is_verified: true, signup_checkout: undefined });
+	});
+	for (const [plan, interval, destination] of [
+		['team', 'year', '/billing/checkout?plan=team&interval=year'],
+		['pro', 'month', '/billing/checkout?plan=pro&interval=month'],
+		['free', undefined, '/dashboard'],
+	]) {
+		const { handlers, user } = routes(async () => ({ accepted: [email] }), legacy);
+		await handlers['/signup']({ body: { name, email, plan, interval }, isHosted: true }, response());
+		owner = user;
+		const res = response();
+		await handlers['/verify']({ body: { token: legacy.token }, session: {}, isHosted: true }, res);
+		assert.equal(res.location, destination);
 	}
 });
 

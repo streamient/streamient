@@ -165,7 +165,7 @@ test('pending signup cleanup failure after commit still sends notifications and 
 			findOne: async () => ({ _id: 'signup', email: 'owner@example.com' }),
 			deleteMany: async () => { calls.push('cleanup'); throw new Error('cleanup failed'); },
 		},
-		User: { findOne: async () => null },
+		User: { findOne: () => ({ lean: async () => null }) },
 		provisionSignupAccount: async () => { calls.push('commit'); return { user: { _id: 'user', tenant: 'tenant', host_id: 'host' }, tenant: { _id: 'tenant', host_id: 'host' } }; },
 		ensureCollections: async () => {},
 		enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
