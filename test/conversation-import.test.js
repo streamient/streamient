@@ -182,6 +182,7 @@ test('a named activity keeps its own date even in a list', () => {
 		'The release date is final. Support changed its drill date. It moved to Friday.',
 		'Support rehearsal confirmed by the team. It moved to Friday.',
 		'Confirmed the Support rehearsal. It moved to Friday.',
+		'Confirmed by the team at 10:30 UTC, the Support rehearsal was postponed, per Alice. It moved to Friday.',
 		'Confirmed by the team at 10:30 UTC, the Support rehearsal changed. It moved to Friday.',
 		'Confirmed by the team at 10:30 UTC: the Support rehearsal was postponed. It moved to Friday.',
 		'Confirmed by the team at 10:30 UTC, the Support rehearsal was postponed. It moved to Friday.',
@@ -258,12 +259,15 @@ test('staff covering a shift do not change which shift the decision schedules', 
 	}
 	for (const content of [
 		'The night shift moved to the morning shift on Monday.',
+		'Night shift Friday, but it was moved to the morning shift on Monday.',
+		'Moved to the morning shift temporarily to cover absences on Monday.',
 		'Night shift Friday, but moved to the morning shift on Monday.',
 		'Moved to the morning shift to cover absences on Monday.',
 		'Moved to the morning shift on Monday.',
 		'Moved to the morning shift on Monday to cover absences.',
 		'Shifted to the morning shift on Monday.',
 		'Morning shift Monday instead of the night shift.',
+		'Switched from the night shift to the morning shift to cover absences on Monday.',
 		'Switched from the night shift to the morning shift on Monday.',
 		'Switched from the night shift to the morning shift on Monday to cover absences.',
 	]) {
@@ -281,11 +285,18 @@ test('a shift stays with its own date when staff or training move', () => {
 	assert.equal(decisionConflict('Night shift Thursday, but training moved to the morning shift.', [night]), night);
 	assert.equal(decisionConflict('Night shift Friday, but training moved to the morning shift.', [night]), undefined);
 	for (const content of [
+		'The morning shift on Thursday will cover the night shift Friday.',
+		'The night shift Friday is covered by the morning shift Thursday.',
+		'The night shift Friday will be covered entirely by the morning shift Thursday.',
+		'Staff from the morning shift on Thursday will cover Friday.',
+		'Night shift Friday, but staff from the afternoon shift moved to the morning shift on Monday.',
 		'Staff who moved to the morning shift volunteered to cover the night shift Friday.',
 		'Staff who moved to the morning shift volunteered to cover Friday.',
 		'The night shift stays on Friday, but training moved to the morning shift.',
 	]) {
 		night.current.content = content;
+		assert.equal(decisionConflict('Night shift Monday', [night]), night, content);
+		assert.equal(decisionConflict('Morning shift Friday', [night]), undefined, content);
 		assert.equal(decisionConflict('Night shift Thursday', [night]), night, content);
 		assert.equal(decisionConflict('Night shift Friday', [night]), undefined, content);
 		assert.equal(decisionConflict('Morning shift Thursday', [night]), undefined, content);

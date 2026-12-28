@@ -87,32 +87,48 @@ const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedD
 const filler = new Set('about after agreed and approved are before because been being but choice confirmed date day for from had has have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via was were when will with would'.split(' '));
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
 const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
-const shiftChange = new RegExp(String.raw`\b(?:moved|shifted|switched|rescheduled|transferred|from\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift)\s+to\s+(?:the\s+)?(${shiftTime.source})`);
+const fromShift = String.raw`from\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift`;
+const shiftChange = new RegExp(String.raw`\b(?:(?:moved|shifted|switched|rescheduled|transferred)(?:\s+${fromShift})?|${fromShift})\s+to\s+(?:the\s+)?(${shiftTime.source})`);
 const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:(?!\d)|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
 
 function noticeActivity(notice) {
-	// Keep a named schedule change inside the attribution, not approvers or delivery details.
-	const parts = notice.split(/[,–—]|\s-\s/);
-	if (parts.length === 1) return '';
-	const detail = parts.at(-1);
-	const change = detail.search(/\b(?:moved|rescheduled|postponed|shifted|changed|delayed|cancelled|canceled)\b/);
-	return change < 0 ? '' : detail.slice(0, change);
+	// Attribution can appear on either side of the schedule change.
+	for (const detail of notice.split(/[,–—]|\s-\s/).slice(1)) {
+		const change = detail.search(/\b(?:moved|rescheduled|postponed|shifted|changed|delayed|cancelled|canceled)\b/);
+		if (change >= 0) return detail.slice(0, change);
+	}
+	return '';
 }
 
-function shiftClause(sentence) {
-	const parts = sentence.split(/\b(?:but|cover(?:s|ed|ing)?)\b/);
+function isShiftMove(clause) {
+	const change = shiftChange.exec(clause);
+	if (!change) return false;
+	// A pronoun can refer back to the shift. A named subject such as training has its own schedule.
+	const subject = scheduleTerms(clause.slice(0, change.index));
+	subject.delete('shift');
+	return !subject.size;
+}
+
+function shiftClause(sentence, titleShift) {
+	const parts = sentence.split(/\b(but|cover(?:s|ed|ing)?)\b/);
 	if (parts.length === 1) return sentence;
-	// Keep the date with its shift. A direct reassignment supersedes the original date.
-	const dated = parts.filter(part => shiftTime.test(part) && part.search(days) >= 0);
-	return dated.find(part => shiftChange.exec(part.trim())?.index === 0) ?? dated[0] ?? sentence;
+	let assignment;
+	for (let i = 0; i < parts.length; i += 2) {
+		const part = parts[i];
+		if (part.search(days) < 0) continue;
+		const verb = parts[i - 1];
+		// In "A covers B" the assignment is B. In "A is covered by B" it is A.
+		const covered = verb && verb !== 'but' && !(verb === 'covered' && /\bby\b/.test(part));
+		if (!shiftTime.test(part) && !(covered && titleShift && assignment)) continue;
+		if (isShiftMove(part)) return part;
+		if (!assignment || covered) assignment = part;
+	}
+	return assignment ?? sentence;
 }
 
 function shiftName(clause, titleShift) {
-	const destination = shiftChange.exec(clause)?.[1];
-	// Moving to a shift to cover absences changes the schedule. Staff who will cover it do not.
-	const movedToCover = destination && /\bshift\s+to\s+cover\b/.test(clause);
-	if (titleShift && !movedToCover && /\bcover(?:s|ed|ing)?\b/.test(clause)) return titleShift;
-	const time = destination ?? shiftTime.exec(clause)?.[0] ?? titleShift;
+	if (titleShift && /\bcover(?:s|ed|ing)?\b/.test(clause) && !isShiftMove(clause)) return titleShift;
+	const time = shiftChange.exec(clause)?.[1] ?? shiftTime.exec(clause)?.[0] ?? titleShift;
 	if (time === 'noon' || time === 'midday') return '12pm';
 	if (time === 'midnight') return '12am';
 	return time?.replace(/^0(?=\d)|:00|\s+/g, '');
@@ -127,7 +143,7 @@ function schedule(text, subject) {
 	const sentences = text.trim().toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/).map(sentence => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0]);
 	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
 	const index = clauses.findIndex((part) => part.search(days) >= 0);
-	const clause = shiftClause(clauses[Math.max(0, index)]);
+	const clause = shiftClause(clauses[Math.max(0, index)], subject?.shift);
 	const value = clause.replace(/\bfrom\s+(?:\w+|\d{4}-\d{2}-\d{2})\s+to\s+/, 'to ');
 	const dates = new Set(value.match(days) || []);
 	const terms = scheduleTerms(clause);

@@ -20,7 +20,7 @@ import { getNote } from '../services/note_service.js';
 const oid = () => String(new mongoose.Types.ObjectId());
 const file = async name => new File([await readFile(new URL('./fixtures/conversations/' + name, import.meta.url))], name);
 
-test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 120000 }, async t => {
+test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: process.env.PLAYWRIGHT_MODULE ? 180000 : 120000 }, async t => {
 	// Only opt in on disposable loopback servers. Never inherit a development target.
 	const uri = new URL(process.env.MONGO_URI);
 	assert.equal(uri.protocol, 'mongodb:');
@@ -133,6 +133,7 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	const friday = ['Release Wednesday', 'Release Friday', 'Thursday instead of Friday'];
 	const wednesday = ['Release Friday', 'Release Wednesday', 'Friday instead of Wednesday'];
 	const night = ['Night shift Thursday', 'Night shift Friday', 'Night shift Monday'];
+	const morning = ['Morning shift Thursday', 'Morning shift Monday', 'Morning shift Friday'];
 	const schedules = [
 		{ name: 'rehearsal', content: 'The release date is final. Support rehearses Monday.', proposals: ['Release Monday', 'Release Wednesday', 'Release Monday instead of Wednesday'] },
 		{ name: 'support-heading', content: 'The release date is final.\nSupport rehearsal:\n- Moved to Friday.', proposals: wednesday },
@@ -149,7 +150,7 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'coverage', title: 'Night shift Friday', content: 'Staff from the morning shift will cover Friday.', proposals: night },
 		{ name: 'timestamp-comma', content: 'Confirmed by the team at 10:30 UTC, the Support rehearsal was postponed. It moved to Friday.', proposals: wednesday },
 		{ name: 'timestamp-dash', content: 'Confirmed by the team at 10:30 UTC — the Support rehearsal was postponed. It moved to Friday.', proposals: wednesday },
-		{ name: 'shift-move', title: 'Night shift Friday', content: 'Moved to the morning shift on Monday to cover absences.', proposals: ['Morning shift Thursday', 'Morning shift Monday', 'Morning shift Friday'] },
+		{ name: 'shift-move', title: 'Night shift Friday', content: 'Moved to the morning shift on Monday to cover absences.', proposals: morning },
 		{ name: 'timestamp-names', content: 'Confirmed by the team at 10:30 UTC, with Alice and Bob. Moved to Friday.', proposals: friday },
 		{ name: 'staff-move', title: 'Night shift Friday', content: 'Staff moved to the morning shift will cover Friday.', proposals: night },
 		{ name: 'timed-approvals', content: 'Confirmed by Alice at 10:30 UTC, Bob at 11:00 UTC, and Carol at noon. Moved to Friday.', proposals: friday },
@@ -157,6 +158,13 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'volunteers', title: 'Night shift Friday', content: 'Staff who moved to the morning shift volunteered to cover the night shift Friday.', proposals: night },
 		{ name: 'training-decision', title: 'Night shift Friday', content: 'The night shift stays on Friday, but training moved to the morning shift.', proposals: night },
 		{ name: 'training-excerpt', title: 'Night shift Friday', content: 'Night shift Friday', proposals: ['Night shift Thursday, but training moved to the morning shift.', 'Night shift Friday', 'Night shift Monday'] },
+		{ name: 'rehearsal-credit', content: 'Confirmed by the team at 10:30 UTC, the Support rehearsal was postponed, per Alice. It moved to Friday.', proposals: wednesday },
+		{ name: 'passive-move', title: 'Night shift Friday', content: 'Night shift Friday, but it was moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'dated-cover', title: 'Night shift Friday', content: 'The morning shift on Thursday will cover the night shift Friday.', proposals: night },
+		{ name: 'temporary-move', title: 'Night shift Friday', content: 'Moved to the morning shift temporarily to cover absences on Monday.', proposals: morning },
+		{ name: 'from-shift-cover', title: 'Night shift Friday', content: 'Switched from the night shift to the morning shift to cover absences on Monday.', proposals: morning },
+		{ name: 'other-staff', title: 'Night shift Friday', content: 'Night shift Friday, but staff from the afternoon shift moved to the morning shift on Monday.', proposals: night },
+		{ name: 'passive-cover', title: 'Night shift Friday', content: 'The night shift Friday will be covered entirely by the morning shift Thursday.', proposals: night },
 		{ name: 'team-confirmation', content: 'Confirmed by the team. Moved to Friday.', proposals: friday },
 		{ name: 'schedule-update', content: 'Schedule update:\n- Moved to Friday.', proposals: friday },
 		{ name: 'final-decision', content: 'Final decision. It moved to Friday.', proposals: friday },
