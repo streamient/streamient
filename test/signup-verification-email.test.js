@@ -5,12 +5,16 @@ import { Router } from 'express';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import nodemailer from 'nodemailer';
+import pug from 'pug';
+import { load } from 'cheerio';
+import authRoutes from '../routes/auth.js';
 import config from '../config.js';
 import { sendVerificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { SystemSetting } from '../model/system_setting.js';
 import { User } from '../model/user.js';
 import { MagicLink } from '../model/magic_link.js';
 import { verifyMagicLink } from '../services/magic_link_service.js';
+import { checkoutSelection } from '../services/subscription_access_service.js';
 import { deactivateExpiredSignups } from '../modules/scheduler.js';
 import { listAccessibleTenantsForUser } from '../modules/tenancy.js';
 
@@ -26,14 +30,15 @@ function routes(send = sendVerificationEmail) {
 	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
 	const dependencies = {
 		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, ...fns) => { handlers['GET ' + path] = fns.at(-1); } },
-		signupLimiter: null, requireAuth: null, generateSocketToken: (...args) => args, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
+		signupLimiter: null, requireAuth: null, checkoutSelection, generateSocketToken: (...args) => args, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
 		provisionSignupAccount: async (input, options) => {
 			assert.deepEqual(Object.keys(input), ['name', 'email']);
 			user.verification_token = options.verificationToken;
+			user.signup_checkout = options.signupCheckout;
 			return { user, tenant: { _id: user.tenant, host_id: user.host_id } };
 		},
 		ensureCollections: async () => {}, applyTenantContextToSession: (session, tenant) => Object.assign(session, tenant),
-		regenerateSession: async (req) => { req.session = {}; }, recordSuccessfulLogin: async () => {}, hydrateSessionForUser: async (req, owner) => { req.session.userId = owner._id; },
+		regenerateSession: async (req) => { req.session = {}; }, recordSuccessfulLogin: async () => {}, hydrateSessionForUser: async (req, owner) => { req.session.userId = owner._id; req.session.host_id = owner.host_id; },
 		initializeSignupBilling: async () => calls.push('billing'), enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
 		sendSignupNotificationEmail: async () => calls.push('notification'), sendWelcomeEmail: async () => calls.push('welcome'),
 		sendVerificationEmail: send, wasEmailAccepted, PendingSignup: { deleteMany: async () => {} },
@@ -92,6 +97,75 @@ it('signs in immediately, sends a named confirmation and verifies once by POST, 
 	assert.ok(message.html.includes('https://signup.example.invalid/verify?token=token%20%2B%2F%26%3F'));
 });
 
+it('passes the selected plan from a hosted signup link to the registration form', () => {
+	const signup = authRoutes.stack.find(layer => layer.route?.path === '/signup' && layer.route.methods.get).route.stack[0].handle;
+	const render = pug.compileFile('views/auth/register.pug');
+	const form = (query, isHosted = true) => {
+		const res = response();
+		signup({ query, isHosted }, res);
+		return load(render({ ...res.body, process: { env: { ENABLE_SIGNUP: 'true' } }, openpanel: {} }))('#signup-form');
+	};
+	const annual = form({ plan: 'team', interval: 'year' });
+	assert.equal(annual.attr('data-plan'), 'team');
+	assert.equal(annual.attr('data-interval'), 'year');
+	assert.match(annual.text(), /Team plan with annual billing/);
+	assert.equal(form({ plan: 'pro' }).attr('data-interval'), 'month');
+	for (const query of [{}, { plan: 'free' }, { plan: ['pro', 'team'] }, { plan: 'team', interval: 'week' }]) {
+		assert.equal(form(query).attr('data-plan'), undefined);
+	}
+	assert.equal(form({ plan: 'team' }, false).attr('data-plan'), undefined);
+});
+
+it('remembers the paid signup choice across browsers and resends, then consumes it once on confirmation', async t => {
+	let user;
+	t.mock.method(User, 'findOne', () => query(user));
+	t.mock.method(User, 'findOneAndUpdate', (_, update) => {
+		if (update.$unset) {
+			assert.equal(update.$unset.signup_checkout, 1);
+			user = { ...user, ...update.$set };
+			for (const field of Object.keys(update.$unset)) delete user[field];
+		}
+		return query(user);
+	});
+	for (const plan of ['pro', 'team']) for (const interval of ['month', 'year']) {
+		const tokens = [];
+		const { handlers, user: account, calls } = routes(async (_, token) => { tokens.push(token); return { accepted: [email] }; });
+		user = account;
+		const req = { body: { name, email, plan, interval }, isHosted: true, authMethod: 'session', userId: user._id };
+		const signup = response();
+		await handlers['/signup'](req, signup);
+		assert.equal(signup.body.redirect_to, '/dashboard');
+		assert.deepEqual(user.signup_checkout, { plan, interval });
+		await handlers['/api/v1/signup/resend'](req, response());
+		assert.equal(tokens.length, 2);
+		assert.equal(tokens[0], tokens[1]);
+		assert.deepEqual(calls, []);
+		const verify = { body: { token: tokens[1], plan: 'free', interval: 'other' }, isHosted: true, session: {} };
+		const res = response();
+		await handlers['/verify'](verify, res);
+		assert.equal(res.location, `/billing/checkout?plan=${plan}&interval=${interval}`);
+		assert.equal(user.signup_checkout, undefined);
+		const replay = response();
+		await handlers['/verify'](verify, replay);
+		assert.ok(replay.body.error);
+		assert.equal(replay.location, undefined);
+		assert.equal(calls.filter(call => call === 'billing').length, 1);
+	}
+});
+
+it('defaults to Free for invalid or non-hosted signup choices and to monthly for a paid plan alone', async () => {
+	async function signup(selection, isHosted = true) {
+		const { handlers, user } = routes(async () => ({ accepted: [email] }));
+		await handlers['/signup']({ body: { name, email, ...selection }, isHosted }, response());
+		return user.signup_checkout;
+	}
+	for (const selection of [{}, { plan: 'free' }, { plan: 'other' }, { plan: ['team'] }, { plan: 'team', interval: 'week' }, { plan: 'pro', interval: ['month'] }]) {
+		assert.equal(await signup(selection), undefined);
+	}
+	assert.equal(await signup({ plan: 'pro' }, false), undefined);
+	assert.deepEqual(await signup({ plan: 'pro' }), { plan: 'pro', interval: 'month' });
+});
+
 it('keeps access after delivery failure and claims resends without changing the deadline or link', async t => {
 	const tokens = [];
 	const { handlers, user } = routes(async (_email, token) => {
@@ -141,16 +215,17 @@ it('denies expired sessions before cleanup, deactivates only unconfirmed signups
 	user.verification_expires_at = now;
 	assert.equal(await verifyMagicLink('magic'), null);
 	user.verification_deactivated = true;
+	user.signup_checkout = { plan: 'team', interval: 'year' };
 	t.mock.method(User, 'findOneAndUpdate', (filter, update) => {
 		assert.equal(filter.is_verified, false);
 		assert.equal(filter.email, email);
 		assert.equal(update.$set.is_active, true);
 		assert.equal(update.$unset.verification_deactivated, 1);
-		return query({ ...user, is_verified: true, is_active: true });
+		return query({ ...user, is_verified: true, is_active: true, signup_checkout: undefined });
 	});
 	const res = response();
 	await handlers['/magic']({ body: { token: 'magic' }, isHosted: true }, res);
-	assert.equal(res.location, '/dashboard');
+	assert.equal(res.location, '/billing/checkout?plan=team&interval=year');
 	assert.deepEqual(calls, ['disconnect', 'billing', 'sequence', 'notification', 'welcome']);
 });
 

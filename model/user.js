@@ -22,6 +22,7 @@ export function toSafeUser(user) {
 	delete obj.pending_email_token;
 	delete obj.totp_secret;
 	delete obj.verification_token;
+	delete obj.signup_checkout;
 	delete obj.password_reset_token;
 	delete obj.password_reset_expires;
 	delete obj.stripe_customer_id;
@@ -56,6 +57,7 @@ const userSchema = new mongoose.Schema(
 		verification_expires_at: { type: Date, index: true, sparse: true },
 		verification_sent_at: { type: Date, select: false },
 		verification_deactivated: Boolean,
+		signup_checkout: { type: new mongoose.Schema({ plan: String, interval: String }, { _id: false }), select: false },
 		// Password reset
 		password_reset_token: { type: String, select: false },
 		password_reset_expires: { type: Date, select: false },

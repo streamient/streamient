@@ -5,9 +5,14 @@ block head
 
 block body
 	if process.env.ENABLE_SIGNUP === "true"
-		form#signup-form
+		form#signup-form(data-plan=(checkout && checkout.plan) data-interval=(checkout && checkout.interval))
 			h1.h2.mb-2 Create your account
-			p.text-muted.mb-5 Start now. Confirm your email within 24 hours to keep access.
+			if checkout
+				- const plan = checkout.plan === 'pro' ? 'Pro' : 'Team'
+				- const interval = checkout.interval === 'year' ? 'annual' : 'monthly'
+				p.text-muted.mb-5 Confirm your email within 24 hours to continue to Stripe Checkout for the #{plan} plan with #{interval} billing.
+			else
+				p.text-muted.mb-5 Start now. Confirm your email within 24 hours to keep access.
 			.mb-3
 				label.form-label(for="name") Name
 				input.form-control.form-control-sm#name(type="text" name="name" autocomplete="name" maxlength="200" required autofocus)

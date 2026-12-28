@@ -39,7 +39,7 @@ export async function verifyMagicLink(token) {
 	const link = await MagicLink.verify(token);
 	if (!link) return null;
 
-	const user = await User.findById(link.user);
+	const user = await User.findById(link.user, '+signup_checkout');
 	if (!user || (link.email && link.email !== user.email)) return null;
 	const expiredSignup = user.verification_deactivated && !user.is_verified && user.verification_expires_at && user.verification_expires_at <= new Date();
 	if (!user.is_active && !expiredSignup) return null;

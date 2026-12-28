@@ -72,6 +72,7 @@ export async function provisionAccount(input, options = {}) {
 				is_verified: !options.verificationToken,
 				...(options.verificationToken && {
 					verification_token: options.verificationToken,
+					signup_checkout: options.signupCheckout,
 					verification_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
 					verification_sent_at: new Date(),
 				}),

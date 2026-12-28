@@ -21,6 +21,17 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 
 Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
+## Choose a plan at signup
+
+[Start on Free](https://app.streamient.com/signup) or choose a paid plan and billing interval below.
+
+| Plan | Monthly | Annual |
+|---|---|---|
+| Pro | [Pro monthly](https://app.streamient.com/signup?plan=pro&interval=month) | [Pro annual](https://app.streamient.com/signup?plan=pro&interval=year) |
+| Team | [Team monthly](https://app.streamient.com/signup?plan=team&interval=month) | [Team annual](https://app.streamient.com/signup?plan=team&interval=year) |
+
+Confirm your email within 24 hours. If you chose Pro or Team, Stripe Checkout opens with your selection. Your workspace stays Free until Stripe confirms payment. If you close checkout, you can upgrade later in **Settings > Subscription**.
+
 ## Daily AI limits
 
 Everyone in your workspace shares the daily allowance for Streamient’s built-in AI. The allowance resets at midnight UTC. Team trials use the Team allowance. The API returns `AI_DAILY_LIMIT` when you reach the cap.

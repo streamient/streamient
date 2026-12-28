@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../modules/tenancy.js';
 import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook, buildHostedTrialFields } from '../services/billing_service.js';
-import { canChoosePro, getBillingUserForHost } from '../services/subscription_access_service.js';
+import { canChoosePro, checkoutSelection, getBillingUserForHost } from '../services/subscription_access_service.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import express from 'express';
@@ -80,12 +80,12 @@ router.get('/billing/checkout', async (req, res) => {
         const billingUser = req.billingUser;
         if (!req.isHosted || hasManagedSubscription(billingUser) || !(await Tenant.exists({ host_id: req.host_id, owner: req.userId, is_active: true, plan: 'free', 'deletion.requested_at': null }))) return res.redirect('/settings/subscription');
 
-        const { plan, interval = 'month' } = req.query;
-        if (!['pro', 'team'].includes(plan) || !['month', 'year'].includes(interval)) return res.redirect('/settings/subscription');
-        if (plan === 'pro' && !await canChoosePro({ host_id: req.host_id, owner: req.userId })) {
+        const selection = checkoutSelection(req.query);
+        if (!selection) return res.redirect('/settings/subscription');
+        if (selection.plan === 'pro' && !await canChoosePro({ host_id: req.host_id, owner: req.userId })) {
             return showBillingConflict(res, { message: 'Pro allows 3 members including the owner and 10 active projects. Choose Team or reduce your workspace to these limits.' });
         }
-        const checkoutUrl = await createCheckoutSession(billingUser, { plan, interval });
+        const checkoutUrl = await createCheckoutSession(billingUser, selection);
         res.redirect(checkoutUrl);
     } catch (err) {
         if (err.code === 'billing_conflict') return showBillingConflict(res, err);

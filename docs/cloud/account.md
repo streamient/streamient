@@ -9,6 +9,8 @@ description: "Create and manage a Streamient Cloud account with email/password o
 
 [Sign up for Streamient Cloud](https://app.streamient.com/signup) with your name and email address. You can use your Free workspace right away. No credit card is required.
 
+If you [choose Pro or Team](./billing#choose-a-plan-at-signup) when you sign up, confirm your email to open Stripe Checkout. You can open the confirmation link on another device. Your workspace stays Free until Stripe confirms payment.
+
 **Confirm your email within 24 hours.** Open the link in your email and confirm the address. Until you do, the workspace shows your deadline. Select **Resend email** if needed. You can request a message once a minute. The deadline stays the same.
 
 You can confirm in another tab and return to your draft. You can save it even if your subscription details are still loading. If you confirm on a different device, leave the draft open. Sign in with a magic link in a new tab of the original browser, then return to your draft and save it.

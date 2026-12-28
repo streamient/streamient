@@ -51,6 +51,10 @@ export function isPaidPlan(plan) {
 	return plan === 'pro' || plan === 'team';
 }
 
+export function checkoutSelection({ plan, interval = 'month' } = {}) {
+	if (isPaidPlan(plan) && ['month', 'year'].includes(interval)) return { plan, interval };
+}
+
 export async function canChoosePro({ host_id, owner }) {
 	const [projects, members] = await Promise.all([
 		Project.countDocuments({ host_id, is_active: true }),

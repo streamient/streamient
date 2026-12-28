@@ -132,18 +132,24 @@ describe('account provisioning', () => {
 		assert.equal(rolledBack, true);
 	});
 
-	it('marks public accounts active with a fixed 24-hour confirmation window', async () => {
+	it('stores the checkout choice on the unverified owner while provisioning a Free workspace for 24-hour confirmation', async () => {
 		const { user } = await provisionSignupAccount({ email: 'owner@example.com', name: 'Owner' }, {
 			verificationToken: 'secret',
+			signupCheckout: { plan: 'team', interval: 'year' },
 			userModel: { create: async ([data]) => [{ ...data, _id: 'user', save: async () => {} }] },
 			tenantMemberModel: { create: async () => [] },
-			createTenant: async () => ({ _id: 'tenant', host_id: 'host' }),
+			createTenant: async (_, name, data) => {
+				assert.equal(data.plan, 'free');
+				assert.equal(data.signup_checkout, undefined);
+				return { _id: 'tenant', host_id: 'host' };
+			},
 			createDefaultProject: async () => {},
 			transaction: async (callback) => callback('session'),
 		});
 		assert.equal(user.is_verified, false);
 		assert.equal(user.is_active, true);
 		assert.equal(user.verification_token, 'secret');
+		assert.deepEqual(user.signup_checkout, { plan: 'team', interval: 'year' });
 		assert.ok(Math.abs(user.verification_expires_at - user.verification_sent_at - 86400000) < 100);
 		assert.ok(user.password.length >= 24);
 	});

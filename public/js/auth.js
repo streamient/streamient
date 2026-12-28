@@ -15,6 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
 			e.preventDefault();
 			const name = signupForm.querySelector('#name').value.trim();
 			const email = signupForm.querySelector('#email').value.trim();
+			const { plan, interval } = signupForm.dataset;
 			if (!name || !email) return;
 			const submit = signupForm.querySelector('button[type=submit]');
 			submit.disabled = true;
@@ -23,7 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
 				const res = await fetch('/signup', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ name, email }),
+					body: JSON.stringify({ name, email, plan, interval }),
 				});
 				const data = await res.json();
 

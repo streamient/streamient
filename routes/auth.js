@@ -15,6 +15,7 @@ import { generateSocketToken, generateToken, requireAuth } from '../middleware/a
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { buildHostedTrialFields } from '../services/billing_service.js';
+import { checkoutSelection } from '../services/subscription_access_service.js';
 import { sendMagicLink, isMagicLinkValid, verifyMagicLink } from '../services/magic_link_service.js';
 import * as passkeyService from '../services/passkey_service.js';
 import { provisionSignupAccount, initializeSignupBilling } from '../services/account_provisioning_service.js';
@@ -173,7 +174,8 @@ router.post('/signup', signupLimiter, async (req, res) => {
 			return res.status(400).json({ error: 'Enter your name and a valid email address.' });
 		}
 
-		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex') });
+		const signupCheckout = req.isHosted ? checkoutSelection(req.body) : undefined;
+		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout });
 		prepareSignupSearch(tenant);
 		await regenerateSession(req);
 		req.session.userId = user._id.toString();
@@ -212,7 +214,7 @@ router.post('/api/v1/signup/resend', requireAuth, async (req, res) => {
 async function findConfirmation(token) {
 	const match = /^([a-f0-9]{24})\.[a-f0-9]{64}$/.exec(token);
 	if (!match) return PendingSignup.findOne({ token, expires_at: { $gt: new Date() } });
-	const user = await User.findOne({ _id: match[1], is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() } }).select('+verification_token').lean();
+	const user = await User.findOne({ _id: match[1], is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() } }).select('+verification_token +signup_checkout').lean();
 	if (!user?.verification_token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(confirmationToken(user)))) return null;
 	return user;
 }
@@ -249,8 +251,7 @@ router.post('/verify', async (req, res) => {
 			prepareSignupSearch(account.tenant);
 			user = account.user;
 		}
-		await completeSignup(req, user);
-		res.redirect('/dashboard');
+		res.redirect(await completeSignup(req, user, pending.signup_checkout));
 	} catch (err) {
 		log.error({ err }, 'Verification error');
 		res.render('auth/verify', { error: 'Verification failed. Please sign in with a magic link.' });
@@ -260,13 +261,13 @@ router.post('/verify', async (req, res) => {
 async function confirmSignup(filter) {
 	const user = await User.findOneAndUpdate({ ...filter, is_verified: false }, {
 		$set: { is_verified: true, is_active: true },
-		$unset: { verification_token: 1, verification_expires_at: 1, verification_sent_at: 1, verification_deactivated: 1 },
+		$unset: { verification_token: 1, verification_expires_at: 1, verification_sent_at: 1, verification_deactivated: 1, signup_checkout: 1 },
 	}, { new: true }).lean();
 	if (user) await disconnectMemberSockets(user.host_id, user._id).catch((err) => log.warn({ err }, 'Signup socket disconnect failed'));
 	return user;
 }
 
-async function completeSignup(req, user) {
+async function completeSignup(req, user, selection) {
 	const tenant = { _id: user.tenant, host_id: user.host_id };
 	await regenerateSession(req);
 	await hydrateSessionForUser(req, user, tenant._id.toString(), tenant.host_id);
@@ -286,6 +287,8 @@ async function completeSignup(req, user) {
 		}
 	}
 	sendWelcomeEmail(user.email, user.name).catch((err) => log.warn({ err }, 'Welcome email failed'));
+	const checkout = selection && req.isHosted && req.session.host_id === tenant.host_id && checkoutSelection(selection);
+	return checkout ? `/billing/checkout?plan=${checkout.plan}&interval=${checkout.interval}` : '/dashboard';
 }
 
 // ---- Login ----
@@ -588,8 +591,7 @@ router.post('/magic', async (req, res) => {
 		if (user.verification_expires_at) {
 			const confirmed = await confirmSignup({ _id: user._id, email: user.email, verification_expires_at: user.verification_expires_at, $or: [{ is_active: true }, { verification_deactivated: true }] });
 			if (!confirmed) return res.render('auth/magic', { error: 'This account changed. Request another magic link.' });
-			await completeSignup(req, confirmed);
-			return res.redirect('/dashboard');
+			return res.redirect(await completeSignup(req, confirmed, user.signup_checkout));
 		}
 
 		const tenantContext = await hydrateSessionForUser(req, user);
@@ -723,7 +725,10 @@ router.post('/logout', async (req, res) => {
 // ---- Render auth pages ----
 
 router.get('/login', (req, res) => res.render('auth/login', { confirmationRequired: req.query.confirmation === 'required', oauth_continue: !!req.session?.oauthLoginReturnTo, redirect_to: peekPostAuthRedirect(req) }));
-router.get('/signup', (req, res) => req.whiteLabelHostId ? res.redirect(new URL('/signup', config.appUrl).href) : res.render('auth/register'));
+router.get('/signup', (req, res) => {
+	if (req.whiteLabelHostId) return res.redirect(new URL('/signup', config.appUrl).href);
+	res.render('auth/register', { checkout: req.isHosted ? checkoutSelection(req.query) : undefined });
+});
 router.get('/forgot-password', (req, res) => res.render('auth/forgot_password'));
 
 // ---- Sysadmin: account picker page ----
