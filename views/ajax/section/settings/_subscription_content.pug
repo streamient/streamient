@@ -81,12 +81,13 @@ if showLifetime
 						td No
 						td Yes
 						td Yes
-					tr
-						th(scope="row") Memory Health
-						td
-							span.visually-hidden Not included
-						td Included
-						td Included
+					each feature in ['Project activity', 'Memory Health']
+						tr
+							th(scope="row")= feature
+							td
+								span.visually-hidden Not included
+							td Included
+							td Included
 					tr
 						th(scope="row") White-labeling
 						td No

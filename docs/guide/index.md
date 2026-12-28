@@ -49,6 +49,7 @@ The MCP integration is where Streamient really shines. Instead of losing context
 ## Next Steps
 
 - [Projects](/guide/projects) — Organize your knowledge into separate spaces
+- [Project activity](/guide/activity) — Compare decisions, check sources and find the next open task
 - [Notes](/guide/notes) — Rich-text documents with full-text and semantic search
 - [Memories](/guide/memories) — Quick knowledge entries for decisions, context, and learnings
 - [URLs](/guide/urls) — Bookmarks with auto-extracted content and scheduled crawling

@@ -25,6 +25,8 @@ The new project appears in the sidebar immediately.
 
 Click any project in the sidebar to filter the current view to that project's items. The project selection applies across notes, memories, and URLs pages.
 
+On Pro and Team, select [Activity](./activity) under a project to see what changed and what still needs work.
+
 ## Editing a Project
 
 Click the edit icon next to a project name in the sidebar to update its name or color.

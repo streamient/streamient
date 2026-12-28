@@ -34,6 +34,7 @@ See [Authentication](./authentication) for details.
 | Resource    | Endpoints                                    |
 | ----------- | -------------------------------------------- |
 | Projects    | `GET /projects`, `GET /projects/:id`         |
+| [Project activity](/guide/activity) | `GET /projects/:id/activity` on Pro and Team |
 | Notes       | `GET POST /notes`, `GET PUT DELETE /notes/:id` |
 | Memories    | `GET POST /memories`, `GET PUT DELETE /memories/:id` |
 | URLs        | `GET POST /urls`, `GET PUT DELETE /urls/:id` |

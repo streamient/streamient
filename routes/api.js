@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { formidable } from 'formidable';
 
 import * as projectService from '../services/project_service.js';
+import { canReadActivity, listProjectActivity } from '../services/project_activity_service.js';
 import * as noteService from '../services/note_service.js';
 import { getMarkdownContent } from '../services/obsidian_sync_service.js';
 import { extractText } from '../services/import_service.js';
@@ -55,7 +56,7 @@ import * as oauthService from '../services/oauth_service.js';
 import * as teamService from '../services/team_service.js';
 import * as byoAiService from '../services/byo_ai_service.js';
 import * as whiteLabelService from '../services/white_label_service.js';
-import { getBillingUserForHost, hasProFeatureAccess, effectiveResourceLimits, isAtLimit, countWorkspaceMembers } from '../services/subscription_access_service.js';
+import { getBillingUserForHost, hasProFeatureAccess, isPaidPlan, effectiveResourceLimits, isAtLimit, countWorkspaceMembers } from '../services/subscription_access_service.js';
 import { createAiDailyLimiter } from '../middleware/rate_limit.js';
 import { decorateEmailForClient } from '../modules/email_display.js';
 import config from '../config.js';
@@ -213,6 +214,11 @@ router.get('/projects/:id', async (req, res) => {
 	res.json({ project });
 });
 
+router.get('/projects/:id/activity', requireOAuthScopes('mcp:read'), async (req, res) => {
+	res.set('Cache-Control', 'private, no-store');
+	res.json(await listProjectActivity(req, req.params.id));
+});
+
 router.get('/projects/:id/settings', requireProjectSettingsAccess, async (req, res) => {
 	const project = await projectService.getProject(req.host_id, req.params.id);
 	if (!project) return res.status(404).json({ error: 'Project not found' });
@@ -244,7 +250,8 @@ router.get('/features', async (req, res) => {
 	]);
 	const plan = tenant?.plan || 'free';
 	const proOnlyFeatureEnabled = hasProFeatureAccess(req.billingUser, plan, req.isHosted);
-	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), email_ingest: getEmailFeatureAccess(req), git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
+	const activity = isPaidPlan(plan) && canReadActivity(req);
+	res.json({ mcp_retrieval_version: MCP_RETRIEVAL_VERSION, default_project_id: includeDefault ? project?._id ?? null : undefined, features: { ...(!req.mcpAppRestricted ? { task_checkpoints: true } : {}), ...(activity && { project_activity: true }), email_ingest: getEmailFeatureAccess(req), git_sync: proOnlyFeatureEnabled, obsidian_sync: proOnlyFeatureEnabled, obsidian_sync_configured: config.obsidian.enabled && Boolean(config.obsidian.encryptionKey) } });
 });
 
 router.put('/projects/:id', requireProjectSettingsAccess, async (req, res) => {

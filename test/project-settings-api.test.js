@@ -270,6 +270,33 @@ describe('Project settings API', () => {
 			assert.equal(response.status, 200);
 			const { features } = await response.json();
 			assert.equal(Object.hasOwn(features, 'task_checkpoints'), false);
+			assert.equal(Object.hasOwn(features, 'project_activity'), false);
+			const activity = await request(server, 'GET', '/projects/507f1f77bcf86cd799439014/activity', undefined, { authorization: `Bearer ${token}` });
+			assert.equal(activity.status, 403);
+			assert.equal((await activity.json()).code, 'activity_forbidden');
+		} finally {
+			await new Promise(resolve => server.close(resolve));
+		}
+	});
+
+	it('limits activity to stored Pro and Team plans, even when a Free workspace starts a trial', async () => {
+		const server = await createServer();
+		try {
+			memberRole = 'member';
+			const path = '/projects/507f1f77bcf86cd799439014/activity';
+			for (const plan of ['pro', 'team']) {
+				tenant.plan = plan;
+				assert.equal((await (await request(server, 'GET', '/features')).json()).features.project_activity, true);
+				assert.equal((await request(server, 'GET', path)).status, 404);
+			}
+			tenant.plan = 'free';
+			for (const trial of [false, true]) {
+				if (trial) Object.assign(billingUser, { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date('2099-01-01') });
+				assert.equal((await (await request(server, 'GET', '/features')).json()).features.project_activity, undefined);
+				const response = await request(server, 'GET', path);
+				assert.equal(response.status, 403);
+				assert.equal((await response.json()).code, 'pro_required');
+			}
 		} finally {
 			await new Promise(resolve => server.close(resolve));
 		}

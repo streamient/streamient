@@ -1193,6 +1193,10 @@
           "obsidian_sync_configured"
         ],
         "properties": {
+          "project_activity": {
+            "type": "boolean",
+            "description": "Present on eligible Pro and Team connections to GET /features."
+          },
           "git_sync": {
             "type": "boolean"
           },
@@ -3297,6 +3301,156 @@
         }
       }
     },
+    "/projects/{id}/activity": {
+      "get": {
+        "tags": [
+          "Projects"
+        ],
+        "summary": "Read project activity",
+        "operationId": "readProjectActivity",
+        "description": "Compare decision versions and read the latest checkpoint for each task, newest first. Requires Pro or Team and full project read access.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Pass next_cursor from the same project to read older entries."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of activity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project_id": {
+                      "type": "string"
+                    },
+                    "events": {
+                      "type": "array",
+                      "maxItems": 10,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "version": {
+                            "type": "integer"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "decision",
+                              "checkpoint"
+                            ]
+                          },
+                          "action": {
+                            "type": "string",
+                            "enum": [
+                              "created",
+                              "changed",
+                              "revoked",
+                              "restored"
+                            ]
+                          },
+                          "key": {
+                            "type": "string"
+                          },
+                          "actor": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "active",
+                              "superseded",
+                              "revoked"
+                            ]
+                          },
+                          "current": {
+                            "type": "object",
+                            "nullable": true,
+                            "description": "Choice at the time of the event. Check state before using it."
+                          },
+                          "previous": {
+                            "type": "object",
+                            "nullable": true
+                          },
+                          "supporting_record": {
+                            "type": "object",
+                            "nullable": true
+                          },
+                          "next_task": {
+                            "type": "object",
+                            "nullable": true
+                          },
+                          "task_key": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "type": "string"
+                          },
+                          "next_step": {
+                            "type": "string"
+                          },
+                          "references": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "decision_keys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "Null after the last change."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid project ID or cursor"
+          },
+          "403": {
+            "description": "Paid plan or full profile required"
+          },
+          "404": {
+            "description": "Active project not found"
+          }
+        }
+      }
+    },
     "/projects/{id}/settings": {
       "get": {
         "tags": [
@@ -3371,7 +3525,7 @@
           "Projects"
         ],
         "summary": "Get account feature availability",
-        "description": "Returns plan access for Git Sync, email ingestion, and Obsidian Sync plus Obsidian server readiness.",
+        "description": "Returns access to project activity, Git Sync, email ingestion and Obsidian Sync plus Obsidian server readiness.",
         "responses": {
           "200": {
             "description": "OK",

@@ -16,6 +16,7 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 | MCP, plugins, decisions, checkpoints | Included | Included | Included |
 | Built-in AI workflows per day | 25 | 100 | 300 |
 | Two-way Git and Obsidian sync, scoped access tokens | No | Yes | Yes |
+| [Project activity](/guide/activity) | No | Yes | Yes |
 | [Memory Health](/guide/memory-health) | No | Yes | Yes |
 | White-labeling | No | No | Yes |
 
@@ -68,6 +69,8 @@ In **Admin > Settings > AI limits**, enter the daily Pro and Team allowances. Sa
 Open **Admin > Accounts > Edit** to review usage for the current UTC month. One workflow can make several model calls. The report separates workspace keys from Streamient keys. Provider charges appear in USD when available. For other calls, Streamient estimates costs from the model’s rates and reported token counts. Calls with insufficient data appear under **Cost unavailable**. The report excludes customer-paid API calls from Streamient spend.
 
 ## Seven-day trials
+
+Project activity and Memory Health require a paid subscription or an active Pro or Team lifetime plan. Starting a trial on Free leaves both features locked.
 
 [Confirm your email](./account), then open **Settings > Subscription** and select **Start 7-day Pro trial** or **Start 7-day Team trial**. An eligible workspace can start one trial. Only the owner can start it, and no card is required. To choose Pro, your workspace must have at most 10 active projects and 3 members, including the owner.
 

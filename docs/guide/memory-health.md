@@ -19,7 +19,7 @@ After the first scan, Streamient checks new and edited notes and memories during
 
 ## Scan a project manually
 
-1. Open **Memory Health** at the bottom of the project in the sidebar, below **Emails**.
+1. Open **Memory Health** at the bottom of the project in the sidebar, below **Activity**.
 2. To run another check, select **Scan project**. You can scan the same project once a minute.
 3. Choose **Open** or **Resolved**. Filter by **Conflicts** or **Duplicates** to narrow the list.
 4. Open an issue. Check the excerpts, dates, and sources. An approved decision also shows its version.

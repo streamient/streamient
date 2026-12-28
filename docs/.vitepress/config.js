@@ -66,6 +66,7 @@ export default defineConfig({
                         { text: 'Projects', link: '/guide/projects' },
                         { text: 'Notes', link: '/guide/notes' },
                         { text: 'Memories', link: '/guide/memories' },
+                        { text: 'Project activity', link: '/guide/activity' },
                         { text: 'Memory Health', link: '/guide/memory-health' },
                         { text: 'URLs', link: '/guide/urls' },
                         { text: 'Knowledge Graph', link: '/guide/graph' },
