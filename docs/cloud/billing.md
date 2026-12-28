@@ -25,7 +25,13 @@ Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
 The daily allowance is shared across everyone in your workspace. On Free, workflows that use your own API key count toward the allowance. On Pro and Team, those workflows are exempt from the daily limit. Short-term request rate limits and your provider's own limits still apply.
 
-These are default allowances. Hosted operators can configure defaults in `config.plans` and set overrides for individual workspaces in Admin. In the API, `AI_DAILY_LIMIT` means your workspace reached its daily cap.
+The allowance resets at midnight UTC. Team trials use the Team allowance. During the trial, workflows that use your own key still count. The API returns `AI_DAILY_LIMIT` when you reach the cap.
+
+### Administration
+
+In **Admin > Settings > AI limits**, enter the daily Pro and Team allowances. Saving applies the new limits to existing and new workspaces that use the plan defaults. Workspace-specific overrides stay in place.
+
+Open **Admin > Accounts > Edit** to review usage for the current UTC month. One workflow can make several model calls. The report separates workspace keys from Streamient keys. Provider charges appear in USD when available. For other calls, Streamient estimates costs from the model’s rates and reported token counts. Calls with insufficient data appear under **Cost unavailable**. The report excludes customer-paid API calls from Streamient spend.
 
 ## Team trial
 
@@ -39,7 +45,7 @@ Streamient sends reminders 3 days and about 24 hours before the trial ends. Your
 2. Choose Pro or Team and select monthly or annual billing. Complete payment in Stripe Checkout.
 3. Return to Streamient to check your plan. Select **Manage subscription** to change plans, update a card, resolve an overdue payment, or download invoices.
 
-Pro is available to workspaces with at most 10 projects and 3 members, including the owner. Only the owner can manage billing in a signed-in browser session. If your plan is managed separately, contact support.
+To start Pro checkout, your workspace must have at most 10 active projects and 3 members, including the owner. If a downgrade leaves you above a limit, you keep existing projects and members. You can add more once you are below that limit. Only the owner can manage billing in a signed-in browser session. If your plan is managed separately, contact support.
 
 Reopening an unfinished checkout for the same plan and billing interval can reuse the payment session. Your workspace stays on its current plan until Stripe confirms payment. You can close Checkout and check **Settings > Subscription** later.
 

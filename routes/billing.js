@@ -163,8 +163,9 @@ router.get('/billing/portal', async (req, res) => {
         const billingUser = req.billingUser;
 
         if (!hasManagedSubscription(billingUser)) return res.redirect('/settings/subscription');
-        if (!(await getSubscriptionCancellationPortalStatus()).enabled) return res.status(503).render('billing/checkout_cancel', { title: 'Subscription management unavailable', message: 'Subscription cancellation is not available in the billing portal. Please contact support.', retry_url: '/settings/subscription' });
-		const portalUrl = await createPortalSession(billingUser);
+		const portal = await getSubscriptionCancellationPortalStatus();
+		if (!portal.enabled) return res.status(503).render('billing/checkout_cancel', { title: 'Subscription management unavailable', message: 'Subscription cancellation is not available in the billing portal. Please contact support.', retry_url: '/settings/subscription' });
+		const portalUrl = await createPortalSession(billingUser, { configuration: portal.configuration });
         res.redirect(portalUrl);
     } catch (err) {
         if (err.code === 'billing_conflict') return showBillingConflict(res, err);

@@ -46,6 +46,7 @@ const tenantSchema = new mongoose.Schema(
 			min: 0,
 			validate: Number.isSafeInteger,
 		},
+		ai_limit_override: Boolean,
 		limit_ai_workflows_per_day: {
 			type: Number,
 			default: function () {
@@ -338,6 +339,7 @@ export async function createTenant(userId, name, data = {}, options = {}) {
 		owner: userId,
 		plan,
 		...limits,
+		...(data.ai_limit_override && { ai_limit_override: true }),
 	};
 	if (!options.session) return Tenant.create(payload);
 	const [tenant] = await Tenant.create([payload], { session: options.session });

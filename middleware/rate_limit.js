@@ -290,7 +290,7 @@ export function createAiDailyLimiter() {
 	return async (request, response, next) => {
 		const { host_id, billingUser } = request;
 		if (!request.isHosted || !host_id) return runAiWorkflow(host_id, null, null, next);
-		const tenant = await Tenant.findOne({ host_id }).select('plan limit_ai_workflows_per_day settings.byo_ai').lean();
+		const tenant = await Tenant.findOne({ host_id }).select('plan limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
 		if (!tenant) return response.status(404).json({ error: 'Workspace not found' });
 		const byok = tenantHasByoKey(tenant);
 		const exempt = byok && isPaidPlan(tenant.plan);

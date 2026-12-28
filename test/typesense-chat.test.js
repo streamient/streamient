@@ -170,6 +170,10 @@ test('cached model repair rechecks history, ignores both signatures and retries 
 	failure = '';
 	assert.equal((await ts.conversationSearch(host, user, 'test')).conversation.answer, 'Answer');
 	assert.equal(reads, 2);
+	stored.set([...stored.keys()][0], 'key changed on another instance');
+	await ts.ensureConversationModel(host, user);
+	assert.equal(reads, 3);
+	assert.deepEqual(updates.at(-1), { api_key: 'fixture' });
 	for (failedCollection of [{ error: 'failed', code: 400 }, { ...empty, partial: true }, { hits: [], found: 1 }]) {
 		await assert.rejects(ts.conversationSearch(host, user, 'test'));
 		await assert.rejects(ts.searchAll(host, 'test', { strict: true }));

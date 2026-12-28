@@ -50,13 +50,33 @@ document.addEventListener('DOMContentLoaded', () => {
 			const active = button.dataset.settingsPanel === name;
 			button.classList.toggle('active', active);
 			button.setAttribute('aria-selected', active ? 'true' : 'false');
+			document.getElementById(button.getAttribute('aria-controls'))?.classList.toggle('d-none', !active);
 		});
-		document.getElementById('settings-panel-managani')?.classList.toggle('d-none', name !== 'managani');
-		document.getElementById('settings-panel-custom-code')?.classList.toggle('d-none', name !== 'custom-code');
 	}
 
 	document.querySelectorAll('[data-settings-panel]').forEach((button) => {
 		button.addEventListener('click', () => selectPanel(button.dataset.settingsPanel));
+	});
+
+	document.getElementById('ai-limits-form')?.addEventListener('submit', async (event) => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const submit = form.querySelector('[type="submit"]');
+		setButtonLoading(submit, true, 'Saving…');
+		try {
+			const response = await fetch('/admin/api/settings/ai-limits', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ pro: form.elements.pro.valueAsNumber, team: form.elements.team.valueAsNumber }),
+			});
+			const { settings } = await parseResponse(response);
+			for (const plan of ['pro', 'team']) form.elements[plan].value = settings[plan];
+			await showSuccess('AI limits saved');
+		} catch (error) {
+			await showError(error.message);
+		} finally {
+			setButtonLoading(submit, false);
+		}
 	});
 
 	function applyManaganiSettings(settings) {

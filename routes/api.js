@@ -74,6 +74,12 @@ const router = Router();
 router.use(requireAuth, requireTenant);
 router.use(streamientDemoApiMiddleware);
 
+async function hasScopedTokenAccess(req) {
+	if (!req.isHosted) return true;
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
+	return tenant && hasProFeatureAccess(req.billingUser, tenant.plan, true);
+}
+
 // Free is a permanent, fully-usable plan, so the API is not subscription-gated.
 // For hosted requests we resolve the billing user for per-feature gates and quotas.
 router.use(async (req, res, next) => {
@@ -84,6 +90,7 @@ router.use(async (req, res, next) => {
 			log.error({ err, host_id: req.host_id }, 'Billing user resolution error');
 			req.billingUser = null;
 		}
+		if (req.tokenScope && !await hasScopedTokenAccess(req)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.', code: 'pro_required' });
 	}
 	next();
 });
@@ -1953,8 +1960,7 @@ router.post('/tokens', async (req, res) => {
 		if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Token name required' });
 		if (scope !== undefined) {
 			if (scope !== 'knowledge:read') return res.status(400).json({ error: 'Unknown token scope' });
-			const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan').lean();
-			if (!tenant || !hasProFeatureAccess(req.billingUser, tenant.plan, req.isHosted)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.' });
+			if (!await hasScopedTokenAccess(req)) return res.status(403).json({ error: 'Scoped access tokens require Pro or Team.' });
 		}
 
 		const user = await queryForSave(User.findById(req.userId));

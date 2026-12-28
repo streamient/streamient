@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { aiLimitFields } from './subscription_access_service.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { TenantMember } from '../model/tenant_member.js';
@@ -55,6 +56,7 @@ export function normalizeAccountProvisioningInput(input = {}) {
 
 export async function provisionAccount(input, options = {}) {
 	const data = normalizeAccountProvisioningInput(input);
+	if (input.limit_ai_workflows_per_day !== undefined) Object.assign(data, await aiLimitFields(data.plan, data.limit_ai_workflows_per_day));
 	const userModel = options.userModel || User;
 	const tenantMemberModel = options.tenantMemberModel || TenantMember;
 	const createTenantFn = options.createTenant || createTenant;

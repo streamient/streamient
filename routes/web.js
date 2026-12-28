@@ -6,10 +6,10 @@ import { listProjects, getProject, getProjectCounts, getProjectDeleteState } fro
 import { listGitRepos } from '../services/git_sync_service.js';
 import { listConnections as listObsidianConnections } from '../services/obsidian_sync_service.js';
 import { hasManagedSubscription } from '../services/billing_service.js';
-import { accountLimits, canChoosePro, hasTeamFeatureAccess, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
+import { accountLimits, canChoosePro, hasTeamFeatureAccess, hostedPlanLimits, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProductAccess, hasProFeatureAccess } from '../services/subscription_access_service.js';
 import { serializeWhiteLabelSettings } from '../services/white_label_service.js';
 import { getCustomCode } from '../services/custom_code_service.js';
-import { isTenantLimitReached, resolvePlanTenantLimits, TENANT_PLANS } from '../modules/tenant_limits.js';
+import { isTenantLimitReached } from '../modules/tenant_limits.js';
 import managani from '../modules/managani.js';
 import { managaniPages } from '../modules/managani_pages.js';
 import config from '../config.js';
@@ -153,7 +153,7 @@ router.use(async (req, res, next) => {
 	const [user, projects, tenant, billingUser, customFooterCode] = await Promise.all([
 		User.findById(req.userId),
 		listProjects(req.host_id),
-		Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users limit_ai_workflows_per_day settings.byo_ai settings.white_label').lean(),
+		Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users limit_ai_workflows_per_day ai_limit_override settings.byo_ai settings.white_label').lean(),
 		getBillingUserForHost(req.host_id, req.userId),
 		rendersAppLayout ? getCustomCode().catch((err) => {
 			log.error({ err }, 'Custom footer code load error');
@@ -180,7 +180,7 @@ router.use(async (req, res, next) => {
 	res.locals.git_sync_enabled = proOnlyFeatureEnabled;
 	res.locals.scoped_tokens_enabled = proOnlyFeatureEnabled;
 	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUseTeam: hasTeamFeatureAccess(billingUser, plan, is_hosted) });
-	res.locals.stored_ai_limit = tenant?.limit_ai_workflows_per_day;
+	res.locals.ai_limit_settings = { plan, limit_ai_workflows_per_day: tenant?.limit_ai_workflows_per_day ?? config.plans[plan].aiDaily, ai_limit_override: tenant?.ai_limit_override };
 	res.locals.account_limits = is_hosted
 		? accountLimits(tenant, billingUser)
 		: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 };
@@ -245,9 +245,8 @@ async function renderSubscription(req, res, view) {
 		paidAiLimits(),
 		can_upgrade && canChoosePro({ host_id: req.host_id, owner: req.userId }),
 	]);
-	const plan_limits = Object.fromEntries(TENANT_PLANS.map(key => [key, resolvePlanTenantLimits(key)]));
-	for (const key of Object.keys(defaults)) plan_limits[key].limit_ai_workflows_per_day = defaults[key];
-	account_limits.limit_ai_workflows_per_day = await workspaceAiDailyLimit({ plan, limit_ai_workflows_per_day: res.locals.stored_ai_limit ?? config.plans[plan].aiDaily }, billing_user, defaults);
+	const plan_limits = hostedPlanLimits(defaults);
+	account_limits.limit_ai_workflows_per_day = await workspaceAiDailyLimit(res.locals.ai_limit_settings || { plan }, billing_user, defaults);
 	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, plan_prices: config.plans, billing_currency: config.stripe.currency });
 }
 

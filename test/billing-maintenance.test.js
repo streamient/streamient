@@ -90,6 +90,9 @@ test('checkout and webhook reject malformed, mispriced, unrelated or multiple it
 	t.after(() => Object.assign(config.stripe, previous));
 	Object.assign(config.stripe, { freePriceId: 'free', proPriceId: 'legacy', currency: 'usd' });
 	const pro = catalogPrice();
+	const renewal = { ...price('old', 9900), lookup_key: 'streamient_unlimited_monthly' };
+	assert.equal(paidSubscriptionPlan(items(renewal)), 'team');
+	await assert.rejects(checkoutPrice({ prices: { list: async () => ({ data: [renewal] }) } }, 'team', 'month'), /Invalid Streamient/);
 	const item = items().data[0];
 	for (const invalid of [{ data: [item, item] }, { data: [item], has_more: true }, { data: [{ ...item, quantity: 2 }] }, { data: [{ price: pro }] }]) assert.equal(paidSubscriptionPlan(invalid), undefined);
 	for (const change of [{ id: 'free' }, { id: 'legacy' }, { active: false }, { unit_amount: 1499 }, { type: 'one_time' }, { currency: 'eur' }, { lookup_key: 'unrelated' }, { billing_scheme: 'tiered' }, { transform_quantity: {} }, { recurring: null }, ...[{ interval: 'year' }, { interval_count: 2 }, { usage_type: 'metered' }].map(fields => ({ recurring: { ...pro.recurring, ...fields } }))]) {

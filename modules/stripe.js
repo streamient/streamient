@@ -26,6 +26,7 @@ function paidPlan(price, settings) {
 	if (!price?.id || price.id === freePriceId || !['month', 'year'].includes(interval)) return;
 	// The former Unlimited price remains valid for existing subscriptions only.
 	if (price.id === proPriceId) return recurringPrice(price, 'usd', 'month') && price.unit_amount === 4900 ? 'team' : undefined;
+	if (price.lookup_key === 'streamient_unlimited_monthly') return recurringPrice(price, 'usd', 'month') && price.unit_amount > 0 ? 'team' : undefined;
 	if (price.active !== true || !recurringPrice(price, currency, interval)) return;
 	return ['pro', 'team'].find(plan => price.lookup_key === lookupKey(plan, interval, currency) && price.unit_amount === config.plans[plan][interval] * 100);
 }

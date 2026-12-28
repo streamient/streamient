@@ -65,6 +65,7 @@ export function planTransitionUpdate(plan) {
 		const inherited = { $cond: [{ $or: [wasFree, { $eq: [saved, free[field]] }] }, next[field], saved] };
 		changes[field] = { $cond: [{ $eq: [current, priorDefault] }, inherited, current] };
 	}
+	changes.limit_ai_workflows_per_day = { $cond: ['$ai_limit_override', '$limit_ai_workflows_per_day', changes.limit_ai_workflows_per_day] };
 	changes.billing_free_limits = plan === 'free' ? '$$REMOVE' : { $cond: [wasFree, previous, '$billing_free_limits'] };
 	return [{ $set: changes }];
 }

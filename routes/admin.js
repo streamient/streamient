@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import config from '../config.js';
-import { resolvePlanTenantLimits } from '../modules/tenant_limits.js';
+import { hostedPlanLimits, paidAiLimits } from '../services/subscription_access_service.js';
+import { workspaceAiUsage } from '../services/ai_usage_service.js';
 import { ensureCollections } from '../modules/typesense.js';
 import { isSysadminCredentials, requireAdmin } from '../middleware/sysadmin.js';
 import { createAuthAttemptLimiter } from '../middleware/rate_limit.js';
@@ -78,14 +79,11 @@ router.get('/', async (req, res) => {
 	}
 });
 
-router.get('/accounts/new', (req, res) => {
+router.get('/accounts/new', async (req, res) => {
 	res.render('admin/account_new', {
 		title: 'New Account',
 		activeNav: 'accounts',
-		plan_limits: {
-			free: resolvePlanTenantLimits('free'),
-			pro: resolvePlanTenantLimits('pro'),
-		},
+		plan_limits: hostedPlanLimits(await paidAiLimits()),
 	});
 });
 
@@ -93,7 +91,12 @@ router.get('/accounts/:id/edit', async (req, res) => {
 	try {
 		const account = await getAdminAccount(req.params.id);
 		if (!account) return res.redirect('/admin');
+		const ai_usage = await workspaceAiUsage(account.host_id).catch(err => {
+			log.error({ err, host_id: account.host_id }, 'Admin AI usage unavailable');
+			return null;
+		});
 		res.render('admin/account_edit', {
+			ai_usage,
 			title: 'Edit Account',
 			activeNav: 'accounts',
 			account,
@@ -104,8 +107,15 @@ router.get('/accounts/:id/edit', async (req, res) => {
 	}
 });
 
-router.get('/settings', (req, res) => {
-	res.render('admin/settings', { title: 'Settings', activeNav: 'settings' });
+router.get('/settings', async (req, res) => {
+	res.render('admin/settings', { title: 'Settings', activeNav: 'settings', ai_limits: await paidAiLimits() });
+});
+
+router.put('/api/settings/ai-limits', async (req, res) => {
+	const { pro, team } = req.body || {};
+	if (![pro, team].every(value => Number.isSafeInteger(value) && value > 0)) return res.status(400).json({ error: 'Enter positive whole numbers for both plans.' });
+	const setting = await setSetting('billing.ai_daily_limits', { pro, team }, 'billing', 'Daily AI workflows per workspace');
+	res.json({ settings: setting.value });
 });
 
 // ---- Admin API ----

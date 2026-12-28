@@ -59,9 +59,13 @@ describe('account deletion Stripe gate', () => {
 	});
 	it('reports actual portal cancellation configuration', async () => {
 		for (const enabled of [true, false]) {
-			const portal = { active: true, features: { subscription_cancel: { enabled } } };
-			const stripe = { billingPortal: { configurations: { retrieve: async () => portal, list: async () => ({ data: [portal] }) } } };
-			assert.equal((await getSubscriptionCancellationPortalStatus({ stripe })).enabled, enabled);
+			const portal = { id: 'regional', active: true, metadata: { application: 'streamient', currency: config.stripe.currency }, features: { subscription_cancel: { enabled } } };
+			const legacy = { ...portal, id: config.stripe.portalConfigId || 'old', is_default: true, metadata: {} };
+			const data = [legacy, { ...portal, id: 'other', metadata: { application: 'other', currency: config.stripe.currency } }, portal];
+			const stripe = { billingPortal: { configurations: { list: async () => ({ data, has_more: false }) } } };
+			assert.deepEqual(await getSubscriptionCancellationPortalStatus({ stripe }), { enabled, configuration: 'regional' });
+			data.pop();
+			assert.deepEqual(await getSubscriptionCancellationPortalStatus({ stripe }), { enabled, configuration: legacy.id });
 		}
 	});
 });

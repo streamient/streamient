@@ -4,7 +4,7 @@ import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import { isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_PLANS, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
@@ -73,6 +73,7 @@ export function accountLimits(tenant, billingUser) {
 	if (tenant?.plan === 'free' && billingUser?.subscription_status === 'trialing' && hasProductAccess(billingUser)) {
 		const team = resolvePlanTenantLimits('team');
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
+			if (field === 'limit_ai_workflows_per_day' && tenant.ai_limit_override) continue;
 			if (limits[field] === value) limits[field] = team[field];
 		}
 	}
@@ -84,11 +85,24 @@ export async function paidAiLimits() {
 	return { pro: saved?.pro ?? config.plans.pro.aiDaily, team: saved?.team ?? config.plans.team.aiDaily };
 }
 
-// Stored values different from the original plan default are workspace overrides.
+export function hostedPlanLimits(defaults) {
+	const limits = Object.fromEntries(TENANT_PLANS.map(key => [key, resolvePlanTenantLimits(key)]));
+	for (const plan of ['pro', 'team']) limits[plan].limit_ai_workflows_per_day = defaults[plan];
+	return limits;
+}
+
+// The flag preserves explicit overrides even if they equal a previous or future plan default.
+export async function aiLimitFields(plan, value) {
+	const base = config.plans[plan].aiDaily;
+	const current = isPaidPlan(plan) ? (await paidAiLimits())[plan] : base;
+	const override = value !== current;
+	return { limit_ai_workflows_per_day: override ? value : base, ai_limit_override: override };
+}
+
 export async function workspaceAiDailyLimit(tenant, billingUser, defaults) {
 	const plan = tenant.plan || 'free';
 	const limit = resolveStoredTenantLimits(tenant).limit_ai_workflows_per_day;
-	if (limit !== config.plans[plan]?.aiDaily) return limit;
+	if (tenant.ai_limit_override || limit !== config.plans[plan]?.aiDaily) return limit;
 	const effective = hasTeamFeatureAccess(billingUser, plan, true) ? 'team' : plan;
 	if (!isPaidPlan(effective)) return limit;
 	return (defaults || await paidAiLimits())[effective];
@@ -114,7 +128,7 @@ export async function requireResourceQuota(host_id, resource, session) {
 	if (!session || !['projects', 'users'].includes(resource)) throw new Error('A transaction and valid resource are required for quota checks');
 	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true }).lean();
 	if (!tenant) throw new Error('Tenant not found');
-	const billingUser = tenant.plan === 'free' && tenant.owner && resource === 'projects' ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').session(session).lean() : null;
+	const billingUser = tenant.plan === 'free' && tenant.owner && resource === 'projects' ? await User.findById(tenant.owner).select('subscription_status trial_source trial_ends_at').session(session).read('primary').lean() : null;
 	const limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
 	if (!limit) return;
 	const count = resource === 'projects'

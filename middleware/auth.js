@@ -130,6 +130,7 @@ export async function requireAuth(req, res, next) {
 			if (!matched) return res.status(401).json({ error: 'Unknown token' });
 			if (matched.scope && (matched.scope !== 'knowledge:read' || !matched.host_id || !allowsKnowledgeRead(req))) return res.status(403).json({ error: 'This token only allows reading workspace knowledge.', code: 'insufficient_scope' });
 			req.tokenLabel = matched.name;
+			req.tokenScope = matched.scope;
 			const preferredTenantId = req.whiteLabelHostId || matched.host_id ? null : user.tenant?.toString();
 			const preferredHostId = matched.host_id || req.whiteLabelHostId || user.host_id;
 			const ok = await applyTenantContext(req, req.userId, preferredTenantId, preferredHostId, false);

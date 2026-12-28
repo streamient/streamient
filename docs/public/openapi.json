@@ -2719,6 +2719,63 @@
         }
       }
     },
+    "/admin/api/settings/ai-limits": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Set daily AI workflow limits for Pro and Team workspaces",
+        "operationId": "adminSetAiLimits",
+        "security": [
+          {
+            "AdminSession": []
+          }
+        ],
+        "servers": [
+          {
+            "url": "https://your-instance.example.com/",
+            "description": "Root application endpoint"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pro",
+                  "team"
+                ],
+                "properties": {
+                  "pro": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 100
+                  },
+                  "team": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 300
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated daily limits"
+          },
+          "400": {
+            "description": "Both limits must be positive whole numbers"
+          },
+          "403": {
+            "description": "Backend-admin session required"
+          }
+        }
+      }
+    },
     "/admin/api/settings/custom-code": {
       "get": {
         "tags": [

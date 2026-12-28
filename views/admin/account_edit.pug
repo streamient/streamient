@@ -47,7 +47,7 @@ block content
 							.col-md-4
 								label.form-label(for="limit-ai-workflows") AI Workflows / Day
 								input.form-control.form-control-sm.bg-body-tertiary.border-secondary-subtle#limit-ai-workflows(type="number" min="0" step="1" value=account.limit_ai_workflows_per_day required)
-						.form-text.mb-5 Zero means unlimited. Limits apply to this entire hosted account, regardless of plan or trial.
+						.form-text.mb-5 Zero means unlimited. Paid workspaces can use their own API keys without spending the daily allowance.
 
 						h2.mb-3 Usage
 						.row.mb-5
@@ -66,6 +66,46 @@ block content
 								a.btn.btn-outline-secondary.btn-sm(href="/admin") Cancel
 								button.btn.btn-outline-danger.btn-sm.ms-3#delete-account(type="button") Delete Account
 							button.btn.btn-primary.btn-sm(type="submit") Save Changes
+
+			.card.mb-5
+				.card-body
+					h2.mb-3 AI usage this month
+					if !ai_usage
+						p.text-muted.mb-0 Usage is unavailable. Try again later.
+					else
+						- const dollars = value => value.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
+						p.text-muted From the first day of the month at midnight UTC. A workflow can make several provider calls.
+						.table-responsive
+							table.table.table-sm.align-middle
+								thead
+									tr
+										th(scope="col") Key source
+										th(scope="col") Workflows
+										th(scope="col") Provider calls
+								tbody
+									tr
+										th(scope="row") Streamient
+										td= ai_usage.workflows - ai_usage.byok_workflows
+										td= ai_usage.calls - ai_usage.byok_calls
+									tr
+										th(scope="row") Workspace
+										td= ai_usage.byok_workflows
+										td= ai_usage.byok_calls
+						p.mb-3 Tokens across providers and key sources · #{ai_usage.input_tokens.toLocaleString('en')} input (#{ai_usage.cached_tokens.toLocaleString('en')} cached), #{ai_usage.output_tokens.toLocaleString('en')} output (#{ai_usage.thinking_tokens.toLocaleString('en')} reasoning)
+						h3.h6.mb-3 Streamient provider costs (USD)
+						.row.mb-3
+							.col-sm-4
+								.text-muted Reported by provider
+								.fw-bold= ai_usage.reported_calls ? dollars(ai_usage.reported_usd) : '—'
+								small #{ai_usage.reported_calls} calls
+							.col-sm-4
+								.text-muted Estimated from tokens
+								.fw-bold= ai_usage.estimated_calls ? dollars(ai_usage.estimated_usd) : '—'
+								small #{ai_usage.estimated_calls} calls
+							.col-sm-4
+								.text-muted Cost unavailable
+								.fw-bold #{ai_usage.unpriced_calls} calls
+						p.small.text-muted.mb-0 Estimates use model rates when the provider omits the charge. Workspace keys and calls without a known cost are excluded from spend.
 
 			.card.mb-5
 				.card-header

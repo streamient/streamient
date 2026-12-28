@@ -6,12 +6,13 @@ import pug from 'pug';
 import swaggerSpec from '../swagger.js';
 
 describe('backend admin settings UI', () => {
-	it('renders Settings navigation and both settings panels', () => {
+	it('renders Settings navigation and configured AI defaults', () => {
 		const render = pug.compileFile(new URL('../views/admin/settings.pug', import.meta.url).pathname);
 		const html = render({
 			title: 'Settings',
 			activeNav: 'settings',
 			is_hosted: true,
+			ai_limits: { pro: 105, team: 310 },
 			v: 'test',
 			icon: () => '',
 		});
@@ -20,6 +21,8 @@ describe('backend admin settings UI', () => {
 		assert.match(html, /class="nav-link active" href="\/admin\/settings"/);
 		assert.match(html, /id="settings-nav-managani"/);
 		assert.match(html, /id="settings-nav-custom-code"/);
+		assert.match(html, /id="ai-limit-pro"[^>]*value="105"/);
+		assert.match(html, /id="ai-limit-team"[^>]*value="310"/);
 		assert.match(html, /id="managani-base-url"/);
 		assert.match(html, /only the base URL/);
 		assert.match(html, /id="managani-site-key"/);
@@ -27,6 +30,20 @@ describe('backend admin settings UI', () => {
 		assert.match(html, /id="custom-js-snippet"/);
 		assert.match(html, /id="custom-css-snippet"/);
 		assert.doesNotMatch(html, /placeholder=/);
+	});
+
+	it('renders the Team defaults and shows separate workspace charges, estimates and unpriced usage', async () => {
+		const { hostedPlanLimits } = await import('../services/subscription_access_service.js');
+		const locals = { title: 'Test', activeNav: 'accounts', is_hosted: true, v: 'test', icon: () => '' };
+		const render = (name, values) => pug.renderFile(new URL('../views/admin/' + name + '.pug', import.meta.url).pathname, { ...locals, ...values });
+		const plan_limits = hostedPlanLimits({ pro: 125, team: 315 });
+		assert.match(render('account_new', { plan_limits }), /value="team"[^>]*data-limit-ai-workflows="315"/);
+		const account = { plan: 'team', members: [], ...plan_limits.team };
+		const html = render('account_edit', { account, ai_usage: { workflows: 5, byok_workflows: 3, calls: 6, byok_calls: 3, input_tokens: 100, output_tokens: 20, cached_tokens: 10, thinking_tokens: 3, reported_usd: 0.0023, reported_calls: 1, estimated_usd: 0.013, estimated_calls: 1, unpriced_calls: 1 } });
+		assert.match(html, /\$0\.0023/);
+		assert.match(html, /\$0\.013/);
+		assert.match(html, /Cost unavailable/);
+		assert.match(render('account_edit', { account, ai_usage: null }), /Usage is unavailable/);
 	});
 
 	it('saves incrementally without reload or section replacement calls', () => {

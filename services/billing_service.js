@@ -11,7 +11,7 @@ const terminalStatuses = ['canceled', 'incomplete_expired'];
 const entitledStatuses = ['active', 'trialing', 'past_due'];
 const subscriptionStatuses = [...entitledStatuses, ...terminalStatuses, 'unpaid', 'paused', 'incomplete'];
 
-async function listDeletionBillingObjects(resource, params) {
+async function listBillingObjects(resource, params) {
 	const items = [];
 	let startingAfter;
 	for (let page = 0; page < 1000; page++) {
@@ -51,8 +51,8 @@ export async function checkAccountDeletionBilling(tenant, options = {}) {
 		if (customer.deleted) return { eligible: true, tracking_ids: [], customer_id: '' };
 		if (customer.metadata?.host_id && customer.metadata.host_id !== tenant.host_id) throw new Error('Stripe customer account mismatch');
 		[subscriptions, schedules] = await Promise.all([
-			listDeletionBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all', expand: ['data.discounts.source.coupon'] }),
-			listDeletionBillingObjects(stripe.subscriptionSchedules, { customer: customerId }),
+			listBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all', expand: ['data.discounts.source.coupon'] }),
+			listBillingObjects(stripe.subscriptionSchedules, { customer: customerId }),
 		]);
 	} catch (error) {
 		if (error?.code === 'resource_missing' && !knownSubscription && !user?.stripe_customer_id) return { eligible: true, tracking_ids: [], customer_id: '' };
@@ -68,7 +68,7 @@ export async function cancelAccountTrackingSubscriptions(tenant, options = {}) {
 	const billing = await checkAccountDeletionBilling(tenant, options);
 	const stripe = options.stripe || (billing.customer_id ? getStripe() : null);
 	if (billing.customer_id) {
-		const sessions = await listDeletionBillingObjects(stripe.checkout.sessions, { customer: billing.customer_id, status: 'open', expand: ['data.line_items'] });
+		const sessions = await listBillingObjects(stripe.checkout.sessions, { customer: billing.customer_id, status: 'open', expand: ['data.line_items'] });
 		for (const session of sessions) {
 			if (!ownsCheckout(session, { _id: tenant.owner, host_id: tenant.host_id, stripe_customer_id: billing.customer_id })) continue;
 			if (paidSubscriptionPlan(session.line_items, options.config?.stripe)) await stripe.checkout.sessions.expire(session.id);
@@ -84,8 +84,12 @@ export async function cancelAccountTrackingSubscriptions(tenant, options = {}) {
 
 export async function getSubscriptionCancellationPortalStatus(options = {}) {
 	const stripe = options.stripe || getStripe();
-	const portal = config.stripe.portalConfigId ? await stripe.billingPortal.configurations.retrieve(config.stripe.portalConfigId) : (await stripe.billingPortal.configurations.list({ is_default: true, limit: 1 })).data?.[0];
-	return { enabled: portal?.active === true && portal?.features?.subscription_cancel?.enabled === true };
+	const portals = await listBillingObjects(stripe.billingPortal.configurations, { active: true });
+	const regional = portals.filter(p => p.metadata?.application === 'streamient' && p.metadata.currency);
+	// Legacy installations can keep their configured portal until the regional catalog is set up.
+	const candidates = regional.length ? regional.filter(p => p.metadata.currency === config.stripe.currency) : portals.filter(p => config.stripe.portalConfigId ? p.id === config.stripe.portalConfigId : p.is_default);
+	const portal = candidates.length === 1 ? candidates[0] : candidates.find(p => p.id === config.stripe.portalConfigId);
+	return { enabled: portal?.active === true && portal?.features?.subscription_cancel?.enabled === true, configuration: portal?.id };
 }
 
 export const BILLING_SUBSCRIPTION_URL = `${config.appUrl.replace(/\/$/, '')}/settings/subscription`;
@@ -253,7 +257,7 @@ export async function ensureFreeSubscriptionForAccountHolder(user, tenant = null
 				if (error.code !== 'resource_missing') throw error;
 			});
 			if (previous?.active && isFreePrice(previous)) throw new Error('Stripe tracking subscription mismatch');
-			const subscriptions = await listDeletionBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
+			const subscriptions = await listBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
 			if (subscriptions.some(sub => !terminalStatuses.includes(sub.status) && !isOwnedTracking(sub, user))) throw new Error('Stripe tracking subscription mismatch');
 			const replaced = await userModel.findOneAndUpdate({ ...eligible, stripe_free_subscription_id: null, 'stripe_free_subscription_attempt.key': attempt.key }, { $set: { stripe_free_subscription_attempt: candidate } }, { new: true }).select('+stripe_free_subscription_attempt').lean();
 			if (!replaced) return null;
@@ -388,11 +392,11 @@ export function buildCheckoutSessionParams(user, customerId, priceId) {
 	};
 }
 
-export function buildPortalSessionParams(user, customerId = user.stripe_customer_id) {
+export function buildPortalSessionParams(user, configuration = config.stripe.portalConfigId) {
 	return {
-		customer: customerId,
+		customer: user.stripe_customer_id,
 		return_url: BILLING_SUBSCRIPTION_URL,
-		...(config.stripe.portalConfigId && { configuration: config.stripe.portalConfigId }),
+		...(configuration && { configuration }),
 	};
 }
 
@@ -573,9 +577,9 @@ export async function createCheckoutSession(user, options = {}) {
 		const price = await checkoutPrice(stripe, options.plan, options.interval ?? 'month');
 		const customerId = await ensureStripeCustomerForAccountHolder(user, options.tenant, { stripe, userModel });
 		for (let retry = 0; retry < 2; retry++) {
-			const subscriptions = await listDeletionBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
+			const subscriptions = await listBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
 			checkBillingHistory(subscriptions, user, stripeId(price.product));
-			const sessions = await listDeletionBillingObjects(stripe.checkout.sessions, { customer: customerId, status: 'open' });
+			const sessions = await listBillingObjects(stripe.checkout.sessions, { customer: customerId, status: 'open' });
 			const open = sessions.filter((session) => ownsCheckout(session, user));
 			if (open.length > 1) throw billingConflict('Multiple open checkout sessions require billing support.');
 			const now = Math.floor(Date.now() / 1000);
@@ -620,12 +624,12 @@ export async function createPortalSession(user, options = {}) {
 	const release = !options.userModel || options.userModel === User ? await acquireTenantWork(options.tenant?.host_id || user.host_id) : null;
 	try {
 		const stripe = options.stripe || getStripe();
-		const subscriptions = await listDeletionBillingObjects(stripe.subscriptions, { customer: user.stripe_customer_id, status: 'all' });
+		const subscriptions = await listBillingObjects(stripe.subscriptions, { customer: user.stripe_customer_id, status: 'all' });
 		const paid = subscriptions.find((subscription) => subscription.id === user.stripe_subscription_id);
 		// The portal exposes the whole customer. Never open it for a different product.
 		if (!paid || terminalStatuses.includes(paid.status) || stripeId(paid.customer) !== user.stripe_customer_id || !matchesOwner(paid.metadata, user) || !subscriptionStatuses.includes(paid.status) || !paidSubscriptionPlan(paid.items)) throw billingConflict();
 		checkBillingHistory(subscriptions, user, stripeId(paid.items.data[0].price.product), paid);
-		return (await stripe.billingPortal.sessions.create(buildPortalSessionParams(user))).url;
+		return (await stripe.billingPortal.sessions.create(buildPortalSessionParams(user, options.configuration))).url;
 	} finally { if (release) await release(); }
 }
 

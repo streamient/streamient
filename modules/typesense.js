@@ -219,7 +219,7 @@ function buildConversationModelSignature(modelName, apiKey, maxBytes = 102400) {
 
 async function getStoredConversationModelSignature(modelId) {
 	try {
-		return await cacheGet(getConversationModelSyncKey(modelId));
+		return await cacheGet(getConversationModelSyncKey(modelId), { l1: false });
 	} catch {
 		return null;
 	}
@@ -2700,7 +2700,8 @@ export async function ensureConversationModel(hostId, userId, options = {}) {
 	const desiredSignature = buildConversationModelSignature(tsModelName, apiKey);
 
 	if (options.force) syncedConvoModels.delete(modelId);
-	else if (syncedConvoModels.get(modelId) === desiredSignature) return call;
+	// Another instance may have changed the same model from managed to BYOK or back.
+	else if (syncedConvoModels.get(modelId) === desiredSignature && await getStoredConversationModelSignature(modelId) === desiredSignature) return call;
 
 	// 2. Ensure conversation store collection exists
 	try {

@@ -84,12 +84,15 @@ test('token migration is dry-run by default and idempotent without replacing the
 	assert.equal((await migrateAccessTokenHashes({ collection, apply: true })).modified, 0);
 });
 
-test('read-only workspace tokens require Unlimited at creation and only allow knowledge reads', async () => {
+test('read-only workspace tokens require a paid plan or trial for creation and use', async () => {
 	let handler;
 	const user = new User({ email: 'scope@example.invalid' });
 	user.save = async () => {};
 	let plan = 'free';
-	const context = { router: { post: (path, fn) => { handler = fn; } }, User: { findById: () => user }, queryForSave: value => value, crypto, log: { error: () => assert.fail('token creation failed') }, Tenant: { findOne: () => ({ select: () => ({ lean: async () => ({ plan }) }) }) }, hasProFeatureAccess: (_, value) => value === 'pro' };
+	let authorize;
+	const { hasProFeatureAccess } = await import('../services/subscription_access_service.js');
+	const context = { router: { post: (path, fn) => { handler = fn; }, use: fn => { authorize = fn; } }, User: { findById: () => user }, queryForSave: value => value, crypto, log: { error: () => assert.fail('token creation failed') }, Tenant: { findOne: () => ({ select: () => ({ lean: async () => ({ plan }) }) }) }, hasProFeatureAccess, getBillingUserForHost: async () => null };
+	vm.runInNewContext(api.slice(api.indexOf('async function hasScopedTokenAccess('), api.indexOf('router.use((req, res, next) =>', api.indexOf('async function hasScopedTokenAccess('))), context);
 	vm.runInNewContext(api.slice(api.indexOf("router.post('/tokens'"), api.indexOf("router.delete('/tokens/:id'")), context);
 	const res = response();
 	const req = { body: { name: 'Reader', scope: 'unknown' }, userId: 'user', host_id: 'workspace', isHosted: true };
@@ -104,6 +107,15 @@ test('read-only workspace tokens require Unlimited at creation and only allow kn
 	assert.equal(res.statusCode, 201);
 	assert.equal(user.access_tokens[0].scope, 'knowledge:read');
 	assert.equal(user.access_tokens[0].host_id, req.host_id);
+	req.tokenScope = user.access_tokens[0].scope;
+	plan = 'free';
+	const denied = response();
+	await authorize(req, denied, () => assert.fail('scoped access after downgrade'));
+	assert.equal(denied.statusCode, 403);
+	plan = 'team';
+	let allowedAgain = false;
+	await authorize(req, response(), () => { allowedAgain = true; });
+	assert.equal(allowedAgain, true);
 	for (const [method, path, allowed] of [['GET', '/projects', true], ['POST', '/search/knowledge', true], ['GET', '/emails/' + 'a'.repeat(24), true], ['GET', '/tokens', false], ['POST', '/tokens', false], ['POST', '/notes', false], ['DELETE', '/projects', false], ['POST', '/search/actions', false], ['GET', '/settings', false]]) {
 		assert.equal(allowsKnowledgeRead({ baseUrl: '/api/v1', method, path }), allowed);
 		assert.equal(allowsKnowledgeRead({ baseUrl: '', method, path }), false);

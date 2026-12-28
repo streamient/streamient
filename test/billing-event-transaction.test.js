@@ -146,6 +146,20 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
 	assert.deepEqual(await limits(), ['free', 0, 9, 25]);
+	await Tenant.updateOne({ _id: tenant._id }, { $set: { limit_projects: 1, limit_users: 0 } });
+	const pro = subscriptionItems(catalogPrice('pro', 'month'));
+	await applySubscriptionToUser(user._id, { items: pro, id: 'sub_3', status: 'active' });
+	assert.deepEqual(await limits(), ['pro', 10, 3, 100]);
+	const change = (items, at) => runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_3', status: 'active', items }, at, { session }));
+	await change(items, 503);
+	assert.deepEqual(await limits(), ['team', 0, 0, 300]);
+	await change(pro, 504);
+	assert.deepEqual(await limits(), ['pro', 10, 3, 100]);
+	await Tenant.updateOne({ _id: tenant._id }, { $set: { ai_limit_override: true } });
+	await change(items, 505);
+	assert.deepEqual(await limits(), ['team', 0, 0, 100]);
+	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_3', status: 'canceled' }, 506, { session, terminal: true }));
+	assert.deepEqual(await limits(), ['free', 1, 0, 100]);
 });
 
 test('concurrent project creates cannot exceed the stored limit', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
@@ -160,7 +174,7 @@ test('concurrent project creates cannot exceed the stored limit', { skip: proces
 	await Tenant.create({ owner, host_id: 'quota-host', name: 'Quota', limit_projects: 2 });
 	const existing = await Project.create({ owner, host_id: 'quota-host', name: 'Existing' });
 	const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => createProject(owner, 'quota-host', { name: `Concurrent ${i}` }, { channel: 'api' }, { isHosted: true })));
-	assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+	assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, results.map(r => r.reason?.message).join(', '));
 	for (const result of results.filter((r) => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
 	assert.equal(await Project.countDocuments({ host_id: 'quota-host' }), 2);
 	assert.ok(await Project.findById(existing._id));

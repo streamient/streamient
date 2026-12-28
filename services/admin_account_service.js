@@ -1,4 +1,5 @@
 import mongoose from '../model/mongoose.js';
+import { aiLimitFields, isPaidPlan, paidAiLimits, workspaceAiDailyLimit } from './subscription_access_service.js';
 import { User } from '../model/user.js';
 import { TenantMember, TEAM_MEMBER_ROLE_RANK } from '../model/tenant_member.js';
 import { Project } from '../model/project.js';
@@ -93,7 +94,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 	const filter = normalizedStatus === 'inactive' ? { is_active: false } : { is_active: { $ne: false } };
 	const [tenants, total] = await Promise.all([
 		Tenant.find(filter)
-			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day createdAt updatedAt')
+			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day ai_limit_override createdAt updatedAt')
 			.populate('owner', 'name email is_active last_login createdAt')
 			.sort({ createdAt: -1 })
 			.skip((normalizedPage - 1) * limit)
@@ -102,13 +103,16 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 		Tenant.countDocuments(filter),
 	]);
 
+	const defaults = tenants.some(t => isPaidPlan(t.plan)) ? await paidAiLimits() : null;
 	const accounts = await Promise.all(tenants.map(async (tenant) => {
 		const [projectCount, itemCount, memberCount] = await Promise.all([
 			Project.countDocuments({ host_id: tenant.host_id, is_active: { $ne: false } }),
 			countAccountItems(tenant.host_id),
 			TenantMember.countDocuments({ tenant: tenant._id }),
 		]);
-		return formatAdminAccount(tenant, { projectCount, itemCount, memberCount });
+		const account = formatAdminAccount(tenant, { projectCount, itemCount, memberCount });
+		account.limit_ai_workflows_per_day = await workspaceAiDailyLimit(tenant, null, defaults);
+		return account;
 	}));
 
 	return {
@@ -123,7 +127,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 export async function getAdminAccount(tenantId) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId)
-		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day createdAt updatedAt')
+		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day ai_limit_override createdAt updatedAt')
 		.populate('owner', 'name email is_active last_login createdAt')
 		.lean();
 	if (!tenant) return null;
@@ -150,13 +154,14 @@ export async function getAdminAccount(tenantId) {
 
 	return {
 		...formatAdminAccount(tenant, { projectCount, itemCount, memberCount: members.length }),
+		limit_ai_workflows_per_day: await workspaceAiDailyLimit(tenant),
 		members: members.sort(sortMembers),
 	};
 }
 
 export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
-	const tenant = await Tenant.findById(tenantId).select('owner deletion').lean();
+	const tenant = await Tenant.findById(tenantId).select('owner deletion plan').lean();
 	if (!tenant) return null;
 	if (tenant.deletion?.requested_at) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 
@@ -182,6 +187,8 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		}
 	}
 
+	const plan = tenantUpdate.plan || tenant.plan || 'free';
+	if (tenantUpdate.limit_ai_workflows_per_day !== undefined) Object.assign(tenantUpdate, await aiLimitFields(plan, tenantUpdate.limit_ai_workflows_per_day));
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {
 		throw new AdminAccountError('Account owner not found', 409, 'ACCOUNT_OWNER_MISSING');
@@ -211,5 +218,9 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 
 	const loadAccount = options.getAccount || getAdminAccount;
 	const account = await loadAccount(tenantId);
-	return account ? { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner } : account;
+	if (!account) return null;
+	const result = { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner };
+	if (tenantUpdate.limit_ai_workflows_per_day !== undefined) result.limit_ai_workflows_per_day = await workspaceAiDailyLimit({ ...tenantUpdate, plan });
+	delete result.ai_limit_override;
+	return result;
 }
