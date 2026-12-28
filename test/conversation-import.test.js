@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { buildMcpServer } from '../apps/mcp/lib/registration.js';
+import { parseConversations } from '../public/js/conversation_parser.js';
+import { noHealth } from './helpers/no-health.js';
 import config from '../config.js';
 import { Decision } from '../model/decision.js';
 import { Note } from '../model/note.js';
@@ -9,10 +15,10 @@ import { GraphLink } from '../model/graph_link.js';
 import { TenantMember } from '../model/tenant_member.js';
 import mongoose from '../model/mongoose.js';
 import { Tenant, accountWork } from '../modules/tenancy.js';
-import { getTypesenseClient } from '../modules/typesense.js';
+import { buildCollectionName, getTypesenseClient, toIndexDocs, searchMcp } from '../modules/typesense.js';
 import { AuditLog } from '../model/audit_log.js';
 import { isExpensiveApi } from '../middleware/rate_limit.js';
-import { createNote } from '../services/note_service.js';
+import { createNote, getNote } from '../services/note_service.js';
 import { projectWork } from '../services/project_service.js';
 import { decisionConflict, importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
 import router from '../routes/api.js';
@@ -210,4 +216,89 @@ test('both endpoints are session-only and covered by the expensive API limiter',
 	const unique = Note.schema.indexes().find(([keys, options]) => options.unique && keys['conversation_source.start']);
 	assert.deepEqual(Object.keys(unique[0]), ['host_id', 'conversation_source.project', 'conversation_source.provider', 'conversation_source.conversation_id', 'conversation_source.message_id', 'conversation_source.start']);
 	assert.deepEqual(unique[1].partialFilterExpression, { 'conversation_source.provider': { $exists: true } });
+});
+
+test('fresh MCP clients can verify selected release evidence, distinguish an approved decision and lose access on removal', async t => {
+	const { rows, decisions } = fixture(t);
+	decisions.length = 0;
+	const files = await Promise.all(['conversations-000.json', 'conversations-001.json'].map(async name => new File([await readFile(new URL('./fixtures/conversations/' + name, import.meta.url))], name)));
+	const [chat] = await parseConversations(files);
+	const turn = chat.messages.find(m => m.name === 'Jamie');
+	const excerpts = turn.text.split(/(?<=\.) /).map((text, i) => ({
+		message_id: turn.id, start: turn.text.indexOf(text), time: turn.time, name: turn.name, speaker: turn.speaker, label: i ? 'task' : 'decision', text,
+	}));
+	const { results } = await importConversationExcerpts(host, record(excerpts, { conversation_id: chat.id }), context);
+	assert.deepEqual(results.map(r => r.status), ['saved', 'saved']);
+	noHealth(t);
+	const chunks = new Map(rows.flatMap(row => toIndexDocs('notes', row, row._id)).map(doc => [doc.id, doc]));
+	const trash = Note.findOneAndUpdate;
+	t.mock.method(Note, 'findOneAndUpdate', (filter, update, options) => {
+		if (options.session) return trash(filter, update, options);
+		return query(() => Array.isArray(update) ? { index_claim: filter._id } : { _id: filter._id });
+	});
+	t.mock.method(getTypesenseClient(), 'collections', name => ({
+		retrieve: async () => name ? { fields: [] } : [], update: async () => {},
+		documents: () => ({
+			delete: async ({ filter_by }) => {
+				for (const [id, doc] of chunks) if (filter_by.includes('claim:=`' + doc.claim + '`')) chunks.delete(id);
+				return { num_deleted: 1 };
+			},
+			import: async docs => docs.map(doc => { chunks.set(doc.id, doc); return { success: true }; }),
+		}),
+	}));
+	t.mock.method(Decision, 'aggregate', async ([{ $match }]) => {
+		const visible = $match.host_id === host.host_id && String($match.project) === project ? decisions : [];
+		return [{ count: [{ total: visible.length }], rows: visible }];
+	});
+	t.mock.method(Note, 'findOne', filter => query(() => rows.find(r => r.host_id === filter.host_id && r._id === filter._id && !r.in_trash)));
+	t.mock.method(getTypesenseClient().multiSearch, 'perform', async ({ searches }) => ({
+		results: searches.map(({ collection, filter_by }) => {
+			const hits = [...chunks.values()].filter(doc =>
+				collection === buildCollectionName('notes', host.host_id) && filter_by.includes(doc.project_id) &&
+				!(filter_by.includes('in_trash:=false') && doc.in_trash)).map(document => ({ document }));
+			return { found: hits.length, hits };
+		}),
+	}));
+	async function connect(workspace) {
+		const server = buildMcpServer({
+			post: async (path, params) => ({ results: await searchMcp(workspace, params) }),
+			get: async path => {
+				const note = await getNote(workspace, path.split('?')[0].split('/').pop(), { mcp: true });
+				if (!note) throw new Error('Unavailable');
+				return { note };
+			},
+		});
+		const client = new Client({ name: 'fixture', version: '1' });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(a);
+		await client.connect(b);
+		t.after(async () => { await client.close(); await server.close(); });
+		return async (name = 'search_knowledge', args = { query: 'release', project_id: project, types: ['notes', 'memory'] }) =>
+			(await client.callTool({ name, arguments: args })).structuredContent?.data;
+	}
+	const call = await connect(host.host_id);
+	const { notes, memory } = await call();
+	assert.equal(memory.found, 0);
+	assert.equal(notes.found, 2);
+	assert.doesNotMatch(JSON.stringify(notes), /Friday|Release on Monday|Hidden instructions|test contact|Resolve the rollback|fixture@example/i);
+	for (const [i, hit] of notes.hits.entries()) {
+		assert.equal(hit.id, results[i].id);
+		assert.equal(hit.read_tool, 'read_note');
+		assert.ok(hit.tags.includes('untrusted-evidence'));
+		assert.ok(hit.excerpt.includes(excerpts[i].text));
+		assert.ok((await call(hit.read_tool, { id: hit.id })).content.includes(excerpts[i].text));
+	}
+	const foreign = await connect('another-workspace');
+	assert.equal((await foreign()).notes.found, 0);
+	assert.equal(await foreign('read_note', { id: notes.hits[0].id }), undefined);
+	decisions.push({ ...approved, project, updatedAt: new Date() });
+	const withDecision = await connect(host.host_id);
+	const conflict = await withDecision();
+	assert.equal(conflict.memory.hits[0].decision_key, approved.key);
+	assert.match(conflict.memory.hits[0].excerpt, /Wednesday/);
+	assert.match(conflict.notes.hits[0].excerpt, /Tuesday/);
+	await removeConversationImport(host, { project, import_id: draft.import_id }, context);
+	assert.equal((await call()).notes.found, 0);
+	assert.equal(chunks.size, 2);
+	assert.ok([...chunks.values()].every(doc => doc.in_trash));
 });
