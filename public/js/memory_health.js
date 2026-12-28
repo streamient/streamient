@@ -3,6 +3,7 @@
 	let active;
 	let nextRequest = 0;
 	const sidebarRequests = new WeakMap();
+	const sidebarTimers = new WeakMap();
 
 	function sidebarCount(projectId) {
 		return document.querySelector(`#project-list [data-id="${CSS.escape(projectId)}"] [data-memory-health-count]`);
@@ -82,6 +83,9 @@
 			get('error').hidden = true;
 			get('toolbar').hidden = true;
 			get('locked').hidden = false;
+			get('last-scan').hidden = true;
+			notice.hidden = true;
+			for (const badge of document.querySelectorAll('[data-memory-health-count]')) badge.textContent = '';
 			get('pagination').hidden = true;
 			get('empty').hidden = true;
 			scan.hidden = true;
@@ -251,11 +255,14 @@
 		async function refreshIssue(id, revision = 0, force = false) {
 			if (signal.aborted || (!force && revision && (revision <= (revisions.get(id) || 0) || revision <= (liveRequests.get(id) || 0)))) return;
 			const request = ++nextRequest;
+			// One scan can add a full page. Reconcile its rows in a single request.
+			if (revision === 1 && !issueNode(id)) return reconcilePage();
 			liveRequests.set(id, revision);
 			try {
 				applyResult(id, await fetchHealth('/' + encodeURIComponent(id), projectId, { signal }), request, force);
 			} catch (error) {
 				if (signal.aborted) return;
+				if (error.code === 'pro_required') return showLocked();
 				if (error.status === 404) {
 					if (revision && revision < (revisions.get(id) || 0)) return;
 					refreshedByIssue = Math.max(refreshedByIssue, request);
@@ -364,6 +371,7 @@
 				if (document.activeElement === document.body) (resultButton.hidden ? root.querySelector(`[data-mh-status="${status}"]`) : resultButton).focus({ preventScroll: true });
 			} catch (error) {
 				if (signal.aborted) return;
+				if (error.code === 'pro_required') return showLocked();
 				errorText.textContent = error.message;
 				errorText.hidden = false;
 				if (error.status === 409 || error.status === 404) await refreshIssue(id, 0, error.status === 404);
@@ -390,7 +398,9 @@
 				announce(data.created ? `Scan complete. New issues: ${data.created}.` : 'Scan complete. No new issues found.');
 				await loadPage({ quiet: true });
 			} catch (error) {
-				if (!signal.aborted) setError(error, scanProject);
+				if (signal.aborted) return;
+				if (error.code === 'pro_required') return showLocked();
+				setError(error, scanProject);
 			} finally {
 				scan.disabled = false;
 				label.textContent = 'Scan project';
@@ -467,24 +477,23 @@
 		unmount() { active?.unmount(); active = undefined; },
 	};
 
-	window.addEventListener('memory-health:changed', async ({ detail: { project_id: projectId, id, revision } }) => {
-		if (!projectId || !id || !sidebarCount(projectId)) return;
-		if (active?.projectId === projectId) {
-			await active.refreshIssue(id, revision);
-			return;
-		}
-		const request = ++nextRequest;
-		try {
-			const data = await fetchHealth('/' + encodeURIComponent(id), projectId);
-			updateSidebar(projectId, data?.counts, request);
-		} catch (error) {
-			if (error.status !== 404) return;
+	window.addEventListener('memory-health:changed', ({ detail: { project_id: projectId, id, revision } }) => {
+		const badge = projectId && sidebarCount(projectId);
+		if (!badge || !id) return;
+		if (active?.projectId === projectId) return void active.refreshIssue(id, revision);
+		clearTimeout(sidebarTimers.get(badge));
+		sidebarTimers.set(badge, setTimeout(async () => {
+			if (!badge.isConnected) return;
+			const request = ++nextRequest;
 			try {
-				const data = await fetchHealth('', projectId);
+				const data = await fetchHealth('/' + encodeURIComponent(id), projectId).catch((error) => {
+					if (error.status === 404) return fetchHealth('', projectId);
+					throw error;
+				});
 				updateSidebar(projectId, data?.counts, request);
-			} catch {
-				// The project may have become inaccessible.
+			} catch (error) {
+				if (error.status === 403 || error.status === 404) badge.textContent = '';
 			}
-		}
+		}, 200));
 	});
 })();

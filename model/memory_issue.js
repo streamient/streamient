@@ -19,6 +19,8 @@ const action = new mongoose.Schema({
 	decisionVersion: Number,
 	previousContent: String,
 	primary: Number,
+	primaryId: objectid,
+	primaryTitle: String,
 	content: String,
 	scopes: { type: [String], default: undefined },
 }, { _id: false });

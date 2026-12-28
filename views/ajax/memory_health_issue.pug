@@ -143,4 +143,4 @@ article.card.st-mh-issue(data-mh-id=issue.id data-mh-revision=issue.revision dat
 							if entry.decisionVersion
 								p.mb-0= 'Approved decision v' + entry.decisionVersion
 							if entry.action === 'merge' && Number.isInteger(entry.primary)
-								p.mb-0= 'Primary record: ' + issue.records[entry.primary].title
+								p.mb-0= 'Primary record · ' + (entry.primaryTitle || issue.records[entry.primary].title)

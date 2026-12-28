@@ -63,32 +63,56 @@ function reference(type, doc, excerpt) {
 	return { id: doc._id, type, stamp: doc.updatedAt, version: doc.version, fingerprint, excerpt: quote.slice(0, 480) };
 }
 
+// Advance the evidence and its search metadata together, whether a manual scan or the indexer saw the edit first.
+async function updateEvidence(issue, fields, unchanged) {
+	const { host_id, revision } = issue;
+	const update = async (session) => {
+		const fresh = await MemoryIssue.findOneAndUpdate({ host_id, _id: issue._id, revision }, { $set: fields, $inc: { revision: 1 } }, { session, returnDocument: 'after' }).select('host_id project revision').lean();
+		if (!fresh || issue.status !== 'resolved') return fresh;
+		for (const [i, ref] of issue.records.entries()) {
+			if (ref.type === 'decision') continue;
+			const filter = { _id: ref.id, host_id, 'health.issue': issue._id, 'health.version': ref.stamp };
+			const change = unchanged
+				? { $set: { 'health.version': fields.records[i].stamp, 'health.peerVersion': fields.records[1 - i].stamp, is_indexed: false } }
+				: { $unset: { health: 1 }, $set: { is_indexed: false } };
+			await models[ref.type].updateOne(filter, change, { timestamps: false, session });
+		}
+		return fresh;
+	};
+	const row = issue.status === 'resolved' ? await MemoryIssue.db.transaction(update) : await update();
+	if (row) notify(row);
+	return row;
+}
+
 export async function recordFinding(host_id, project, docs, finding) {
 	if (docs.length !== 2 || docs.some((d) => d.host_id !== host_id || String(d.project) !== String(project) || d.in_trash || !Object.hasOwn(models, d.type) || (d.type === 'decision' && !d.current))) return null;
 	const records = docs.map((d, i) => reference(d.type, d, finding.excerpts?.[i]));
 	const ids = records.map((r) => r.type + ':' + r.id);
 	if (ids[0] === ids[1] || records[1].type === 'decision') return null;
 	const scope = { host_id, project, pair: ids.sort().join('/') };
-	const prior = await MemoryIssue.findOne(scope).select('records revision status invalidated').lean();
-	let status = 'open';
+	const prior = await MemoryIssue.findOne(scope).select('host_id records revision status invalidated').lean();
+	const fields = { type: finding.type, title: finding.title.slice(0, 240), explanation: finding.explanation.slice(0, 600), suggestion: (finding.suggestion || '').slice(0, 16000), records, status: 'open', invalidated: false };
 	if (prior) {
 		const ordered = prior.records.map((old) => records.find((r) => r.type === old.type && String(r.id) === String(old.id)));
 		if (ordered.some((r, i) => r.stamp < prior.records[i].stamp)) return null;
-		if (!prior.invalidated && ordered.every((r, i) => r.fingerprint === prior.records[i].fingerprint)) {
-			if (ordered.every((r, i) => +r.stamp === +prior.records[i].stamp)) return null;
-			// Incidental edits refresh the evidence revision without undoing a dismissal.
-			status = prior.status;
-			records.splice(0, 2, ...ordered);
+		if (ordered.every((r, i) => r.fingerprint === prior.records[i].fingerprint && r.version === prior.records[i].version)) {
+			if (!prior.invalidated) {
+				if (ordered.some((r, i) => +r.stamp !== +prior.records[i].stamp)) await updateEvidence(prior, { records: ordered }, true);
+				return null;
+			}
+			const last = await MemoryIssue.findById(prior._id).select({ history: { $slice: -1 } }).lean();
+			if (last?.history?.[0]?.action === 'dismiss') fields.status = 'resolved';
 		}
+		const row = await updateEvidence(prior, fields, false);
+		return row && fields.status === 'open' ? String(row._id) : null;
 	}
-	const fields = { type: finding.type, title: finding.title.slice(0, 240), explanation: finding.explanation.slice(0, 600), suggestion: (finding.suggestion || '').slice(0, 16000), records, status, invalidated: false };
 	try {
-		const row = await MemoryIssue.findOneAndUpdate({ ...scope, revision: prior?.revision ?? 0 }, { $set: fields, $inc: { revision: 1 } }, { upsert: !prior, returnDocument: 'after', setDefaultsOnInsert: false }).select('_id project host_id revision').lean();
+		const row = await MemoryIssue.findOneAndUpdate({ ...scope, revision: 0 }, { $set: fields, $inc: { revision: 1 } }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: false }).select('_id project host_id revision').lean();
 		if (!row) return null;
 		notify(row);
 		return String(row._id);
 	} catch (err) {
-		if (!prior && err.code === 11000) return null;
+		if (err.code === 11000) return null;
 		throw err;
 	}
 }
@@ -116,7 +140,8 @@ function visible(filter) {
 
 export async function healthCounts(req) {
 	if (!member(req) || !await healthEnabled(req.host_id)) return null;
-	const rows = await MemoryIssue.aggregate([...visible({ host_id: req.host_id, status: 'open' }), { $group: { _id: '$project', n: { $sum: 1 } } }]);
+	const projects = await Project.distinct('_id', { host_id: req.host_id, is_active: true, 'deletion.requested_at': null });
+	const rows = await MemoryIssue.aggregate([...visible({ host_id: req.host_id, project: { $in: projects }, status: 'open' }), { $group: { _id: '$project', n: { $sum: 1 } } }]);
 	return Object.fromEntries(rows.map((row) => [row._id, row.n]));
 }
 
@@ -182,12 +207,19 @@ export async function runScan(req) {
 	const context = await access(req, true);
 	const { host_id, project } = context;
 	const now = new Date();
-	const filter = { _id: project, host_id, is_active: true };
+	const filter = { _id: project, host_id, is_active: true, 'deletion.requested_at': null };
 	const lock = await Project.updateOne({ ...filter, $or: [{ health_scan_started: null }, { health_scan_started: { $lte: new Date(+now - 60000) } }] }, { $set: { health_scan_started: now } }, { timestamps: false });
 	if (!lock.matchedCount) throw error(429, 'Wait a minute between project scans.', 'scan_rate_limit');
-	const result = await scanProject(req);
-	await Project.updateOne({ ...filter, health_scan_started: now }, { $set: { health_last_scan: result.lastScan } }, { timestamps: false });
-	return { ...result, counts: await counts(context) };
+	const { checked, lastScan, ids } = await scanProject(req);
+	const allowed = await TenantMember.exists({ host_id, user: req.userId, role: { $in: ['owner', 'admin'] } });
+	if (!allowed || !await healthEnabled(host_id)) throw error(403, 'Review access is no longer available.', 'health_forbidden');
+	const saved = await Project.updateOne({ ...filter, health_scan_started: now }, { $set: { health_last_scan: lastScan } }, { timestamps: false });
+	if (!saved.matchedCount) throw missing();
+	const [result] = await MemoryIssue.aggregate([...visible({ host_id, project }), { $facet: {
+		counts: [countStage],
+		created: [{ $match: { _id: { $in: ids.map(objectId) }, status: 'open' } }, { $count: 'n' }],
+	} }]);
+	return { checked, lastScan, created: result.created[0]?.n || 0, counts: countsOf(result.counts) };
 }
 
 function text(value, maxLength) {
@@ -227,7 +259,7 @@ function overlay(row, entry, i) {
 	if (peer.type === 'decision') {
 		value.decision = peer.id;
 		value.decisionVersion = peer.version;
-		if (scopes) value.scope += ' (approved decision applies to ' + scopes[0] + ')';
+		if (scopes) value.decisionScope = scopes[0];
 	}
 	return value;
 }
@@ -277,6 +309,10 @@ async function commitReview(req, context, session) {
 		if (ref.type === 'decision' && undo && previous.action === 'replace') query.select({ current: 1, key: 1, version: 1, history: { $elemMatch: { version: ref.version - 1 } } });
 		let doc = await query.lean();
 		if (!doc) throw changed();
+		if (entry.primary === i) {
+			entry.primaryId = ref.id;
+			entry.primaryTitle = doc.title;
+		}
 		if (ref.type === 'decision' && (entry.action === 'replace' || (undo && previous.action === 'replace'))) {
 			entry.previousContent = doc.current.content;
 			let replacement = { ...doc.current, content: entry.content };
@@ -320,24 +356,14 @@ export async function reconcileHealth(host_id, type, docs) {
 	const changedDocs = new Map(docs.map((doc) => [String(doc._id), doc]));
 	const issues = await MemoryIssue.find({ host_id, invalidated: false, 'records.id': { $in: docs.map((doc) => doc._id) } }).select('_id host_id project records status revision').lean();
 	for (const issue of issues) {
-		const ref = issue.records.find((r) => r.type === type && changedDocs.has(String(r.id)) && +r.stamp < +changedDocs.get(String(r.id)).updatedAt);
-		if (!ref) continue;
-		const doc = changedDocs.get(String(ref.id));
-		const valid = String(doc.project) === String(issue.project) && !doc.in_trash && (type !== 'decision' || doc.current);
-		const same = valid && reference(type, doc).fingerprint === ref.fingerprint && doc.version === ref.version;
-		const fields = same ? { ['records.' + issue.records.indexOf(ref)]: reference(type, doc, ref.excerpt) } : { invalidated: true };
-		const fresh = await MemoryIssue.findOneAndUpdate({ host_id, _id: issue._id, revision: issue.revision }, { $set: fields, $inc: { revision: 1 } }, { returnDocument: 'after' }).select('host_id project revision').lean();
-		if (!fresh) continue;
-		if (issue.status === 'resolved') for (const r of issue.records) {
-			if (r.type === 'decision') continue;
-			const filter = { _id: r.id, host_id, 'health.issue': issue._id, 'health.version': r.stamp };
-			if (same) {
-				const fields = r === ref ? { 'health.version': doc.updatedAt } : { 'health.peerVersion': doc.updatedAt };
-				await models[r.type].updateOne(filter, { $set: fields }, { timestamps: false });
-			} else {
-				await models[r.type].updateOne(filter, { $unset: { health: 1 }, $set: { is_indexed: false } }, { timestamps: false });
-			}
-		}
-		notify(fresh);
+		const records = issue.records.map((ref) => {
+			const doc = ref.type === type && changedDocs.get(String(ref.id));
+			if (!doc || +doc.updatedAt <= +ref.stamp) return ref;
+			if (String(doc.project) !== String(issue.project) || doc.in_trash || (type === 'decision' && !doc.current)) return null;
+			return reference(type, doc, ref.excerpt);
+		});
+		if (records.every((r, i) => r === issue.records[i])) continue;
+		const unchanged = records.every((r, i) => r && r.fingerprint === issue.records[i].fingerprint && r.version === issue.records[i].version);
+		await updateEvidence(issue, unchanged ? { records } : { invalidated: true }, unchanged);
 	}
 }
