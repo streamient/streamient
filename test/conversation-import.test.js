@@ -110,6 +110,18 @@ test('matches the proposed release day before the rationale, with stable stronge
 	assert.equal(decisionConflict('Ship the Android release Tuesday', [unrelated, weaker, { ...approved, current: { ...approved.current, title: 'Android release' } }]).key, approved.key);
 });
 
+test('compares the selected date and ignores explicitly rejected alternatives', () => {
+	for (const text of ['Release Tuesday, not Wednesday', 'Release Tuesday instead of Wednesday', 'Not Wednesday, release Tuesday', 'Instead of Wednesday, release Tuesday', 'New plan. Release Tuesday.']) {
+		assert.equal(decisionConflict(text, [approved]), approved, text);
+	}
+	for (const text of ['Release Wednesday, not Tuesday', 'Release Wednesday instead of Tuesday', 'Not Tuesday, release Wednesday', 'Release not on Tuesday', 'Release Tuesday or Wednesday']) {
+		assert.equal(decisionConflict(text, [approved]), undefined, text);
+	}
+	const dated = { ...approved, current: { ...approved.current, content: 'Release 2026-12-30' } };
+	assert.equal(decisionConflict('Release 2026-12-29, not 2026-12-30', [dated]), dated);
+	assert.equal(decisionConflict('Move the release from 2026-12-30 to 2026-12-29', [dated]), dated);
+});
+
 test('validates the whole request and rechecks membership before publication', async (t) => {
 	const { rows, state } = fixture(t);
 	for (const invalid of [
