@@ -1,6 +1,6 @@
 ---
 title: Forward Email into Streamient
-description: "Forward email into a Streamient project with its unique address, then verify stored messages, attachments, threading data, and searchable content."
+description: "Find your project’s forwarding address in Emails, copy it to your mail app, and forward messages and attachments to Streamient for search."
 ---
 
 # Forwarding Email
@@ -9,13 +9,16 @@ Forwarding stores email in a Streamient project.
 
 ## Forwarding Address
 
-Each project has an address:
+Each project has its own forwarding address in the format `<project-id>@<email-forward-domain>`.
 
-```
-<project-id>@<email-forward-domain>
-```
+1. Open **Emails** in the project where you want to save the message.
+2. Select **Import**, then **Copy address**.
+3. In your mail app, open the message and choose **Forward**.
+4. Paste the address into **To** and send the message.
 
-Open the project settings page, copy the **Email forwarding** address, and point your mail provider or inbound email service at it.
+You can also use this address in your mail provider’s forwarding rules.
+
+Account owners and admins can select **Advanced settings** in the import dialog to review the project’s email filter. Matching messages go to Trash.
 
 ## Forward shared content from a phone
 
