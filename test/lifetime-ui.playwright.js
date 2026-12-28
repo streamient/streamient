@@ -31,6 +31,8 @@ async function fixture(width, currency) {
 	const writes = [];
 	let enabled = true, signupConflict = true, checkoutConflict = true, releaseConflict = true, order = null;
 	let offer = { enabled: false };
+	let session;
+	const canResume = () => order?.state === 'pending' && session === 'open';
 	let discount = 1000;
 	let partner;
 	page.on('pageerror', error => errors.push(error.message));
@@ -79,11 +81,14 @@ async function fixture(width, currency) {
 				const list = plan === 'pro' ? 19900 : 59900;
 				return { plan, currency, list, subtotal: entered ? list - list * discount / 10000 : list, limits: plan === 'pro' ? limits : teamLimits, code: entered, discount_bps: entered ? discount : 0 };
 			}) : [];
-			return json({ enabled: enabled && !order, order, quotes });
+			return json({ enabled: enabled && !order, order: order && { ...order, can_resume: canResume() }, quotes });
 		}
 		if (path === '/billing/lifetime/checkout') {
 			if (checkoutConflict) return json({ error: 'Subscription checkout is pending.', code: 'lifetime_unavailable' }, 409);
-			if (!order && req.postDataJSON().quote?.discount_bps !== discount) return json({ error: 'Review the updated terms.', code: 'lifetime_quote_changed' }, 409);
+			if (order) return canResume() ? json({ url: checkoutUrl }) : json({ error: 'Checkout cannot resume.' }, 409);
+			if (!enabled) return json({ error: 'Offer is paused.' }, 409);
+			if (req.postDataJSON().quote?.discount_bps !== discount) return json({ error: 'Review the updated terms.', code: 'lifetime_quote_changed' }, 409);
+			session = 'open';
 			order = { ...req.postDataJSON(), state: 'pending', limits };
 			return json({ url: checkoutUrl });
 		}
@@ -167,6 +172,21 @@ async function fixture(width, currency) {
 		assert.deepEqual(payload().quote, { ...quote, subtotal: 18905, discount_bps: 500 });
 
 		enabled = false;
+		const resume = page.locator('[data-lifetime-resume]');
+		for (session of ['missing', 'processing', 'expired']) {
+			await open('/settings/subscription');
+			await visible('Checkout is pending');
+			assert.equal(await resume.isVisible(), false, session);
+			assert.equal(await page.locator('[data-buy]:visible').count(), 0);
+		}
+		session = 'open';
+		await press('Refresh lifetime status');
+		await resume.waitFor();
+		session = 'expired';
+		await press('Resume checkout');
+		await visible('Checkout cannot resume.');
+		assert.equal(await resume.isVisible(), false);
+		session = 'open';
 		await open('/settings/subscription?lifetime=return');
 		await visible('Payment confirmation is delayed');
 		assert.equal(await page.getByRole('link', { name: /Subscribe to/ }).count(), 0);

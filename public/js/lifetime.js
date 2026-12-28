@@ -77,7 +77,7 @@
 			panel.querySelector('[data-current-subscription]').hidden = hadOrder;
 			for (const action of recurringActions) action.hidden = hadOrder;
 			orderLimits.hidden = !order;
-			resume.hidden = order?.state !== 'pending';
+			resume.hidden = order?.state !== 'pending' || order.can_resume !== true;
 			form.hidden = !data.enabled || !canUpgrade || hadOrder;
 			root.hidden = !order && !hadOrder && form.hidden && !selectedPlan && !returned;
 			hasQuotes = false;
@@ -146,7 +146,10 @@
 			if (url.protocol !== 'https:') throw new Error('Checkout link unavailable.');
 			if (root.isConnected && !panel.inert) location.assign(url);
 		} catch (error) {
-			if (error.code === 'lifetime_quote_changed') {
+			if (button === resume) {
+				resume.hidden = true;
+				showError(error.message + ' Refresh your lifetime status.');
+			} else if (error.code === 'lifetime_quote_changed') {
 				busy = false;
 				await load(refresh);
 				if (hasQuotes) showError(error.message);

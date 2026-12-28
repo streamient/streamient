@@ -363,6 +363,11 @@ test('stopped sales only resume an open session with the original owner and term
 	const user = db.users.one;
 	const [checkout] = data.sessions;
 	const sessions = getStripe().checkout.sessions;
+	assert.equal((await lifetimeStatus(user)).order.can_resume, true);
+	checkout.status = 'expired';
+	assert.equal((await lifetimeStatus(user)).order.can_resume, false);
+	await assert.rejects(buy(), { status: 409 });
+	checkout.status = 'open';
 	await assert.rejects(buy('two'), { status: 409 });
 	await assert.rejects(createLifetimeCheckout({ ...user, _id: 'other' }, selection), { status: 409 });
 	await assert.rejects(createLifetimeCheckout(user, { ...selection, plan: 'team' }), { status: 409 });
@@ -371,7 +376,7 @@ test('stopped sales only resume an open session with the original owner and term
 	sessions.retrieve.mock.mockImplementationOnce(async () => undefined);
 	await assert.rejects(buy());
 	for (const [object, key, invalid] of [
-		[checkout, 'status', 'expired'],
+		[checkout, 'payment_status', 'paid'],
 		[checkout, 'currency', 'eur'],
 		[checkout, 'amount_subtotal', 1],
 		[checkout, 'expires_at', checkout.expires_at + 60],
@@ -395,7 +400,9 @@ test('stopped sales cannot create a session for an unbound reservation', async t
 	const { create } = sessions;
 	create.mock.mockImplementationOnce(async () => { throw new Error('create failed'); });
 	await assert.rejects(buy(), /create failed/);
+	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, false);
 	await configureLifetime({ enabled: false });
+	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, false);
 	assert.equal(db.ledger.orders[0].session_id, undefined);
 	await assert.rejects(buy(), { status: 409 });
 	await configureLifetime(offer);
@@ -455,6 +462,7 @@ test('lost responses reuse the session and an elapsed deadline alone cannot free
 	t.after(() => { sessions.create = create; });
 	await assert.rejects(buy(), /lost response/);
 	await configureLifetime({ enabled: false });
+	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, true);
 	assert.equal(db.ledger.orders[0].session_id, undefined);
 	assert.equal(await buy(), data.sessions[0].url);
 	assert.equal(create.mock.callCount(), 1);
@@ -463,6 +471,7 @@ test('lost responses reuse the session and an elapsed deadline alone cannot free
 	assert.equal(order.session_id, data.sessions[0].id);
 	await assert.rejects(releaseExpiredLifetime(order.id));
 	order.expires_at = 1;
+	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, false);
 	await assert.rejects(releaseExpiredLifetime(order.id), /not expired/);
 	assert.equal(db.ledger.orders.length, 1);
 	data.sessions[0].status = 'expired';
@@ -480,6 +489,10 @@ test('pending and failed async payments stay locked until verified failure', asy
 	data.intent.amount_received = 0;
 	data.intent.latest_charge = null;
 	await data.send('checkout.session.completed');
+	await configureLifetime({ enabled: false });
+	assert.equal((await lifetimeStatus(db.users.one)).order.can_resume, false);
+	await assert.rejects(buy(), { status: 409 });
+	await configureLifetime(offer);
 	await assert.rejects(data.send('checkout.session.async_payment_failed'), /verification/);
 	await assert.rejects(data.send('checkout.session.async_payment_succeeded'), /verification/);
 	assert.equal(db.ledger.orders.length, 1);

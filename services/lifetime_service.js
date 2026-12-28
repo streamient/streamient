@@ -129,7 +129,13 @@ export async function lifetimeStatus(user, code = '') {
 	const order = ledger?.orders.find(item => item.id === user.lifetime_order && item.owner === String(user._id) && item.host_id === user.host_id);
 	const enabled = configured(ledger?.offer) && ledger.orders.length < cap && !user.lifetime_order;
 	const quotes = enabled ? ['pro', 'team'].map(plan => publicQuote(lifetimeQuote(ledger, plan, lifetimeCode(code)))) : [];
-	return { enabled, quotes, order: order ? { state: order.state, plan: order.plan, code: order.code, limits: order.limits } : null };
+	let can_resume = false;
+	if (order?.state === 'pending' && order.customer === user.stripe_customer_id && order.currency === config.stripe.currency && order.expires_at > Date.now() / 1000) {
+		const sessions = getStripe().checkout.sessions;
+		const id = order.session_id || openCheckoutId(order, await listBillingObjects(sessions, { customer: order.customer, status: 'open' }));
+		if (id) can_resume = isOpenCheckout(order, await sessions.retrieve(id, { expand: ['line_items'] }), id);
+	}
+	return { enabled, quotes, order: order ? { state: order.state, plan: order.plan, code: order.code, limits: order.limits, can_resume } : null };
 }
 
 export async function lifetimeAdmin() {
@@ -201,8 +207,7 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		const history = await listBillingObjects(stripe.checkout.sessions, { customer });
 		const ended = new Set(subscriptions.filter(sub => ['canceled', 'incomplete_expired'].includes(sub.status)).map(sub => sub.id));
 		check(!history.some(item => item.mode === 'subscription' && (item.status === 'open' || (item.status === 'complete' && item.payment_status === 'unpaid' && !ended.has(reference(item.subscription))))), 'Subscription checkout is pending.');
-		const open = history.filter(item => item.status === 'open' && item.metadata?.offer === offerId);
-		check(open.length <= 1 && open.every(item => order && item.metadata.lifetime_order === order.id), 'Another checkout is pending.');
+		const known = openCheckoutId(order, history);
 		if (!order) {
 			if (user.stripe_checkout_attempt) await retireExpiredCheckout(user, stripe, { history });
 			const currency = config.stripe.currency;
@@ -212,7 +217,6 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 			order = await reserve(user, plan, code, price.product, quote);
 		}
 		const sessions = stripe.checkout.sessions;
-		const known = order.session_id || open[0]?.id;
 		if (!known && user.lifetime_order) {
 			// Never recreate a checkout after sales stop, including during Stripe lookups.
 			check(configured(ledger.offer) && !history.some(item => item.metadata?.lifetime_order === order.id));
@@ -221,12 +225,7 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		}
 		check(known || order.expires_at > Date.now() / 1000 + 1800, 'Awaiting checkout verification.');
 		const checkout = known ? await sessions.retrieve(known, { expand: ['line_items'] }) : await sessions.create(sessionParams(order), { idempotencyKey: order.id });
-		verifySession(order, checkout);
-		check(checkout.status === 'open' && checkout.payment_status === 'unpaid' && checkout.url && checkout.expires_at === order.expires_at && checkout.expires_at > Date.now() / 1000, 'Awaiting checkout verification.');
-		if (known) {
-			verify(checkout.id === known);
-			verifyLineItem(order, checkout);
-		}
+		check(isOpenCheckout(order, checkout, known), 'Awaiting checkout verification.');
 		if (!order.session_id) await changePilot(current => {
 			const slot = current.orders.find(item => item.id === order.id);
 			check(slot?.state === 'pending' && (!slot.session_id || slot.session_id === checkout.id));
@@ -234,6 +233,22 @@ export async function createLifetimeCheckout(user, { plan, code, quote } = {}, s
 		});
 		return checkout.url;
 	} finally { await release(); }
+}
+
+function openCheckoutId(order, history) {
+	const open = history.filter(item => item.status === 'open' && item.metadata?.offer === offerId);
+	check(open.length <= 1 && open.every(item => order && item.metadata.lifetime_order === order.id), 'Another checkout is pending.');
+	return order?.session_id || open[0]?.id;
+}
+
+function isOpenCheckout(order, checkout, known) {
+	verifySession(order, checkout);
+	if (checkout.status !== 'open' || checkout.payment_status !== 'unpaid' || !checkout.url) return false;
+	if (known) {
+		verify(checkout.id === known);
+		verifyLineItem(order, checkout);
+	}
+	return checkout.expires_at === order.expires_at && checkout.expires_at > Date.now() / 1000;
 }
 
 function verifyMetadata(order, object) {
