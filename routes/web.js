@@ -7,7 +7,7 @@ import { listProjects, getProject, getProjectCounts, getProjectDeleteState } fro
 import { listGitRepos } from '../services/git_sync_service.js';
 import { listConnections as listObsidianConnections } from '../services/obsidian_sync_service.js';
 import { hasManagedSubscription } from '../services/billing_service.js';
-import { accountLimits, canChoosePro, canStartHostedTrial, effectiveHostedPlan, hasTeamFeatureAccess, hostedPlanLimits, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProFeatureAccess } from '../services/subscription_access_service.js';
+import { accountLimits, canChoosePro, canStartHostedTrial, effectiveHostedPlan, hasTeamFeatureAccess, hostedPlanLimits, paidAiLimits, workspaceAiDailyLimit, formatTrialEndsIn, getBillingUserForHost, hasProFeatureAccess, isPaidPlan } from '../services/subscription_access_service.js';
 import { serializeWhiteLabelSettings } from '../services/white_label_service.js';
 import { getCustomCode } from '../services/custom_code_service.js';
 import { isTenantLimitReached } from '../modules/tenant_limits.js';
@@ -21,6 +21,7 @@ import { avatarStyles, avatarUrl } from '../modules/avatar.js';
 import { renderMobileAppsModal } from './mobile_apps.js';
 import { listUserSessions } from '../services/user_session_service.js';
 import { healthCounts, getIssue, listIssues } from '../services/memory_health_service.js';
+import { listProjectActivity } from '../services/project_activity_service.js';
 import productUpdatesRouter, { isProductUpdatesEligible } from './product_updates.js';
 import {
 	buildStreamientDemoFixtures,
@@ -143,7 +144,7 @@ async function loadViewData(req, res, next) {
 		res.locals.trial_ends_text = '';
 		res.locals.trial_available = false;
 		res.locals.can_upgrade = false;
-		res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/') || req.path === '/memory-health';
+		res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/') || req.path === '/memory-health' || req.path === '/activity';
 		res.locals.custom_footer_code = { js_snippet: '', css_snippet: '' };
 		res.locals.managani_browser = null;
 		res.locals.product_updates_enabled = false;
@@ -208,7 +209,7 @@ async function loadViewData(req, res, next) {
 	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !tenant?.lifetime_state && !res.locals.has_managed_subscription;
 	res.locals.trial_available = res.locals.can_upgrade && canStartHostedTrial(billingUser);
 	res.locals.billing_action_label = res.locals.is_trialing ? (res.locals.trial_ends_text || 'Trial') : res.locals.trial_available ? 'Try Pro or Team' : res.locals.can_upgrade ? 'View plans' : '';
-	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/') || req.path === '/memory-health';
+	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/') || req.path === '/memory-health' || req.path === '/activity';
 	res.locals.custom_footer_code = customFooterCode;
 	res.locals.managani_pages = managaniPages;
 	res.locals.managani_page = managaniPages[req.path.toLowerCase().replace(/\/$/, '')];
@@ -242,6 +243,7 @@ router.get('/search', (req, res) => res.render('search', { title: 'Search result
 router.get('/memories', (req, res) => res.render('memories', { title: 'Memory' }));
 router.get('/urls', (req, res) => res.render('urls', { title: 'URLs' }));
 router.get('/emails', (req, res) => res.render('emails', { title: 'Emails' }));
+router.get('/activity', (req, res) => res.render('activity', { title: 'Activity' }));
 router.get('/memory-health', (req, res) => res.render('memory_health', { title: 'Memory Health' }));
 router.get('/ajax/mobile-apps', renderMobileAppsModal);
 router.get('/trash', (req, res) => res.render('trash', { title: 'Trash' }));
@@ -282,6 +284,7 @@ router.get('/ajax/section/search', (req, res) => res.render('ajax/section/search
 router.get('/ajax/section/memories', (req, res) => res.render('ajax/section/memories'));
 router.get('/ajax/section/urls', (req, res) => res.render('ajax/section/urls'));
 router.get('/ajax/section/emails', (req, res) => res.render('ajax/section/emails'));
+router.get('/ajax/section/activity', (req, res) => res.render('ajax/section/activity'));
 router.get('/ajax/section/memory-health', (req, res) => res.render('ajax/section/memory_health'));
 router.get('/ajax/section/trash', (req, res) => res.render('ajax/section/trash'));
 router.get('/ajax/section/settings/profile', (req, res) => res.render('ajax/section/settings/profile', { title: 'Profile' }));
@@ -310,7 +313,9 @@ router.get('/ajax/section/settings/subscription', (req, res) => {
 // ---- Ajax partials ----
 
 router.get('/ajax/project-list', async (req, res) => {
-	const healthHref = (id) => '/memory-health?g=' + encodeURIComponent(JSURL.stringify({ project_id: String(id) }));
+	const projectQuery = (id) => '?g=' + encodeURIComponent(JSURL.stringify({ project_id: String(id) }));
+	const healthHref = (id) => '/memory-health' + projectQuery(id);
+	const activityHref = (id) => '/activity' + projectQuery(id);
 	if (req.streamientDemoFixtures) {
 		return res.render('ajax/project_list', {
 			projects: req.streamientDemoFixtures.projects,
@@ -327,10 +332,10 @@ router.get('/ajax/project-list', async (req, res) => {
 			return {};
 		}),
 	]);
-	res.render('ajax/project_list', { projects, counts, activeProjectId: req.query.active || '', memoryHealthCounts, healthHref, is_hosted: req.isHosted });
+	res.render('ajax/project_list', { projects, counts, activeProjectId: req.query.active || '', memoryHealthCounts, healthHref, activityHref, activityLocked: !isPaidPlan(res.locals.plan), is_hosted: req.isHosted });
 });
 
-function renderMemoryHealthIssues(load, template, data) {
+function renderProjectFragment(load, template, data) {
 	return async (req, res, next) => {
 		try {
 			const payload = await load(req);
@@ -347,8 +352,18 @@ function renderMemoryHealthIssues(load, template, data) {
 	};
 }
 
-router.get('/ajax/memory-health', renderMemoryHealthIssues(listIssues, 'ajax/memory_health_list', ({ counts, total, page, pageSize, canResolve, lastScan }) => ({ counts, total, page, pageSize, canResolve, lastScan })));
-router.get('/ajax/memory-health/:id', renderMemoryHealthIssues(getIssue, 'ajax/memory_health_issue', ({ issue, counts, canResolve }) => ({ issue, counts, canResolve })));
+router.get('/ajax/activity', (req, res, next) => {
+	res.set('Cache-Control', 'no-store');
+	if (req.authMethod !== 'session') return res.sendStatus(403);
+	return next();
+}, renderProjectFragment(
+	async (req) => ({ ...await listProjectActivity(req), firstPage: !req.query.cursor }),
+	'ajax/activity_list',
+	({ project_id, next_cursor }) => ({ project_id, next_cursor }),
+));
+
+router.get('/ajax/memory-health', renderProjectFragment(listIssues, 'ajax/memory_health_list', ({ counts, total, page, pageSize, canResolve, lastScan }) => ({ counts, total, page, pageSize, canResolve, lastScan })));
+router.get('/ajax/memory-health/:id', renderProjectFragment(getIssue, 'ajax/memory_health_issue', ({ issue, counts, canResolve }) => ({ issue, counts, canResolve })));
 
 router.get('/ajax/batch-project-picker', async (req, res) => {
 	const projects = await listProjects(req.host_id);

@@ -118,10 +118,10 @@ function applyStreamientDemoItemScene() {
 // Persistently highlight the row (name/dashboard or Notes/Memories/URLs/Emails)
 // of the active project that matches the current page.
 function setActiveSection(path) {
-	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails', '/memory-health'];
+	var SECTION_PATHS = ['/notes', '/memories', '/urls', '/emails', '/activity', '/memory-health'];
 	document.querySelectorAll('#project-list .section-active').forEach((el) => {
 		el.classList.remove('section-active');
-		el.querySelector('[data-memory-health-link]')?.removeAttribute('aria-current');
+		el.querySelector('a[aria-current]')?.removeAttribute('aria-current');
 	});
 	var activeCard = document.querySelector('#project-list .project-item.active');
 	if (!activeCard) return;
@@ -131,10 +131,11 @@ function setActiveSection(path) {
 		return;
 	}
 	if (!path || SECTION_PATHS.indexOf(path) === -1) return;
-	var link = activeCard.querySelector(path === '/memory-health' ? '[data-memory-health-link]' : '.project-item-section a[href="' + path + '"]');
+	var selector = { '/memory-health': '[data-memory-health-link]', '/activity': '[data-activity-link]' }[path];
+	var link = activeCard.querySelector(selector || '.project-item-section a[href="' + path + '"]');
 	var section = link && link.closest('.project-item-section');
 	if (section) section.classList.add('section-active');
-	if (path === '/memory-health') link?.setAttribute('aria-current', 'page');
+	if (selector) link?.setAttribute('aria-current', 'page');
 }
 
 async function importFilesToProject(files, projectId) {
@@ -367,6 +368,7 @@ var ROUTES = {
 	'/memories': { section: 'memories', title: 'Memories', partial: '/ajax/section/memories', batch: true },
 	'/urls': { section: 'urls', title: 'URLs', partial: '/ajax/section/urls', batch: true },
 	'/emails': { section: 'emails', title: 'Emails', partial: '/ajax/section/emails', batch: true },
+	'/activity': { section: 'activity', title: 'Activity', partial: '/ajax/section/activity' },
 	'/memory-health': { section: 'memoryHealth', title: 'Memory Health', partial: '/ajax/section/memory-health' },
 	'/trash': { section: 'trash', title: 'Trash', partial: '/ajax/section/trash' },
 	'/settings': { title: 'Profile', partial: '/ajax/section/settings/profile' },
@@ -384,7 +386,7 @@ var ROUTES = {
 };
 
 function shouldHideChatSidebar(path) {
-	return path === '/graph' || path === '/memory-health' || path === '/settings' || path.indexOf('/settings/') === 0;
+	return path === '/graph' || path === '/activity' || path === '/memory-health' || path === '/settings' || path.indexOf('/settings/') === 0;
 }
 
 function syncLayoutForPath(path) {
@@ -948,7 +950,9 @@ async function navigateTo(path, opts) {
 		if (stale()) return superseded;
 		if (err.code === 'signup_reauth') return false;
 		console.error('Navigation error:', err);
-		window.location.href = path;
+		window.location.href = path === '/activity' && (opts.projectId || currentProjectId)
+			? path + '?g=' + JSURL.stringify({ project_id: opts.projectId || currentProjectId })
+			: path;
 	} finally {
 		if (__navigation === request) {
 			pageContent.style.opacity = '';
@@ -1187,7 +1191,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 		history.replaceState({ productNewsDirect: true }, '');
 		mountCurrent('/dashboard');
 	} else if (ROUTES[path]) {
-		history.replaceState({ spaPath: path, spaIndex: __spaIndex }, '');
+		const initialUrl = path === '/activity' && !hasExplicitProject && currentProjectId
+			? path + '?g=' + JSURL.stringify({ project_id: currentProjectId })
+			: undefined;
+		history.replaceState({ spaPath: path, spaIndex: __spaIndex }, '', initialUrl);
 		mountCurrent(path);
 	}
 
