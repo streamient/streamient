@@ -23,7 +23,11 @@ Each confirmed excerpt creates a searchable note. The note identifies the speake
 
 An excerpt cannot change a decision, update a task or authorize an action. If a proposed release date conflicts with a current decision, compare both texts. **Save as evidence only** keeps the existing decision in effect.
 
-The receipt lists saved, skipped, conflicting and failed excerpts. A repeat import skips matching excerpts in the same project. If the text at the same source position changes, compare it with the saved note. Streamient leaves that note intact. Use **Retry failed** for interrupted items. Before closing the receipt, **Remove this import** moves unchanged notes from this import to Trash. It preserves edited and reviewed notes.
+To find a proposal and its follow-up work, select the project and ask a question such as “Why did the release date move and what remains open?” Check the cited notes against the current project decision before acting.
+
+The receipt lists saved, skipped, conflicting and failed excerpts. A repeat import skips matching excerpts in the same project. If the text at the same source position changes, compare it with the saved note. Streamient leaves that note intact. Use **Retry failed** for interrupted items.
+
+Before closing the receipt, **Remove this import** moves unchanged notes from this import to Trash. It preserves edited and reviewed notes. Removed excerpts leave active search even while the search index catches up. If undo requests overlap, each request counts only the notes it moved to Trash.
 
 ### Conversation file limits
 
