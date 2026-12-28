@@ -30,11 +30,12 @@ Search commands default to five results per collection on updated servers. Use \
 
 ## Generic tool access
 
-When task checkpoints are enabled, use \`streamient-cli tools call\` to invoke the two additional MCP tools, \`read_checkpoint\` and \`set_checkpoint\`.
+When task checkpoints are enabled, use \`streamient-cli tools call\` to invoke the two additional MCP tools, \`read_checkpoint\` and \`set_checkpoint\`. On Pro and Team, use the full MCP endpoint to read project activity. Pass \`--cursor\` with the returned \`next_cursor\` to continue in the same project.
 
 \`\`\`fish
 streamient-cli tools list
 streamient-cli tools describe search_knowledge
+streamient-cli tools call read_project_activity --project-id 507f1f77bcf86cd799439011
 streamient-cli tools call search_knowledge --input '{"query":"release decision"}'
 \`\`\`
 
