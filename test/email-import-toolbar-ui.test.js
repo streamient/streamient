@@ -106,6 +106,7 @@ test('keeps the extension guide next to Add URL outside the empty and populated 
 	const $ = render('section/urls');
 	const link = $('#new-url-btn').prev('a');
 	assert.equal(link.text(), 'Browser extension');
+	assert.ok(link.hasClass('small'));
 	assert.equal(link.hasClass('btn'), false);
 	assert.ok(link.parent().is('.d-flex.align-items-center'));
 	assert.equal(link.attr('href'), 'https://docs.streamient.com/guide/browser-extension');
