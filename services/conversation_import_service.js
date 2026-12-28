@@ -112,7 +112,10 @@ function refersToShift(text) {
 
 function isShiftMove(clause) {
 	const change = shiftChange.exec(clause);
-	return !!change && refersToShift(clause.slice(0, change.index));
+	if (!change) return false;
+	// “IT’s been moved” is a contraction. “IT’s afternoon shift moved” names a team.
+	const subject = clause.slice(0, change.index).trimEnd();
+	return refersToShift(subject.replace(/\bIT['’]s(?=$|\s+(?:been|being)\b)/g, 'it'));
 }
 
 function shiftClause(sentence, titleShift) {
@@ -147,11 +150,12 @@ function scheduleTerms(clause) {
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
 function schedule(text, subject) {
-	const sentences = text.trim().replace(/\bit['’]s\b/gi, 'it is').split(/[.!?;\r\n]+/).map(sentence => {
-		// Only mixed-case sentences distinguish the IT team from the pronoun.
-		const preserveIT = /\bIT\b/.test(sentence) && /[a-z]/.test(sentence);
-		const normalized = preserveIT ? sentence.replace(/\p{L}+/gu, word => word === 'IT' ? word : word.toLowerCase()) : sentence.toLowerCase();
-		return normalized.replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/\b(?:so|because|since|in order to)\b/, 1)[0];
+	const sentences = text.trim().split(/[.!?;\r\n]+/).map(sentence => {
+		const [statement] = sentence.split(/\b(?:so|because|since|in order to)\b/i, 1);
+		// Only mixed-case statements distinguish the IT team from the pronoun.
+		const preserveIT = /\bIT\b/.test(statement) && /[a-z]/.test(statement);
+		const normalized = preserveIT ? statement.replace(/\p{L}+/gu, word => word === 'IT' ? word : word.toLowerCase()) : statement.toLowerCase();
+		return normalized.replace(/\bit['’]s\b/g, 'it is').replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release');
 	});
 	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
 	const index = clauses.findIndex((part) => part.search(days) >= 0);
