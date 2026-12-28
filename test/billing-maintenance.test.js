@@ -1,18 +1,21 @@
-import { monthlyPrices } from './helpers/billing-prices.js';
+import { monthlyPrices, items, catalogPrice, price } from './helpers/billing-prices.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import pug from 'pug';
+import { resolvePlanTenantLimits } from '../modules/tenant_limits.js';
 import config from '../config.js';
 import { runScheduledSync } from '../services/git_sync_service.js';
 import { GitRepo } from '../model/git_repo.js';
-import { checkCloudPrice } from '../modules/stripe.js';
+import { checkFreePrice, checkoutPrice, paidSubscriptionPlan } from '../modules/stripe.js';
 import { Tenant } from '../modules/tenancy.js';
+import { Project } from '../model/project.js';
+import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import { mockTenantWork } from './helpers/tenant-work.js';
 import router from '../routes/billing.js';
-import { renewIntroPrice, restoreFreeTracking } from '../services/billing_maintenance_service.js';
+import { restoreFreeTracking } from '../services/billing_maintenance_service.js';
 
-test('a complimentary Unlimited owner cannot open a second subscription', async t => {
+test('a complimentary paid owner cannot open a second subscription', async t => {
 	const checkout = router.stack.find(layer => layer.route?.path === '/billing/checkout').route.stack[0].handle;
 	const lookup = t.mock.method(Tenant, 'exists', async filter => {
 		assert.equal(filter.plan, 'free');
@@ -28,47 +31,74 @@ test('a complimentary Unlimited owner cannot open a second subscription', async 
 	assert.equal(lookup.mock.callCount(), 1);
 });
 
+test('checkout rejects unknown requests and checks Pro capacity before contacting Stripe', async t => {
+	const checkout = router.stack.find(layer => layer.route?.path === '/billing/checkout').route.stack[0].handle;
+	t.mock.method(Tenant, 'exists', async () => true);
+	const req = { billingUser: {}, isHosted: true, host_id: 'host', userId: 'owner' };
+	const res = { redirect: path => path, status(code) { assert.equal(code, 409); return this; }, render: (_view, data) => data.message };
+	for (const query of [{}, { plan: 'free' }, { plan: ['team'] }, { plan: 'pro', interval: 'quarter' }]) assert.equal(await checkout({ ...req, query }, res), '/settings/subscription');
+	let projects = 10;
+	let members = 3;
+	t.mock.method(Project, 'countDocuments', async filter => {
+		assert.deepEqual(filter, { host_id: 'host', is_active: true });
+		return projects;
+	});
+	t.mock.method(TenantMember, 'countDocuments', async filter => {
+		assert.deepEqual(filter, { host_id: 'host', user: { $ne: 'owner' } });
+		return members;
+	});
+	assert.match(await checkout({ ...req, query: { plan: 'pro' } }, res), /3 members/);
+	projects++;
+	members--;
+	assert.match(await checkout({ ...req, query: { plan: 'pro', interval: 'year' } }, res), /10 active projects/);
+});
+
 test('subscription settings distinguish stale status, current plan, role and verification', () => {
 	const render = pug.compileFile('views/ajax/section/settings/_subscription_content.pug');
-	const data = { billing_user: { subscription_status: 'active' }, user: {}, plan: 'free', account_limits: { limit_projects: 1, limit_users: 0, limit_ai_workflows_per_day: 25 }, can_upgrade: true, can_manage_billing: true };
-	assert.match(render(data), /Upgrade to Unlimited for \$49\/month/);
-	assert.match(render(data), /first 3 years/);
-	assert.doesNotMatch(render({ ...data, billing_user: { stripe_intro_ends_at: 100 } }), /\$49/);
-	const returning = render({ ...data, billing_user: { subscription_status: 'canceled', stripe_subscription_id: 'sub_old' } });
+	const plan_limits = Object.fromEntries(['free', 'pro', 'team'].map(plan => [plan, resolvePlanTenantLimits(plan)]));
+	const data = { billing_user: { subscription_status: 'active' }, user: {}, plan: 'free', account_limits: plan_limits.free, can_upgrade: true, can_manage_billing: true, can_choose_pro: true, billing_currency: 'usd', plan_limits, plan_prices: config.plans };
+	assert.match(render(data), /Choose Pro monthly/);
+	const returning = render({ ...data, billing_user: { subscription_status: 'canceled', stripe_subscription_id: 'sub_old', stripe_intro_ends_at: 100 } });
 	assert.doesNotMatch(returning, /\$49|first 3 years/);
-	assert.match(returning, /Check your Unlimited price/);
+	assert.match(returning, /Choose Team annually/);
 	assert.doesNotMatch(render({ ...data, can_manage_billing: false }), /billing\/(checkout|portal)/);
 	assert.doesNotMatch(render({ ...data, user: { verification_expires_at: new Date() } }), /billing\/(checkout|portal)/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true }), /billing\/portal/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true, billing_user: { subscription_status: 'past_due' } }), /payment details/);
 });
 
-test('the first 36 invoices stay at the introductory price and only an eligible renewal uses the catalog price', async t => {
-	const pro = config.stripe.proPriceId;
-	config.stripe.proPriceId = 'intro';
-	t.after(() => { config.stripe.proPriceId = pro; });
-	const anniversary = Date.UTC(2030, 0, 1) / 1000;
-	const now = anniversary - 3600;
-	const price = { id: 'intro', product: 'unlimited', unit_amount: 4900, currency: 'usd', recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, billing_scheme: 'per_unit' };
-	const item = { id: 'si', quantity: 1, price, current_period_end: anniversary };
-	const sub = { id: 'sub', status: 'active', customer: 'cus', start_date: Date.UTC(2027, 0, 1) / 1000, metadata: { host_id: 'host', streamient_user_id: 'user' }, items: { data: [item] } };
-	const owner = { _id: 'user', host_id: 'host' };
-	t.mock.method(User, 'findOne', filter => ({ select() { return this; }, lean: async () => filter.stripe_subscription_id === 'sub' && filter.stripe_customer_id === 'cus' && filter.subscription_status === 'active' && owner }));
-	t.mock.method(Tenant, 'exists', async filter => filter.owner === 'user' && filter.host_id === 'host' && filter.plan === 'pro' && filter.is_active);
-	const update = t.mock.fn();
-	let standard = { ...price, id: 'standard', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
-	const stripe = { subscriptions: { update }, prices: { list: async params => { assert.deepEqual(params.lookup_keys, ['streamient_unlimited_monthly']); return { data: [standard] }; } } };
-	for (const changes of [{ cancel_at_period_end: true }, { schedule: 'schedule' }, { id: 'other' }, { customer: 'other' }, { metadata: { host_id: 'other' } }, { metadata: { streamient_user_id: 'other' } }, { metadata: { kumbukum_user_id: 'other' } }, { items: { data: [item, item] } }, { start_date: sub.start_date + 1 }]) await renewIntroPrice({ ...sub, ...changes }, stripe, now);
-	await renewIntroPrice(sub, stripe, now - 864000);
-	assert.equal(update.mock.callCount(), 0);
-	await renewIntroPrice({ ...sub, start_date: now, metadata: { ...sub.metadata, streamient_intro_end: String(anniversary) } }, stripe, now);
-	assert.deepEqual(update.mock.calls[0].arguments, ['sub', { items: [{ id: 'si', price: 'standard', quantity: 1 }], proration_behavior: 'none' }, { idempotencyKey: 'streamient-renew-sub-' + anniversary }]);
-	await renewIntroPrice({ ...sub, metadata: {} }, stripe, now);
-	owner.stripe_intro_ends_at = anniversary;
-	await renewIntroPrice({ ...sub, start_date: now, metadata: undefined }, stripe, now);
-	assert.equal(update.mock.callCount(), 3);
-	for (standard of [null, { ...price, id: 'foreign', product: 'other' }]) await assert.rejects(renewIntroPrice(sub, stripe, now), /standard monthly price/);
-	assert.equal(update.mock.callCount(), 3);
+test('checkout and webhook prices agree for each currency, plan and interval', async t => {
+	const previous = { ...config.stripe };
+	t.after(() => Object.assign(config.stripe, previous));
+	for (const currency of ['usd', 'eur']) {
+		config.stripe.currency = currency;
+		await checkFreePrice({ prices: { retrieve: async id => price(id, 0, 'month', currency) } }, 'free');
+		for (const plan of ['pro', 'team']) for (const interval of ['month', 'year']) {
+			const expected = catalogPrice(plan, interval, currency);
+			const stripe = { prices: { list: async params => {
+				assert.deepEqual(params, { active: true, lookup_keys: [expected.lookup_key], limit: 1 });
+				return { data: [expected] };
+			} } };
+			assert.equal(await checkoutPrice(stripe, plan, interval), expected);
+			assert.equal(paidSubscriptionPlan(items(expected)), plan);
+		}
+	}
+});
+
+test('checkout and webhook reject malformed, mispriced, unrelated or multiple items', async t => {
+	const previous = { ...config.stripe };
+	t.after(() => Object.assign(config.stripe, previous));
+	Object.assign(config.stripe, { freePriceId: 'free', proPriceId: 'legacy', currency: 'usd' });
+	const pro = catalogPrice();
+	const item = items().data[0];
+	for (const invalid of [{ data: [item, item] }, { data: [item], has_more: true }, { data: [{ ...item, quantity: 2 }] }, { data: [{ price: pro }] }]) assert.equal(paidSubscriptionPlan(invalid), undefined);
+	for (const change of [{ id: 'free' }, { id: 'legacy' }, { active: false }, { unit_amount: 1499 }, { type: 'one_time' }, { currency: 'eur' }, { lookup_key: 'unrelated' }, { billing_scheme: 'tiered' }, { transform_quantity: {} }, { recurring: null }, ...[{ interval: 'year' }, { interval_count: 2 }, { usage_type: 'metered' }].map(fields => ({ recurring: { ...pro.recurring, ...fields } }))]) {
+		const invalid = { ...pro, ...change };
+		assert.equal(paidSubscriptionPlan(items(invalid)), undefined);
+		await assert.rejects(checkoutPrice({ prices: { list: async () => ({ data: [invalid] }) } }, 'pro', 'month'), /Invalid Streamient/);
+	}
+	for (const args of [['free', 'month'], [['team'], 'month'], ['pro', 'day'], ['team', ['year']]]) await assert.rejects(checkoutPrice({}, ...args), /Invalid Streamient/);
+	await assert.rejects(checkoutPrice({ prices: { list: async () => ({ data: [] }) } }, 'pro', 'month'), /Invalid Streamient/);
 });
 
 test('repair only verified Free owners without other live subscriptions and clear stale active after tracking succeeds', async t => {
@@ -108,7 +138,6 @@ test('a hosted downgrade pauses scheduled Git sync without losing repository set
 	assert.ok(repos.every(repo => repo.enabled));
 });
 
-test('a mismatched price cannot charge a Free customer or start a full-price checkout', async () => {
-	await assert.rejects(checkCloudPrice({ prices: monthlyPrices(4900) }, 'wrong', 0), /Invalid Streamient/);
-	await assert.rejects(checkCloudPrice({ prices: monthlyPrices(9900) }, 'wrong', 4900), /Invalid Streamient/);
+test('a mismatched price cannot charge a Free customer', async () => {
+	await assert.rejects(checkFreePrice({ prices: monthlyPrices(4900) }, 'wrong'), /Invalid Streamient/);
 });

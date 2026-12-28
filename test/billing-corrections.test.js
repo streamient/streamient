@@ -1,10 +1,9 @@
-import { monthlyPrices } from './helpers/billing-prices.js';
+import { items, catalogPrice, price as stripePrice } from './helpers/billing-prices.js';
 import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import router from '../routes/api.js';
 import { Tenant } from '../modules/tenancy.js';
-import { User } from '../model/user.js';
 import { createCheckoutSession, createPortalSession } from '../services/billing_service.js';
 import { runTrialLifecycle } from '../modules/scheduler.js';
 import config from '../config.js';
@@ -38,7 +37,7 @@ test('all email routes pass the mounted feature gate for Free, Pro, trial and se
  }
 });
 
-const checkout = { mode: 'subscription', customer: 'cus_one', metadata: { streamient_user_id: 'owner' }, line_items: { data: [{ price: { id: 'price_pro' } }] } };
+const checkout = { mode: 'subscription', customer: 'cus_one', metadata: { streamient_user_id: 'owner' }, line_items: items() };
 function checkoutFixture() {
  let attempt;
  const remote = new Map();
@@ -47,12 +46,24 @@ function checkoutFixture() {
   findOneAndUpdate(filter, pipeline) { attempt ||= pipeline[0].$set.stripe_checkout_attempt.$ifNull[1].$literal; return { select() { return this; }, lean: async () => ({ stripe_checkout_attempt: attempt }) }; },
   async updateOne(filter, update) { if (attempt?.key !== filter['stripe_checkout_attempt.key']) return; if (update.$unset) attempt = null; else attempt.session_id = update.$set['stripe_checkout_attempt.session_id']; },
  };
- const stripe = { prices: monthlyPrices(4900), subscriptions: { list: async () => ({ data: [], has_more: false }) }, checkout: { sessions: {
+ const prices = new Map();
+ const stripe = { prices: { list: async ({ lookup_keys: [key] }) => {
+  const [, plan, interval, currency] = key.split('_');
+  const price = catalogPrice(plan, interval, currency);
+  prices.set(price.id, price);
+  return { data: [price] };
+ } }, subscriptions: { list: async () => ({ data: [], has_more: false }) }, checkout: { sessions: {
   list: async () => ({ data: [...remote.values()].filter(x => x.status === 'open'), has_more: false }),
   retrieve: async id => [...remote.values()].find(x => x.id === id),
-  async create(params, options) { keys.push(options.idempotencyKey); if (!remote.has(options.idempotencyKey)) remote.set(options.idempotencyKey, { ...checkout, id: 'cs_' + (remote.size + 1), status: 'open', url: 'https://checkout.test/one' }); return remote.get(options.idempotencyKey); },
+  async expire(id) {
+   const session = [...remote.values()].find(x => x.id === id);
+   assert.equal(session.status, 'open');
+   session.status = 'expired';
+   return session;
+  },
+  async create(params, options) { keys.push(options.idempotencyKey); if (!remote.has(options.idempotencyKey)) remote.set(options.idempotencyKey, { ...checkout, line_items: items(prices.get(params.line_items[0].price)), id: 'cs_' + (remote.size + 1), status: 'open', url: 'https://checkout.test/one' }); return remote.get(options.idempotencyKey); },
  } } };
- return { stripe, userModel, remote, keys, get attempt() { return attempt; } };
+ return { plan: 'pro', stripe, userModel, remote, keys, get attempt() { return attempt; } };
 }
 test('sequential and concurrent checkout requests reserve one payable session', async () => {
  const old = config.stripe.proPriceId;
@@ -260,7 +271,7 @@ test('late terminal confirmation cannot clear a replacement reservation or bypas
   const second = createCheckoutSession(user, fixture);
   assert.equal(await first, 'https://checkout.test/one');
   const replacementKey = fixture.attempt.key;
-  fixture.stripe.subscriptions.list = async () => ({ data: [{ id: 'sub_new', status: 'active', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false });
+  fixture.stripe.subscriptions.list = async () => ({ data: [{ id: 'sub_new', status: 'active', items: items() }], has_more: false });
   releaseLate();
   await assert.rejects(second, /existing subscription/);
   assert.equal(fixture.attempt.key, replacementKey);
@@ -282,21 +293,26 @@ test('Free and no-card upgrades skip foreign sessions and refuse a mixed-product
  }
 });
 
-test('rejoining after the original three-year offer uses the current price on the same product', async t => {
- const old = config.stripe.proPriceId;
- t.after(() => { config.stripe.proPriceId = old; });
- config.stripe.proPriceId = 'price_pro';
+test('changing plans or intervals expires the previous checkout before creating a replacement', async () => {
  const fixture = checkoutFixture();
- const user = { _id: 'owner', stripe_customer_id: 'cus_one', stripe_intro_ends_at: 100 };
- const intro = { ...await monthlyPrices(4900).retrieve('price_pro'), product: 'unlimited' };
- const standard = { ...intro, id: 'new', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
- fixture.stripe.prices = { retrieve: async () => intro, list: async () => ({ data: [standard] }) };
- fixture.stripe.checkout.sessions.retrieve = async () => ({ ...checkout, status: 'open', line_items: { data: [{ price: standard }] }, url: 'standard' });
- assert.equal(await createCheckoutSession(user, fixture), 'standard');
- assert.equal(fixture.attempt.params.line_items[0].price, 'new');
- assert.equal(fixture.attempt.params.subscription_data.metadata.streamient_intro_end, '100');
- standard.product = 'other';
- await assert.rejects(createCheckoutSession(user, fixture), /standard monthly price/);
+ const user = { _id: 'owner', stripe_customer_id: 'cus_one' };
+ for (const [plan, interval] of [['pro', 'month'], ['pro', 'year'], ['team', 'year'], ['team', 'month']]) {
+  await createCheckoutSession(user, { ...fixture, plan, interval });
+  const open = [...fixture.remote.values()].filter(session => session.status === 'open');
+  assert.equal(open.length, 1);
+  assert.deepEqual(open[0].line_items, items(catalogPrice(plan, interval)));
+ }
+ assert.equal(fixture.remote.size, 4);
+});
+
+test('a payment racing with a plan change cannot leave a second payable checkout', async () => {
+ const fixture = checkoutFixture();
+ const user = { _id: 'owner', stripe_customer_id: 'cus_one' };
+ await createCheckoutSession(user, fixture);
+ fixture.stripe.checkout.sessions.expire = async () => { throw new Error('Checkout already paid'); };
+ await assert.rejects(createCheckoutSession(user, { ...fixture, plan: 'team' }), /already paid/);
+ assert.equal(fixture.remote.size, 1);
+ assert.equal(fixture.attempt.session_id, 'cs_1');
 });
 
 test('Checkout and the portal accept the same verified history and refuse ambiguous owners before payment', async t => {
@@ -304,14 +320,14 @@ test('Checkout and the portal accept the same verified history and refuse ambigu
  Object.assign(config.stripe, { freePriceId: 'price_free', proPriceId: 'price_pro' });
  t.after(() => Object.assign(config.stripe, previous));
  const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_one' };
- const product = 'unlimited';
- const price = { ...await monthlyPrices(4900).retrieve('price_pro'), product };
- const current = { customer: 'cus_one', id: 'paid', status: 'active', items: { data: [{ price }] } };
+ const price = catalogPrice();
+ const product = price.product;
+ const current = { customer: 'cus_one', id: 'paid', status: 'active', items: items(price) };
  const ended = { ...current, status: 'canceled', id: 'old' };
  const legacy = { ...ended, items: { data: [{ price: { id: 'old_price', unit_amount: 1500, product: 'legacy' } }] } };
  for (const [history, allowed] of [
   [[], true],
-  [[{ ...ended, items: { data: [{ price: { id: 'price_free', unit_amount: 0 } }] } }], true],
+  [[{ ...ended, items: items(stripePrice('price_free', 0)) }], true],
   [[{ ...ended, items: { data: [{ price: { id: 'old', product, unit_amount: 4900 } }] } }], true],
   [[{ ...legacy, metadata: { host_id: 'host', kumbukum_user_id: 'owner' } }], true],
   [[{ ...legacy, metadata: { host_id: 'host', streamient_user_id: 'owner' } }], true],
@@ -323,7 +339,6 @@ test('Checkout and the portal accept the same verified history and refuse ambigu
   [[{ ...legacy, metadata: { host_id: 'host', streamient_user_id: 'other' } }], false],
  ]) {
   const fixture = checkoutFixture();
-  fixture.stripe.prices.retrieve = async () => price;
   fixture.stripe.subscriptions.list = async () => ({ data: history, has_more: false });
   fixture.stripe.billingPortal = { sessions: { create: async () => ({ url: 'portal' }) } };
   const checkout = createCheckoutSession(user, fixture);
@@ -337,42 +352,20 @@ test('Checkout and the portal accept the same verified history and refuse ambigu
  }
 });
 
-test('rejoining after cancellation or a portal downgrade keeps the original Unlimited deadline', async t => {
- t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2025, 0, 1) });
+test('a returning owner pays the chosen price after legacy cancellation or an in-place Free downgrade', async t => {
  const previous = { ...config.stripe };
  Object.assign(config.stripe, { freePriceId: 'price_free', proPriceId: 'price_pro' });
  t.after(() => Object.assign(config.stripe, previous));
- const intro = { ...await monthlyPrices(4900).retrieve('price_pro'), product: 'unlimited' };
- const standard = { ...intro, id: 'new', lookup_key: 'streamient_unlimited_monthly', unit_amount: 9900 };
- const sub = { id: 'sub_old', status: 'canceled', customer: 'cus_one', start_date: Date.UTC(2019, 0, 1) / 1000, items: { data: [{ price: intro }] } };
- const downgraded = { ...sub, status: 'active', items: { data: [{ price: { id: 'price_free', unit_amount: 0 } }] } };
- const tracker = { ...downgraded, id: 'sub_signup', start_date: Date.UTC(2017, 0, 1) / 1000 };
- const linked = { stripe_subscription_id: sub.id, subscription_status: 'canceled' };
- const deadline = Date.UTC(2022, 0, 1) / 1000;
- for (const [history, account, price, end] of [
-  [[sub], linked, standard, deadline],
-  [[downgraded], linked, standard, deadline],
-  [[{ ...downgraded, start_date: Date.UTC(2024, 0, 1) / 1000 }], linked, intro, Date.UTC(2027, 0, 1) / 1000],
-  [[tracker, { ...downgraded, status: 'canceled' }], linked, standard, deadline],
-  [[{ ...sub, id: 'earlier', start_date: Date.UTC(2018, 0, 1) / 1000 }, downgraded], linked, standard, Date.UTC(2021, 0, 1) / 1000],
-  [[downgraded], { ...linked, stripe_intro_ends_at: 100 }, standard, 100],
-  [[tracker], { stripe_free_subscription_id: tracker.id }, intro, undefined],
- ]) {
+ const sub = { id: 'sub_old', status: 'canceled', customer: 'cus_one', items: items(stripePrice('price_pro', 4900, 'month', 'usd')) };
+ const downgraded = { ...sub, status: 'active', items: items(stripePrice('price_free', 0)) };
+ const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_one', stripe_subscription_id: sub.id, subscription_status: 'canceled', stripe_intro_ends_at: 100 };
+ for (const prior of [sub, downgraded]) {
   const fixture = checkoutFixture();
-  const user = new User({ host_id: 'host', stripe_customer_id: 'cus_one', ...account });
-  const metadata = { streamient_user_id: String(user._id), host_id: user.host_id };
-  const reserve = t.mock.method(fixture.userModel, 'findOneAndUpdate');
-  fixture.stripe.prices = { retrieve: async () => intro, list: async () => ({ data: [standard] }) };
-  fixture.stripe.subscriptions.list = async () => ({ data: history, has_more: false });
-  fixture.stripe.checkout.sessions.retrieve = async () => {
-   assert.equal(fixture.attempt.params.line_items[0].price, price.id);
-   return { ...checkout, metadata, status: 'open', line_items: { data: [{ price }] }, url: 'checkout' };
-  };
-  assert.equal(await createCheckoutSession(user, fixture), 'checkout');
-  const fields = reserve.mock.calls[0].arguments[1][0].$set;
-  assert.deepEqual(fields.stripe_intro_ends_at, end && !account.stripe_intro_ends_at ? { $ifNull: ['$stripe_intro_ends_at', end] } : undefined);
+  fixture.stripe.subscriptions.list = async () => ({ data: [prior], has_more: false });
+  await createCheckoutSession(user, fixture);
   const { params } = fixture.attempt;
-  assert.deepEqual(params.metadata, { ...metadata, ...(end && { streamient_intro_end: String(end) }) });
+  assert.deepEqual(params.line_items, [{ price: catalogPrice().id, quantity: 1 }]);
+  assert.deepEqual(params.metadata, { streamient_user_id: 'owner', host_id: 'host' });
   assert.deepEqual(params.subscription_data.metadata, params.metadata);
  }
 });

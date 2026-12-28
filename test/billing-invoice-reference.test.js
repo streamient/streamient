@@ -1,3 +1,4 @@
+import { items, price, catalogPrice } from './helpers/billing-prices.js';
 import { afterEach, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import config from '../config.js';
@@ -16,12 +17,19 @@ test('invoice failures use legacy and current subscription references, including
 		let object;
 		mock.method(stripe.webhooks, 'constructEvent', () => ({ type: 'invoice.payment_failed', created: 123, data: { object } }));
 		mock.method(User, 'findOne', () => ({ select: () => ({ lean: async () => ({ host_id: 'host' }) }) }));
+		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'past_due', items: items() };
+		mock.method(stripe.subscriptions, 'retrieve', async () => subscription);
 		const apply = mock.method(User, 'findOneAndUpdate', async () => null);
 		for (const reference of [{ subscription: 'sub_1' }, { parent: { subscription_details: { subscription: 'sub_1' } } }, { parent: { subscription_details: { subscription: { id: 'sub_1' } } } }]) {
 			object = { object: 'invoice', customer: 'cus_1', ...reference };
 			await handleWebhook('', 'signature');
 			assert.equal(apply.mock.calls.at(-1).arguments[0].stripe_subscription_id, 'sub_1');
 		}
+		subscription.status = 'active';
+		await handleWebhook('', 'signature');
+		subscription.status = 'past_due';
+		subscription.items = items(price('foreign', 100));
+		await handleWebhook('', 'signature');
 		assert.equal(apply.mock.calls.length, 3);
 	} finally { restore(); config.stripe.secretKey = original; }
 });
@@ -35,7 +43,7 @@ test('linked renewals keep working after price changes and expiry retires only t
 	Object.assign(config.stripe, { secretKey: 'test', freePriceId: '', proPriceId: 'intro_price' });
 	const stripe = getStripe();
 	const owner = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_1' };
-	const subscription = { object: 'subscription', id: 'sub_linked', customer: 'cus_1', status: 'active', items: { data: [{ price: { id: 'renewal_price', unit_amount: 9900 } }] } };
+	const subscription = { object: 'subscription', id: 'sub_linked', customer: 'cus_1', status: 'active', items: items(catalogPrice('team', 'year')) };
 	let event;
 	mock.method(stripe.webhooks, 'constructEvent', () => event);
 	mock.method(stripe.subscriptions, 'retrieve', async () => subscription);
@@ -52,7 +60,10 @@ test('linked renewals keep working after price changes and expiry retires only t
 	await deliver('customer.subscription.updated', { ...subscription, customer: 'other' });
 	await deliver('customer.subscription.updated', { ...subscription, metadata: { host_id: 'other' } });
 	assert.equal(update.mock.callCount(), 0);
+	await deliver('customer.subscription.updated', { ...subscription, items: items(price('unknown', 9900)) });
+	assert.equal(update.mock.callCount(), 0);
 	await deliver('customer.subscription.updated', subscription);
+	assert.equal(publish.mock.calls.at(-1).arguments[1][0].$set.plan, 'team');
 	await deliver('invoice.paid', { object: 'invoice', customer: 'cus_1', subscription: subscription.id });
 	subscription.status = 'canceled';
 	await deliver('customer.subscription.deleted', subscription);
@@ -70,16 +81,16 @@ test('linked renewals keep working after price changes and expiry retires only t
 	assert.deepEqual(clear.mock.calls[0].arguments[0], { _id: 'owner', stripe_customer_id: 'cus_1', 'stripe_checkout_attempt.session_id': 'cs_old' });
 
 	config.stripe.freePriceId = 'free';
-	const free = { ...subscription, status: 'active', items: { data: [{ price: { id: 'free', unit_amount: 0 } }] } };
+	const free = { ...subscription, status: 'active', items: items(price('free', 0)) };
 	await deliver('customer.subscription.updated', free);
 	assert.equal(publish.mock.calls.at(-1).arguments[1][0].$set.plan, 'free');
 	assert.equal(update.mock.calls.at(-1).arguments[1].$set.stripe_free_subscription_id, free.id);
 	assert.equal(update.mock.calls.at(-1).arguments[1].$set.subscription_status, 'canceled');
 	owner.stripe_free_subscription_id = free.id;
-	await deliver('customer.subscription.updated', { ...subscription, status: 'active' });
+	await deliver('customer.subscription.updated', { ...subscription, status: 'active', items: items() });
 	assert.equal(publish.mock.calls.at(-1).arguments[1][0].$set.plan, 'pro');
 	assert.equal(clear.mock.calls.at(-1).arguments[0].stripe_free_subscription_id, free.id);
-	await deliver('customer.subscription.deleted', free);
+	await deliver('customer.subscription.deleted', { ...free, status: 'canceled' });
 	assert.equal(clear.mock.calls.at(-1).arguments[0].stripe_customer_id, free.customer);
 	assert.equal(publish.mock.callCount(), 5);
 });

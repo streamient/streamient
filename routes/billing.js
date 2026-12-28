@@ -2,8 +2,8 @@ import { getStripe } from '../modules/stripe.js';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../modules/tenancy.js';
-import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook, resolveCheckoutPriceId, buildHostedTrialFields } from '../services/billing_service.js';
-import { getBillingUserForHost } from '../services/subscription_access_service.js';
+import { BILLING_SUBSCRIPTION_URL, fulfillCheckoutSession, getSubscriptionCancellationPortalStatus, hasManagedSubscription, createCheckoutSession, createPortalSession, handleWebhook, buildHostedTrialFields } from '../services/billing_service.js';
+import { canChoosePro, getBillingUserForHost } from '../services/subscription_access_service.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
 import express from 'express';
@@ -80,14 +80,12 @@ router.get('/billing/checkout', async (req, res) => {
         const billingUser = req.billingUser;
         if (!req.isHosted || hasManagedSubscription(billingUser) || !(await Tenant.exists({ host_id: req.host_id, owner: req.userId, is_active: true, plan: 'free', 'deletion.requested_at': null }))) return res.redirect('/settings/subscription');
 
-        if (!resolveCheckoutPriceId()) {
-            return res.status(500).render('billing/checkout_cancel', {
-                title: 'Billing Setup Missing',
-                message: 'Checkout for Unlimited is unavailable. Please contact support.',
-            });
+        const { plan, interval = 'month' } = req.query;
+        if (!['pro', 'team'].includes(plan) || !['month', 'year'].includes(interval)) return res.redirect('/settings/subscription');
+        if (plan === 'pro' && !await canChoosePro({ host_id: req.host_id, owner: req.userId })) {
+            return showBillingConflict(res, { message: 'Pro allows 3 members including the owner and 10 active projects. Choose Team or reduce your workspace to these limits.' });
         }
-
-        const checkoutUrl = await createCheckoutSession(billingUser);
+        const checkoutUrl = await createCheckoutSession(billingUser, { plan, interval });
         res.redirect(checkoutUrl);
     } catch (err) {
         if (err.code === 'billing_conflict') return showBillingConflict(res, err);
@@ -95,11 +93,12 @@ router.get('/billing/checkout', async (req, res) => {
         res.status(500).render('billing/checkout_cancel', {
             title: 'Checkout Error',
             message: 'Something went wrong starting checkout. Please try again.',
+            retry_url: '/settings/subscription',
         });
     }
 });
 
-// Start the in-app 7-day no-card Unlimited trial (once per account).
+// Start the in-app 7-day no-card Team trial (once per account).
 router.post('/billing/trial', async (req, res) => {
     try {
         if (!req.isHosted) return res.redirect('/settings/subscription');
@@ -110,7 +109,7 @@ router.post('/billing/trial', async (req, res) => {
         const status = billingUser.subscription_status || 'incomplete';
 
         // Already entitled (paid or trialing) → nothing to do.
-        if (tenant?.plan === 'pro' || status === 'active' || status === 'trialing' || status === 'past_due') {
+        if (tenant?.plan !== 'free' || status === 'active' || status === 'trialing' || status === 'past_due') {
             return res.redirect('/dashboard');
         }
 

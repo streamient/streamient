@@ -1,4 +1,4 @@
-import { monthlyPrices } from './helpers/billing-prices.js';
+import { items, monthlyPrices, price } from './helpers/billing-prices.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -8,7 +8,7 @@ import {
 	buildFreeSubscriptionParams,
 	cancelFreeSubscriptionForUser,
 	ensureFreeSubscriptionForAccountHolder,
-	isFreePriceSubscription,
+	isDeletionTrackingSubscription,
 	resolvePlanFromSubscription,
 } from '../services/billing_service.js';
 
@@ -25,22 +25,22 @@ afterEach(() => {
 });
 
 function subscriptionWithPrice(priceId, status = 'active') {
-	return { id: 'sub_1', status, items: { data: [{ price: { id: priceId } }] } };
+	return { id: 'sub_1', status, items: items(priceId === 'price_free' ? price(priceId, 0) : price(priceId, 4900, 'month', 'usd')) };
 }
 
-const tracking = { id: 'sub_free_old', customer: 'host-1', items: { data: [{ price: { id: 'price_free', unit_amount: 0 } }] } };
+const tracking = { id: 'sub_free_old', customer: 'host-1', items: items(price('price_free', 0)) };
 
-describe('isFreePriceSubscription', () => {
+describe('isDeletionTrackingSubscription', () => {
 	it('matches only the configured free price', () => {
-		assert.equal(isFreePriceSubscription(subscriptionWithPrice('price_free')), true);
-		assert.equal(isFreePriceSubscription(subscriptionWithPrice('price_pro')), false);
-		assert.equal(isFreePriceSubscription({}), false);
+		assert.equal(isDeletionTrackingSubscription(subscriptionWithPrice('price_free')), true);
+		assert.equal(isDeletionTrackingSubscription(subscriptionWithPrice('price_pro')), false);
+		assert.equal(isDeletionTrackingSubscription({}), false);
 	});
 
 	it('never matches when the free price is unconfigured', () => {
 		config.stripe.freePriceId = '';
-		assert.equal(isFreePriceSubscription(subscriptionWithPrice('price_free')), false);
-		assert.equal(isFreePriceSubscription(subscriptionWithPrice('')), false);
+		assert.equal(isDeletionTrackingSubscription(subscriptionWithPrice('price_free')), false);
+		assert.equal(isDeletionTrackingSubscription(subscriptionWithPrice('')), false);
 	});
 });
 
@@ -50,9 +50,9 @@ describe('resolvePlanFromSubscription with the free tracking price', () => {
 		assert.equal(resolvePlanFromSubscription(subscriptionWithPrice('price_free', 'trialing')), 'free');
 	});
 
-	it('requires the configured Pro price for a new subscription', () => {
+	it('preserves legacy Unlimited access as Team for the configured price only', () => {
 		assert.equal(resolvePlanFromSubscription(subscriptionWithPrice('other_product')), 'free');
-		assert.equal(resolvePlanFromSubscription(subscriptionWithPrice('price_pro')), 'pro');
+		assert.equal(resolvePlanFromSubscription(subscriptionWithPrice('price_pro')), 'team');
 		assert.equal(resolvePlanFromSubscription(subscriptionWithPrice('price_pro', 'canceled')), 'free');
 	});
 });

@@ -1,6 +1,6 @@
+import { items } from './helpers/billing-prices.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import config from '../config.js';
 import { planTransitionUpdate } from '../modules/tenant_limits.js';
 
 import { applyCheckoutSubscriptionPlan } from '../services/billing_service.js';
@@ -64,8 +64,7 @@ function makeTenantModel() {
 	};
 }
 
-config.stripe.proPriceId = 'price_pro';
-const activeSub = (id) => ({ id, status: 'active', trial_end: null, items: { data: [{ price: { id: 'price_pro' } }] } });
+const activeSub = (id) => ({ id, status: 'active', trial_end: null, items: items() });
 
 test('checkout apply never reactivates a canceled same subscription (deletion already committed)', async () => {
 	const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'canceled', stripe_subscription_event_at: 500 });
@@ -105,7 +104,7 @@ test('checkout apply keeps the event fence when re-applying the current active s
 	assert.ok(user);
 	assert.equal(userModel.state.subscription_status, 'active');
 	assert.equal(userModel.state.stripe_subscription_event_at, 100);
-	assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
+	assert.equal(tenantModel.plans.length, 0);
 });
 
 test('checkout apply clears the fence for a first-time subscription (no prior subscription)', async () => {

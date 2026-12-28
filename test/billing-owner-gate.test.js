@@ -1,3 +1,4 @@
+import { items, price } from './helpers/billing-prices.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -96,10 +97,14 @@ it('requires the actual host owner and blocks pending signups before any billing
 	assert.equal(await run(), '/login');
 });
 
-it('limits the customer portal to the matching paid subscription, including linked legacy prices', async () => {
+it('limits the customer portal to the matching paid subscription, including linked legacy prices', async t => {
+	const { default: config } = await import('../config.js');
+	const old = config.stripe.proPriceId;
+	config.stripe.proPriceId = 'legacy';
+	t.after(() => { config.stripe.proPriceId = old; });
 	const { createPortalSession, hasManagedSubscription } = await import('../services/billing_service.js');
 	const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_1', subscription_status: 'active' };
-	const paid = { id: 'sub_1', status: 'active', customer: 'cus_1', items: { data: [{ price: { id: 'legacy', unit_amount: 4900, product: 'unlimited' } }] } };
+	const paid = { id: 'sub_1', status: 'active', customer: 'cus_1', items: items({ ...price('legacy', 4900, 'month', 'usd'), product: 'unlimited' }) };
 	let subscriptions = [paid];
 	let created = 0;
 	const stripe = {

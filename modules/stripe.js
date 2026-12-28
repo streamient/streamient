@@ -3,33 +3,44 @@ import config from '../config.js';
 
 let stripe;
 
-const standardKey = 'streamient_unlimited_monthly';
-
-export function introEnd(start) {
-	const anniversary = new Date(start * 1000);
-	const month = anniversary.getUTCMonth();
-	anniversary.setUTCFullYear(anniversary.getUTCFullYear() + 3);
-	if (anniversary.getUTCMonth() !== month) anniversary.setUTCDate(0);
-	return anniversary.getTime() / 1000;
+function recurringPrice(price, currency, interval) {
+	return price?.id && price.type === 'recurring' && price.currency === currency && price.billing_scheme === 'per_unit' && !price.transform_quantity && price.recurring?.interval === interval && price.recurring.interval_count === 1 && price.recurring.usage_type === 'licensed';
 }
 
-export function isStandardPrice(price) {
-	return price?.lookup_key === standardKey && isMonthlyPrice(price) && price.unit_amount > 0;
+export function isFreePrice(price, currency = config.stripe.currency) {
+	return recurringPrice(price, currency, 'month') && price.unit_amount === 0;
 }
 
-export async function standardPrice(stripe, product) {
-	const { data: [price] } = await stripe.prices.list({ active: true, lookup_keys: [standardKey], limit: 1 });
-	if (!product || !isStandardPrice(price) || price.product !== product || price.id === config.stripe.proPriceId) throw new Error('Set the Streamient standard monthly price lookup key before renewal');
-	return price;
-}
-
-export function isMonthlyPrice(price) {
-	return price?.currency === 'usd' && price.recurring?.interval === 'month' && price.recurring.interval_count === 1 && price.recurring.usage_type === 'licensed' && price.billing_scheme === 'per_unit';
-}
-
-export async function checkCloudPrice(client, id, cents) {
+export async function checkFreePrice(client, id) {
 	const price = await client.prices.retrieve(id);
-	if (!price.active || !isMonthlyPrice(price) || price.unit_amount !== cents) throw new Error('Invalid Streamient monthly price configuration');
+	if (price?.id !== id || price.active !== true || !isFreePrice(price)) throw new Error('Invalid Streamient Free price configuration');
+}
+
+function lookupKey(plan, interval, currency) {
+	return `streamient_${plan}_${interval}_${currency}`;
+}
+
+function paidPlan(price, settings) {
+	const { currency, freePriceId, proPriceId } = settings;
+	const interval = price?.recurring?.interval;
+	if (!price?.id || price.id === freePriceId || !['month', 'year'].includes(interval)) return;
+	// The former Unlimited price remains valid for existing subscriptions only.
+	if (price.id === proPriceId) return recurringPrice(price, 'usd', 'month') && price.unit_amount === 4900 ? 'team' : undefined;
+	if (price.active !== true || !recurringPrice(price, currency, interval)) return;
+	return ['pro', 'team'].find(plan => price.lookup_key === lookupKey(plan, interval, currency) && price.unit_amount === config.plans[plan][interval] * 100);
+}
+
+export function paidSubscriptionPlan(items, settings = config.stripe) {
+	if (items?.has_more || items?.data?.length !== 1 || items.data[0]?.quantity !== 1) return;
+	return paidPlan(items.data[0].price, settings);
+}
+
+export async function checkoutPrice(client, plan, interval) {
+	const { currency, proPriceId } = config.stripe;
+	if (!['pro', 'team'].includes(plan) || !['month', 'year'].includes(interval) || !['usd', 'eur'].includes(currency)) throw new Error('Invalid Streamient plan, interval or currency');
+	const key = lookupKey(plan, interval, currency);
+	const { data: [price] } = await client.prices.list({ active: true, lookup_keys: [key], limit: 1 });
+	if (!price || price.id === proPriceId || price.lookup_key !== key || paidPlan(price, config.stripe) !== plan) throw new Error('Invalid Streamient paid price configuration');
 	return price;
 }
 

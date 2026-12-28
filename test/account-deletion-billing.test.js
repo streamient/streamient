@@ -1,13 +1,15 @@
+import { items, price, catalogPrice } from './helpers/billing-prices.js';
+import config from '../config.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkAccountDeletionBilling, cancelAccountTrackingSubscriptions, isDeletionTrackingSubscription, getSubscriptionCancellationPortalStatus } from '../services/billing_service.js';
 
 const host = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const tenant = { host_id: host, owner: 'bbbbbbbbbbbbbbbbbbbbbbbb', beta_enrolled_at: new Date() };
-const settings = { billing: { enabled: false }, stripe: { secretKey: 'test', freePriceId: 'free', proPriceId: 'pro', betaCouponId: 'beta' } };
-const free = { id: 'sub_free', status: 'active', items: { data: [{ price: { id: 'free', unit_amount: 0 } }] } };
-const beta = { id: 'sub_beta', status: 'active', metadata: { beta_user: 'true', host_id: host }, items: { data: [{ price: { id: 'pro', unit_amount: 9900 } }] }, discounts: [{ source: { coupon: { id: 'beta', percent_off: 100, duration: 'forever', valid: true } } }] };
-const paid = { id: 'sub_paid', status: 'active', items: { data: [{ price: { id: 'pro', unit_amount: 9900 } }] } };
+const settings = { billing: { enabled: false }, stripe: { secretKey: 'test', currency: config.stripe.currency, freePriceId: 'free', proPriceId: 'pro', betaCouponId: 'beta' } };
+const free = { id: 'sub_free', status: 'active', items: items(price('free', 0)) };
+const beta = { id: 'sub_beta', status: 'active', metadata: { beta_user: 'true', host_id: host }, items: items(price('pro', 4900, 'month', 'usd')), discounts: [{ source: { coupon: { id: 'beta', percent_off: 100, duration: 'forever', valid: true } } }] };
+const paid = { id: 'sub_paid', status: 'active', items: items(price('pro', 4900, 'month', 'usd')) };
 function fixture(subscriptions = [], schedules = []) {
 	return { config: settings, user: { stripe_customer_id: host }, stripe: { customers: { retrieve: async () => ({ id: host, metadata: { host_id: host } }) }, subscriptions: { list: async () => ({ data: subscriptions, has_more: false }), cancel: async (id) => { subscriptions.find((item) => item.id === id).status = 'canceled'; } }, subscriptionSchedules: { list: async () => ({ data: schedules, has_more: false }) } } };
 }
@@ -22,15 +24,15 @@ describe('account deletion Stripe gate', () => {
 	it('only exempts the verified zero-price tracking subscription', async () => {
 		assert.deepEqual((await checkAccountDeletionBilling(tenant, fixture([free]))).tracking_ids, ['sub_free']);
 		assert.equal(isDeletionTrackingSubscription(beta, tenant, settings), false);
-		assert.equal(isDeletionTrackingSubscription({ ...free, items: { data: [{ price: { id: 'free', unit_amount: 100 } }] } }, tenant, settings), false);
+		assert.equal(isDeletionTrackingSubscription({ ...free, items: items(price('free', 100)) }, tenant, settings), false);
 	});
 	it('cancels tracking subscriptions and verifies again', async () => {
 		const options = fixture([structuredClone(free)]);
 		const expired = [];
 		const owned = { id: 'checkout-open', customer: host, mode: 'subscription', metadata: { streamient_user_id: tenant.owner }, line_items: paid.items };
-		options.stripe.checkout = { sessions: { list: async () => ({ data: [owned, { ...owned, id: 'foreign', metadata: {} }, { ...owned, id: 'other-price', line_items: free.items }], has_more: false }), expire: async (id) => expired.push(id) } };
+		options.stripe.checkout = { sessions: { list: async () => ({ data: [owned, { ...owned, id: 'pro', line_items: items() }, { ...owned, id: 'team', line_items: items(catalogPrice('team', 'year')) }, { ...owned, id: 'foreign', metadata: {} }, { ...owned, id: 'other-price', line_items: free.items }], has_more: false }), expire: async (id) => expired.push(id) } };
 		assert.deepEqual((await cancelAccountTrackingSubscriptions(tenant, options)).tracking_ids, []);
-		assert.deepEqual(expired, ['checkout-open']);
+		assert.deepEqual(expired, ['checkout-open', 'pro', 'team']);
 	});
 	it('checks subsequent pages for a paid subscription', async () => {
 		const options = fixture();

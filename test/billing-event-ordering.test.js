@@ -1,3 +1,4 @@
+import { items, catalogPrice } from './helpers/billing-prices.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { planTransitionUpdate } from '../modules/tenant_limits.js';
@@ -10,7 +11,7 @@ import {
 } from '../services/billing_service.js';
 
 function sub(status = 'active', id = 'sub_1') {
-	return { id, status, trial_end: null };
+	return { id, status, trial_end: null, items: items() };
 }
 
 /** A thenable doc that also supports the deleted handler's `.select(...)` chain. */
@@ -153,6 +154,20 @@ describe('subscription plan publication (User + Tenant atomic unit)', () => {
 		assert.equal(user.subscription_status, 'active');
 		assert.equal(tenantModel.plans.length, 1);
 		assert.deepEqual(tenantModel.plans[0].update, planTransitionUpdate('pro'));
+	});
+
+	it('publishes plan changes once and ignores older prices, unknown prices and invalid statuses', async () => {
+		const userModel = makeUserModel({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
+		const tenantModel = makeTenantModel();
+		const publish = (price, time, status = 'active') => applySubscriptionPlanEvent({ ...sub(status), items: items(price) }, time, { userModel, tenantModel });
+		await publish(catalogPrice('team', 'year'), 200);
+		await publish(catalogPrice('team', 'year'), 200);
+		await publish(catalogPrice(), 199);
+		await publish({ ...catalogPrice(), unit_amount: 1 }, 201);
+		await publish(catalogPrice(), 202, 'unknown');
+		assert.equal(userModel.state.stripe_subscription_event_at, 200);
+		await publish(catalogPrice(), 203);
+		assert.deepEqual(tenantModel.plans.map(row => row.update[0].$set.plan), ['team', 'pro']);
 	});
 
 	it('does not write the tenant when the update event is stale', async () => {

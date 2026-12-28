@@ -1,4 +1,4 @@
-import { monthlyPrices } from './helpers/billing-prices.js';
+import { catalogPrice, items } from './helpers/billing-prices.js';
 import { mockTrashCleanup } from './helpers/trash-cleanup.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import { Cron } from 'croner';
 
 import config from '../config.js';
 import { buildHostedTrialFields } from '../routes/auth.js';
-import { BILLING_SUBSCRIPTION_URL, buildCheckoutSessionParams, buildPortalSessionParams, buildStripeCustomerParams, buildSubscriptionUserUpdate, createCheckoutSession, ensureStripeCustomerForAccountHolder, resolveCheckoutPlan, resolveCheckoutPriceId } from '../services/billing_service.js';
+import { BILLING_SUBSCRIPTION_URL, buildCheckoutSessionParams, buildPortalSessionParams, buildStripeCustomerParams, buildSubscriptionUserUpdate, createCheckoutSession, ensureStripeCustomerForAccountHolder } from '../services/billing_service.js';
 import { formatSignupNotificationDate } from '../services/email_service.js';
 import { runEmailRetentionCleanup, runTrialLifecycle } from '../modules/scheduler.js';
 import { deleteTenantData, getTenantTypesenseCollectionNames } from '../services/account_cleanup_service.js';
@@ -34,6 +34,7 @@ describe('no-card trial signup and billing helpers', () => {
 
 		assert.equal(params.mode, 'subscription');
 		assert.equal(params.payment_method_collection, 'always');
+		assert.deepEqual(params.adaptive_pricing, { enabled: false });
 		assert.deepEqual(params.line_items, [{ price: 'price_123', quantity: 1 }]);
 		assert.equal(params.metadata.streamient_user_id, 'user-1');
 		assert.equal(params.cancel_url, BILLING_SUBSCRIPTION_URL);
@@ -46,22 +47,6 @@ describe('no-card trial signup and billing helpers', () => {
 		assert.equal(params.customer, 'cus_123');
 		assert.equal(params.return_url, BILLING_SUBSCRIPTION_URL);
 		assert.equal(params.return_url, new URL('/settings/subscription', config.appUrl).href);
-	});
-
-	it('always resolves the Pro price for checkout (Pro is the only paid plan)', () => {
-		const original = config.stripe.proPriceId;
-		config.stripe.proPriceId = 'price_pro';
-		try {
-			assert.equal(resolveCheckoutPriceId(), 'price_pro');
-		} finally {
-			config.stripe.proPriceId = original;
-		}
-	});
-
-	it('always resolves the Pro plan for checkout', () => {
-		assert.equal(resolveCheckoutPlan(), 'pro');
-		assert.equal(resolveCheckoutPlan('free'), 'pro');
-		assert.equal(resolveCheckoutPlan('pro'), 'pro');
 	});
 
 	it('clears no-card trial lock fields when Stripe subscription state is applied', () => {
@@ -226,11 +211,11 @@ describe('no-card trial signup and billing helpers', () => {
 			customers: {
 				create: async (payload) => ({ id: payload.id }),
 			},
-			prices: monthlyPrices(4900),
+			prices: { list: async () => ({ data: [catalogPrice()] }) },
 			checkout: {
 				sessions: {
 					list: async () => ({ data: [], has_more: false }),
-					retrieve: async () => ({ ...checkoutParams, line_items: { data: [{ price: { id: 'price_pro' } }] }, id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
+					retrieve: async () => ({ ...checkoutParams, line_items: items(), id: 'cs_one', status: 'open', url: 'https://checkout.example/session' }),
 					create: async (params) => {
 						checkoutParams = params;
 						return { id: 'cs_one', status: 'open', url: 'https://checkout.example/session' };
@@ -248,11 +233,11 @@ describe('no-card trial signup and billing helpers', () => {
 		};
 
 		try {
-			const url = await createCheckoutSession(user, { stripe, userModel });
+			const url = await createCheckoutSession(user, { stripe, userModel, plan: 'pro' });
 
 			assert.equal(url, 'https://checkout.example/session');
 			assert.equal(checkoutParams.customer, 'host-1');
-			assert.equal(checkoutParams.line_items[0].price, 'price_pro');
+			assert.equal(checkoutParams.line_items[0].price, catalogPrice().id);
 			assert.deepEqual(updateCall, ['user-1', { stripe_customer_id: 'host-1' }]);
 		} finally {
 			config.stripe.proPriceId = original;
@@ -505,7 +490,7 @@ it('checkout rejects a remote past-due subscription before creating a session', 
 	const original = config.stripe.proPriceId;
 	config.stripe.proPriceId = 'price_pro';
 	try {
-		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { userModel: {}, stripe: { prices: monthlyPrices(4900), subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: { data: [{ price: { id: 'price_pro' } }] } }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
+		await assert.rejects(createCheckoutSession({ stripe_customer_id: 'cus_1' }, { plan: 'pro', userModel: {}, stripe: { prices: { list: async () => ({ data: [catalogPrice()] }) }, subscriptions: { list: async () => ({ data: [{ id: 'sub_paid', status: 'past_due', items: items() }], has_more: false }) }, checkout: { sessions: { create: () => assert.fail('duplicate checkout') } } } }), /existing subscription/);
 	} finally { config.stripe.proPriceId = original; }
 });
 

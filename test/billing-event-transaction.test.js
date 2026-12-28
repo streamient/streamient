@@ -1,4 +1,4 @@
-import { monthlyPrices } from './helpers/billing-prices.js';
+import { items as subscriptionItems, monthlyPrices, catalogPrice } from './helpers/billing-prices.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 		stripe_subscription_id: 'sub_1',
 		subscription_status: 'active',
 	});
-	const sub = (status) => ({ id: 'sub_1', status, trial_end: null });
+	const sub = (status) => ({ id: 'sub_1', status, trial_end: null, items: subscriptionItems() });
 	const publish = (terminal, created) => runTransaction((session) => applySubscriptionPlanEvent(sub(terminal ? 'canceled' : 'active'), created, { terminal, session }));
 
 	// Active update then a same-second cancellation: cancellation must win the tie.
@@ -118,10 +118,7 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 		subscription_status: 'active',
 	});
 
-	const oldPrice = config.stripe.proPriceId;
-	t.after(() => { config.stripe.proPriceId = oldPrice; });
-	config.stripe.proPriceId = 'price_pro';
-	const items = { data: [{ price: { id: 'price_pro' } }] };
+	const items = subscriptionItems(catalogPrice('team', 'year'));
 	// The terminal deletion commits first.
 	await runTransaction((session) => applySubscriptionPlanEvent({ id: 'sub_1', status: 'canceled', trial_end: null }, 500, { terminal: true, session }));
 
@@ -144,9 +141,9 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 		const doc = await Tenant.findById(tenant._id).lean();
 		return [doc.plan, doc.limit_projects, doc.limit_users, doc.limit_ai_workflows_per_day];
 	};
-	assert.deepEqual(await limits(), ['pro', 0, 9, 0]);
-	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'active' }, 501, { session }));
-	assert.deepEqual(await limits(), ['pro', 0, 9, 0]);
+	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
+	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'active', items }, 501, { session }));
+	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
 	assert.deepEqual(await limits(), ['free', 0, 9, 25]);
 });

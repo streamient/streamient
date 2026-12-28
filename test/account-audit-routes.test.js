@@ -1,3 +1,4 @@
+import { items, price } from './helpers/billing-prices.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -31,7 +32,7 @@ test('only the paid Streamient checkout for this host owner can upgrade from the
 	const stripe = getStripe();
 	const owner = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_owner', stripe_free_subscription_id: 'sub_free', subscription_status: 'active' };
 	const checkout = { status: 'complete', mode: 'subscription', payment_status: 'paid', metadata: { streamient_user_id: 'owner', host_id: 'host' }, customer: 'cus_owner', subscription: 'sub_owner' };
-	const subscription = { id: 'sub_owner', customer: 'cus_owner', status: 'active', items: { data: [{ price: { id: 'paid' } }] } };
+	const subscription = { id: 'sub_owner', customer: 'cus_owner', status: 'active', items: items() };
 	const route = router.stack.find(layer => layer.route?.path === '/billing/success').route.stack[0].handle;
 	let change;
 	let type;
@@ -44,7 +45,7 @@ test('only the paid Streamient checkout for this host owner can upgrade from the
 	t.mock.method(User, 'updateOne', async () => ({}));
 	t.mock.method(stripe.checkout.sessions, 'retrieve', async () => ({ ...checkout, ...change.checkout }));
 	t.mock.method(stripe.subscriptions, 'retrieve', async id => id === 'sub_free'
-		? { id, customer: owner.stripe_customer_id, items: { data: [{ price: { id: 'free', unit_amount: 0 } }] } }
+		? { id, customer: owner.stripe_customer_id, items: items(price('free', 0)) }
 		: { ...subscription, ...change.subscription });
 	const cancel = t.mock.method(stripe.subscriptions, 'cancel', async () => {});
 	t.mock.method(stripe.webhooks, 'constructEvent', () => ({ type, data: { object: { ...checkout, ...change.checkout } } }));
