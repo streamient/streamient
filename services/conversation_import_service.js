@@ -105,17 +105,17 @@ function noticeActivity(notice) {
 }
 
 function refersToShift(text) {
+	// “IT’s only afternoon shift” names the team, while “IT’s only been moved” refers to the shift.
+	const owner = text.search(/\bit['’]s\b/i);
+	if (owner >= 0 && /\bshifts?\b/.test(text.slice(owner))) return false;
 	// Unlike the general overlap check, keep short team names such as QA.
-	const words = text.replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+	const words = text.replace(/\bit['’]s\b/gi, 'it').replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
 	return words.every(word => shiftContext.has(word));
 }
 
 function isShiftMove(clause) {
 	const change = shiftChange.exec(clause);
-	if (!change) return false;
-	// “IT’s been moved” is a contraction. “IT’s afternoon shift moved” names a team.
-	const subject = clause.slice(0, change.index).trimEnd();
-	return refersToShift(subject.replace(/\bIT['’]s(?=$|\s+(?:been|being)\b)/g, 'it'));
+	return !!change && refersToShift(clause.slice(0, change.index));
 }
 
 function shiftClause(sentence, titleShift) {
@@ -155,7 +155,7 @@ function schedule(text, subject) {
 		// Only mixed-case statements distinguish the IT team from the pronoun.
 		const preserveIT = /\bIT\b/.test(statement) && /[a-z]/.test(statement);
 		const normalized = preserveIT ? statement.replace(/\p{L}+/gu, word => word === 'IT' ? word : word.toLowerCase()) : statement.toLowerCase();
-		return normalized.replace(/\bit['’]s\b/g, 'it is').replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release');
+		return normalized.replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release');
 	});
 	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
 	const index = clauses.findIndex((part) => part.search(days) >= 0);
