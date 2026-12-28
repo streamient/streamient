@@ -379,6 +379,10 @@ test('concurrent project creates cannot exceed the stored limit', { skip: proces
 	assert.ok(process.env.MONGO_URI);
 	const { Project } = await import('../model/project.js');
 	const { createProject } = await import('../services/project_service.js');
+	// Socket notifications must not outlive this test's temporary database.
+	const adapter = config.socketIO.adapter;
+	config.socketIO.adapter = 'memory';
+	t.after(() => { config.socketIO.adapter = adapter; });
 	const dbName = `streamient_quota_test_${crypto.randomUUID().replaceAll('-', '')}`;
 	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
 	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
