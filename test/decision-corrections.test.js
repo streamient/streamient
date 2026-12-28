@@ -29,7 +29,11 @@ const cursor = (value) => ({ select() { return this; }, lean: async () => value 
 
 function index(t, host, { documents = [], decisions = [], history = [], health = [] } = {}) {
 	noHealth(t);
-	if (health.length) t.mock.method(Memory, 'aggregate', async ([{ $match }]) => health.filter((row) => row.host_id === $match.host_id && (!$match.project || $match.project.equals(row.project)) && (!$match._id || $match._id.$in.some((id) => id.equals(row._id))) && row.health && +row.updatedAt === +row.health.version));
+	if (health.length) t.mock.method(Memory, 'aggregate', async ([{ $match }, next]) => {
+		const rows = health.filter((row) => row.host_id === $match.host_id && (!$match.project || $match.project.equals(row.project)) && (!$match._id || $match._id.$in.some((id) => id.equals(row._id))) && row.health && +row.updatedAt === +row.health.version);
+		if (!next?.$group) return rows;
+		return rows.filter((row) => row.health.role === 'scoped' && row.health.decision).map(({ health }) => ({ _id: health.decision, scopes: [health.decisionScope] }));
+	});
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	t.mock.method(getCache(), 'get', async () => undefined);
 	t.mock.method(getCache(), 'set', async () => {});
