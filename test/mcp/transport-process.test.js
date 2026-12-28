@@ -31,7 +31,7 @@ async function backend(t) {
 	});
 	app.get('/api/v1/features', (req, res) => {
 		const projectId = req.headers.authorization === 'Token second-token' ? otherId : id;
-		res.json({ mcp_retrieval_version: app.retrievalVersion, features: { email_ingest: Boolean(app.email), git_sync: false }, default_project_id: req.query.default_project ? projectId : undefined });
+		res.json({ mcp_retrieval_version: app.retrievalVersion, features: { email_ingest: Boolean(app.email), git_sync: false, project_activity: app.projectActivity }, default_project_id: req.query.default_project ? projectId : undefined });
 	});
 	app.post('/api/v1/search/mcp', (req, res) => {
 		if (app.retrievalVersion < 4) return res.sendStatus(404);
@@ -272,6 +272,9 @@ test('HTTP validates warm calls and grants, isolates clients, and logs only boun
 	app.retrievalVersion = 0;
 	app.email = true;
 	assert.equal((await post()).status, 409);
+	app.email = false;
+	app.projectActivity = true;
+	assert.equal((await post()).status, 409);
 	app.revoked = true;
 	assert.equal((await post()).status, 401);
 	await stream.cancel();
@@ -414,6 +417,60 @@ test('HTTP discovers and dispatches the negotiated retrieval schema', { timeout:
 			assert.deepEqual(requests.slice(before).map(item => item.url), ['/features', '/features', '/features']);
 		}
 	}
+});
+
+test('project activity uses live full-profile access, explicit scope and opaque cursors', { timeout: 15000 }, async t => {
+	const { app, requests, invoke } = await startHttp(t);
+	const name = 'read_project_activity';
+	const request = call(name, { project_id: otherId });
+	const list = { method: 'tools/list' };
+	const path = `/projects/${otherId}/activity`;
+	const cursor = 'opaque+cursor&scope=value';
+	const at = '2026-12-20T10:00:00.000Z';
+	const decision = { id: 'decision-1', at, type: 'decision', action: 'changed', key: 'cadence', version: 2, actor: 'Workspace member', current: { title: 'Release cadence', content: 'Ship weekly', tags: ['release'], version: 2 }, previous: { title: 'Release cadence', content: 'Ship monthly', tags: [], version: 1 }, state: 'active', supporting_record: null, next_task: null };
+	const checkpoint = { id: 'checkpoint-1', at, type: 'checkpoint', task_key: 'rollout', version: 1, title: 'Rollout', stage: 'testing', verified_work: 'Checks passed', delta: '', blockers: '', next_step: 'Deploy', references: ['commit abc'], decision_keys: ['cadence'] };
+	app.intercept = (req, res) => {
+		if (req.path !== path) return false;
+		assert.equal(req.method, 'GET');
+		if (req.query.cursor === 'invalid') {
+			res.status(400).json({ code: 'invalid_activity_cursor' });
+		} else if (req.query.cursor === cursor) {
+			res.json({ project_id: otherId, events: [checkpoint], next_cursor: null });
+		} else {
+			res.json({ project_id: app.activityProjectId ?? otherId, events: [decision], next_cursor: cursor });
+		}
+		return true;
+	};
+
+	app.projectActivity = 'true';
+	assert.ok(!(await invoke(list)).tools.some(tool => tool.name === name));
+	assert.equal((await invoke(request)).isError, true);
+	app.projectActivity = true;
+	const tool = (await invoke(list)).tools.find(tool => tool.name === name);
+	assert.equal(tool.annotations.readOnlyHint, true);
+	assert.deepEqual(tool.inputSchema.required, ['project_id']);
+	assert.equal((await invoke(call(name))).isError, true);
+	assert.ok(requests.every(req => req.url === '/features'));
+	assert.deepEqual((await invoke(request)).structuredContent.data, { project_id: otherId, events: [decision], next_cursor: cursor });
+	assert.equal(requests.at(-1).url, path);
+	assert.deepEqual((await invoke(call(name, { project_id: otherId, cursor }))).structuredContent.data, { project_id: otherId, events: [checkpoint], next_cursor: null });
+	assert.equal(requests.at(-1).url, path + '?' + new URLSearchParams({ cursor }));
+	const invalid = await invoke(call(name, { project_id: otherId, cursor: 'invalid' }));
+	assert.equal(JSON.parse(invalid.content[0].text).code, 'invalid_activity_cursor');
+
+	app.activityProjectId = id;
+	const unverified = await invoke(request);
+	assert.equal(JSON.parse(unverified.content[0].text).code, 'activity_unverified');
+	assert.equal(unverified.structuredContent, undefined);
+	const before = requests.length;
+	const auth = 'Bearer ' + signMcpAccessToken({ userId: 'user', tenantId: 'tenant', host_id: 'host', clientId: 'registered', scopes: ['mcp:read'], audience: getMcpAppEndpointUrl() });
+	for (const [token, endpoint] of [[undefined, '/mcp/app'], [auth, '/mcp']]) {
+		assert.ok(!(await invoke(list, token, endpoint)).tools.some(tool => tool.name === name));
+		assert.equal((await invoke(request, token, endpoint)).isError, true);
+	}
+	app.projectActivity = false;
+	assert.equal((await invoke(request)).isError, true);
+	assert.deepEqual(requests.slice(before).map(req => req.url), Array(5).fill('/features'));
 });
 
 test('SDK discovery validates every request and baseline tools need only their target endpoint', { timeout: 15000 }, async t => {

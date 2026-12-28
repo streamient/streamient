@@ -35,7 +35,7 @@ function requiredRetrievalVersion(name, params = {}) {
 	if ((name === 'list_emails' && params.cursor !== undefined) || (name === 'ingest_email' && params.return_full !== undefined)) return 5;
 	if (params.attachment_only !== undefined || params.return_full !== undefined || (['get_links', 'traverse_graph'].includes(name) && (params.page !== undefined || params.limit !== undefined || params.include_connected_ids !== undefined))) return 4;
 	if ((name === 'read_url' && (params.offset !== undefined || params.limit !== undefined)) || (name === 'get_graph' && (params.node_limit !== undefined || params.edge_limit !== undefined)) || (name === 'get_email_thread' && (params.page !== undefined || params.limit !== undefined))) return 3;
-	if (params.cursor !== undefined || (name === 'read_email' && (params.include_attachment_text !== undefined || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
+	if ((name !== 'read_project_activity' && params.cursor !== undefined) || (name === 'read_email' && (params.include_attachment_text !== undefined || params.attachment_offset !== undefined || params.attachment_limit !== undefined))) return 2;
 	if (params.expected_updated_at || name === 'read_page' || name === 'read_vault_file') return 1;
 	const search = name.startsWith('search_') || name === 'recall_memory';
 	if (search && (params.mode || params.page || params.tags || params.types || params.max_results || (params.project_id && name !== 'search_knowledge'))) return 1;
@@ -62,11 +62,11 @@ export function directToolOptions(body, toolProfile, version) {
 	if (!requiredRetrievalVersion(name, body.params.arguments || {})) return version >= 4 ? { ...baseline, retrievalVersion: version } : baseline;
 }
 
-function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, checkpointFeatureEnabled = false, retrievalVersion }) {
+function getDefinitions({ toolProfile = MCP_TOOL_PROFILES.FULL, emailFeatureEnabled = true, gitSyncFeatureEnabled = true, checkpointFeatureEnabled = false, projectActivityFeatureEnabled = false, retrievalVersion }) {
 	if (!Object.values(MCP_TOOL_PROFILES).includes(toolProfile)) throw new Error('Invalid tool profile');
-	const key = (toolProfile === MCP_TOOL_PROFILES.APP ? [toolProfile, retrievalVersion] : [toolProfile, retrievalVersion, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled), Boolean(checkpointFeatureEnabled)]).join(':');
+	const key = (toolProfile === MCP_TOOL_PROFILES.APP ? [toolProfile, retrievalVersion] : [toolProfile, retrievalVersion, Boolean(emailFeatureEnabled), Boolean(gitSyncFeatureEnabled), Boolean(checkpointFeatureEnabled), Boolean(projectActivityFeatureEnabled)]).join(':');
 	if (!definitions.has(key)) {
-		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled, checkpointFeatureEnabled, retrievalVersion });
+		const tools = createMcpToolCatalog(scopedApi, { toolProfile, emailFeatureEnabled, gitSyncFeatureEnabled, checkpointFeatureEnabled, projectActivityFeatureEnabled, retrievalVersion });
 		const entries = Object.entries(tools).map(([name, { handler, inputSchema, outputSchema, _meta, ...metadata }]) => {
 			const securitySchemes = [{ type: 'oauth2', scopes: getRequiredScopesForTool(name) }];
 			const config = { ...metadata, inputSchema: z.strictObject(inputSchema), outputSchema: z.object(outputSchema), _meta: { ..._meta, securitySchemes } };

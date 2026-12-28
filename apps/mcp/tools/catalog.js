@@ -20,6 +20,7 @@ export function createMcpToolCatalog(api, {
 	emailFeatureEnabled = true,
 	gitSyncFeatureEnabled = true,
 	checkpointFeatureEnabled = false,
+	projectActivityFeatureEnabled = false,
 	toolProfile = MCP_TOOL_PROFILES.FULL,
 	retrievalVersion = MCP_RETRIEVAL_VERSION,
 } = {}) {
@@ -30,7 +31,7 @@ export function createMcpToolCatalog(api, {
 		...urlTools(api, defaultProjectId, retrievalVersion),
 		...(retrievalVersion >= 1 ? vaultFileTools(api) : {}),
 		...(emailFeatureEnabled ? emailTools(api, defaultProjectId, retrievalVersion) : {}),
-		...projectTools(api, retrievalVersion),
+		...projectTools(api, retrievalVersion, projectActivityFeatureEnabled && toolProfile === MCP_TOOL_PROFILES.FULL),
 		...graphTools(api, retrievalVersion),
 		...(gitSyncFeatureEnabled ? gitSyncTools(api, defaultProjectId) : {}),
 	};

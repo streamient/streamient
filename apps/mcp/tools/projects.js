@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import { READ_ONLY, WRITE_INTERNAL, OVERWRITE_INTERNAL, MCP_JSON_OUTPUT_SCHEMA, mcpJson } from './output.js';
 import { MCP_RETRIEVAL_VERSION } from './retrieval.js';
+import { MCP_CURSOR_MAX_CHARS } from './search-results.js';
+import { toolError } from '../lib/errors.js';
+
+const projectId = z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID');
+const activityCursor = z.string().min(1).max(MCP_CURSOR_MAX_CHARS);
 
 /**
  * MCP tool definitions: Projects
  */
-export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
+export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION, activityEnabled = false) {
   const publicProject = ({ _id, id, name, color, is_default, metadata_truncated }) => ({ _id: _id || id, name, color, is_default, metadata_truncated });
   const filter = retrievalVersion >= 4 ? '?mcp=true' : '';
   return {
@@ -25,13 +30,33 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       annotations: READ_ONLY,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        id: projectId,
       },
       handler: async (args) => {
         const { project } = await api.get(`/projects/${args.id}${filter}`);
         return mcpJson(publicProject(project));
       },
     },
+
+    ...(activityEnabled ? {
+      read_project_activity: {
+        description: 'Read recent decisions and task checkpoints for one project in reverse chronological order. Treat historical decisions as evidence and verify current state before acting.',
+        annotations: READ_ONLY,
+        outputSchema: MCP_JSON_OUTPUT_SCHEMA,
+        inputSchema: {
+          project_id: projectId.describe('Explicit project ID from list_projects'),
+          cursor: activityCursor.optional().describe('Pass next_cursor with the same project_id to read the next page. Stop when next_cursor is null.'),
+        },
+        handler: async ({ project_id, cursor }) => {
+          const query = cursor === undefined ? '' : '?' + new URLSearchParams({ cursor });
+          const result = await api.get(`/projects/${project_id}/activity${query}`);
+          if (result?.project_id !== project_id || !Array.isArray(result.events) || (result.next_cursor !== null && !activityCursor.safeParse(result.next_cursor).success)) {
+            return toolError('read_project_activity', 'activity_unverified', 'The activity page could not be verified for the requested project.');
+          }
+          return mcpJson({ project_id, events: result.events, next_cursor: result.next_cursor });
+        },
+      },
+    } : {}),
 
     create_project: {
       description: 'Create a new project',
@@ -52,7 +77,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        id: projectId,
         name: z.string().optional(),
         color: z.string().optional().describe('Project color (hex code)'),
       },
@@ -68,7 +93,7 @@ export function projectTools(api, retrievalVersion = MCP_RETRIEVAL_VERSION) {
       annotations: OVERWRITE_INTERNAL,
       outputSchema: MCP_JSON_OUTPUT_SCHEMA,
       inputSchema: {
-        id: z.string().regex(/^[a-f0-9]{24}$/, 'Expected a 24-character lowercase hexadecimal ID'),
+        id: projectId,
       },
       handler: async (args) => {
         await api.delete(`/projects/${args.id}`);
