@@ -2,6 +2,7 @@ import { noHealth } from './helpers/no-health.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import config from '../config.js';
+import { Note } from '../model/note.js';
 import { Decision } from '../model/decision.js';
 import mongoose from '../model/mongoose.js';
 import { getCache } from '../modules/cache.js';
@@ -138,5 +139,49 @@ for (const transport of [processChat, processChatStream]) {
 		}
 		assert.equal(searches.length, 1);
 		assert.ok(lookups.every((project) => project === projectA));
+	});
+}
+
+for (const transport of [processChat, processChatStream]) {
+	test(transport.name + ' keeps live decision scopes even when no other records are returned', async (t) => {
+		const { send, projectA, release, contexts } = fixture(t, transport);
+		const lookup = t.mock.method(Note, 'aggregate', async ([{ $match }, { $group }]) => {
+			assert.equal($match.host_id, 'decision-chat-scope');
+			assert.deepEqual($match.in_trash, { $ne: true });
+			assert.equal($match['health.role'], 'scoped');
+			assert.deepEqual($match.$expr, { $eq: ['$updatedAt', '$health.version'] });
+			assert.deepEqual($group, { _id: '$health.decision', scope: { $first: '$health.decisionScope' } });
+			const match = $match.$or[0];
+			assert.deepEqual(match, { project: release.project, 'health.decision': release._id, 'health.peer': release._id, 'health.decisionVersion': release.version, 'health.peerVersion': release.updatedAt });
+			return match['health.decisionVersion'] === 1 ? [{ _id: release._id, scope: 'Published plan' }] : [];
+		});
+		const first = await send('When do we release?', 'release day', { projectId: projectA });
+		assert.equal(first.results.length, 1);
+		assert.match(first.results[0].title, /^\[Scope · Published plan\]/);
+		const thread = { conversationId: first.conversationId };
+		await send('Is that still true?', '', thread);
+		assert.match(contexts.at(-1)[0].title, /^\[Scope · Published plan\]/);
+		release.version++;
+		release.updatedAt = new Date(+release.updatedAt + 1);
+		await send('And now?', '', thread);
+		assert.equal(contexts.at(-1)[0].title, release.current.title);
+		assert.equal(lookup.mock.callCount(), 3);
+	});
+
+	test(transport.name + ' repeats the live topic on ordinary follow-ups when a different record was merged', async (t) => {
+		const { send, projectA, projectB, wifi, searches } = fixture(t, transport);
+		t.mock.method(Note, 'aggregate', async ([, stage]) => stage.$limit ? [{ _id: oid() }] : []);
+		for (const projectId of [projectA, undefined]) {
+			wifi.text_content = 'Connect to Guest-A.';
+			const first = await send('What is the office WiFi?', 'office WiFi network', { projectId });
+			assert.match(first.answer, /Guest-A/);
+			wifi.text_content = 'Connect to the new network.';
+			const thread = { conversationId: first.conversationId };
+			const next = await send('Tell me more', '', thread);
+			assert.match(next.answer, /new network/);
+			assert.equal(searches.at(-1).query, 'office WiFi network');
+			assert.deepEqual(next.results.map((r) => r.project_id), projectId ? [projectA] : [projectA, projectB]);
+			assert.equal((await send('And now?', '', { ...thread, projectId: projectB })).results.length, 0);
+		}
 	});
 }
