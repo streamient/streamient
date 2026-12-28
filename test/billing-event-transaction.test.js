@@ -8,12 +8,13 @@ import config from '../config.js';
 import { User } from '../model/user.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
-import { Tenant, migrateFreeUserLimit, migrateUnlimitedPlan } from '../modules/tenancy.js';
+import { Tenant, createTenant, migrateFreeUserLimit, migrateUnlimitedPlan, resolveActiveTenantContext } from '../modules/tenancy.js';
 import { planTransitionUpdate, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 import { requireResourceQuota, startHostedTrial, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { updateAdminAccount } from '../services/admin_account_service.js';
 import { applyCheckoutSubscriptionPlan, applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
 import { runTrialLifecycle } from '../modules/scheduler.js';
+import { createTeamMember, removeTeamMember } from '../services/team_service.js';
 
 async function runTransaction(callback) {
 	const session = await mongoose.connection.startSession();
@@ -51,6 +52,7 @@ test('hosted trial grants, limits, expiry, and paid conversion share the real Mo
 	assert.equal(trial.hosted_trial.plan, 'pro');
 	assert.equal(trial.hosted_trial.interval, 'year');
 	assert.equal(+trial.hosted_trial.ends_at, +trial.trial_ends_at);
+	assert.ok(Math.abs(+trial.hosted_trial.ends_at - Date.now() - 7 * 86400000) < 60000);
 	assert.equal((await Tenant.findById(pro._id).lean()).plan, 'free');
 	await assert.rejects(runTransaction(session => requireResourceQuota(pro.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT', limit: 'users' });
 	await Project.create(Array.from({ length: 10 }, (_, i) => ({ host_id: pro.host_id, owner: pro.owner, name: 'Project ' + i })));
@@ -67,9 +69,11 @@ test('hosted trial grants, limits, expiry, and paid conversion share the real Mo
 
 	const expires = await workspace('expires');
 	assert.equal(await start(expires, 'team'), 'started');
-	const member = new mongoose.Types.ObjectId();
-	await TenantMember.create({ host_id: expires.host_id, tenant: expires._id, user: member });
+	const member = await createTeamMember(expires.owner, expires.host_id, { email: 'existing@example.invalid', name: 'Existing', password: 'integration-only' }, { channel: 'api' }, { isHosted: true });
 	await Project.create({ host_id: expires.host_id, owner: expires.owner, name: 'Preserved project' });
+	await User.updateOne({ _id: expires.owner }, { $set: { trial_ends_at: new Date(Date.now() - 1) } });
+	await assert.rejects(runTransaction(session => requireResourceQuota(expires.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT', limit: 'users' });
+	await assert.rejects(runTransaction(session => requireResourceQuota(expires.host_id, 'projects', session)), { code: 'ACCOUNT_LIMIT', limit: 'projects' });
 	const emails = [];
 	let upgraded = false;
 	const userModel = {
@@ -91,9 +95,11 @@ test('hosted trial grants, limits, expiry, and paid conversion share the real Mo
 	assert.equal((await Tenant.findById(pro._id).lean()).plan, 'team');
 	assert.equal((await User.findById(expires.owner).lean()).subscription_status, 'trial_expired');
 	assert.equal((await Tenant.findById(expires._id).lean()).plan, 'free');
-	assert.equal(await TenantMember.countDocuments({ host_id: expires.host_id, user: member }), 1);
+	assert.equal((await resolveActiveTenantContext(member.user._id, String(expires._id))).activeTenant.role, 'member');
 	assert.equal(await Project.countDocuments({ host_id: expires.host_id }), 1);
 	assert.equal(await start(expires, 'pro'), 'unavailable');
+	await removeTeamMember(expires.host_id, member._id, { role: 'owner', userId: expires.owner }, { channel: 'api' });
+	assert.equal(await TenantMember.countDocuments({ host_id: expires.host_id, user: member.user._id }), 0);
 });
 
 test('subscription User/Tenant publication is atomic and cancellation wins ties', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
@@ -234,7 +240,7 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
 	assert.deepEqual(await limits(), ['free', 0, 9, 25]);
-	await updateAdminAccount(tenant._id, { limit_projects: 1, limit_users: 0 }, { getAccount: async () => ({}) });
+	await updateAdminAccount(tenant._id, { limit_projects: 1, limit_users: resolvePlanTenantLimits('free').limit_users }, { getAccount: async () => ({}) });
 	const pro = subscriptionItems(catalogPrice('pro', 'month'));
 	await applySubscriptionToUser(user._id, { items: pro, id: 'sub_3', status: 'active' });
 	assert.deepEqual(await limits(), ['pro', 10, 3, 100]);
@@ -247,11 +253,14 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	await change(items, 505);
 	assert.deepEqual(await limits(), ['team', 0, 0, 100]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_3', status: 'canceled' }, 506, { session, terminal: true }));
-	assert.deepEqual(await limits(), ['free', 1, 0, 100]);
+	assert.deepEqual(await limits(), ['free', 1, resolvePlanTenantLimits('free').limit_users, 100]);
 });
 
 test('custom limits survive migration, plan changes and renewals until reset', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
 	assert.ok(process.env.MONGO_URI);
+	const isHosted = config.isHosted;
+	config.isHosted = true;
+	t.after(() => { config.isHosted = isHosted; });
 	const dbName = 'streamient_billing_test_' + crypto.randomUUID().replaceAll('-', '');
 	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
 	assert.equal(mongoose.connection.db.databaseName, dbName);
@@ -259,11 +268,39 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 	const create = (host_id, fields) => Tenant.create({ owner: new mongoose.Types.ObjectId(), name: host_id, host_id, ...fields });
 	const change = (host_id, plan) => Tenant.findOneAndUpdate({ host_id }, planTransitionUpdate(plan), { updatePipeline: true, returnDocument: 'after' }).select('+billing_free_limits').lean();
 	const defaults = { pro: 130, team: 400 };
+	const newFree = await createTenant(new mongoose.Types.ObjectId(), 'New Free');
+	assert.equal(newFree.limit_users, 1);
+	const adminFree = await createTenant(newFree.owner, 'Admin Free', { limit_users: 0 });
+	assert.equal(adminFree.user_limit_override, true);
+	await runTransaction(session => requireResourceQuota(adminFree.host_id, 'users', session));
+	await updateAdminAccount(adminFree._id, { limit_users: 1 }, { getAccount: async () => ({}) });
+	await assert.rejects(runTransaction(session => requireResourceQuota(adminFree.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT' });
+	const editPlan = plan => updateAdminAccount(newFree._id, { plan }, { getAccount: async () => ({}) });
+	await editPlan('pro');
+	assert.equal((await Tenant.findById(newFree._id).lean()).limit_users, 3);
+	await editPlan('free');
+	assert.equal((await Tenant.findById(newFree._id).lean()).limit_users, 1);
 	await create('unlimited', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });
 	await create('legacy-zero', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0, billing_free_limits: { limit_projects: 0, limit_ai_workflows_per_day: 0 } });
 	await create('custom', { plan: 'pro', limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 300 });
 	await create('old-free', { plan: 'pro', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 });
 	await create('free', { plan: 'free', limit_ai_workflows_per_day: 100 });
+	await create('default-zero', { limit_users: 0 });
+	await create('default-five', { limit_users: 5 });
+	const editedOldFree = await create('edited-old-five', { limit_users: 5 });
+	await updateAdminAccount(editedOldFree._id, { limit_projects: 2 }, { getAccount: async () => ({}) });
+	assert.equal((await Tenant.findById(editedOldFree._id).lean()).limit_users, 1);
+	const editedCustom = await create('edited-custom-five', { limit_users: 5, limit_projects: 2 });
+	await updateAdminAccount(editedCustom._id, { limit_projects: 1, limit_users: 5 }, { getAccount: async () => ({}) });
+	assert.equal((await Tenant.findById(editedCustom._id).lean()).user_limit_override, true);
+	await create('explicit-five', { limit_users: 5, user_limit_override: true });
+	await create('snapshot-five', { limit_users: 5, billing_free_limits: { limit_users: 5 } });
+	await create('snapshot-one', { limit_users: 1, billing_free_limits: { limit_users: 1 } });
+	await runTransaction(session => requireResourceQuota('snapshot-five', 'users', session));
+	await create('custom-five', { limit_users: 5, limit_projects: 2 });
+	await create('explicit-zero', { limit_users: 0, user_limit_override: true });
+	assert.equal((await change('default-five', 'pro')).limit_users, 3);
+	assert.equal((await change('default-five', 'free')).limit_users, 1);
 	await migrateFreeUserLimit();
 	await migrateUnlimitedPlan();
 	for (const host_id of ['unlimited', 'old-free', 'custom']) {
@@ -271,7 +308,13 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 		assert.equal(migrated.plan, 'team');
 		assert.equal(await workspaceAiDailyLimit(migrated, null, defaults), host_id === 'custom' ? 300 : 400);
 	}
-	assert.deepEqual(resolveStoredTenantLimits(await change('legacy-zero', 'free')), { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });
+	assert.deepEqual(resolveStoredTenantLimits(await change('legacy-zero', 'free')), { limit_projects: 0, limit_users: 1, limit_ai_workflows_per_day: 0 });
+	assert.equal((await change('default-zero', 'pro')).limit_users, 3);
+	assert.equal((await change('default-zero', 'free')).limit_users, 1);
+	for (const [host, limit] of [['explicit-five', 5], ['snapshot-five', 5], ['snapshot-one', 1], ['custom-five', 5], ['explicit-zero', 0]]) {
+		assert.equal((await change(host, 'team')).limit_users, limit);
+		assert.equal((await change(host, 'free')).limit_users, limit);
+	}
 	assert.equal((await Tenant.findOne({ host_id: 'free' }).lean()).ai_limit_override, true);
 	assert.equal(await workspaceAiDailyLimit(await change('free', 'pro'), null, defaults), 100);
 	await migrateUnlimitedPlan();
@@ -317,8 +360,6 @@ test('concurrent project creates cannot exceed the stored limit', { skip: proces
 
 test('concurrent team creates enforce quota and roll back new users', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
  assert.ok(process.env.MONGO_URI);
- const { TenantMember } = await import('../model/tenant_member.js');
- const { createTeamMember } = await import('../services/team_service.js');
  const dbName = `streamient_team_quota_test_${crypto.randomUUID().replaceAll('-', '')}`;
  await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
  t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
@@ -330,4 +371,18 @@ test('concurrent team creates enforce quota and roll back new users', { skip: pr
  for (const result of results.filter(r => r.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
  assert.equal(await TenantMember.countDocuments({ host_id: 'team-quota' }), 1);
  assert.equal(await User.countDocuments({}), 2);
+
+ const tenant = await Tenant.create({ owner: owner._id, host_id: 'trial-quota', name: 'Trial quota', limit_users: 0 });
+ await User.updateOne({ _id: owner._id }, { $set: { host_id: tenant.host_id, tenant: tenant._id, is_verified: true } });
+ const add = (email, isHosted = true) => createTeamMember(owner._id, tenant.host_id, { email, name: 'Trial member', password: 'integration-only' }, { channel: 'api' }, { isHosted });
+ await assert.rejects(add('free-blocked@example.test'), { code: 'ACCOUNT_LIMIT' });
+ assert.equal(await startHostedTrial({ host_id: tenant.host_id, owner: owner._id, selection: { plan: 'pro' }, isHosted: true }), 'started');
+ const trialAdds = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => add(`trial${i}@example.test`)));
+ assert.equal(trialAdds.filter(result => result.status === 'fulfilled').length, 2);
+ for (const result of trialAdds.filter(result => result.status === 'rejected')) assert.equal(result.reason.code, 'ACCOUNT_LIMIT');
+ assert.equal((await resolveActiveTenantContext(String(owner._id), String(tenant._id))).activeTenant.role, 'owner');
+ assert.equal(await TenantMember.countDocuments({ host_id: tenant.host_id }), 3);
+ await assert.rejects(add(results.find(result => result.status === 'fulfilled').value.user.email), { code: 'ACCOUNT_LIMIT' });
+ await add('self-hosted@example.test', false);
+ assert.equal(await TenantMember.countDocuments({ host_id: tenant.host_id }), 4);
 });

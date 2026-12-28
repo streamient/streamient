@@ -12,7 +12,7 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 | Monthly price (USD / EUR) | $0 / €0 | $15 / €15 | $45 / €45 |
 | Annual price (USD / EUR) | $0 / €0 | $150 / €150 | $450 / €450 |
 | Projects | 1 | 10 | Unlimited |
-| Members, including the owner | Unlimited | 3 | Unlimited |
+| Members, including the owner | 1 | 3 | Unlimited |
 | MCP, plugins, decisions, checkpoints | Included | Included | Included |
 | Built-in AI workflows per day | 25 | 100 | 300 |
 | Two-way Git and Obsidian sync, scoped access tokens | No | Yes | Yes |
@@ -20,6 +20,8 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 | White-labeling | No | No | Yes |
 
 Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
+
+Free includes one project and one member, the owner. These limits apply to new and existing Free workspaces that use the standard limits. If your workspace is at or above a limit, existing members keep access and existing projects stay available. To add a project or member, bring the corresponding count below the limit or upgrade.
 
 ## Choose a plan at signup
 
@@ -62,6 +64,6 @@ Reopening an unfinished checkout for the same plan and billing interval can reus
 
 ## Cancellation
 
-Select **Manage subscription** to cancel in Stripe. Your paid plan stays active through the end of the billing period and your workspace then returns to Free. Your existing data stays in place. You can keep using your projects. To create another project, reduce your project count below the limit or upgrade again.
+Select **Manage subscription** to cancel in Stripe. Your paid plan stays active through the end of the billing period and your workspace then returns to Free. Existing members keep their access to your projects and data. Free limits apply to new projects and members.
 
 You can also [export your data](/guide/settings) or move to a [self-hosted installation](/selfhosted/).

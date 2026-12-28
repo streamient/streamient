@@ -153,7 +153,7 @@ async function loadViewData(req, res, next) {
 	const [user, projects, tenant, billingUser, customFooterCode] = await Promise.all([
 		User.findById(req.userId),
 		listProjects(req.host_id),
-		Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override limit_ai_workflows_per_day ai_limit_override settings.byo_ai settings.white_label').lean(),
+		Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override limit_ai_workflows_per_day ai_limit_override settings.byo_ai settings.white_label +billing_free_limits').lean(),
 		getBillingUserForHost(req.host_id, req.userId),
 		rendersAppLayout ? getCustomCode().catch((err) => {
 			log.error({ err }, 'Custom footer code load error');

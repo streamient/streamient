@@ -19,7 +19,7 @@ Edit your personal information:
 
 Streamient supports multi-account membership.
 
-- Owners and admins can invite teammates from **Settings > My Team**
+- Owners and admins can add teammates from **Settings > My Team**, subject to [Cloud plan limits](/cloud/billing).
 - Accepting an invite adds you to that shared account
 - If your login belongs to multiple accounts, use the account switcher in the navbar to change the active account
 - Projects, saved content, usage, exports, and team management all follow the active account

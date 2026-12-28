@@ -100,7 +100,7 @@ const swaggerSpec = {
 				description: 'Tenant-wide hosted limits. Zero means unlimited.',
 				properties: {
 					limit_projects: { type: 'integer', minimum: 0 },
-					limit_users: { type: 'integer', minimum: 0 },
+					limit_users: { type: 'integer', minimum: 0, description: 'Member limit including the owner. Hosted defaults are 1 for Free, 3 for Pro, and 0 for unlimited on Team.' },
 					limit_ai_workflows_per_day: { type: 'integer', minimum: 0 },
 				},
 				required: ['limit_projects', 'limit_users', 'limit_ai_workflows_per_day'],
@@ -1090,6 +1090,7 @@ const swaggerSpec = {
                                     type: 'object',
                                     properties: {
                                         members: { type: 'array', items: { $ref: '#/components/schemas/TeamMember' } },
+                                        can_add_member: { type: 'boolean', description: 'Whether the workspace is below its effective member limit.' },
                                     },
                                 },
                             },
@@ -1100,7 +1101,7 @@ const swaggerSpec = {
             post: {
                 tags: ['Team'],
                 summary: 'Create a team member',
-                description: 'Adds a user to the current account with the member role. Existing Streamient users are linked to the current account; new users are created with email/password login access.',
+                description: 'Adds a user to the current workspace with the member role. The owner counts toward the hosted member limit. The workspace must be below its effective limit to add either an existing Streamient user or a new user.',
                 requestBody: {
                     required: true,
                     content: {
@@ -1121,7 +1122,7 @@ const swaggerSpec = {
                 responses: {
                     201: { description: 'Created', content: { 'application/json': { schema: { type: 'object', properties: { member: { $ref: '#/components/schemas/TeamMember' } } } } } },
                     400: { description: 'Invalid member payload', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-                    403: { description: 'Team admin access required or stored account user limit reached', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+                    403: { description: 'Team admin access is required. If the workspace has reached its member limit, the response includes code ACCOUNT_LIMIT and limit users.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
             },
         },

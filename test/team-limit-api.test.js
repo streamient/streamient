@@ -56,11 +56,13 @@ describe('stored account team user limit', () => {
 	const originalAuditCreate = AuditLog.create;
 	let tenant;
 	let memberCount;
+	let members;
 
 	beforeEach(() => {
 		config.appUrl = 'https://app.streamient.com';
 		config.isHosted = true;
 		memberCount = 5;
+		members = [];
 		tenant = {
 			_id: { toString: () => '507f1f77bcf86cd799439012' },
 			host_id: 'host-1',
@@ -69,22 +71,24 @@ describe('stored account team user limit', () => {
 			plan: 'free',
 			limit_projects: 1,
 			limit_users: 0,
+			owner: '507f1f77bcf86cd799439011',
 		};
 
-		User.findById = () => ({
-			select: async () => ({
+		User.findById = () => {
+			const owner = {
 				_id: { toString: () => '507f1f77bcf86cd799439011' },
 				tenant: tenant._id,
 				host_id: tenant.host_id,
 				subscription_status: 'incomplete',
 				trial_source: null,
 				trial_ends_at: null,
-			}),
-		});
+			};
+			return { select() { return this; }, session() { return this; }, read() { return this; }, lean: async () => owner, then: resolve => resolve(owner) };
+		};
 		TenantMember.find = () => ({
-			populate: () => ({
-				lean: async () => [{ _id: { toString: () => 'membership-1' }, role: 'owner', tenant }],
-			}),
+			populate() { return this; },
+			sort() { return { lean: async () => members }; },
+			lean: async () => [{ _id: { toString: () => 'membership-1' }, role: 'owner', tenant }],
 		});
 		User.findByIdAndUpdate = async () => null;
 		User.findOne = () => ({ lean: async () => ({ _id: { toString: () => 'existing-user' }, email: 'new@example.com', name: 'Existing User' }) });
@@ -129,8 +133,8 @@ describe('stored account team user limit', () => {
 		AuditLog.create = originalAuditCreate;
 	});
 
-	it('allows adding a user when the stored limit is zero', async () => {
-		memberCount = 5;
+	it('allows adding a user when an explicit override sets the limit to zero', async () => {
+		tenant.user_limit_override = true;
 		const server = await createServer();
 		try {
 			const res = await request(server, 'POST', '/team/members', {
@@ -147,7 +151,7 @@ describe('stored account team user limit', () => {
 
 	it('enforces the stored user limit with an account-specific message', async () => {
 		tenant.limit_users = 5;
-		memberCount = 5;
+		memberCount = 4;
 		const server = await createServer();
 		try {
 			const res = await request(server, 'POST', '/team/members', {
@@ -162,4 +166,39 @@ describe('stored account team user limit', () => {
 			await new Promise((resolve) => server.close(resolve));
 		}
 	});
+
+	it('blocks additions to a formerly unlimited Free account and keeps its existing members listed', async () => {
+		members = [{ _id: 'membership-2', role: 'member', user: { _id: 'existing-user', email: 'existing@example.com' } }];
+		const server = await createServer();
+		try {
+			const list = await request(server, 'GET', '/team/members');
+			assert.equal(list.status, 200);
+			const body = await list.json();
+			assert.equal(body.can_add_member, false);
+			assert.equal(body.members[0]._id, 'membership-2');
+			const add = await request(server, 'POST', '/team/members', { email: 'new@example.com' });
+			assert.equal(add.status, 403);
+			assert.deepEqual(await add.json(), { error: 'User limit reached. This account allows 1 user.', code: 'ACCOUNT_LIMIT', limit: 'users' });
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+});
+
+it('rejects old invite links and acceptance requests', async () => {
+	const { default: authRoutes } = await import('../routes/auth.js');
+	const app = express();
+	app.use(authRoutes);
+	const server = app.listen(0, '127.0.0.1');
+	try {
+		await new Promise(resolve => server.once('listening', resolve));
+		const url = `http://127.0.0.1:${server.address().port}/team-invite?token=legacy-invite`;
+		for (const method of ['GET', 'POST']) {
+			const res = await fetch(url, { method, headers: { accept: 'application/json' } });
+			assert.equal(res.status, 410);
+			assert.deepEqual(await res.json(), { error: 'Team invites are disabled' });
+		}
+	} finally {
+		await new Promise(resolve => server.close(resolve));
+	}
 });

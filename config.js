@@ -275,7 +275,7 @@ const config = {
 
 	// Defaults for new tenants and missing-field backfills. 0 = unlimited.
 	planLimits: {
-		free: { projects: 1, users: 0 },
+		free: { projects: 1, users: 1 },
 		pro: { projects: 10, users: 3 },
 		team: { projects: 0, users: 0 },
 	},

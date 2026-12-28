@@ -1,3 +1,4 @@
+import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { aiLimitFields, isPaidPlan, paidAiLimits, workspaceAiDailyLimit } from './subscription_access_service.js';
 import { User } from '../model/user.js';
@@ -7,7 +8,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Tenant } from '../modules/tenancy.js';
-import { TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { LEGACY_FIVE_MEMBER_FREE_LIMITS, TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 export class AdminAccountError extends Error {
 	constructor(message, status = 400, code = 'ADMIN_ACCOUNT_INVALID') {
@@ -94,7 +95,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 	const filter = normalizedStatus === 'inactive' ? { is_active: false } : { is_active: { $ne: false } };
 	const [tenants, total] = await Promise.all([
 		Tenant.find(filter)
-			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day ai_limit_override createdAt updatedAt')
+			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 			.populate('owner', 'name email is_active last_login createdAt')
 			.sort({ createdAt: -1 })
 			.skip((normalizedPage - 1) * limit)
@@ -127,7 +128,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 export async function getAdminAccount(tenantId) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId)
-		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day ai_limit_override createdAt updatedAt')
+		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 		.populate('owner', 'name email is_active last_login createdAt')
 		.lean();
 	if (!tenant) return null;
@@ -191,18 +192,31 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const update = { ...tenantUpdate };
 	const defaults = resolvePlanTenantLimits(plan);
 	const previous = resolvePlanTenantLimits(tenant.plan);
+	const stored = resolveStoredTenantLimits(tenant);
+	const planChanged = plan !== (tenant.plan || 'free');
 	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
 		// A full account update can repeat a custom limit that matches the plan default.
-		const unchanged = update[field] === undefined || update[field] === tenant[field];
+		const unchanged = update[field] === undefined || (tenant[field] !== undefined && update[field] === stored[field]);
 		if (unchanged && tenant[flag]) continue;
-		if (plan !== tenant.plan && unchanged && tenant[field] !== undefined && tenant[field] !== previous[field]) {
+		const legacyMemberOverride = config.isHosted && field === 'limit_users' && hasLegacyMemberLimitOverride(tenant);
+		if (planChanged && unchanged && tenant[field] !== undefined && (stored[field] !== previous[field] || legacyMemberOverride)) {
 			update[flag] = true;
+			continue;
+		}
+		if (config.isHosted && planChanged && unchanged && tenant[field] !== undefined && field !== 'limit_ai_workflows_per_day') {
+			tenantUpdate[field] = update[field] = defaults[field];
+			update[flag] = false;
 			continue;
 		}
 		if (update[field] === undefined || (unchanged && field !== 'limit_ai_workflows_per_day')) continue;
 		if (field === 'limit_ai_workflows_per_day') Object.assign(update, await aiLimitFields(plan, update[field]));
 		else update[flag] = update[field] !== defaults[field];
 		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
+	}
+	// Keep the member limit stable when an admin edits another field of the old Free tuple.
+	if (config.isHosted && plan === 'free' && !planChanged && tenant.limit_users === LEGACY_FIVE_MEMBER_FREE_LIMITS.limit_users && (update.limit_users ?? stored.limit_users) === stored.limit_users && (update.limit_projects !== undefined || update.limit_ai_workflows_per_day !== undefined)) {
+		tenantUpdate.limit_users = update.limit_users = stored.limit_users;
+		update.user_limit_override = stored.limit_users !== defaults.limit_users;
 	}
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {

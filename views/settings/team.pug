@@ -1,42 +1,7 @@
 extends layout
 
 block settings
-	#team-page(data-can-manage-team=can_manage_team ? 'true' : 'false' data-user-id=user._id.toString())
-		h4.mb-4 My Team
-		if !can_manage_team
-			.alert.alert-warning
-				!= icon('shieldWarning', 'me-2')
-				| Team admin access is required to manage members for this account.
-		else
-			.row.g-4
-				.col-lg-5
-					.card.mb-4
-						.card-body
-							h5.card-title.mb-3
-								!= icon('userAdd', 'me-2')
-								| Add teammate
-							form#team-member-form
-								.mb-3
-									label.form-label(for="team-member-name") Name
-									input.form-control.form-control-sm#team-member-name(type="text" autocomplete="name")
-								.mb-3
-									label.form-label(for="team-member-email") Email
-									input.form-control.form-control-sm#team-member-email(type="email" required autocomplete="email")
-								.mb-3
-									label.form-label(for="team-member-password") Password
-									input.form-control.form-control-sm#team-member-password(type="password" minlength="8" autocomplete="new-password")
-								.form-check.mb-3
-									input.form-check-input#team-member-send-welcome(type="checkbox" checked)
-									label.form-check-label(for="team-member-send-welcome") Send email notification
-								.text-end
-									button.btn.btn-primary.btn-sm(type="submit") Add user
-				.col-lg-7
-					.card
-						.card-body
-							h5.card-title.mb-3
-								!= icon('users', 'me-2')
-								| Members
-							#team-members-list.text-muted Loading team members…
+	include ../ajax/section/settings/_team_content
 
 block scripts
 	if can_manage_team

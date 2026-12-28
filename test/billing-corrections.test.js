@@ -131,7 +131,7 @@ test('hosted team quota rejects before creating a user, and both inserts share t
  mock.method(Tenant, 'findOne', async () => ({ _id: 'tenant', name: 'Team' }));
  mock.method(Tenant, 'findOneAndUpdate', (_filter, _update, options) => {
   assert.equal(options.session, session);
-  return { lean: async () => ({ owner: 'owner', limit_users: limit }) };
+  return { lean: async () => ({ plan: 'pro', owner: 'owner', limit_users: limit }) };
  });
  mock.method(User, 'findOne', () => ({ lean: async () => null }));
  mock.method(TenantMember, 'countDocuments', () => ({ session(value) { assert.equal(value, session); return this; }, read: async () => 0 }));

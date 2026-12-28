@@ -2,13 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { load } from 'cheerio';
 import pug from 'pug';
+import { hostedPlanLimits } from '../services/subscription_access_service.js';
 
 const render = pug.compileFile(new URL('../views/ajax/section/settings/_subscription_content.pug', import.meta.url).pathname);
-const planLimits = {
-	free: { limit_projects: 1, limit_users: 0, limit_ai_workflows_per_day: 25 },
-	pro: { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 100 },
-	team: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 375 },
-};
+const planLimits = hostedPlanLimits({ pro: 100, team: 375 });
 const locals = {
 	account_limits: planLimits.free,
 	billing_currency: 'usd',
@@ -29,11 +26,25 @@ test('compares hosted plan prices, features and configured limits in the local b
 		assert.deepEqual($('tbody tr').slice(0, 2).map((_, row) => $(row).find('td').text()).get(), [`${symbol}0${symbol}15${symbol}45`, `${symbol}0${symbol}150${symbol}450`]);
 		const workflows = $('tbody tr').filter((_, row) => $(row).find('th').text() === 'Built-in AI workflows per day');
 		assert.deepEqual(workflows.find('td').map((_, cell) => $(cell).text()).get(), ['25', '100', '375']);
+		assert.deepEqual($('tbody tr').eq(3).find('td').map((_, cell) => $(cell).text()).get(), ['1', '3', 'Unlimited']);
+		assert.match($('dl').text(), /Members \(including the owner\)1/);
 		assert.match($('tbody tr').eq(7).text(), /Memory HealthPlannedBasicFullFull/);
 		assert.match($('#subscription-ai-limits').text(), /own API key for unlimited workflows on every plan, including Free/);
 		assert.match($('#subscription-ai-limits').text(), /short-term rate limits/);
 		assert.match($('body').text(), new RegExp(`per workspace in ${currency.toUpperCase()}`));
 		assert.doesNotMatch($('body').text(), /\$49|\$99|introductory/i);
+	}
+});
+
+test('team settings share the member-limit form across direct and in-app navigation', () => {
+	const direct = pug.compileFile('views/settings/team.pug');
+	const partial = pug.compileFile('views/ajax/section/settings/team.pug');
+	assert.ok(direct.dependencies.includes('views/ajax/section/settings/_team_content.pug'));
+	for (const limit of [1, 3, 0]) {
+		const $ = load(partial({ account_limits: { limit_users: limit }, can_manage_team: true, user: { _id: 'owner' }, icon: () => '', v: 'test' }));
+		assert.equal($('#team-member-form[hidden]').length, Number(limit === 1));
+		assert.equal($('#team-member-limit[role="status"]:not([hidden])').length, Number(limit === 1));
+		assert.equal($('#team-members-list').length, 1);
 	}
 });
 

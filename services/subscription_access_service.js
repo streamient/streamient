@@ -5,7 +5,7 @@ import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import mongoose from '../model/mongoose.js';
 import { Tenant } from '../modules/tenancy.js';
-import { TENANT_LIMIT_OVERRIDES, TENANT_PLANS, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const TRIAL_ACCESS_FIELDS = 'subscription_status trial_source trial_ends_at hosted_trial';
@@ -59,11 +59,16 @@ export function checkoutSelection({ plan, interval = 'month' } = {}) {
 
 export async function canChoosePro({ host_id, owner }, session) {
 	const projects = Project.countDocuments({ host_id, is_active: true });
-	const members = TenantMember.countDocuments({ host_id, user: { $ne: owner } });
 	const [projectCount, memberCount] = session
-		? [await projects.session(session).read('primary'), await members.session(session).read('primary')]
-		: await Promise.all([projects, members]);
-	return projectCount <= config.planLimits.pro.projects && 1 + memberCount <= config.planLimits.pro.users;
+		? [await projects.session(session).read('primary'), await countWorkspaceMembers(host_id, owner, session)]
+		: await Promise.all([projects, countWorkspaceMembers(host_id, owner)]);
+	return projectCount <= config.planLimits.pro.projects && memberCount <= config.planLimits.pro.users;
+}
+
+export async function countWorkspaceMembers(host_id, owner, session) {
+	// The owner already occupies a seat even when their legacy membership row is missing.
+	const members = TenantMember.countDocuments({ host_id, user: { $ne: owner } });
+	return 1 + (session ? await members.session(session).read('primary') : await members);
 }
 
 export function buildHostedTrialFields(now = new Date()) {
@@ -127,13 +132,13 @@ export function hasProFeatureAccess(user, plan, isHosted, now = new Date()) {
 
 // Trials temporarily lift plan defaults, without changing the owner's stored overrides.
 export function accountLimits(tenant, billingUser) {
-	const limits = resolveStoredTenantLimits(tenant || {});
+	const limits = resolveStoredTenantLimits(tenant || {}, true);
 	const plan = tenant?.plan || 'free';
 	const effective = effectiveHostedPlan(billingUser, plan);
 	if (tenant && effective !== plan) {
 		const trial = resolvePlanTenantLimits(effective);
-		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
-			if (tenant[TENANT_LIMIT_OVERRIDES[field]]) continue;
+		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free', true))) {
+			if (tenant[TENANT_LIMIT_OVERRIDES[field]] || (field === 'limit_users' && hasLegacyMemberLimitOverride(tenant))) continue;
 			if (limits[field] === value) limits[field] = trial[field];
 		}
 	}
@@ -145,8 +150,8 @@ export async function paidAiLimits() {
 	return { pro: saved?.pro ?? config.plans.pro.aiDaily, team: saved?.team ?? config.plans.team.aiDaily };
 }
 
-export function hostedPlanLimits(defaults) {
-	const limits = Object.fromEntries(TENANT_PLANS.map(key => [key, resolvePlanTenantLimits(key)]));
+export function hostedPlanLimits(defaults, isHosted = true) {
+	const limits = Object.fromEntries(TENANT_PLANS.map(key => [key, resolvePlanTenantLimits(key, isHosted)]));
 	for (const plan of ['pro', 'team']) limits[plan].limit_ai_workflows_per_day = defaults[plan];
 	return limits;
 }
@@ -170,7 +175,7 @@ export async function workspaceAiDailyLimit(tenant, billingUser, defaults) {
 
 const UNLIMITED = { projects: 0, users: 0 };
 
-/** Stored tenant limits are authoritative for hosted accounts. Self-hosted is unlimited. */
+/** Resolve plan defaults and workspace overrides. Self-hosted resource limits are unlimited. */
 export function effectiveResourceLimits(tenant, isHosted, billingUser) {
 	if (!isHosted) return UNLIMITED;
 	const stored = accountLimits(tenant, billingUser);
@@ -186,14 +191,14 @@ export const isAtLimit = isTenantLimitReached;
 /** Call inside the same transaction as creation; the tenant write serializes quota decisions. */
 export async function requireResourceQuota(host_id, resource, session) {
 	if (!session || !['projects', 'users'].includes(resource)) throw new Error('A transaction and valid resource are required for quota checks');
-	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true }).lean();
+	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true, projection: 'owner plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits' }).lean();
 	if (!tenant) throw new Error('Tenant not found');
-	const billingUser = tenant.plan === 'free' && tenant.owner ? await User.findById(tenant.owner).select(TRIAL_ACCESS_FIELDS).session(session).read('primary').lean() : null;
+	const billingUser = (tenant.plan || 'free') === 'free' && tenant.owner ? await User.findById(tenant.owner).select(TRIAL_ACCESS_FIELDS).session(session).read('primary').lean() : null;
 	const limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
 	if (!limit) return;
 	const count = resource === 'projects'
 		? await Project.countDocuments({ host_id, is_active: true }).session(session).read('primary')
-		: 1 + await TenantMember.countDocuments({ host_id, user: { $ne: tenant.owner } }).session(session).read('primary');
+		: await countWorkspaceMembers(host_id, tenant.owner, session);
 	if (isAtLimit(limit, count)) {
 		const label = resource === 'projects' ? 'Project' : 'User';
 		throw Object.assign(new Error(`${label} limit reached. This account allows ${limit} ${label.toLowerCase()}${limit === 1 ? '' : 's'}.`), { status: 403, code: 'ACCOUNT_LIMIT', limit: resource });

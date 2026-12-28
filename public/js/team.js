@@ -6,6 +6,7 @@
 
 	var currentUserId = page.dataset.userId;
 	var memberForm = document.getElementById('team-member-form');
+	var memberLimit = document.getElementById('team-member-limit');
 	var membersList = document.getElementById('team-members-list');
 
 	loadMembers();
@@ -33,12 +34,15 @@
 			loadMembers();
 		} catch (err) {
 			showError(err.message);
+			if (err.code === 'ACCOUNT_LIMIT') loadMembers();
 		}
 	});
 
 	async function loadMembers() {
 		try {
 			var data = await api('GET', '/team/members');
+			memberForm.hidden = data.can_add_member === false;
+			memberLimit.hidden = !memberForm.hidden;
 			var members = Array.isArray(data.members) ? data.members : [];
 			if (!members.length) {
 				membersList.innerHTML = '<p class="text-muted mb-0">No team members yet.</p>';

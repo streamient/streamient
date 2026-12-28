@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
+import config from '../config.js';
 import { getSetting, setSetting } from '../services/system_settings_service.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { TenantMember } from '../model/tenant_member.js';
-import { TENANT_PLANS, normalizeTenantLimits, planTransitionUpdate, resolvePlanTenantLimits } from './tenant_limits.js';
+import { LEGACY_FIVE_MEMBER_FREE_LIMITS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, normalizeTenantLimits, planTransitionUpdate, resolvePlanTenantLimits } from './tenant_limits.js';
 
 const whiteLabelAssetSchema = new mongoose.Schema(
 	{
@@ -179,10 +180,11 @@ export async function backfillTenantLimits() {
 export async function migrateFreeUserLimit() {
 	const key = 'billing.unlimited_free_users_v1';
 	if (await getSetting(key)) return;
-	const oldDefaults = { limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
-	await Tenant.updateMany({ plan: 'free', ...oldDefaults }, { $set: { limit_users: 0 } }, { timestamps: false });
+	const oldDefaults = LEGACY_FIVE_MEMBER_FREE_LIMITS;
+	await Tenant.updateMany({ plan: 'free', ...oldDefaults, user_limit_override: { $ne: true }, 'billing_free_limits.limit_users': { $ne: 5 } }, { $set: { limit_users: 0 } }, { timestamps: false });
 	// Older upgrades changed only the plan, so the full Free tuple could survive payment.
-	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 } }, { timestamps: false });
+	const noOverrides = Object.fromEntries(Object.values(TENANT_LIMIT_OVERRIDES).map(flag => [flag, { $ne: true }]));
+	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, ...noOverrides, billing_free_limits: null }, { $set: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 } }, { timestamps: false });
 	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
 }
 
@@ -332,7 +334,8 @@ export function resolveTenant(req, res, next) {
 
 export async function createTenant(userId, name, data = {}, options = {}) {
 	const plan = TENANT_PLANS.includes(data.plan) ? data.plan : 'free';
-	const limits = normalizeTenantLimits(data, resolvePlanTenantLimits(plan));
+	const defaults = resolvePlanTenantLimits(plan);
+	const limits = normalizeTenantLimits(data, defaults);
 	const host_id = new mongoose.Types.ObjectId().toString();
 	const payload = {
 		host_id,
@@ -341,6 +344,8 @@ export async function createTenant(userId, name, data = {}, options = {}) {
 		plan,
 		...limits,
 		...(data.ai_limit_override && { ai_limit_override: true }),
+		...(config.isHosted && limits.limit_projects !== defaults.limit_projects && { project_limit_override: true }),
+		...(config.isHosted && limits.limit_users !== defaults.limit_users && { user_limit_override: true }),
 	};
 	if (!options.session) return Tenant.create(payload);
 	const [tenant] = await Tenant.create([payload], { session: options.session });

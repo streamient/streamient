@@ -9,10 +9,7 @@ export const TENANT_LIMIT_OVERRIDES = {
 };
 export const TENANT_LIMIT_FIELDS = Object.keys(TENANT_LIMIT_OVERRIDES);
 
-const PLAN_LIMIT_KEYS = {
-	limit_projects: 'projects',
-	limit_users: 'users',
-};
+export const LEGACY_FIVE_MEMBER_FREE_LIMITS = { limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
 
 export function normalizeTenantLimit(value, field) {
 	if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
@@ -25,14 +22,15 @@ export function normalizeTenantLimit(value, field) {
 	return number;
 }
 
-export function resolvePlanTenantLimits(plan = 'free') {
+export function resolvePlanTenantLimits(plan = 'free', isHosted = config.isHosted) {
 	const normalizedPlan = TENANT_PLANS.includes(plan) ? plan : 'free';
 	const resourceLimits = config.planLimits?.[normalizedPlan] || config.planLimits?.free || {};
 	const aiLimit = config.plans?.[normalizedPlan]?.aiDaily ?? 0;
-	return Object.fromEntries(TENANT_LIMIT_FIELDS.map((field) => [
-		field,
-		normalizeTenantLimit(field === 'limit_ai_workflows_per_day' ? aiLimit : (resourceLimits[PLAN_LIMIT_KEYS[field]] ?? 0), field),
-	]));
+	return normalizeTenantLimits({
+		limit_projects: resourceLimits.projects ?? 0,
+		limit_users: normalizedPlan === 'free' && !isHosted ? 0 : (resourceLimits.users ?? 0),
+		limit_ai_workflows_per_day: aiLimit,
+	});
 }
 
 export function normalizeTenantLimits(input = {}, fallback = null) {
@@ -44,8 +42,23 @@ export function normalizeTenantLimits(input = {}, fallback = null) {
 	return normalized;
 }
 
-export function resolveStoredTenantLimits(tenant = {}) {
-	return normalizeTenantLimits(tenant, resolvePlanTenantLimits(tenant.plan || 'free'));
+export function resolveStoredTenantLimits(tenant = {}, isHosted = config.isHosted) {
+	const plan = tenant.plan || 'free';
+	const defaults = resolvePlanTenantLimits(plan, isHosted);
+	const limits = normalizeTenantLimits(tenant, defaults);
+	// Zero was the default. Five predates it and only counts as a default with the full old tuple.
+	if (isHosted && plan === 'free' && !tenant.user_limit_override && (
+		limits.limit_users === 0 || (
+			tenant.billing_free_limits?.limit_users !== 5 &&
+			Object.entries(LEGACY_FIVE_MEMBER_FREE_LIMITS).every(([field, value]) => tenant[field] === value)
+		)
+	)) limits.limit_users = defaults.limit_users;
+	return limits;
+}
+
+export function hasLegacyMemberLimitOverride(tenant) {
+	const saved = tenant.billing_free_limits?.limit_users;
+	return tenant.user_limit_override == null && saved > 0 && saved === tenant.limit_users;
 }
 
 // A custom value can equal the next plan's default. Record its origin before changing plans.
@@ -61,9 +74,17 @@ export function planTransitionUpdate(plan, { fromUnlimited = false } = {}) {
 		const priorDefault = fromUnlimited ? 0 : { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
 		const current = { $ifNull: ['$' + field, priorDefault] };
 		// Old Free snapshots can confirm an override, but must never restore an obsolete value.
-		const saved = { $ifNull: ['$billing_free_limits.' + field, free[field]] };
-		const legacyOverride = { $and: [{ $ne: [saved, free[field]] }, { $eq: [saved, current] }] };
-		changes[flag] = { $or: [{ $ne: [current, priorDefault] }, { $ifNull: ['$' + flag, legacyOverride] }] };
+		const oldFreeMembers = config.isHosted && field === 'limit_users';
+		const snapshotDefault = oldFreeMembers ? 0 : free[field];
+		const saved = { $ifNull: ['$billing_free_limits.' + field, snapshotDefault] };
+		const legacyOverride = { $and: [{ $ne: [saved, snapshotDefault] }, { $eq: [saved, current] }] };
+		let custom = { $ne: [current, priorDefault] };
+		if (oldFreeMembers && !fromUnlimited) {
+			const oldTuple = Object.entries(LEGACY_FIVE_MEMBER_FREE_LIMITS).map(([key, value]) => ({ $eq: ['$' + key, value] }));
+			const oldDefault = { $and: [wasFree, { $or: [{ $eq: [current, 0] }, { $and: [{ $ne: [saved, 5] }, ...oldTuple] }] }] };
+			custom = { $and: [custom, { $not: [oldDefault] }] };
+		}
+		changes[flag] = { $or: [custom, { $ifNull: ['$' + flag, legacyOverride] }] };
 		changes[field] = { $cond: [changes[flag], current, next[field]] };
 	}
 	return [{ $set: changes }];

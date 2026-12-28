@@ -46,7 +46,7 @@ To rotate outbound mail across several SMTP servers, set `SMTP_SERVERS` to a JSO
 ## Teams and accounts
 
 - Each account has its own projects, notes, memories, URLs, exports, and members
-- Owners and admins can invite teammates from **Settings > My Team**
+- Owners and admins can add teammates from **Settings > My Team**, subject to [Cloud plan limits](/cloud/billing).
 - A single user can belong to multiple accounts and switch the active account from the navbar
 - New projects and saved content go into the currently active account
 

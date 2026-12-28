@@ -83,7 +83,7 @@ router.get('/accounts/new', async (req, res) => {
 	res.render('admin/account_new', {
 		title: 'New Account',
 		activeNav: 'accounts',
-		plan_limits: hostedPlanLimits(await paidAiLimits()),
+		plan_limits: hostedPlanLimits(await paidAiLimits(), config.isHosted),
 	});
 });
 

@@ -21,7 +21,7 @@ Confirm your address before inviting teammates, managing security, connecting ap
 
 When you return to the original tab after confirmation, the project creation control and trial indicator update for your workspace. If **Settings > Subscription** is open or still loading when you confirm, the available plans update automatically. If they fail to load, select **Retry loading subscription**. The workspace owner can start a [7-day Pro or Team trial](./billing) without a card.
 
-Account owners and admins can also invite teammates from **Settings > My Team**. Accepting an invite adds that user to the existing account — it does not create a separate copy of the workspace.
+Account owners and admins can add teammates directly from **Settings > My Team** when the workspace has room. The owner occupies one member seat. See [Cloud plan limits](./billing).
 
 If the mail server rejects a replacement password reset or email confirmation message, your previous link stays valid until you use it or it expires.
 

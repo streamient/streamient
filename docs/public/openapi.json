@@ -122,7 +122,8 @@
           },
           "limit_users": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Member limit including the owner. Hosted defaults are 1 for Free, 3 for Pro, and 0 for unlimited on Team."
           },
           "limit_ai_workflows_per_day": {
             "type": "integer",
@@ -3696,6 +3697,10 @@
                       "items": {
                         "$ref": "#/components/schemas/TeamMember"
                       }
+                    },
+                    "can_add_member": {
+                      "type": "boolean",
+                      "description": "Whether the workspace is below its effective member limit."
                     }
                   }
                 }
@@ -3709,7 +3714,7 @@
           "Team"
         ],
         "summary": "Create a team member",
-        "description": "Adds a user to the current account with the member role. Existing Streamient users are linked to the current account; new users are created with email/password login access.",
+        "description": "Adds a user to the current workspace with the member role. The owner counts toward the hosted member limit. The workspace must be below its effective limit to add either an existing Streamient user or a new user.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3769,7 +3774,7 @@
             }
           },
           "403": {
-            "description": "Team admin access required or stored account user limit reached",
+            "description": "Team admin access is required. If the workspace has reached its member limit, the response includes code ACCOUNT_LIMIT and limit users.",
             "content": {
               "application/json": {
                 "schema": {

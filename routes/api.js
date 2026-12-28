@@ -54,7 +54,7 @@ import * as oauthService from '../services/oauth_service.js';
 import * as teamService from '../services/team_service.js';
 import * as byoAiService from '../services/byo_ai_service.js';
 import * as whiteLabelService from '../services/white_label_service.js';
-import { getBillingUserForHost, hasProFeatureAccess, effectiveResourceLimits, isAtLimit } from '../services/subscription_access_service.js';
+import { getBillingUserForHost, hasProFeatureAccess, effectiveResourceLimits, isAtLimit, countWorkspaceMembers } from '../services/subscription_access_service.js';
 import { createAiDailyLimiter } from '../middleware/rate_limit.js';
 import { decorateEmailForClient } from '../modules/email_display.js';
 import config from '../config.js';
@@ -175,18 +175,21 @@ async function requireProjectQuota(req, res, next) {
 	next();
 }
 
+async function reachedMemberLimit(req) {
+	if (!req.isHosted) return 0;
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('owner plan limit_projects limit_users user_limit_override limit_ai_workflows_per_day +billing_free_limits').lean();
+	const { users } = effectiveResourceLimits(tenant, true, req.billingUser);
+	return users && isAtLimit(users, await countWorkspaceMembers(req.host_id, tenant?.owner)) ? users : 0;
+}
+
 async function requireUserQuota(req, res, next) {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override').lean();
-	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
-	if (limits.users) {
-		const count = await teamService.countMembers(req.host_id);
-		if (isAtLimit(limits.users, count)) {
-			return res.status(403).json({
-				error: `User limit reached. This account allows ${limits.users} user${limits.users === 1 ? '' : 's'}.`,
-				code: 'ACCOUNT_LIMIT',
-				limit: 'users',
-			});
-		}
+	const limit = await reachedMemberLimit(req);
+	if (limit) {
+		return res.status(403).json({
+			error: `User limit reached. This account allows ${limit} user${limit === 1 ? '' : 's'}.`,
+			code: 'ACCOUNT_LIMIT',
+			limit: 'users',
+		});
 	}
 	next();
 }
@@ -1770,8 +1773,8 @@ router.post('/account/switch', async (req, res) => {
 
 router.get('/team/members', requireTeamManager, async (req, res) => {
 	try {
-		const members = await teamService.listTeamMembers(req.host_id);
-		res.json({ members });
+		const [members, limit] = await Promise.all([teamService.listTeamMembers(req.host_id), reachedMemberLimit(req)]);
+		res.json({ members, can_add_member: !limit });
 	} catch (err) {
 		log.error({ err }, 'List team members error');
 		res.status(500).json({ error: 'Failed to list team members' });
