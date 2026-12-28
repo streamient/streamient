@@ -1,0 +1,270 @@
+[
+  {
+    "conversation_id": "release",
+    "title": "Release planning",
+    "create_time": 1765792800,
+    "current_node": "regenerated",
+    "mapping": {
+      "root": {
+        "id": "root",
+        "parent": null,
+        "children": [
+          "system"
+        ],
+        "message": null
+      },
+      "system": {
+        "id": "system",
+        "parent": "root",
+        "children": [
+          "question"
+        ],
+        "message": {
+          "id": "system",
+          "author": {
+            "role": "system"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Hidden instructions."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "question": {
+        "id": "question",
+        "parent": "system",
+        "children": [
+          "monday"
+        ],
+        "message": {
+          "id": "question",
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "When should we release?"
+            ]
+          },
+          "recipient": "all",
+          "create_time": 1765792800
+        }
+      },
+      "monday": {
+        "id": "monday",
+        "parent": "question",
+        "children": [
+          "jamie",
+          "friday"
+        ],
+        "message": {
+          "id": "monday",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Release on Monday."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "jamie": {
+        "id": "jamie",
+        "parent": "monday",
+        "children": [
+          "original",
+          "analysis"
+        ],
+        "message": {
+          "id": "jamie",
+          "author": {
+            "role": "user",
+            "name": "Jamie"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Move the release to Tuesday so Support can rehearse on Monday. The rollback test is still open."
+            ]
+          },
+          "recipient": "all",
+          "create_time": 1765793100
+        }
+      },
+      "friday": {
+        "id": "friday",
+        "parent": "monday",
+        "children": [],
+        "message": {
+          "id": "friday",
+          "author": {
+            "role": "user",
+            "name": "Jamie"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Move the release to Friday."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "original": {
+        "id": "original",
+        "parent": "jamie",
+        "children": [],
+        "message": {
+          "id": "original",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Original answer from the unselected branch."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "analysis": {
+        "id": "analysis",
+        "parent": "jamie",
+        "children": [
+          "tool-request"
+        ],
+        "message": {
+          "id": "analysis",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Hidden reasoning."
+            ]
+          },
+          "recipient": "all",
+          "channel": "analysis"
+        }
+      },
+      "tool-request": {
+        "id": "tool-request",
+        "parent": "analysis",
+        "children": [
+          "tool-result"
+        ],
+        "message": {
+          "id": "tool-request",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Do not import this tool request."
+            ]
+          },
+          "recipient": "browser"
+        }
+      },
+      "tool-result": {
+        "id": "tool-result",
+        "parent": "tool-request",
+        "children": [
+          "hidden"
+        ],
+        "message": {
+          "id": "tool-result",
+          "author": {
+            "role": "tool"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Do not import this tool result."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "hidden": {
+        "id": "hidden",
+        "parent": "tool-result",
+        "children": [
+          "attachment"
+        ],
+        "message": {
+          "id": "hidden",
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Do not import visually hidden text."
+            ]
+          },
+          "recipient": "all",
+          "metadata": {
+            "is_visually_hidden_from_conversation": true
+          }
+        }
+      },
+      "attachment": {
+        "id": "attachment",
+        "parent": "hidden",
+        "children": [
+          "regenerated"
+        ],
+        "message": {
+          "id": "attachment",
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              ""
+            ]
+          },
+          "recipient": "all",
+          "metadata": {
+            "attachments": [
+              {
+                "name": "private-file"
+              }
+            ]
+          }
+        }
+      },
+      "regenerated": {
+        "id": "regenerated",
+        "parent": "attachment",
+        "children": [],
+        "message": {
+          "id": "regenerated",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Tuesday release. Resolve the rollback test first."
+            ]
+          },
+          "recipient": "all",
+          "create_time": 1765793400
+        }
+      }
+    }
+  }
+]

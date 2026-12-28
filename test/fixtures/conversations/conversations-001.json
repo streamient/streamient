@@ -1,0 +1,109 @@
+[
+  {
+    "conversation_id": "sensitive",
+    "title": "Test contact details",
+    "create_time": 1765792800,
+    "current_node": "contact",
+    "mapping": {
+      "sensitive-root": {
+        "id": "sensitive-root",
+        "parent": null,
+        "children": [
+          "contact"
+        ],
+        "message": null
+      },
+      "contact": {
+        "id": "contact",
+        "parent": "sensitive-root",
+        "children": [],
+        "message": {
+          "id": "contact",
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Contact fixture@example.test. API_KEY=synthetic-secret-example"
+            ]
+          },
+          "recipient": "all"
+        }
+      }
+    }
+  },
+  {
+    "conversation_id": "ambiguous",
+    "title": "Conflicting replies",
+    "create_time": 1765792800,
+    "current_node": null,
+    "mapping": {
+      "unclear-root": {
+        "id": "unclear-root",
+        "parent": null,
+        "children": [
+          "unclear-question"
+        ],
+        "message": null
+      },
+      "unclear-question": {
+        "id": "unclear-question",
+        "parent": "unclear-root",
+        "children": [
+          "unclear-one",
+          "unclear-two"
+        ],
+        "message": {
+          "id": "unclear-question",
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Which version?"
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "unclear-one": {
+        "id": "unclear-one",
+        "parent": "unclear-question",
+        "children": [],
+        "message": {
+          "id": "unclear-one",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Version one."
+            ]
+          },
+          "recipient": "all"
+        }
+      },
+      "unclear-two": {
+        "id": "unclear-two",
+        "parent": "unclear-question",
+        "children": [],
+        "message": {
+          "id": "unclear-two",
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Version two."
+            ]
+          },
+          "recipient": "all"
+        }
+      }
+    }
+  }
+]
