@@ -20,7 +20,7 @@ import { getNote } from '../services/note_service.js';
 const oid = () => String(new mongoose.Types.ObjectId());
 const file = async name => new File([await readFile(new URL('./fixtures/conversations/' + name, import.meta.url))], name);
 
-test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: process.env.PLAYWRIGHT_MODULE ? 180000 : 120000 }, async t => {
+test('concurrent excerpt imports, scoped ranking and undo with stale Typesense chunks', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: process.env.PLAYWRIGHT_MODULE ? 240000 : 120000 }, async t => {
 	// Only opt in on disposable loopback servers. Never inherit a development target.
 	const uri = new URL(process.env.MONGO_URI);
 	assert.equal(uri.protocol, 'mongodb:');
@@ -164,6 +164,10 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'curly-move', title: 'Night shift Friday', content: 'Night shift Friday, but it’s been moved to the morning shift on Monday.', proposals: morning },
 		{ name: 'emphasized-move', title: 'Night shift Friday', content: "Night shift Friday, but IT'S been moved to the morning shift on Monday.", proposals: morning },
 		{ name: 'modified-contraction', title: 'Night shift Friday', content: 'Night shift Friday, but IT’S only been moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'confirmed-shift', title: 'Night shift Friday', content: "Night shift Friday, but it's been confirmed that the shift was moved to the morning shift on Monday.", proposals: morning },
+		{ name: 'confirmed-shift-curly', title: 'Night shift Friday', content: 'Night shift Friday, but it’s been confirmed that the shift was moved to the morning shift on Monday.', proposals: morning },
+		{ name: 'postponed-move', title: 'Night shift Friday', content: 'Night shift Friday, but it’s postponed to Monday and moved to the morning shift.', proposals: morning },
+		{ name: 'rescheduled-move', title: 'Night shift Friday', content: 'Night shift Friday, but it’s rescheduled for Monday and moved to the morning shift.', proposals: morning },
 		{ name: 'postponed-shift', title: 'Night shift Friday', content: 'Night shift Friday, but it’s been postponed and moved to the morning shift on Monday.', proposals: morning },
 		{ name: 'uppercase-move', title: 'Night shift Friday', content: 'Confirmed. NIGHT SHIFT FRIDAY, BUT IT MOVED TO THE MORNING SHIFT ON MONDAY.', proposals: morning },
 		{ name: 'uppercase-move-reason', title: 'Night shift Friday', content: 'NIGHT SHIFT FRIDAY, BUT IT MOVED TO THE MORNING SHIFT ON MONDAY because we are short staffed.', proposals: morning },
@@ -171,6 +175,8 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 		{ name: 'it-curly-possessive', title: 'Night shift Friday', content: 'Night shift Friday, but IT’s afternoon shift moved to the morning shift on Monday.', proposals: night },
 		{ name: 'uppercase-possessive', title: 'Night shift Friday', content: "NIGHT SHIFT FRIDAY, BUT IT'S AFTERNOON SHIFT MOVED TO THE MORNING SHIFT ON MONDAY.", proposals: night },
 		{ name: 'modified-possessive', title: 'Night shift Friday', content: 'Night shift Friday, but IT’s only afternoon shift moved to the morning shift on Monday.', proposals: night },
+		{ name: 'implicit-it-shift', title: 'Night shift Friday', content: "Our night shift stays on Friday, but IT's was moved to the morning shift on Monday.", proposals: night },
+		{ name: 'implicit-it-shift-curly', title: 'Night shift Friday', content: 'Our night shift stays on Friday, but IT’s was moved to the morning shift on Monday.', proposals: night },
 		{ name: 'entire-shift', title: 'Night shift Friday', content: 'Staff from the morning shift on Thursday will cover the entire shift on Friday.', proposals: night },
 		{ name: 'it-team-move', title: 'Night shift Friday', content: 'Night shift Friday, but IT moved to the morning shift on Monday.', proposals: ['Night shift Thursday', 'Morning shift Thursday', 'Night shift Monday'] },
 		{ name: 'dated-cover', title: 'Night shift Friday', content: 'The morning shift on Thursday will cover the night shift Friday.', proposals: night },

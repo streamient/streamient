@@ -27,7 +27,7 @@ For example, if “Release Wednesday” moves to Friday, the importer flags a We
 
 For shifts, noon and midday mean 12 pm. Midnight means 12 am. If morning staff cover the entire Friday night shift, the importer still checks Friday night. The same applies if IT’s afternoon shift moves to Monday morning, even when the decision uses all caps.
 
-If the decision says “Night shift Friday, but it’s only been moved to the morning shift on Monday,” the importer checks Monday morning. The reason for the move doesn’t change the shift it checks.
+If the decision confirms that the Friday shift moved to Monday morning, the importer checks Monday morning. If it says “Our night shift stays on Friday, but IT’s was moved,” the importer still checks Friday night. The reason for the move doesn’t change the shift it checks.
 
 To find a proposal and its follow-up work, select the project and ask a question such as “Why did the release date move and what remains open?” Check the cited notes against the current project decision before acting.
 

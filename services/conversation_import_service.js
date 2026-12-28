@@ -105,9 +105,12 @@ function noticeActivity(notice) {
 }
 
 function refersToShift(text) {
-	// “IT’s only afternoon shift” names the team, while “IT’s only been moved” refers to the shift.
 	const owner = text.search(/\bit['’]s\b/i);
-	if (owner >= 0 && /\bshifts?\b/.test(text.slice(owner))) return false;
+	if (owner >= 0) {
+		// “IT’s was moved” implies ownership. A shift mentioned after “it’s been confirmed” does not.
+		const [phrase] = text.slice(owner).split(/\b(?:been|being|the|that)\b/, 1);
+		if (/\b(?:shifts?|was|were|is|are|has|have|had|will|would|should)\b/.test(phrase)) return false;
+	}
 	// Unlike the general overlap check, keep short team names such as QA.
 	const words = text.replace(/\bit['’]s\b/gi, 'it').replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
 	return words.every(word => shiftContext.has(word));
