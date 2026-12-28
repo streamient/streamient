@@ -42,6 +42,7 @@ const EXPENSIVE_API_METHOD_PATHS = new Set([
 ]);
 
 const EXPENSIVE_API_PATTERNS = [
+	{ method: 'POST', pattern: /^\/notes\/conversation-import(?:\/remove)?\/?$/i },
 	{ method: 'POST', pattern: /^\/urls\/[^/]+\/resync$/ },
 	{ method: 'POST', pattern: /^\/git-repos\/[^/]+\/sync$/ },
 	{ method: 'DELETE', pattern: /^\/trash\/[^/]+\/[^/]+$/ },
@@ -114,7 +115,7 @@ function normalizeIp(value) {
 
 export function getRequestPath(request) {
 	const rawPath = (request.originalUrl || request.url || request.path || '').split('?')[0] || '/';
-	const strippedPath = rawPath.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
+	const strippedPath = rawPath.replace(/^\/api\/v1(?=\/|$)/i, '') || '/';
 	return strippedPath;
 }
 
