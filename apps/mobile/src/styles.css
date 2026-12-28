@@ -311,6 +311,7 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 .login-custom-server small { color: var(--muted); font-size: .66rem; line-height: 1.45; }
 .login-security { margin: .85rem 0 0; display: flex; align-items: center; justify-content: center; gap: .3rem; color: var(--muted); font-size: .66rem; font-weight: 600; }
 .login-security .material-symbols-outlined { font-size: .85rem; }
+.login-cancel-button { margin-top: .75rem; }
 .inline-error { margin: 0 0 .9rem; padding: .7rem .75rem; display: flex; align-items: flex-start; gap: .5rem; border-radius: .75rem; background: color-mix(in srgb, #dc3955 11%, var(--surface)); color: #b92e46; font-size: .74rem; font-weight: 620; line-height: 1.4; }
 .inline-error .material-symbols-outlined { margin-top: .05rem; font-size: 1rem; }
 

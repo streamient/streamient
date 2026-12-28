@@ -5,7 +5,7 @@ import { Icon } from "./Icon";
 
 const regions = [{ key: "us", label: "United States" }, { key: "eu", label: "Europe" }] as const;
 
-export function LoginScreen({ initialServer, loading, error, onLogin }: { initialServer: ServerOption; loading: boolean; error: string; onLogin: (server: ServerOption) => void }) {
+export function LoginScreen({ initialServer, loading, error, onLogin, onCancel }: { initialServer: ServerOption; loading: boolean; error: string; onLogin: (server: ServerOption) => void; onCancel: (() => void) | null }) {
 	const rememberedCustomServer = !Object.values(HOSTED_SERVERS).some((server) => server.baseUrl === initialServer.baseUrl);
 	const [region, setRegion] = useState<keyof typeof HOSTED_SERVERS>(initialServer.baseUrl === HOSTED_SERVERS.eu.baseUrl ? "eu" : "us");
 	const [advancedOpen, setAdvancedOpen] = useState(rememberedCustomServer);
@@ -60,6 +60,7 @@ export function LoginScreen({ initialServer, loading, error, onLogin }: { initia
 						<strong>{loading ? "Connecting…" : "Sign in"}</strong>
 						<Icon name="arrow_forward" />
 					</button>
+					{loading && onCancel ? <button className="login-advanced-toggle login-cancel-button" onClick={onCancel} type="button">Cancel sign-in</button> : null}
 				</form>
 
 				<p className="login-security"><Icon name="lock" /><span>Secure sign-in with OAuth PKCE</span></p>
