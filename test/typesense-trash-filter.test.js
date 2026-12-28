@@ -8,10 +8,11 @@ import { mockTenantWork } from './helpers/tenant-work.js';
 describe('Typesense trash filters', () => {
 	it('filters active content by default and preserves explicit trash filters', async (t) => {
 		t.after(mockTenantWork());
+		const pending = ['pending'];
 		t.mock.method(Note, 'distinct', async (field, query) => {
 			assert.equal(field, '_id');
 			assert.deepEqual(query, { host_id: 'host-1', in_trash: true, is_indexed: false });
-			return ['pending'];
+			return pending;
 		});
 		t.mock.method(Decision, 'aggregate', async () => []);
 		const originalClient = Typesense.Client;
@@ -73,6 +74,17 @@ describe('Typesense trash filters', () => {
 			searchFailure = Object.assign(new Error('listing denied'), { httpStatus: 400 });
 			assert.deepEqual(await typesense.listDocuments('host-1', 'notes', { perPage: 10 }), { found: 0, hits: [] });
 			for (const perPage of [10, 500]) await assert.rejects(typesense.listDocuments('host-1', 'notes', { perPage, strict: true }), /listing denied/);
+
+			pending.push(...Array.from({ length: 310 }, (_, i) => String(i).padStart(24, '0')));
+			await typesense.searchCollection('host-1', 'notes', 'deploy', { strict: true });
+			await typesense.listDocuments('host-1', 'notes', { strict: true });
+			await typesense.getFilteredCount('host-1', 'notes');
+			assert.equal(multiSearchCalls.length, 4);
+			for (const { searches } of multiSearchCalls.slice(1)) {
+				const [request] = searches.searches;
+				assert.equal(request.collection, 'st_notes_host-1');
+				assert.ok(request.filter_by.includes(pending.at(-1)));
+			}
 		} finally {
 			Typesense.Client = originalClient;
 		}

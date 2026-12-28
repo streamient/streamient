@@ -76,6 +76,7 @@ function fixture(t) {
 		rows.push(item);
 		return [item];
 	});
+	t.mock.method(Note, 'exists', filter => batchRows(filter).some(row => row._id === filter._id && !row.in_trash));
 	t.mock.method(Note, 'findOneAndUpdate', async (filter, update, options) => {
 		state.trashAttempts++;
 		assert.equal(options.session, 'trash-transaction');
@@ -239,7 +240,6 @@ test('fresh MCP clients can verify selected release evidence, distinguish an app
 	noHealth(t);
 	const chunks = new Map(rows.flatMap(row => toIndexDocs('notes', row, row._id)).map(doc => [doc.id, doc]));
 	const trash = Note.findOneAndUpdate;
-	t.mock.method(Note, 'exists', filter => batchRows(filter).some(row => row._id === filter._id && !row.in_trash));
 	t.mock.method(Note, 'findOneAndUpdate', (filter, update, options) => {
 		if (options.session) return trash(filter, update, options);
 		return query(() => Array.isArray(update) ? { index_claim: filter._id } : { _id: filter._id });

@@ -8,7 +8,7 @@ import { Note } from '../model/note.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { Tenant } from '../modules/tenancy.js';
-import { buildCollectionName, getTypesenseClient, quickSearch, runStreamientIndexer, searchAll, searchMcp } from '../modules/typesense.js';
+import { buildCollectionName, getTypesenseClient, listDocuments, quickSearch, runStreamientIndexer, searchAll, searchMcp } from '../modules/typesense.js';
 import { parseConversations } from '../public/js/conversation_parser.js';
 import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
 import { changeDecision } from '../services/decision_service.js';
@@ -89,6 +89,10 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.ok(results.every(result => result.preserved === 0));
 	assert.deepEqual(await undo(), { removed: [], preserved: 0 });
 	const raw = () => documents.search({ q: '*', query_by: 'title', filter_by: 'in_trash:=false', per_page: 20, include_fields: 'source_id' });
+	// More pending sources than fit in a GET request must not hide live notes.
+	const queued = await Note.insertMany(Array.from({ length: 310 }, () => ({ host_id, owner: userId, project, in_trash: true, is_indexed: false })));
+	assert.equal((await listDocuments(host_id, 'notes', { strict: true })).found, 9);
+	await Note.deleteMany({ host_id, _id: { $in: queued.map(note => note._id) } });
 	assert.equal((await raw()).found, 11);
 	assert.equal((await search('rollback', 'keyword')).notes.found, 0);
 	assert.equal((await quickSearch(host_id, 'rollback', { types: ['notes'], projectId: project })).notes.found, 0);

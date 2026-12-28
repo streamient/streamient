@@ -333,6 +333,19 @@ test('search preserves complete URLs and omits oversized addresses before sendin
 	assert.deepEqual(urls.hits.map((hit) => hit.document), [{ id: 'url0', url }, { id: 'url1', metadata_truncated: true }]);
 });
 
+test('only semantic notes expand a question about a rationale and unfinished work', async t => {
+	const { calls } = fixture(t, 'combined');
+	const query = 'Why did the schedule change and what is still pending?';
+	const search = (query, mode) => searchMcp('combined', { query, mode, project_id: project, types: ['notes', 'memory'] });
+	await search(query, 'semantic');
+	assert.match(calls[0][0].q, /decision candidate open task/);
+	assert.equal(calls[0][1].q, query);
+	await search(query, 'keyword');
+	assert.ok(calls[1].every(request => request.q === query));
+	await search('Why did the schedule change?', 'semantic');
+	assert.ok(calls[2].every(request => request.q === 'Why did the schedule change?'));
+});
+
 test('a restricted knowledge search sets up and queries only its selected collection', async (t) => {
 	const { calls, setup, request, names } = fixture(t, 'restricted');
 	const search = (type) => request('/search/knowledge', { query: 'specific', types: [type], max_results: 1 });

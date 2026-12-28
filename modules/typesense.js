@@ -1408,6 +1408,13 @@ function indexedMemoryOnly(result) {
 	return { ...safe, hits: safe.hits.filter(({ document }) => !isIndexedDecision(document)) };
 }
 
+// Large pending Trash filters must fit in a POST body, not the GET request line.
+async function searchDocuments(ts, collection, params) {
+	if (new URLSearchParams(params).toString().length <= INDEX_FILTER_BYTE_LIMIT) return ts.collections(collection).documents().search(params);
+	const response = await ts.multiSearch.perform({ searches: [{ ...params, collection }] }, {});
+	return validateMultiSearchResponse(response, 1).results[0];
+}
+
 // A combined question needs both kinds of evidence. Expand only the note
 // embedding query with the labels used in source titles, never literal search.
 function noteQuery(query) {
@@ -1450,7 +1457,7 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	return withTypesenseResilience(
 		`search ${collectionName}`,
 		async () => {
-			const result = await ts.collections(collectionName).documents().search(params);
+			const result = await searchDocuments(ts, collectionName, params);
 			const normalized = options.paginate ? (options.strict ? validateSearchPage(result, params.per_page ?? requested, params.page, options.offset) : normalizeGroupedSearchResult(result)) : isChunked ? dedupeHitsBySourceId(result, requested) : result;
 			return applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(normalized) : normalized);
 		},
@@ -1537,10 +1544,10 @@ export async function listDocuments(host_id, type, options = {}) {
 			async () => {
 				const params = { ...baseParams, per_page: limit, page: options.page || 1 };
 				try {
-					return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(params));
+					return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, params));
 				} catch (err) {
 					if (params.group_by && isMissingSourceIdError(err)) {
-						return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(withoutGrouping(params)));
+						return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, withoutGrouping(params)));
 					}
 					throw err;
 				}
@@ -1559,10 +1566,10 @@ export async function listDocuments(host_id, type, options = {}) {
 			async () => {
 				const params = { ...baseParams, per_page: 250, page };
 				try {
-					return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(params));
+					return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, params));
 				} catch (err) {
 					if (params.group_by && isMissingSourceIdError(err)) {
-						return normalizeGroupedSearchResult(await ts.collections(collectionName).documents().search(withoutGrouping(params)));
+						return normalizeGroupedSearchResult(await searchDocuments(ts, collectionName, withoutGrouping(params)));
 					}
 					throw err;
 				}
@@ -2288,10 +2295,10 @@ export async function getFilteredCount(host_id, type, projectId) {
 			`count search ${collectionName}`,
 			async () => {
 				try {
-					return await ts.collections(collectionName).documents().search(search);
+					return await searchDocuments(ts, collectionName, search);
 				} catch (err) {
 					if (search.group_by && isMissingSourceIdError(err)) {
-						return ts.collections(collectionName).documents().search(withoutGrouping(search));
+						return searchDocuments(ts, collectionName, withoutGrouping(search));
 					}
 					throw err;
 				}
