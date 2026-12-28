@@ -8,7 +8,7 @@ import { icon } from '../modules/icons.js';
 const render = (view, data) => load(pug.renderFile(new URL(`../views/ajax/${view}.pug`, import.meta.url).pathname, { icon, ...data }));
 const now = '2026-12-28T01:00:00.000Z';
 const first = { id: 'left', type: 'decision', title: 'Current decision', author: 'Alex', source: 'Decision register', version: 2, date: now, content: 'Before', key: 'review' };
-const second = { id: 'right', type: 'notes', title: 'Proposed change', author: 'Sam', source: '<script>alert(1)</script>', excerpt: '<img src=x onerror=alert(1)>', content: '<new text>', date: now };
+const second = { id: 'right', type: 'notes', title: 'Proposed change', author: 'Sam', source: '<script>alert(1)</script>', excerpt: '<img src=x onerror=alert(1)>', content: '<new text>', date: '2026-12-27T12:34:56.000Z' };
 const issue = { id: 'issue', title: 'Two versions of a decision', type: 'conflict', status: 'open', revision: 3, explanation: 'The sources disagree.', records: [first, second], updatedAt: now };
 
 test('puts Memory Health last in each project and locks it on Free', () => {
@@ -30,7 +30,7 @@ test('renders the same stable issue controls for list and item updates', () => {
 	assert.equal($('[data-mh-id]').toString(), item('[data-mh-id]').toString());
 	assert.equal($('[data-mh-id]').attr('data-mh-revision'), '3');
 	assert.deepEqual($('[data-mh-source] summary').map((_, element) => $(element).text()).get(), [first.source, second.source]);
-	assert.equal($('[data-mh-record]').first().attr('data-source-at'), first.date);
+	assert.equal($('[data-mh-record]').first().attr('data-source-at'), second.date);
 	assert.deepEqual($('blockquote').map((_, element) => $(element).text()).get(), [first.content, second.excerpt]);
 	assert.equal($('time[datetime]').length, 2);
 	assert.equal($('img, script').length, 0);

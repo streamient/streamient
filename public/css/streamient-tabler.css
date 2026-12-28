@@ -950,6 +950,13 @@ body.st-auth-page .modal-content {
 	padding-left: 0.75rem;
 }
 
+#project-list .project-item-section:has([data-activity-link][aria-current="page"]) {
+	background: var(--st-primary-soft);
+	box-shadow: inset .18rem 0 var(--st-primary);
+	& .section-link { color: var(--st-primary); font-weight: 600; }
+	& a:hover { background: transparent; }
+}
+
 #project-list .project-settings-gear {
 	margin-left: auto;
 	padding: 2px;
