@@ -87,26 +87,32 @@ const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedD
 const filler = new Set('about after agreed and approved are before because been being but choice confirmed date day for from had has have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via was were when will with would'.split(' '));
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
 const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
+const shiftContext = new Set([...filler, 'it', 'shift', 'on', 'is', 'be', 'at', 'to', 'in', 'as']);
 const fromShift = String.raw`from\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift`;
 const shiftChange = new RegExp(String.raw`\b(?:(?:moved|shifted|switched|rescheduled|transferred)(?:\s+${fromShift})?|${fromShift})\s+to\s+(?:the\s+)?(${shiftTime.source})`);
 const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:(?!\d)|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
 
 function noticeActivity(notice) {
-	// Attribution can appear on either side of the schedule change.
+	let background = '';
 	for (const detail of notice.split(/[,–—]|\s-\s/).slice(1)) {
 		const change = detail.search(/\b(?:moved|rescheduled|postponed|shifted|changed|delayed|cancelled|canceled)\b/);
-		if (change >= 0) return detail.slice(0, change);
+		if (change < 0) continue;
+		const activity = detail.slice(0, change);
+		if (!/^\s*(?:after|before|when|while|as)\b/.test(activity)) return activity;
+		background ||= activity;
 	}
-	return '';
+	return background;
+}
+
+function refersToShift(text) {
+	// Unlike the general overlap check, keep short team names such as QA.
+	const words = text.replace(days, '').replace(timeOfDay, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+	return words.every(word => shiftContext.has(word));
 }
 
 function isShiftMove(clause) {
 	const change = shiftChange.exec(clause);
-	if (!change) return false;
-	// A pronoun can refer back to the shift. A named subject such as training has its own schedule.
-	const subject = scheduleTerms(clause.slice(0, change.index));
-	subject.delete('shift');
-	return !subject.size;
+	return !!change && refersToShift(clause.slice(0, change.index));
 }
 
 function shiftClause(sentence, titleShift) {
@@ -119,7 +125,8 @@ function shiftClause(sentence, titleShift) {
 		const verb = parts[i - 1];
 		// In "A covers B" the assignment is B. In "A is covered by B" it is A.
 		const covered = verb && verb !== 'but' && !(verb === 'covered' && /\bby\b/.test(part));
-		if (!shiftTime.test(part) && !(covered && titleShift && assignment)) continue;
+		const implicitShift = covered && titleShift && assignment && refersToShift(part);
+		if (!shiftTime.test(part) && !implicitShift) continue;
 		if (isShiftMove(part)) return part;
 		if (!assignment || covered) assignment = part;
 	}
