@@ -137,18 +137,20 @@ describe('stored tenant limits', () => {
 		});
 	});
 
-	it('resolves both prior hosted Free defaults while retaining custom limits', () => {
+	it('uses the historical zero default and preserves identifiable custom member limits', () => {
 		const original = { plan: 'free', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
 		const proTrial = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 60000), hosted_trial: { plan: 'pro' } };
-		for (const tenant of [{}, { limit_users: 0 }, original, { ...original, limit_users: 0, user_limit_override: false }]) {
+		for (const tenant of [{}, { limit_users: 0 }, { limit_users: 1, user_limit_override: false }, { ...original, limit_users: 0, user_limit_override: false }]) {
 			assert.equal(accountLimits(tenant).limit_users, 1);
 			assert.equal(accountLimits(tenant, proTrial).limit_users, 3);
 			assert.equal(accountLimits(tenant, { ...proTrial, hosted_trial: { plan: 'team' } }).limit_users, 0);
 		}
 		for (const [tenant, limit] of [
 			[{ limit_users: 0, user_limit_override: true }, 0],
+			[{ limit_users: 1 }, 1],
 			[{ limit_users: 1, user_limit_override: true }, 1],
 			[{ limit_users: 1, billing_free_limits: { limit_users: 1 } }, 1],
+			[original, 5],
 			[{ ...original, user_limit_override: true }, 5],
 			[{ ...original, limit_projects: 2 }, 5],
 			[{ ...original, billing_free_limits: { limit_users: 5 } }, 5],

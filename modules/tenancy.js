@@ -166,9 +166,11 @@ export async function backfillTenantLimits() {
 			? { $or: [{ plan: 'free' }, { plan: { $exists: false } }] }
 			: { plan };
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits(plan))) {
+			const defaults = { [field]: value };
+			if (plan === 'free' && field === 'limit_users' && config.isHosted) defaults.user_limit_override = false;
 			const result = await Tenant.updateMany(
 				{ ...planFilter, [field]: { $exists: false } },
-				{ $set: { [field]: value } },
+				{ $set: defaults },
 				{ timestamps: false },
 			);
 			migrated += result?.modifiedCount || 0;
@@ -333,8 +335,9 @@ export function resolveTenant(req, res, next) {
 }
 
 export async function createTenant(userId, name, data = {}, options = {}) {
+	const isHosted = options.isHosted ?? config.isHosted;
 	const plan = TENANT_PLANS.includes(data.plan) ? data.plan : 'free';
-	const defaults = resolvePlanTenantLimits(plan);
+	const defaults = resolvePlanTenantLimits(plan, isHosted);
 	const limits = normalizeTenantLimits(data, defaults);
 	const host_id = new mongoose.Types.ObjectId().toString();
 	const payload = {
@@ -344,8 +347,8 @@ export async function createTenant(userId, name, data = {}, options = {}) {
 		plan,
 		...limits,
 		...(data.ai_limit_override && { ai_limit_override: true }),
-		...(config.isHosted && limits.limit_projects !== defaults.limit_projects && { project_limit_override: true }),
-		...(config.isHosted && limits.limit_users !== defaults.limit_users && { user_limit_override: true }),
+		...(isHosted && limits.limit_projects !== defaults.limit_projects && { project_limit_override: true }),
+		...(isHosted && { user_limit_override: limits.limit_users !== defaults.limit_users }),
 	};
 	if (!options.session) return Tenant.create(payload);
 	const [tenant] = await Tenant.create([payload], { session: options.session });

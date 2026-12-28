@@ -23,6 +23,8 @@ Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
 Free includes one project and one member, the owner. These limits apply to new and existing Free workspaces that use the standard limits. If your workspace is at or above a limit, existing members keep access and existing projects stay available. To add a project or member, bring the corresponding count below the limit or upgrade.
 
+A trial or plan change applies the new plan’s defaults to standard limits. Workspace-specific limits carry over, including limits set to zero for unlimited usage.
+
 ## Choose a plan at signup
 
 [Start on Free](https://app.streamient.com/signup) or choose a seven-day Pro or Team trial and your preferred billing interval below.

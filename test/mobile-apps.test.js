@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pug from 'pug';
+import { load } from 'cheerio';
 import QRCode from 'qrcode';
 import { ANDROID_STORE_URL, IOS_STORE_URL, renderMobileAppsModal } from '../routes/mobile_apps.js';
 
@@ -33,7 +34,6 @@ describe('mobile apps', () => {
 	});
 
 	it('wires the authenticated navbar modal without SPA navigation', () => {
-		const layout = readFileSync(localPath('views/layout.pug'), 'utf8');
 		const client = readFileSync(localPath('public/js/app.js'), 'utf8');
 		const css = readFileSync(localPath('public/css/app.css'), 'utf8');
 		const web = readFileSync(localPath('routes/web.js'), 'utf8');
@@ -49,11 +49,30 @@ describe('mobile apps', () => {
 		const modalInitEnd = client.indexOf("\ndocument.addEventListener('DOMContentLoaded'", modalInitStart);
 		const modalInit = client.slice(modalInitStart, modalInitEnd);
 
-		assert.equal((layout.match(/span Download mobile apps/g) || []).length, 1);
-		assert.match(layout, /d-none\.d-md-inline-flex[^\n]*st-mobile-beta-header-link/);
-		assert.match(layout, /st-mobile-beta-header-link[\s\S]*?if is_trialing\b/);
-		assert.match(layout, /#mobileBetaModal/);
-		assert.match(layout, /#mobileBetaModalLabel Streamient mobile apps/);
+		const renderNavbar = (billing) => load(pug.renderFile(localPath('views/layout.pug'), {
+			user: { name: 'Owner', email: 'owner@example.invalid' }, page: 'dashboard', is_hosted: true, streamient_demo_mode: false,
+			product_updates_enabled: true, managani_browser: {}, openpanel: {}, hyperdx: {}, icon: () => '', ...billing,
+		}));
+		const $ = renderNavbar({ is_trialing: true, billing_action_label: 'Trial ends in 3 days' });
+		const actions = $('.st-navbar-actions').children();
+		for (const [index, selector] of ['.product-updates-nav-link', '.st-mobile-beta-header-link', '.st-support-button', '#billing-action'].entries()) {
+			assert.ok(actions.eq(index).is(selector));
+		}
+		const mobile = actions.filter('.st-mobile-beta-header-link');
+		assert.equal(mobile.length, 1);
+		assert.equal(mobile.text(), 'Download mobile apps');
+		assert.ok(mobile.hasClass('d-none') && mobile.hasClass('d-md-inline-flex'));
+		assert.equal(mobile.attr('data-bs-target'), '#mobileBetaModal');
+		assert.equal(mobile.attr('data-bs-toggle'), 'modal');
+		assert.equal($('#mobileBetaModal #mobileBetaModalLabel').text(), 'Streamient mobile apps');
+		assert.equal($('#billing-action').attr('href'), '/settings/subscription');
+		assert.equal($('#billing-action-label').text(), 'Trial ends in 3 days');
+		assert.ok($('#billing-action').hasClass('btn-warning'));
+		assert.ok(!$('#billing-action').hasClass('d-none'));
+		assert.ok(renderNavbar({ trial_available: true, billing_action_label: 'Start trial' })('#billing-action').hasClass('btn-warning'));
+		assert.ok(renderNavbar({ billing_action_label: 'Upgrade' })('#billing-action').hasClass('btn-outline-warning'));
+		assert.ok(renderNavbar({})('#billing-action').hasClass('d-none'));
+		assert.equal(renderNavbar({ is_hosted: false })('#billing-action').length, 0);
 		assert.ok(web.indexOf('router.use(requireAuth, requireTenant);') < web.indexOf("router.get('/ajax/mobile-apps', renderMobileAppsModal);"));
 		assert.match(web, /import \{ renderMobileAppsModal \} from '\.\/mobile_apps\.js';/);
 		assert.match(modalInit, /fetch\('\/ajax\/mobile-apps'\)/);

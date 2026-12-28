@@ -31,13 +31,13 @@ function normalizeEmail(value) {
 	return normalized;
 }
 
-export function normalizeAccountProvisioningInput(input = {}) {
+export function normalizeAccountProvisioningInput(input = {}, isHosted) {
 	const plan = typeof input.plan === 'string' ? input.plan.trim().toLowerCase() : '';
 	if (!TENANT_PLANS.includes(plan)) throw new AccountProvisioningError('plan is invalid');
 
 	let limits;
 	try {
-		limits = normalizeTenantLimits(input, resolvePlanTenantLimits(plan));
+		limits = normalizeTenantLimits(input, resolvePlanTenantLimits(plan, isHosted));
 	} catch (err) {
 		throw new AccountProvisioningError(err.message);
 	}
@@ -55,7 +55,7 @@ export function normalizeAccountProvisioningInput(input = {}) {
 }
 
 export async function provisionAccount(input, options = {}) {
-	const data = normalizeAccountProvisioningInput(input);
+	const data = normalizeAccountProvisioningInput(input, options.isHosted);
 	if (input.limit_ai_workflows_per_day !== undefined) Object.assign(data, await aiLimitFields(data.plan, data.limit_ai_workflows_per_day));
 	const userModel = options.userModel || User;
 	const tenantMemberModel = options.tenantMemberModel || TenantMember;
@@ -79,7 +79,7 @@ export async function provisionAccount(input, options = {}) {
 				is_active: true,
 			}], { session });
 
-			const tenant = await createTenantFn(user._id, data.name, data, { session });
+			const tenant = await createTenantFn(user._id, data.name, data, { session, isHosted: options.isHosted });
 			user.tenant = tenant._id;
 			user.host_id = tenant.host_id;
 			await user.save({ session });
@@ -105,7 +105,7 @@ export async function provisionAccount(input, options = {}) {
 }
 
 export async function provisionSignupAccount(pendingSignup, options = {}) {
-	const defaults = resolvePlanTenantLimits('free');
+	const defaults = resolvePlanTenantLimits('free', options.isHosted);
 	const provision = options.provisionAccount || provisionAccount;
 	return provision({
 		name: pendingSignup.name,

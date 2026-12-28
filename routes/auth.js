@@ -178,7 +178,7 @@ router.post('/signup', signupLimiter, async (req, res) => {
 			}, signupCheckout ? { $set: { signup_checkout: signupCheckout } } : { $unset: { signup_checkout: 1 } });
 			if (result.matchedCount) return res.json({ redirect_to: '/dashboard' });
 		}
-		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout });
+		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout, isHosted: req.isHosted });
 		prepareSignupSearch(tenant);
 		await regenerateSession(req);
 		req.session.userId = user._id.toString();
@@ -244,7 +244,7 @@ router.post('/verify', async (req, res) => {
 			if (!confirmed) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
 			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial));
 		}
-		const account = await provisionSignupAccount(pending);
+		const account = await provisionSignupAccount(pending, { isHosted: req.isHosted });
 		prepareSignupSearch(account.tenant);
 		res.redirect(await completeSignup(req, account.user));
 	} catch (err) {

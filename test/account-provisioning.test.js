@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import config, { resolveRequestHosted } from '../config.js';
+import { Tenant } from '../modules/tenancy.js';
 
 import {
 	AccountProvisioningError,
@@ -30,9 +32,32 @@ describe('account provisioning', () => {
 		const normalized = normalizeAccountProvisioningInput(input);
 		assert.equal(normalized.owner_email, 'alice@example.com');
 		assert.equal(normalized.limit_projects, 1);
-		assert.equal(normalized.limit_users, 0);
+		assert.equal(normalized.limit_users, config.isHosted ? 1 : 0);
 		assert.equal(normalized.limit_ai_workflows_per_day, 25);
 		assert.ok(normalized.password.length >= 24);
+	});
+
+	it('uses the request host for defaults and preserves an explicit hosted zero', async (t) => {
+		t.mock.method(Tenant, 'create', async (tenants) => tenants);
+		const options = {
+			userModel: { create: async () => [{ _id: 'user', async save() {} }] },
+			tenantMemberModel: { create: async () => {} },
+			createDefaultProject: async () => {},
+			transaction: async callback => callback('test-session'),
+		};
+		const hosted = resolveRequestHosted({ headers: { host: 's.lan', 'x-forwarded-host': 'app.s.lan' } });
+		assert.equal(hosted, true);
+		const input = validInput();
+		delete input.limit_users;
+		const defaults = await provisionAccount(input, { ...options, isHosted: hosted });
+		assert.equal(defaults.tenant.limit_users, 1);
+		assert.equal(defaults.tenant.user_limit_override, false);
+		const unlimited = await provisionAccount({ ...input, limit_users: 0 }, { ...options, isHosted: hosted });
+		assert.equal(unlimited.tenant.limit_users, 0);
+		assert.equal(unlimited.tenant.user_limit_override, true);
+		const selfHosted = await provisionAccount(input, { ...options, isHosted: false });
+		assert.equal(selfHosted.tenant.limit_users, 0);
+		assert.equal(selfHosted.tenant.user_limit_override, undefined);
 	});
 
 	it('rejects duplicate owner email with conflict', async () => {
@@ -169,7 +194,7 @@ describe('account provisioning', () => {
 		});
 		assert.equal(provisioned.plan, 'free');
 		assert.equal(provisioned.limit_projects, 1);
-		assert.equal(provisioned.limit_users, 0);
+		assert.equal(provisioned.limit_users, config.isHosted ? 1 : 0);
 		assert.equal(provisioned.limit_ai_workflows_per_day, 25);
 	});
 });

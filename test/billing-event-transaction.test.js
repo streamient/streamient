@@ -35,8 +35,8 @@ test('hosted trial grants, limits, expiry, and paid conversion share the real Mo
 
 	async function workspace(name, fields = {}) {
 		const owner = new mongoose.Types.ObjectId();
-		const tenant = await Tenant.create({ owner, host_id: name, name, plan: 'free' });
-		await User.create({ _id: owner, email: `${name}@example.invalid`, name, password: 'integration-only', is_verified: true, is_active: true, host_id: name, tenant: tenant._id, ...fields });
+		const tenant = await createTenant(owner, name, {}, { isHosted: true });
+		await User.create({ _id: owner, email: `${name}@example.invalid`, name, password: 'integration-only', is_verified: true, is_active: true, host_id: tenant.host_id, tenant: tenant._id, ...fields });
 		return tenant;
 	}
 	const pro = await workspace('pro-trial');
@@ -287,21 +287,24 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 	await create('free', { plan: 'free', limit_ai_workflows_per_day: 100 });
 	await create('default-zero', { limit_users: 0 });
 	await create('default-five', { limit_users: 5 });
-	const editedOldFree = await create('edited-old-five', { limit_users: 5 });
-	await updateAdminAccount(editedOldFree._id, { limit_projects: 2 }, { getAccount: async () => ({}) });
-	assert.equal((await Tenant.findById(editedOldFree._id).lean()).limit_users, 1);
-	const editedCustom = await create('edited-custom-five', { limit_users: 5, limit_projects: 2 });
-	await updateAdminAccount(editedCustom._id, { limit_projects: 1, limit_users: 5 }, { getAccount: async () => ({}) });
-	assert.equal((await Tenant.findById(editedCustom._id).lean()).user_limit_override, true);
 	await create('explicit-five', { limit_users: 5, user_limit_override: true });
 	await create('snapshot-five', { limit_users: 5, billing_free_limits: { limit_users: 5 } });
 	await create('snapshot-one', { limit_users: 1, billing_free_limits: { limit_users: 1 } });
 	await runTransaction(session => requireResourceQuota('snapshot-five', 'users', session));
 	await create('custom-five', { limit_users: 5, limit_projects: 2 });
 	await create('explicit-zero', { limit_users: 0, user_limit_override: true });
+	await migrateFreeUserLimit();
+	assert.equal((await Tenant.findOne({ host_id: 'default-five' }).lean()).limit_users, 0);
 	assert.equal((await change('default-five', 'pro')).limit_users, 3);
 	assert.equal((await change('default-five', 'free')).limit_users, 1);
+	const editedOldFree = await create('edited-old-default', { limit_users: 0 });
+	await updateAdminAccount(editedOldFree._id, { limit_projects: 2 }, { getAccount: async () => ({}) });
+	await assert.rejects(runTransaction(session => requireResourceQuota(editedOldFree.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT' });
+	await create('late-custom-five', { limit_users: 5 });
+	await create('legacy-custom-one', { limit_users: 1 });
 	await migrateFreeUserLimit();
+	await runTransaction(session => requireResourceQuota('late-custom-five', 'users', session));
+	await assert.rejects(runTransaction(session => requireResourceQuota('legacy-custom-one', 'users', session)), { code: 'ACCOUNT_LIMIT' });
 	await migrateUnlimitedPlan();
 	for (const host_id of ['unlimited', 'old-free', 'custom']) {
 		const migrated = await Tenant.findOne({ host_id }).lean();
@@ -311,7 +314,7 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 	assert.deepEqual(resolveStoredTenantLimits(await change('legacy-zero', 'free')), { limit_projects: 0, limit_users: 1, limit_ai_workflows_per_day: 0 });
 	assert.equal((await change('default-zero', 'pro')).limit_users, 3);
 	assert.equal((await change('default-zero', 'free')).limit_users, 1);
-	for (const [host, limit] of [['explicit-five', 5], ['snapshot-five', 5], ['snapshot-one', 1], ['custom-five', 5], ['explicit-zero', 0]]) {
+	for (const [host, limit] of [['explicit-five', 5], ['snapshot-five', 5], ['snapshot-one', 1], ['legacy-custom-one', 1], ['custom-five', 5], ['late-custom-five', 5], ['explicit-zero', 0]]) {
 		assert.equal((await change(host, 'team')).limit_users, limit);
 		assert.equal((await change(host, 'free')).limit_users, limit);
 	}

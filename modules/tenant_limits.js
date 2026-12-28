@@ -46,19 +46,18 @@ export function resolveStoredTenantLimits(tenant = {}, isHosted = config.isHoste
 	const plan = tenant.plan || 'free';
 	const defaults = resolvePlanTenantLimits(plan, isHosted);
 	const limits = normalizeTenantLimits(tenant, defaults);
-	// Zero was the default. Five predates it and only counts as a default with the full old tuple.
-	if (isHosted && plan === 'free' && !tenant.user_limit_override && (
-		limits.limit_users === 0 || (
-			tenant.billing_free_limits?.limit_users !== 5 &&
-			Object.entries(LEGACY_FIVE_MEMBER_FREE_LIMITS).every(([field, value]) => tenant[field] === value)
-		)
-	)) limits.limit_users = defaults.limit_users;
+	// The one-time five-member migration already handled the older tuple.
+	if (isHosted && plan === 'free' && !tenant.user_limit_override && limits.limit_users === 0) limits.limit_users = defaults.limit_users;
 	return limits;
 }
 
 export function hasLegacyMemberLimitOverride(tenant) {
 	const saved = tenant.billing_free_limits?.limit_users;
-	return tenant.user_limit_override == null && saved > 0 && saved === tenant.limit_users;
+	// Before the one-member default, a stored one on Free was a custom value.
+	return tenant.user_limit_override == null && (
+		((tenant.plan || 'free') === 'free' && tenant.limit_users === 1)
+		|| (saved > 0 && saved === tenant.limit_users)
+	);
 }
 
 // A custom value can equal the next plan's default. Record its origin before changing plans.
@@ -74,15 +73,15 @@ export function planTransitionUpdate(plan, { fromUnlimited = false } = {}) {
 		const priorDefault = fromUnlimited ? 0 : { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
 		const current = { $ifNull: ['$' + field, priorDefault] };
 		// Old Free snapshots can confirm an override, but must never restore an obsolete value.
-		const oldFreeMembers = config.isHosted && field === 'limit_users';
+		const oldFreeMembers = field === 'limit_users';
 		const snapshotDefault = oldFreeMembers ? 0 : free[field];
 		const saved = { $ifNull: ['$billing_free_limits.' + field, snapshotDefault] };
-		const legacyOverride = { $and: [{ $ne: [saved, snapshotDefault] }, { $eq: [saved, current] }] };
+		let legacyOverride = { $and: [{ $ne: [saved, snapshotDefault] }, { $eq: [saved, current] }] };
 		let custom = { $ne: [current, priorDefault] };
 		if (oldFreeMembers && !fromUnlimited) {
-			const oldTuple = Object.entries(LEGACY_FIVE_MEMBER_FREE_LIMITS).map(([key, value]) => ({ $eq: ['$' + key, value] }));
-			const oldDefault = { $and: [wasFree, { $or: [{ $eq: [current, 0] }, { $and: [{ $ne: [saved, 5] }, ...oldTuple] }] }] };
+			const oldDefault = { $and: [wasFree, { $in: [current, [0, config.planLimits.free.users]] }] };
 			custom = { $and: [custom, { $not: [oldDefault] }] };
+			legacyOverride = { $or: [legacyOverride, { $and: [wasFree, { $eq: ['$' + field, 1] }] }] };
 		}
 		changes[flag] = { $or: [custom, { $ifNull: ['$' + flag, legacyOverride] }] };
 		changes[field] = { $cond: [changes[flag], current, next[field]] };

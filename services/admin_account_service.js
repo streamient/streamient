@@ -8,7 +8,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Tenant } from '../modules/tenancy.js';
-import { LEGACY_FIVE_MEMBER_FREE_LIMITS, TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 export class AdminAccountError extends Error {
 	constructor(message, status = 400, code = 'ADMIN_ACCOUNT_INVALID') {
@@ -61,7 +61,7 @@ function sortMembers(a, b) {
 	return (a.user?.name || '').localeCompare(b.user?.name || '');
 }
 
-export function formatAdminAccount(tenant, counts = {}) {
+export function formatAdminAccount(tenant, counts = {}, isHosted) {
 	return {
 		_id: tenant._id?.toString() || '',
 		host_id: tenant.host_id || '',
@@ -69,7 +69,7 @@ export function formatAdminAccount(tenant, counts = {}) {
 		deletion: tenant.deletion?.requested_at ? { requested_at: tenant.deletion.requested_at, stage: tenant.deletion.stage, error: tenant.deletion.error || '', job_id: tenant.deletion.job_id } : null,
 		is_active: tenant.is_active !== false,
 		plan: tenant.plan || 'free',
-		...resolveStoredTenantLimits(tenant),
+		...resolveStoredTenantLimits(tenant, isHosted),
 		owner: formatUser(tenant.owner),
 		memberCount: counts.memberCount ?? 0,
 		projectCount: counts.projectCount ?? 0,
@@ -89,7 +89,7 @@ async function countAccountItems(hostId) {
 	return counts.reduce((sum, count) => sum + count, 0);
 }
 
-export async function listAdminAccounts({ status = 'active', page = 1, limit = 50 } = {}) {
+export async function listAdminAccounts({ status = 'active', page = 1, limit = 50, isHosted } = {}) {
 	const normalizedPage = Math.max(1, Number.parseInt(page, 10) || 1);
 	const normalizedStatus = status === 'inactive' ? 'inactive' : 'active';
 	const filter = normalizedStatus === 'inactive' ? { is_active: false } : { is_active: { $ne: false } };
@@ -111,7 +111,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 			countAccountItems(tenant.host_id),
 			TenantMember.countDocuments({ tenant: tenant._id }),
 		]);
-		const account = formatAdminAccount(tenant, { projectCount, itemCount, memberCount });
+		const account = formatAdminAccount(tenant, { projectCount, itemCount, memberCount }, isHosted);
 		account.limit_ai_workflows_per_day = await workspaceAiDailyLimit(tenant, null, defaults);
 		return account;
 	}));
@@ -125,7 +125,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 	};
 }
 
-export async function getAdminAccount(tenantId) {
+export async function getAdminAccount(tenantId, isHosted) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId)
 		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
@@ -154,13 +154,14 @@ export async function getAdminAccount(tenantId) {
 	}
 
 	return {
-		...formatAdminAccount(tenant, { projectCount, itemCount, memberCount: members.length }),
+		...formatAdminAccount(tenant, { projectCount, itemCount, memberCount: members.length }, isHosted),
 		limit_ai_workflows_per_day: await workspaceAiDailyLimit(tenant),
 		members: members.sort(sortMembers),
 	};
 }
 
 export async function updateAdminAccount(tenantId, input = {}, options = {}) {
+	const isHosted = options.isHosted ?? config.isHosted;
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId).select('owner deletion plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits').lean();
 	if (!tenant) return null;
@@ -190,20 +191,20 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 
 	const plan = tenantUpdate.plan || tenant.plan || 'free';
 	const update = { ...tenantUpdate };
-	const defaults = resolvePlanTenantLimits(plan);
-	const previous = resolvePlanTenantLimits(tenant.plan);
-	const stored = resolveStoredTenantLimits(tenant);
+	const defaults = resolvePlanTenantLimits(plan, isHosted);
+	const previous = resolvePlanTenantLimits(tenant.plan, isHosted);
+	const stored = resolveStoredTenantLimits(tenant, isHosted);
 	const planChanged = plan !== (tenant.plan || 'free');
 	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
 		// A full account update can repeat a custom limit that matches the plan default.
 		const unchanged = update[field] === undefined || (tenant[field] !== undefined && update[field] === stored[field]);
 		if (unchanged && tenant[flag]) continue;
-		const legacyMemberOverride = config.isHosted && field === 'limit_users' && hasLegacyMemberLimitOverride(tenant);
+		const legacyMemberOverride = isHosted && field === 'limit_users' && hasLegacyMemberLimitOverride(tenant);
 		if (planChanged && unchanged && tenant[field] !== undefined && (stored[field] !== previous[field] || legacyMemberOverride)) {
 			update[flag] = true;
 			continue;
 		}
-		if (config.isHosted && planChanged && unchanged && tenant[field] !== undefined && field !== 'limit_ai_workflows_per_day') {
+		if (isHosted && planChanged && unchanged) {
 			tenantUpdate[field] = update[field] = defaults[field];
 			update[flag] = false;
 			continue;
@@ -212,11 +213,6 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		if (field === 'limit_ai_workflows_per_day') Object.assign(update, await aiLimitFields(plan, update[field]));
 		else update[flag] = update[field] !== defaults[field];
 		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
-	}
-	// Keep the member limit stable when an admin edits another field of the old Free tuple.
-	if (config.isHosted && plan === 'free' && !planChanged && tenant.limit_users === LEGACY_FIVE_MEMBER_FREE_LIMITS.limit_users && (update.limit_users ?? stored.limit_users) === stored.limit_users && (update.limit_projects !== undefined || update.limit_ai_workflows_per_day !== undefined)) {
-		tenantUpdate.limit_users = update.limit_users = stored.limit_users;
-		update.user_limit_override = stored.limit_users !== defaults.limit_users;
 	}
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {
@@ -246,7 +242,10 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	}
 
 	const loadAccount = options.getAccount || getAdminAccount;
-	const account = await loadAccount(tenantId);
+	const account = await loadAccount(tenantId, isHosted);
 	if (!account) return null;
+	if (update.ai_limit_override === false && isPaidPlan(plan)) {
+		tenantUpdate.limit_ai_workflows_per_day = (await paidAiLimits())[plan];
+	}
 	return { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner };
 }

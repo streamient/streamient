@@ -7,24 +7,39 @@ import pug from 'pug';
 import swaggerSpec from '../swagger.js';
 
 describe('backend admin settings UI', () => {
-	it('keeps a workspace override when saving unrelated account edits', async () => {
+	it('refreshes plan defaults from the save response and omits unchanged AI overrides', async () => {
 		const source = fs.readFileSync(new URL('../public/js/admin_accounts.js', import.meta.url), 'utf8');
 		const saved = [];
 		let submit;
 		const fields = {
 			'edit-account-form': { addEventListener: (_, fn) => { submit = fn; }, querySelector: () => ({}) },
-			plan: { value: 'pro' },
-			'limit-ai-workflows': { valueAsNumber: 100 },
+			plan: { value: 'free' },
+			name: { value: 'Workspace' },
+			'limit-projects': { value: 1, get valueAsNumber() { return Number(this.value); } },
+			'limit-users': { value: 1, get valueAsNumber() { return Number(this.value); } },
+			'limit-ai-workflows': { value: 25, get valueAsNumber() { return Number(this.value); } },
 		};
 		const document = { getElementById: id => fields[id] || { value: 'name', dataset: {}, addEventListener() {} }, querySelectorAll: () => [] };
-		const fetch = async (_, options) => { saved.push(JSON.parse(options.body)); return { ok: true, json: async () => ({}) }; };
+		let account = { plan: 'team', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 315 };
+		const fetch = async (_, options) => {
+			const input = JSON.parse(options.body);
+			saved.push(input);
+			if (input.limit_ai_workflows_per_day !== undefined) account = { ...account, limit_ai_workflows_per_day: input.limit_ai_workflows_per_day };
+			return { ok: true, json: async () => ({ account }) };
+		};
 		const fragment = source.slice(source.indexOf('const editForm ='), source.indexOf('async function deleteAccount'));
 		vm.runInNewContext(fragment, { document, fetch, parseResponse: res => res.json(), showToast() {} });
-		for (const limit of [100, 80, 80]) {
-			fields['limit-ai-workflows'].valueAsNumber = limit;
-			await submit({ preventDefault() {} });
-		}
-		assert.deepEqual(saved.map(row => row.limit_ai_workflows_per_day), [undefined, 80, undefined]);
+		const save = () => submit({ preventDefault() {} });
+		fields.plan.value = 'team';
+		await save();
+		assert.equal(fields['limit-ai-workflows'].value, 315);
+		fields.name.value = 'Renamed';
+		await save();
+		assert.deepEqual([saved[1].name, saved[1].plan, saved[1].limit_projects, saved[1].limit_users], ['Renamed', 'team', 0, 0]);
+		fields['limit-ai-workflows'].value = 80;
+		await save();
+		await save();
+		assert.deepEqual(saved.map(row => row.limit_ai_workflows_per_day), [undefined, undefined, 80, undefined]);
 	});
 
 	it('renders Settings navigation and configured AI defaults', () => {

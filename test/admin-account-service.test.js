@@ -18,6 +18,7 @@ import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import {
 	AdminAccountError,
+	formatAdminAccount,
 	getAdminAccount,
 	listAdminAccounts,
 	updateAdminAccount,
@@ -141,7 +142,7 @@ describe('admin tenant accounts', () => {
 		assert.equal(account.members[0].user.email, 'alice@example.com');
 	});
 
-	it('allows lower limits and does not rewrite them on plan change', async () => {
+	it('allows lower self-hosted limits on plan changes', async () => {
 		const tenantId = new mongoose.Types.ObjectId();
 		const updates = [];
 		Tenant.findById = () => queryResult({ owner: new mongoose.Types.ObjectId() });
@@ -152,6 +153,7 @@ describe('admin tenant accounts', () => {
 			plan: 'pro',
 			limit_projects: 1,
 		}, {
+			isHosted: false,
 			transaction: async (callback) => callback('session-1'),
 			getAccount: async () => ({ _id: tenantId.toString() }),
 		});
@@ -174,6 +176,28 @@ describe('admin tenant accounts', () => {
 		assert.deepEqual(result, { plan: 'pro', ...limits, owner: undefined });
 		await save({ name: 'Renamed' });
 		assert.equal(await workspaceAiDailyLimit(tenant, null, { pro: 130 }), 100);
+	});
+
+	it('uses hosted request defaults while preserving explicit zero and legacy overrides', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		const tenant = { plan: 'free', limit_projects: 1, limit_users: 0, limit_ai_workflows_per_day: 25 };
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(SystemSetting, 'findOne', async () => ({ value: { team: 315 } }));
+		t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		const save = (fields) => updateAdminAccount(tenantId, fields, { isHosted: true, getAccount: async (_, hosted) => formatAdminAccount(tenant, {}, hosted) });
+		assert.equal(formatAdminAccount(tenant, {}, true).limit_users, 1);
+		let account = await save({ limit_users: 0 });
+		assert.equal(tenant.user_limit_override, true);
+		assert.equal(account.limit_users, 0);
+		account = await save({ plan: 'team' });
+		assert.deepEqual([account.limit_projects, account.limit_users, account.limit_ai_workflows_per_day], [0, 0, 315]);
+		await save({ plan: 'free' });
+		assert.equal(tenant.user_limit_override, true);
+		assert.equal(tenant.limit_users, 0);
+		Object.assign(tenant, { limit_users: 1, user_limit_override: undefined });
+		account = await save({ plan: 'team' });
+		assert.equal(account.limit_users, 1);
+		assert.equal(tenant.user_limit_override, true);
 	});
 
 	it('clears saved limits on reset without dropping unchanged overrides', async (t) => {
