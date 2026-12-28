@@ -441,14 +441,17 @@ function buildSubscriptionEventFilter(subscriptionId, eventCreated, terminal, cu
 }
 
 /**
- * Apply a customer.subscription.updated event only when it is newer than the
+ * Apply a subscription or invoice update only when it is newer than the
  * last event recorded for that subscription. Returns the updated user, or null
  * when the event is stale and was ignored.
  */
 export async function applySubscriptionUpdatedEvent(subscription, eventCreated, options = {}) {
 	const userModel = options.userModel || User;
+	const filter = buildSubscriptionEventFilter(subscription.id, eventCreated, false, stripeId(subscription.customer));
+	// A delayed invoice failure must never restore access after cancellation.
+	if (options.paymentFailed) filter.subscription_status = { $in: entitledStatuses };
 	return userModel.findOneAndUpdate(
-		buildSubscriptionEventFilter(subscription.id, eventCreated, false, stripeId(subscription.customer)),
+		filter,
 		{ $set: { ...buildSubscriptionUserUpdate(subscription), stripe_subscription_event_at: eventCreated } },
 		{ returnDocument: 'after', ...(options.session ? { session: options.session } : {}) },
 	).select('+stripe_free_subscription_id');
@@ -478,25 +481,6 @@ export async function applySubscriptionDeletedEvent(subscription, eventCreated, 
 }
 
 /**
- * Mark a subscription past_due only when the invoice's subscription is still the
- * user's current, entitled subscription and the payment_failed event is newer
- * than the last applied subscription event. Repeated failures advance the
- * timestamp even when already past_due. A delayed payment_failed for a
- * canceled subscription must never restore entitled (past_due) state.
- */
-export async function applyInvoicePaymentFailed(subscriptionId, eventCreated, options = {}) {
-	const userModel = options.userModel || User;
-	return userModel.findOneAndUpdate(
-		{
-			...buildSubscriptionEventFilter(subscriptionId, eventCreated, false, options.customerId),
-			subscription_status: { $in: entitledStatuses },
-		},
-		{ $set: { subscription_status: 'past_due', stripe_subscription_event_at: eventCreated } },
-		{ returnDocument: 'after' },
-	);
-}
-
-/**
  * Write the tenant's plan for a subscription publication. Kept as the shared
  * publication root so the User/Tenant pair stays one atomic unit for both the
  * webhook event path and the Checkout apply path.
@@ -507,19 +491,20 @@ async function publishTenantPlan(hostId, plan, { owner, tenantModel = Tenant, se
 }
 
 /**
- * Apply a subscription.updated/deleted event to the owner's user and the
+ * Apply a subscription or invoice event to the owner's user and the
  * tenant's plan in one atomic unit. Callers pass a transaction `session` so the
  * conditional User write and the Tenant plan write cannot interleave with a
  * concurrent newer event; external Stripe calls run outside the transaction.
  */
-export async function applySubscriptionPlanEvent(subscription, eventCreated, { terminal = false, userModel = User, tenantModel = Tenant, session } = {}) {
+export async function applySubscriptionPlanEvent(subscription, eventCreated, { terminal = false, paymentFailed = false, userModel = User, tenantModel = Tenant, session } = {}) {
 	// The portal can move the same Stripe subscription onto the $0 price.
 	if (!subscription?.id || !subscriptionStatuses.includes(subscription.status) || (terminal && !terminalStatuses.includes(subscription.status))) return null;
 	const tracking = !terminal && isDeletionTrackingSubscription(subscription);
+	if (paymentFailed && (subscription.status !== 'past_due' || tracking)) return null;
 	if (!terminal && !tracking && !paidSubscriptionPlan(subscription.items)) return null;
 	const user = terminal || tracking
 		? await applySubscriptionDeletedEvent(subscription, eventCreated, { userModel, session, tracking })
-		: await applySubscriptionUpdatedEvent(subscription, eventCreated, { userModel, session });
+		: await applySubscriptionUpdatedEvent(subscription, eventCreated, { userModel, session, paymentFailed });
 	if (user?.host_id) {
 		const plan = terminal || tracking ? 'free' : resolvePlanFromSubscription(subscription);
 		if (plan !== 'free' && user.stripe_free_subscription_id === subscription.id) {
@@ -670,12 +655,9 @@ export async function handleWebhook(rawBody, sig) {
 		const subscription = invoice ? await stripe.subscriptions.retrieve(subscriptionId) : object;
 		if (subscription.id !== subscriptionId || stripeId(subscription.customer) !== customerId || !matchesOwner(subscription.metadata, user)) return;
 		if (event.type === 'invoice.paid' && !['active', 'trialing'].includes(subscription.status)) return;
-		if (event.type === 'invoice.payment_failed') {
-			if (subscription.status !== 'past_due' || !paidSubscriptionPlan(subscription.items)) return;
-			return await applyInvoicePaymentFailed(subscriptionId, event.created, { customerId });
-		}
+		const paymentFailed = event.type === 'invoice.payment_failed';
 		const terminal = event.type === 'customer.subscription.deleted';
-		const applied = await runSubscriptionEventTransaction((session) => applySubscriptionPlanEvent(subscription, event.created, { terminal, session }));
+		const applied = await runSubscriptionEventTransaction((session) => applySubscriptionPlanEvent(subscription, event.created, { terminal, paymentFailed, session }));
 		if (terminal && applied?.host_id) await ensureFreeSubscriptionForAccountHolder(applied, null, { stripe });
 	} finally { await release(); }
 }

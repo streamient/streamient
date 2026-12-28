@@ -4,7 +4,7 @@ import { getRateLimitStore } from '../modules/cache.js';
 import { Tenant } from '../modules/tenancy.js';
 import { reserveAiWorkflow } from '../services/ai_usage_service.js';
 import { runAiWorkflow, tenantHasByoKey } from '../services/byo_ai_service.js';
-import { workspaceAiDailyLimit, isPaidPlan } from '../services/subscription_access_service.js';
+import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
 import { createLogger } from '../modules/logger.js';
 import { hasStreamientDemoSessionEntry } from '../services/streamient_demo_service.js';
 import { isPublicAddress } from '../modules/public_url.js';
@@ -293,12 +293,11 @@ export function createAiDailyLimiter() {
 		const tenant = await Tenant.findOne({ host_id }).select('plan limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
 		if (!tenant) return response.status(404).json({ error: 'Workspace not found' });
 		const byok = tenantHasByoKey(tenant);
-		const exempt = byok && isPaidPlan(tenant.plan);
-		const limit = exempt ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
+		const limit = byok ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
 		const now = new Date();
 		let used;
 		try {
-			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok, exempt);
+			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok);
 		} catch (error) {
 			log.warn({ host_id, code: error.code }, 'Could not reserve AI workflow');
 			if (limit) return response.status(503).json({ error: 'Could not check daily AI limit. Try again later.' });

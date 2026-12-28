@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import express from 'express';
 import { MemoryStore } from 'express-rate-limit';
 
+import { AiUsage } from '../model/ai_usage.js';
+import { Tenant } from '../modules/tenancy.js';
 import { getCache } from '../modules/cache.js';
 import { ApiClient } from '../apps/mcp/lib/api-client.js';
 import * as ApiRateLimit from '../middleware/rate_limit.js';
@@ -214,6 +216,30 @@ describe('API rate-limit helpers', () => {
 		} finally {
 			await closeServer(server);
 		}
+	});
+
+	it('still enforces short-term abuse limits on Free BYOK and records only accepted workflows', async (t) => {
+		useFixedRateWindow(t);
+		setEnv({ ...API_RATE_LIMIT_ENV, API_RATE_LIMIT_EXPENSIVE_PER_MINUTE: '2' });
+		const tenant = { plan: 'free', limit_ai_workflows_per_day: 1, settings: { byo_ai: { global: { openai_api_key: 'encrypted' } } } };
+		t.mock.method(Tenant, 'findOne', () => ({ select: () => ({ lean: async () => tenant }) }));
+		const writes = t.mock.method(AiUsage.collection, 'findOneAndUpdate', async () => ({ counted_workflows: 1 }));
+		const app = express();
+		app.post('/api/v1/chat', (req, res, next) => {
+			req.isHosted = true;
+			req.host_id = 'free';
+			req.userId = 'free-byok';
+			next();
+		}, ...ApiRateLimit.createApiLimiters(), ApiRateLimit.createAiDailyLimiter(), (_req, res) => res.sendStatus(200));
+		const server = await listen(app);
+		t.after(() => closeServer(server));
+		const send = () => fetch(`http://127.0.0.1:${server.address().port}/api/v1/chat`, { method: 'POST' });
+		assert.equal((await send()).status, 200);
+		assert.equal((await send()).status, 200);
+		const rejected = await send();
+		assert.equal(rejected.status, 429);
+		assert.match((await rejected.json()).error, /Rate limit exceeded/);
+		assert.equal(writes.mock.callCount(), 2);
 	});
 
 	it('limits auth attempts per IP and account email', async () => {

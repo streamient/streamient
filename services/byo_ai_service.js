@@ -230,7 +230,7 @@ export function runAiWorkflow(hostId, tenant, billingUser, next) {
  *  - mode 'env'     — self-hosted install or no hostId: deployment env keys and
  *                     the global model config apply; plan is null.
  *  - mode 'byok'    — hosted tenant with at least one stored key: the tenant's
- *                     own (decrypted) keys are used, Free workspace limits still apply,
+ *                     own keys are used without a daily workflow cap,
  *                     deployment-global model config applies.
  *  - mode 'managed' — hosted tenant on our platform keys: env keys plus the
  *                     plan's managed model matrix (config.llm.planModels);

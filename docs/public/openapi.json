@@ -2068,7 +2068,7 @@
     },
     "responses": {
       "AiDailyLimit": {
-        "description": "The workspace reached its daily AI workflow allowance. Workflows using your own API key count on Free. They are exempt on Pro and Team. A limit of zero means unlimited.",
+        "description": "The workspace reached its daily allowance for built-in AI. Workflows using your own API key have no daily cap on any plan. Short-term rate limits still apply. A limit of zero means unlimited.",
         "content": {
           "application/json": {
             "schema": {
@@ -11688,7 +11688,7 @@
             "description": "Insufficient ai:chat scope"
           },
           "429": {
-            "description": "AI daily limit reached"
+            "description": "Daily allowance for built-in AI or short-term rate limit reached"
           }
         }
       }

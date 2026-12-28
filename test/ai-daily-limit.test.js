@@ -90,13 +90,25 @@ describe('stored daily AI limit', () => {
 		await assertCapped();
 	});
 
-	it('counts Free BYOK and Free trial BYOK against the workspace cap', async () => {
-		tenant.settings.byo_ai.global.gemini_api_key = 'encrypted-value';
-		await assertCapped();
-		await assertCapped((req, hostId) => {
-			hostedAccount(req, hostId);
-			req.billingUser = { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 86_400_000) };
-		});
+	it('keeps Free and trial BYOK outside the daily counter and resumes managed usage when the key is cleared', async (t) => {
+		for (const status of [null, 'trialing']) {
+			const server = createServer(req => {
+				hostedAccount(req, 'host-' + status);
+				req.billingUser = { subscription_status: status };
+			});
+			t.after(() => closeServer(server));
+			assert.equal((await post(server)).status, 200);
+			tenant.settings.byo_ai.global.gemini_api_key = 'encrypted-value';
+			for (let i = 0; i < 5; i++) {
+				const response = await post(server);
+				assert.equal(response.status, 200);
+				assert.equal(response.headers.has('RateLimit-Policy'), false);
+			}
+			tenant.settings.byo_ai.global.gemini_api_key = '';
+			assert.equal((await post(server)).status, 200);
+			assert.equal((await post(server)).status, 200);
+			assert.equal((await post(server)).status, 429);
+		}
 	});
 
 	it('uses configured managed plan defaults and gives a Free trial the Team quota', async (t) => {
@@ -110,22 +122,20 @@ describe('stored daily AI limit', () => {
 			await assertCapped();
 		}
 		tenant.plan = 'free';
-		tenant.settings.byo_ai.global.openai_api_key = 'encrypted-value';
 		await assertCapped((req, hostId) => {
 			hostedAccount(req, hostId);
 			req.billingUser = { subscription_status: 'trialing' };
 		});
 	});
 
-	it('pools concurrent requests across routers and exempts only paid BYOK workflows', async () => {
+	it('pools concurrent requests across routers and allows BYOK on every plan after exhausting the daily allowance', async () => {
 		const web = createServer((req) => hostedAccount(req));
 		const mobile = createServer((req) => hostedAccount(req));
 		try {
 			const responses = await Promise.all([post(web), post(mobile), post(web), post(mobile)]);
 			assert.deepEqual(responses.map((r) => r.status).sort(), [200, 200, 200, 429]);
 			tenant.settings.byo_ai.global.openai_api_key = 'encrypted-value';
-			assert.equal((await post(web)).status, 429);
-			for (const plan of ['pro', 'team']) {
+			for (const plan of ['free', 'pro', 'team']) {
 				tenant.plan = plan;
 				assert.equal((await post(mobile)).status, 200);
 			}
@@ -136,12 +146,11 @@ describe('stored daily AI limit', () => {
 		}
 	});
 
-	it('rejects a capped request if the reservation fails and still permits paid BYOK', async (t) => {
+	it('rejects a capped request if the reservation fails and still permits Free BYOK', async (t) => {
 		t.mock.method(AiUsage, 'findOneAndUpdate', () => { throw new Error('offline'); });
 		const server = createServer((req) => hostedAccount(req));
 		try {
 			assert.equal((await post(server)).status, 503);
-			tenant.plan = 'pro';
 			tenant.settings.byo_ai.global.openai_api_key = 'encrypted-value';
 			assert.equal((await post(server)).status, 200);
 		} finally {

@@ -122,7 +122,7 @@ Members can still create and manage projects, notes, memories, URLs, and MCP/API
 
 ## AI provider keys
 
-Streamient Cloud uses managed AI until you save a provider key in **Settings > AI**. If you save only an OpenAI key, Streamient uses OpenAI for all AI requests. The same applies to Gemini. Your provider bills that usage. On Free, those workflows count toward your workspace's daily allowance. See [Daily AI limits](/cloud/billing#daily-ai-limits).
+Streamient Cloud uses managed AI until you save a provider key in **Settings > AI**. If you save only an OpenAI key, Streamient uses OpenAI for all AI requests. The same applies to Gemini. Your provider bills you directly. Workflows that use your key have no daily cap on any plan, including Free. Short-term rate limits still apply. See [Daily AI limits](/cloud/billing#daily-ai-limits).
 
 Clear your last custom key to return to managed AI.
 

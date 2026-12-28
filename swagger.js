@@ -572,7 +572,7 @@ const swaggerSpec = {
         },
         responses: {
             AiDailyLimit: {
-                description: 'The workspace reached its daily AI workflow allowance. Workflows using your own API key count on Free. They are exempt on Pro and Team. A limit of zero means unlimited.',
+                description: 'The workspace reached its daily allowance for built-in AI. Workflows using your own API key have no daily cap on any plan. Short-term rate limits still apply. A limit of zero means unlimited.',
                 content: {
                     'application/json': {
                         schema: {
@@ -3053,7 +3053,7 @@ Object.assign(swaggerSpec.paths, {
 		post: { tags: ['Mobile imports'], summary: 'Verify the complete upload and queue extraction', security: mobileWriteSecurity, parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { ...mobileErrorResponses, 202: { description: 'Extraction queued' }, 409: { description: 'Upload incomplete or invalid state' } } },
 	},
 	'/mobile/chat/stream': {
-		post: { tags: ['Mobile AI'], summary: 'Stream a grounded AI answer as SSE', security: [{ MobileOAuth: ['ai:chat'] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, conversation_id: { type: 'string' }, project_id: { type: 'string' }, all_projects: { type: 'boolean' } } } } } }, responses: { 200: { description: 'SSE token, done, and error events', content: { 'text/event-stream': { schema: { type: 'string' } } } }, 403: { description: 'Insufficient ai:chat scope' }, 429: { description: 'AI daily limit reached' } } },
+		post: { tags: ['Mobile AI'], summary: 'Stream a grounded AI answer as SSE', security: [{ MobileOAuth: ['ai:chat'] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, conversation_id: { type: 'string' }, project_id: { type: 'string' }, all_projects: { type: 'boolean' } } } } } }, responses: { 200: { description: 'SSE token, done, and error events', content: { 'text/event-stream': { schema: { type: 'string' } } } }, 403: { description: 'Insufficient ai:chat scope' }, 429: { description: 'Daily allowance for built-in AI or short-term rate limit reached' } } },
 	},
 	'/mobile/chat/conversations': {
 		get: { tags: ['Mobile AI'], summary: 'List the signed-in user’s AI conversation history', security: [{ MobileOAuth: ['ai:chat'] }], parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50 } }], responses: { ...mobileErrorResponses, 200: { description: 'Newest conversations first' } } },

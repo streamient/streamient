@@ -14,7 +14,7 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 | Projects | 1 | 10 | Unlimited |
 | Members, including the owner | Unlimited | 3 | Unlimited |
 | MCP, plugins, decisions, checkpoints | Included | Included | Included |
-| AI workflows per day | 25 | 100 | 300 |
+| Built-in AI workflows per day | 25 | 100 | 300 |
 | Two-way Git and Obsidian sync, scoped access tokens | No | Yes | Yes |
 | Memory Health (planned) | Basic | Full | Full |
 | White-labeling | No | No | Yes |
@@ -23,9 +23,9 @@ Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
 
 ## Daily AI limits
 
-The daily allowance is shared across everyone in your workspace. On Free, workflows that use your own API key count toward the allowance. On Pro and Team, those workflows are exempt from the daily limit. Short-term request rate limits and your provider's own limits still apply.
+Everyone in your workspace shares the daily allowance for Streamient’s built-in AI. The allowance resets at midnight UTC. Team trials use the Team allowance. The API returns `AI_DAILY_LIMIT` when you reach the cap.
 
-The allowance resets at midnight UTC. Team trials use the Team allowance. During the trial, workflows that use your own key still count. The API returns `AI_DAILY_LIMIT` when you reach the cap.
+**Use your own API key for unlimited workflows on every plan, including Free.** Add an OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys). You can use it even after you reach the daily limit. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
 
 ### Administration
 

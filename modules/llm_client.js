@@ -297,6 +297,7 @@ async function* readStream(body, usage) {
 	const decoder = new TextDecoder();
 	let buffer = '';
 	let finished = false;
+	let incomplete = false;
 	let visible = false;
 
 	for await (const chunk of body) {
@@ -307,7 +308,7 @@ async function* readStream(body, usage) {
 			if (!line.startsWith('data:')) continue;
 			const payload = line.slice(5).trim();
 			if (payload === '[DONE]') {
-				if (!visible) throw new Error('AI response stopped before completion');
+				if (incomplete || !visible) throw new Error('AI response stopped before completion');
 				return;
 			}
 			if (!payload) continue;
@@ -319,7 +320,9 @@ async function* readStream(body, usage) {
 			const candidate = json.candidates?.[0];
 			const choice = json.choices?.[0];
 			const reason = candidate?.finishReason || choice?.finish_reason;
-			if (reason && reason.toLowerCase() !== 'stop') throw new Error('AI response stopped before completion');
+			// OpenAI sends its final usage after the finish reason, even for truncated answers.
+			if (reason && reason.toLowerCase() !== 'stop') incomplete = true;
+			if (incomplete) continue;
 			if (reason) finished = true;
 			const text = choice?.delta?.content || geminiText(candidate);
 			if (text.trim()) visible = true;
@@ -327,7 +330,7 @@ async function* readStream(body, usage) {
 		}
 	}
 	// Gemini closes after a finishReason. Compatible providers may send [DONE].
-	if (!finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
+	if (incomplete || !finished || !visible || buffer.trim()) throw new Error('AI response stopped before completion');
 }
 
 /**

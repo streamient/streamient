@@ -3,6 +3,8 @@ import { afterEach, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import config from '../config.js';
 import { getStripe } from '../modules/stripe.js';
+import mongoose from '../model/mongoose.js';
+import { Tenant } from '../modules/tenancy.js';
 import { User } from '../model/user.js';
 import { handleWebhook } from '../services/billing_service.js';
 import { mockTenantWork } from './helpers/tenant-work.js';
@@ -19,11 +21,22 @@ test('invoice failures use legacy and current subscription references, including
 		mock.method(User, 'findOne', () => ({ select: () => ({ lean: async () => ({ host_id: 'host' }) }) }));
 		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'past_due', items: items() };
 		mock.method(stripe.subscriptions, 'retrieve', async () => subscription);
-		const apply = mock.method(User, 'findOneAndUpdate', async () => null);
+		const session = { withTransaction: fn => fn(), endSession: async () => {} };
+		mock.method(mongoose.connection, 'startSession', async () => session);
+		const apply = mock.method(User, 'findOneAndUpdate', () => ({ select: async () => ({ _id: 'owner', host_id: 'host' }) }));
+		const publish = mock.method(Tenant, 'updateOne', async () => ({ matchedCount: 1 }));
 		for (const reference of [{ subscription: 'sub_1' }, { parent: { subscription_details: { subscription: 'sub_1' } } }, { parent: { subscription_details: { subscription: { id: 'sub_1' } } } }]) {
 			object = { object: 'invoice', customer: 'cus_1', ...reference };
 			await handleWebhook('', 'signature');
-			assert.equal(apply.mock.calls.at(-1).arguments[0].stripe_subscription_id, 'sub_1');
+			const [filter, update, options] = apply.mock.calls.at(-1).arguments;
+			assert.equal(filter.stripe_subscription_id, 'sub_1');
+			assert.equal(filter.stripe_customer_id, 'cus_1');
+			assert.deepEqual(filter.subscription_status.$in, ['active', 'trialing', 'past_due']);
+			assert.equal(update.$set.subscription_status, 'past_due');
+			assert.equal(options.session, session);
+			const [, transition, publication] = publish.mock.calls.at(-1).arguments;
+			assert.equal(transition[0].$set.plan, 'pro');
+			assert.equal(publication.session, session);
 		}
 		subscription.status = 'active';
 		await handleWebhook('', 'signature');
@@ -31,12 +44,11 @@ test('invoice failures use legacy and current subscription references, including
 		subscription.items = items(price('foreign', 100));
 		await handleWebhook('', 'signature');
 		assert.equal(apply.mock.calls.length, 3);
+		assert.equal(publish.mock.calls.length, 3);
 	} finally { restore(); config.stripe.secretKey = original; }
 });
 
 test('linked renewals keep working after price changes and expiry retires only the matching checkout', async (t) => {
-	const { default: mongoose } = await import('../model/mongoose.js');
-	const { Tenant } = await import('../modules/tenancy.js');
 	const original = { ...config.stripe };
 	const restore = mockTenantWork();
 	t.after(() => { mock.restoreAll(); restore(); Object.assign(config.stripe, original); });

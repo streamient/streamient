@@ -27,13 +27,22 @@ test('compares hosted plan prices, features and configured limits in the local b
 		const $ = load(render({ ...locals, billing_currency: currency }));
 		assert.deepEqual($('thead th[scope="col"]').map((_, cell) => $(cell).text()).get(), ['Plan detail', 'Free', 'Pro', 'Team']);
 		assert.deepEqual($('tbody tr').slice(0, 2).map((_, row) => $(row).find('td').text()).get(), [`${symbol}0${symbol}15${symbol}45`, `${symbol}0${symbol}150${symbol}450`]);
-		const workflows = $('tbody tr').filter((_, row) => $(row).find('th').text() === 'AI workflows per day');
+		const workflows = $('tbody tr').filter((_, row) => $(row).find('th').text() === 'Built-in AI workflows per day');
 		assert.deepEqual(workflows.find('td').map((_, cell) => $(cell).text()).get(), ['25', '100', '375']);
 		assert.match($('tbody tr').eq(7).text(), /Memory HealthPlannedBasicFullFull/);
-		assert.match($('#subscription-ai-limits').text(), /On Pro and Team, workflows using your own key are exempt/);
+		assert.match($('#subscription-ai-limits').text(), /own API key for unlimited workflows on every plan, including Free/);
+		assert.match($('#subscription-ai-limits').text(), /short-term rate limits/);
 		assert.match($('body').text(), new RegExp(`per workspace in ${currency.toUpperCase()}`));
 		assert.doesNotMatch($('body').text(), /\$49|\$99|introductory/i);
 	}
+});
+
+test('AI settings explain unlimited BYOK, provider billing and short-term limits', () => {
+	const html = pug.renderFile(new URL('../views/ajax/section/settings/_ai_settings_content.pug', import.meta.url).pathname);
+	const text = load(html)('#byo-ai-form').text();
+	assert.match(text, /unlimited workflows on every plan, including Free/);
+	assert.match(text, /provider bills you directly/);
+	assert.match(text, /short-term rate limits/);
 });
 
 test('shows checkout cadence and the trial only to eligible owners', () => {

@@ -77,7 +77,7 @@ block content
 							.mb-3
 								label.form-label(for='ai-limit-' + key)= label
 								input.form-control.form-control-sm(id='ai-limit-' + key name=key type="number" min="1" step="1" value=ai_limits[key] required)
-						p.form-text Team trials use the Team allowance. Paid workspaces can use their own API keys without spending this allowance.
+						p.form-text Team trials use the Team allowance. Workflows that use a workspace’s own API key never count toward the daily allowance.
 						.d-flex.justify-content-end.mb-5
 							button.btn.btn-primary.btn-sm.cursor-pointer(type="submit")
 								span Save AI limits

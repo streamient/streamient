@@ -1,6 +1,9 @@
 import { monthlyPrices, items, catalogPrice, price } from './helpers/billing-prices.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { parse } from 'yaml';
 import pug from 'pug';
 import { resolvePlanTenantLimits } from '../modules/tenant_limits.js';
 import config from '../config.js';
@@ -65,6 +68,16 @@ test('subscription settings distinguish stale status, current plan, role and ver
 	assert.doesNotMatch(render({ ...data, user: { verification_expires_at: new Date() } }), /billing\/(checkout|portal)/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true }), /billing\/portal/);
 	assert.match(render({ ...data, plan: 'pro', has_managed_subscription: true, billing_user: { subscription_status: 'past_due' } }), /payment details/);
+});
+
+test('development passes the deployment region through to Stripe at startup', () => {
+	const compose = parse(readFileSync(new URL('../compose.yml', import.meta.url), 'utf8'), { merge: true });
+	assert.equal(compose.services.app.environment.APP_LOCATION, '${APP_LOCATION:-${STREAMIENT_APP_LOCATION:-us}}');
+	for (const [APP_LOCATION, STREAMIENT_APP_LOCATION, expected] of [['', '', 'usd'], ['EU', '', 'eur'], ['', 'eu', 'eur'], ['us', 'eu', 'usd']]) {
+		const script = "import config from './config.js'; process.stdout.write(config.stripe.currency)";
+		const currency = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: new URL('../', import.meta.url), env: { APP_LOCATION, STREAMIENT_APP_LOCATION }, encoding: 'utf8' });
+		assert.equal(currency, expected);
+	}
 });
 
 test('checkout and webhook prices agree for each currency, plan and interval', async t => {

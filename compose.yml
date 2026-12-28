@@ -65,6 +65,7 @@ x-env: &env
   FREE_AI_DAILY_LIMIT: "${FREE_AI_DAILY_LIMIT:-}"
   # URLs
   APP_URL: "${APP_URL:-http://s.lan}"
+  APP_LOCATION: "${APP_LOCATION:-${STREAMIENT_APP_LOCATION:-us}}"
   STREAMIENT_GHOST_CONTENT_API_KEY: "${STREAMIENT_GHOST_CONTENT_API_KEY:-}"
   MCP_BASE_URL: "${MCP_BASE_URL:-http://mcp.s.lan}"
   WS_URL: ""
@@ -148,7 +149,7 @@ services:
       else
         echo '[init] Dependencies up to date';
       fi
-    "]
+      "]
     networks:
       - hmnet16
 

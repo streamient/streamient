@@ -19,7 +19,7 @@ h2.h4.mb-5 Subscription
 			dd.col-4= showLimit(account_limits.limit_projects)
 			dt.col-8 Members
 			dd.col-4= showLimit(account_limits.limit_users)
-			dt.col-8 AI workflows per day
+			dt.col-8 Built-in AI workflows per day
 			dd.col-4= showLimit(account_limits.limit_ai_workflows_per_day)
 
 		if user && user.verification_expires_at
@@ -70,7 +70,7 @@ h2.h4.mb-5 Subscription
 						each key in plans
 							td Included
 					tr
-						th(scope="row") AI workflows per day
+						th(scope="row") Built-in AI workflows per day
 						each key in plans
 							td= showLimit(plan_limits[key].limit_ai_workflows_per_day)
 					tr
@@ -90,7 +90,7 @@ h2.h4.mb-5 Subscription
 						td No
 						td No
 						td Yes
-		p.small.text-muted.mt-3.mb-0#subscription-ai-limits AI workflows are pooled across the workspace. On Free, using your own API key counts toward the daily limit. On Pro and Team, workflows using your own key are exempt from the daily limit. Short-term rate limits still apply.
+		p.small.text-muted.mt-3.mb-0#subscription-ai-limits Your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
 		if canSelectPlan
 			hr.my-4
 			.row.g-4

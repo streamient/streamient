@@ -195,7 +195,7 @@ describe('per-plan managed model routing', () => {
 	});
 
 	it('does not switch an exempt workflow to platform keys when BYOK is removed mid-chat', async () => {
-		const snapshot = { plan: 'pro', settings: { byo_ai: { global: { openai_api_key: encrypt('own-key') } } } };
+		const snapshot = { plan: 'free', settings: { byo_ai: { global: { openai_api_key: encrypt('own-key') } } } };
 		await runAiWorkflow('host-1', snapshot, null, async () => {
 			await nlSearchCompletion({ hostId: 'host-1', messages: [] });
 			await chatCompletion({ hostId: 'host-1', messages: [] });
@@ -227,6 +227,25 @@ describe('per-plan managed model routing', () => {
 		assert.equal(writes[0].estimated_usd, (400 * 0.1 + 400 * 0.01 + 200 * 0.125 + 50 * 0.5) / 1e6);
 		assert.equal(writes[0].thinking_tokens, 30);
 		assert.equal(writes[0].output_tokens, 50);
+	});
+
+	it('records trailing OpenAI usage once even when the answer hits the token limit', async () => {
+		const frames = [
+			{ choices: [{ delta: { content: 'partial' } }] },
+			{ choices: [{ finish_reason: 'length', delta: {} }] },
+			{ choices: [], usage: { prompt_tokens: 50, completion_tokens: 4096 } },
+		];
+		const chunks = frames.map(frame => Buffer.from('data: ' + JSON.stringify(frame) + '\n\n'));
+		chunks.push(Buffer.from('data: [DONE]\n\n'));
+		globalThis.fetch = async () => new Response(ReadableStream.from(chunks));
+		const body = await chatCompletion({ hostId: 'host-1', messages: [], stream: true });
+		const stream = parseStreamChunks(body);
+		assert.equal((await stream.next()).value, 'partial');
+		await assert.rejects(stream.next(), /stopped before completion/);
+		assert.equal(writes.length, 1);
+		assert.equal(writes[0].input_tokens, 50);
+		assert.equal(writes[0].output_tokens, 4096);
+		assert.equal(writes[0].estimated_usd, (50 * 0.1 + 4096 * 0.5) / 1e6);
 	});
 
 	it('uses the last cumulative Gemini usage including thoughts only once', async () => {
