@@ -2,11 +2,12 @@ import config from '../config.js';
 
 export const TENANT_PLANS = ['free', 'pro', 'team'];
 
-export const TENANT_LIMIT_FIELDS = [
-	'limit_projects',
-	'limit_users',
-	'limit_ai_workflows_per_day',
-];
+export const TENANT_LIMIT_OVERRIDES = {
+	limit_projects: 'project_limit_override',
+	limit_users: 'user_limit_override',
+	limit_ai_workflows_per_day: 'ai_limit_override',
+};
+export const TENANT_LIMIT_FIELDS = Object.keys(TENANT_LIMIT_OVERRIDES);
 
 const PLAN_LIMIT_KEYS = {
 	limit_projects: 'projects',
@@ -47,26 +48,24 @@ export function resolveStoredTenantLimits(tenant = {}) {
 	return normalizeTenantLimits(tenant, resolvePlanTenantLimits(tenant.plan || 'free'));
 }
 
-// Preserve overrides even when a Free override equals an intermediate paid plan's default.
-export function planTransitionUpdate(plan) {
+// A custom value can equal the next plan's default. Record its origin before changing plans.
+export function planTransitionUpdate(plan, { fromUnlimited = false } = {}) {
 	if (!TENANT_PLANS.includes(plan)) throw new Error('Invalid plan');
 	const free = resolvePlanTenantLimits('free');
 	const pro = resolvePlanTenantLimits('pro');
 	const team = resolvePlanTenantLimits('team');
 	const next = { free, pro, team }[plan];
-	const changes = { plan };
-	const previous = {};
+	const changes = { plan, billing_free_limits: '$$REMOVE' };
 	const wasFree = { $eq: [{ $ifNull: ['$plan', 'free'] }, 'free'] };
-	for (const field of TENANT_LIMIT_FIELDS) {
-		const priorDefault = { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
+	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
+		const priorDefault = fromUnlimited ? 0 : { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
 		const current = { $ifNull: ['$' + field, priorDefault] };
-		previous[field] = current;
+		// Old Free snapshots can confirm an override, but must never restore an obsolete value.
 		const saved = { $ifNull: ['$billing_free_limits.' + field, free[field]] };
-		const inherited = { $cond: [{ $or: [wasFree, { $eq: [saved, free[field]] }] }, next[field], saved] };
-		changes[field] = { $cond: [{ $eq: [current, priorDefault] }, inherited, current] };
+		const legacyOverride = { $and: [{ $ne: [saved, free[field]] }, { $eq: [saved, current] }] };
+		changes[flag] = { $or: [{ $ne: [current, priorDefault] }, { $ifNull: ['$' + flag, legacyOverride] }] };
+		changes[field] = { $cond: [changes[flag], current, next[field]] };
 	}
-	changes.limit_ai_workflows_per_day = { $cond: ['$ai_limit_override', '$limit_ai_workflows_per_day', changes.limit_ai_workflows_per_day] };
-	changes.billing_free_limits = plan === 'free' ? '$$REMOVE' : { $cond: [wasFree, previous, '$billing_free_limits'] };
 	return [{ $set: changes }];
 }
 
