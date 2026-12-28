@@ -55,6 +55,6 @@ Open **Resolved** and expand **Review history** to see who acted, when, why, and
 
 ## Setup and rollback
 
-The indexing worker runs the initial scans. Keep it running to pick up existing paid projects and retry interrupted scans. No manual data migration is required.
+Keep the indexing worker running. It checks projects that have not had a scan yet, then retries failed scans in order, starting with the oldest failure. If a project deletion stops midway, the worker can scan the active project once the deletion request expires. No manual data migration is required.
 
 Before rolling back the software, reverse any changes you want to undo. Keep the original records, decision versions, and review history. Reindex affected notes and memories if you remove merge metadata. Rolling back the software alone leaves approved decision versions in place.

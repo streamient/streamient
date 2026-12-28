@@ -281,6 +281,31 @@ test('initial batches rotate across paid workspaces and skip ineligible accounts
 	assert.deepEqual((await Project.distinct('host_id', { health_last_scan: { $ne: null } })).sort(), hosts.slice(0, 4).sort());
 });
 
+test('initial scans prefer untried projects, then retry the oldest failure first', integration, async (t) => {
+	const { host_id, owner } = await isolatedWorkspace(t);
+	const recent = await Project.create({ host_id, owner, name: 'Recent failure', health_scan_failed_at: new Date(Date.now() - 360000) });
+	const oldest = await Project.create({ host_id, owner, name: 'Oldest failure', health_scan_failed_at: new Date(Date.now() - 720000) });
+	const untried = await Project.create({ host_id, owner, name: 'Untried' });
+	for (const project of [untried, oldest, recent]) {
+		assert.equal(await runInitialScans(), 1);
+		assert.ok(await Project.exists({ _id: project._id, health_last_scan: { $ne: null }, health_scan_failed_at: null }), project.name);
+	}
+	assert.ok(await Tenant.exists({ host_id, health_initial_done: true }));
+});
+
+test('initial scans reclaim expired project deletions but leave live deletions alone', integration, async (t) => {
+	const { host_id, owner } = await isolatedWorkspace(t);
+	const deletion = { owner: randomUUID(), requested_at: new Date() };
+	const project = await Project.create({ host_id, owner, name: 'Interrupted deletion', deletion });
+	assert.equal(await runInitialScans(), 0);
+	assert.ok(await Project.exists({ _id: project._id, 'deletion.owner': deletion.owner, health_last_scan: null }));
+	assert.ok(await Tenant.exists({ host_id, health_initial_done: null }));
+	await Project.updateOne({ _id: project._id }, { $set: { 'deletion.requested_at': new Date(Date.now() - 61000) } });
+	assert.equal(await runInitialScans(), 1);
+	assert.ok(await Project.exists({ _id: project._id, is_active: true, deletion: null, health_last_scan: { $ne: null } }));
+	assert.ok(await Tenant.exists({ host_id, health_initial_done: true }));
+});
+
 test('incomplete automatic and manual scans leave work due without blocking manual retries', integration, async (t) => {
 	const { host_id, owner } = await isolatedWorkspace(t);
 	const { _id: project } = await Project.create({ host_id, owner, name: 'Partial results' });

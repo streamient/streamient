@@ -14,7 +14,7 @@ import { invalidateMcpCursors, indexDocument } from '../modules/typesense.js';
 import { createLogger } from '../modules/logger.js';
 import { canManageTeam } from './team_service.js';
 import { isPaidPlan } from './subscription_access_service.js';
-import { acquireProjectWrite } from './project_service.js';
+import { acquireProjectWrite, availableProject } from './project_service.js';
 import { changeDecision } from './decision_service.js';
 import { scanChanged, scanProject } from './memory_health_scan.js';
 
@@ -216,9 +216,11 @@ async function scanOne(filter, req, workspace) {
 		{ health_scan_started: { $lte: new Date(+started - 5 * minute) } },
 		{ health_scan_started: { $lte: new Date(+started - minute) }, $expr: { $or: [{ $gte: ['$health_last_scan', '$health_scan_started'] }, { $gte: ['$health_scan_failed_at', '$health_scan_started'] }] } },
 	] };
-	const conditions = [available];
+	const conditions = [available, availableProject()];
 	if (!req) conditions.push({ $or: [{ health_scan_failed_at: null }, { health_scan_failed_at: { $lte: new Date(+started - 5 * minute) } }] });
-	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: conditions }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id +health_last_scan').lean();
+	// Untried projects come first, then the oldest failed attempts.
+	const sort = { health_scan_failed_at: 1, _id: 1 };
+	const claimed = await Project.findOneAndUpdate({ ...filter, is_active: true, $and: conditions }, { $set: { health_scan_started: started }, $unset: { deletion: '' } }, { sort, timestamps: false, returnDocument: 'after' }).select('_id +health_last_scan').lean();
 	if (!claimed) return null;
 	const claim = { ...activeScanTarget, host_id, _id: claimed._id, health_scan_started: started };
 	const verify = async () => {
