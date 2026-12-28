@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import express from 'express';
 
 import { AiUsage } from '../model/ai_usage.js';
@@ -15,10 +16,11 @@ function createServer(decorate) {
 		next();
 	});
 	app.post('/chat', createAiDailyLimiter(), (_req, res) => res.json({ ok: true }));
-	return app.listen(0);
+	return app.listen(0, '127.0.0.1');
 }
 
 async function post(server) {
+	if (!server.listening) await once(server, 'listening');
 	const { port } = server.address();
 	return fetch(`http://127.0.0.1:${port}/chat`, {
 		method: 'POST',
