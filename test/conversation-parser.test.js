@@ -36,12 +36,12 @@ describe('ChatGPT conversation exports', () => {
 	it('uses the unique leaf if current_node is missing and leaves unknown metadata unset', async () => {
 		const [chat] = await parseConversations([makeFile('conversations.json', [{
 			id: 'linear', mapping: { start: { parent: null }, finish: { parent: 'start', message: {
-				author: { role: 'user' }, content: { content_type: 'multimodal_text', parts: ['Caption', { asset_pointer: 'private-file' }] }
+				author: { role: 'user' }, content: { content_type: 'multimodal_text', parts: ['  Caption\r\nWith spacing  ', { asset_pointer: 'private-file' }] }
 			} } }
 		}])]);
 		assert.equal(chat.title, null);
 		assert.equal(chat.time, null);
-		assert.deepEqual(chat.messages, [{ id: 'finish', parent: null, speaker: 'user', time: null, text: 'Caption' }]);
+		assert.deepEqual(chat.messages, [{ id: 'finish', parent: null, speaker: 'user', time: null, text: '  Caption\nWith spacing  ' }]);
 	});
 
 	it('rejects missing, repeated, mismatched, and mixed parts', async () => {
@@ -81,9 +81,52 @@ describe('ChatGPT conversation exports', () => {
 
 describe('likely sensitive text', () => {
 	it('recognizes common credentials and contact details without matching routine discussion', () => {
-		for (const example of ['fixture@example.test', 'API_KEY=synthetic-secret-example', 'Call +1 415 555 0123',
+		for (const example of ['fixture@example.test', 'FIXTURE_API_KEY=synthetic-secret-example', 'Call +1 415 555 0123',
 			'000-00-0000', 'Authorization: Bearer synthetic.fixture.token', '-----BEGIN OPENSSH PRIVATE KEY-----',
 			'postgres://example:password@local.invalid', '4111 1111 1111 1111']) assert.ok(sensitive(example), example);
 		assert.equal(sensitive('Move the release to Tuesday. The rollback test is still open.'), false);
+	});
+});
+
+describe('Codex session exports', () => {
+	it('uses canonical visible response items, excludes hidden data, and redacts local path lines', async () => {
+		const [chat] = await parseConversations([await fixture('codex-session.jsonl')]);
+		assert.equal(chat.provider, 'Codex');
+		assert.equal(chat.id, 'codex-fixture');
+		assert.equal(chat.time, '2025-12-15T10:00:00.000Z');
+		assert.equal(chat.title, null);
+		assert.deepEqual(chat.messages.map(({ id, parent, speaker }) => ({ id, parent, speaker })), [
+			{ id: 'visible-ask', parent: null, speaker: 'user' },
+			{ id: 'visible-answer', parent: 'visible-ask', speaker: 'assistant' },
+			{ id: 'codex:line:15', parent: 'visible-answer', speaker: 'user' }
+		]);
+		assert.equal(chat.messages[2].text, [
+			'Review the remaining items.', ...Array(5).fill('[private path removed]'),
+			'Public link: https://example.test/release', '  Keep this indentation and trailing space.  '
+		].join('\n'));
+		assert.equal(chat.omitted, 10);
+		assert.doesNotMatch(JSON.stringify(chat), /PRIVATE_|Fixture Person|Private Project|demo-host|private-fixture-url/);
+	});
+
+	it('rejects multiple files and invalid sessions without exposing file data in errors', async () => {
+		const session = await fixture('codex-session.jsonl');
+		const text = await session.text();
+		await assert.rejects(parseConversations([session, session]), /one Codex/);
+		await assert.rejects(parseConversations([{ name: 'session.jsonl', size: 1, text: () => Promise.reject(new Error('/private/path')) }]),
+			/^Error: A selected export file could not be read\.$/);
+		await assert.rejects(parseConversations([session, await fixture('conversations-000.json')]), /by itself/);
+		await assert.rejects(parseConversations([makeFile('session.jsonl', text + 'PRIVATE_MALFORMED')]), /^Error: The Codex session contains an invalid JSONL record\.$/);
+		await assert.rejects(parseConversations([makeFile('session.jsonl', text + text)]), /supported Codex/);
+		await assert.rejects(parseConversations([makeFile('session.jsonl', '{"type":"session_meta","payload":{"id":"/private/session"}}')]), /supported Codex/);
+		await assert.rejects(parseConversations([makeFile('session.jsonl', '{"type":"event_msg","payload":{}}')]), /supported Codex/);
+	});
+
+	it('keeps repeated visible messages without IDs and declines unsafe source identifiers', async () => {
+		const start = '{"type":"session_meta","payload":{"id":"session:fixture.v1"}}';
+		const ask = '{"type":"response_item","payload":{"type":"message","role":"user","id":"/private/path","content":[{"type":"input_text","text":"  repeat  "}]}}';
+		const [chat] = await parseConversations([makeFile('session.jsonl', [start, ask, ask].join('\n'))]);
+		assert.deepEqual(chat.messages.map(message => [message.id, message.text, message.time]), [
+			['codex:line:2', '  repeat  ', null], ['codex:line:3', '  repeat  ', null]
+		]);
 	});
 });
