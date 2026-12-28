@@ -16,7 +16,7 @@ Open **Settings > Subscription** to check your workspace's plan, limits, and pri
 | MCP, plugins, decisions, checkpoints | Included | Included | Included |
 | Built-in AI workflows per day | 25 | 100 | 300 |
 | Two-way Git and Obsidian sync, scoped access tokens | No | Yes | Yes |
-| Memory Health (planned) | Basic | Full | Full |
+| [Memory Health](/guide/memory-health) | No | Yes | Yes |
 | White-labeling | No | No | Yes |
 
 Prices are per workspace. Annual plans are paid upfront. Free has no expiration.
