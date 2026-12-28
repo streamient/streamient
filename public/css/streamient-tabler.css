@@ -1673,3 +1673,8 @@ body.st-template1 .filepond--drip {
 @media (pointer: coarse) {
 	.st-project-activity button { min-height: 2.75rem; }
 }
+
+.conversation-import .ci-quote { white-space: pre-wrap; }
+.conversation-import textarea { resize: vertical; max-height: 18rem; }
+.conversation-import :is(summary, button, select, input[type=file]) { cursor: pointer; }
+.conversation-import [hidden] { display: none !important; }

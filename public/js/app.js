@@ -138,9 +138,12 @@ function setActiveSection(path) {
 	if (selector) link?.setAttribute('aria-current', 'page');
 }
 
+const conversationFile = /^(?:conversations(?:[-_]?\d+)?\.json|.+\.jsonl)$/i;
+
 async function importFilesToProject(files, projectId) {
 	if (isStreamientDemoMode()) return;
 	if (!files || !files.length || !projectId) return;
+	if (files.some(file => conversationFile.test(file.name))) return showError('Use Notes → Import → AI conversation to review these files locally.');
 	var ok = 0;
 	var fail = 0;
 	for (var i = 0; i < files.length; i++) {

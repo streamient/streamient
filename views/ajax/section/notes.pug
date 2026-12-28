@@ -9,9 +9,16 @@
 	.st-list-toolbar
 		.d-flex.justify-content-between.align-items-center.mb-3
 			h4 Notes
-			button.btn.btn-sm.btn-primary#new-note-btn(data-managani-label="New note")
-				!= icon('add')
-				span.ms-1 New Note
+			.d-flex.align-items-center
+				if !streamient_demo_mode && !impersonating && active_tenant && projects.length
+					.dropdown.me-3
+						button.btn.btn-sm.dropdown-toggle(type="button" data-bs-toggle="dropdown" aria-expanded="false") Import
+						.dropdown-menu.dropdown-menu-end
+							button.dropdown-item#conversation-import-btn(type="button") AI conversation
+							button.dropdown-item#document-import-btn(type="button") Documents
+				button.btn.btn-sm.btn-primary#new-note-btn(data-managani-label="New note")
+					!= icon('add')
+					span.ms-1 New Note
 		#batch-toolbar(data-type="notes")
 			.form-check.mb-2
 				input.form-check-input#select-all-cb(type="checkbox")
@@ -34,3 +41,5 @@
 					button.btn.btn-sm.batch-floating-close#batch-dismiss-btn(type="button")
 						!= icon('close')
 	#notes-list.list-group
+if !streamient_demo_mode && !impersonating && active_tenant && projects.length
+	include ../conversation_import

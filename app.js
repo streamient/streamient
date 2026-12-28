@@ -137,6 +137,12 @@ app.use((req, res, next) => {
 
 // Stripe verifies the exact request bytes. Let Express match the endpoint before parsing JSON.
 app.use(billingWebhook);
+const excerptJson = express.json({ limit: '384kb' });
+app.post(['/api/v1/notes/conversation-import', '/api/v1/notes/conversation-import/remove'], (req, res, next) => {
+	if (!req.is('application/json')) return res.status(415).json({ error: 'Send confirmed excerpts as JSON.' });
+	// Parser errors can contain the submitted text. Keep them out of error logs.
+	excerptJson(req, res, err => err ? res.status(err.status || 400).json({ error: 'Invalid or oversized excerpt request.' }) : next());
+});
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 

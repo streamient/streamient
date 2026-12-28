@@ -1,6 +1,6 @@
 ---
-title: Import Documents into Streamient
-description: "Import documents into Streamient or share links, PDFs, email, and notes from iOS and Android. Streamient extracts and indexes document text."
+title: Import AI Conversations and Documents into Streamient
+description: "Select ChatGPT or Codex excerpts, redact sensitive text and save searchable project notes. Learn how to import documents and share files from mobile."
 ---
 
 # Import
@@ -9,7 +9,29 @@ Import existing documents into Streamient by dragging and dropping files onto th
 
 You can also import emails by forwarding JSON email payloads to Streamient. This is an alternative to using the email API directly.
 
-## Supported File Types
+## Import an AI conversation
+
+Use **Notes → Import → AI conversation** in a browser. Check the workspace and select the destination project. Workspace members can read the notes you save. Your export stays on your device.
+
+1. For ChatGPT, unzip the export on your device. Choose `conversations.json` or all numbered parts together, such as `conversations-000.json` and `conversations-001.json`. For Codex, choose one session `.jsonl` file.
+2. Search by title or message text. Open one conversation. ChatGPT follows the current answer back through its parents. The preview skips ambiguous branches. Codex uses visible user and assistant messages and masks lines that contain recognized private paths.
+3. Highlight text in a message and choose **Add excerpt**. With no text highlighted, this selects the whole message. You can select different passages from the same message.
+4. Choose **Review excerpts**. Compare the original selection with **Text to save**. Remove sensitive details. The checks can miss secrets and personal information. Check the speaker, project and text yourself.
+5. Label each passage **Decision candidate**, **Open task** or **Reference**. Choose **Save source notes**, or cancel to discard the preview.
+
+Each confirmed excerpt creates a searchable note. The note identifies the speaker separately from the member who imported it. Use **Open source note** to check the evidence or copy its link. Search can take a moment to include a new note.
+
+An excerpt cannot change a decision, update a task or authorize an action. If a proposed release date conflicts with a current decision, compare both texts. **Save as evidence only** keeps the existing decision in effect.
+
+The receipt lists saved, skipped, conflicting and failed excerpts. A repeat import skips matching excerpts in the same project. If the text at the same source position changes, compare it with the saved note. Streamient leaves that note intact. Use **Retry failed** for interrupted items. Before closing the receipt, **Remove this import** moves unchanged notes from this import to Trash. It preserves edited and reviewed notes.
+
+### Conversation file limits
+
+Select up to 32 files totaling 64 MiB, with up to 10,000 conversations, 250,000 message records, 64 levels of JSON nesting and 100,000 characters per visible message. A save can contain up to 20 excerpts of 8,000 characters each and 50,000 characters in total.
+
+Keep all numbered parts together. A gap in the sequence can be detected, but a missing last part may be impossible to identify. If the preview reports an incomplete or invalid export, select a complete copy. ZIP files, attachments, tool output and hidden instructions are excluded. The importer does not use an AI model.
+
+## Supported Document Types
 
 | Format | Extensions |
 | ------ | ---------- |
