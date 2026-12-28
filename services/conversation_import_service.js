@@ -125,7 +125,7 @@ function shiftClause(sentence, titleShift) {
 		const verb = parts[i - 1];
 		// In "A covers B" the assignment is B. In "A is covered by B" it is A.
 		const covered = verb && verb !== 'but' && !(verb === 'covered' && /\bby\b/.test(part));
-		const implicitShift = covered && titleShift && assignment && refersToShift(part);
+		const implicitShift = covered && titleShift && assignment && refersToShift(part.replace(/\b(?:entire|whole|full)\s+shift\b/g, 'shift'));
 		if (!shiftTime.test(part) && !implicitShift) continue;
 		if (isShiftMove(part)) return part;
 		if (!assignment || covered) assignment = part;
@@ -147,7 +147,12 @@ function scheduleTerms(clause) {
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
 function schedule(text, subject) {
-	const sentences = text.trim().toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/).map(sentence => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0]);
+	const sentences = text.trim().replace(/\bit['’]s\b/gi, 'it is').split(/[.!?;\r\n]+/).map(sentence => {
+		// Only mixed-case sentences distinguish the IT team from the pronoun.
+		const preserveIT = /\bIT\b/.test(sentence) && /[a-z]/.test(sentence);
+		const normalized = preserveIT ? sentence.replace(/\p{L}+/gu, word => word === 'IT' ? word : word.toLowerCase()) : sentence.toLowerCase();
+		return normalized.replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/\b(?:so|because|since|in order to)\b/, 1)[0];
+	});
 	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
 	const index = clauses.findIndex((part) => part.search(days) >= 0);
 	const clause = shiftClause(clauses[Math.max(0, index)], subject?.shift);
