@@ -11,9 +11,11 @@ All workspace members on [Pro and Team](/cloud/billing) can read Activity. Free 
 
 ## Read a change
 
-1. Expand a decision to compare the old and new versions. The name identifies the account that saved the change, including changes made through an agent.
-2. Expand **Supporting note** or **Supporting memory** to read an excerpt. Select **Open record** to see the full text. A replacement made in [Memory Health](./memory-health) shows the record reviewed for that version while the record remains unchanged and available in the project.
+1. Expand a decision to compare the old and new versions. The name identifies the account that saved the change, including changes made through an agent. Quotation marks around a tag such as `"QA, release"` mean it is one tag.
+2. Expand **Supporting note** or **Supporting memory** to read an excerpt. Select **Open record** to see the full text. For a replacement made in [Memory Health](./memory-health), Activity checks that the source still matches the reviewed version, including when you open a synced Obsidian file.
 3. Expand **Next open task** to see the next step and any blockers. Streamient picks the most recently updated unfinished checkpoint that names the current decision. A completed task never appears here.
+
+If someone edits or trashes a source, its excerpt and link disappear from the timeline. The decision and its next task stay in place.
 
 The newest changes appear first. **Load older activity** shows earlier entries. Replaced and revoked decisions stay visible with their status. Revoking a decision leaves no current choice until someone sets one again.
 

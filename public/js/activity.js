@@ -14,6 +14,7 @@
 		let loading = false;
 		let cursor;
 		const seen = new Set();
+		const pendingChanges = [];
 
 		const project = document.querySelector(`#project-list [data-id="${CSS.escape(projectId)}"]`);
 		if (project) {
@@ -29,9 +30,34 @@
 			more.hidden = true;
 		}
 
+		function invalidateSource(container, type, id, at, deleted) {
+			for (const button of container.querySelectorAll('[data-pa-source]')) {
+				if (button.dataset.paSourceType !== type || button.dataset.paSource !== id) continue;
+				const revision = Date.parse(button.dataset.sourceAt);
+				if (at < revision || (at === revision && !deleted)) continue;
+				const row = button.closest('.st-pa-reference');
+				if (row.contains(document.activeElement)) row.closest('.st-pa-event').querySelector('.st-pa-heading').focus({ preventScroll: true });
+				row.remove();
+			}
+		}
+
+		function sourceChanged({ type, detail }) {
+			const source = type.startsWith('note:') ? 'notes' : type.startsWith('memory:') ? 'memory' : detail.type;
+			const id = detail._id || detail.id;
+			if (!id || !['notes', 'memory'].includes(source)) return;
+			const change = [source, id, Date.parse(detail.updatedAt), type.endsWith('deleted')];
+			invalidateSource(feed, ...change);
+			// A page already in flight can still contain the old excerpt.
+			if (loading) pendingChanges.push(change);
+		}
+		for (const name of ['item-modal-saved', 'item-modal-deleted', 'note:updated', 'note:deleted', 'memory:updated', 'memory:deleted']) {
+			window.addEventListener(name, sourceChanged, { signal });
+		}
+
 		function append(html) {
 			const template = document.createElement('template');
 			template.innerHTML = html;
+			for (const change of pendingChanges) invalidateSource(template.content, ...change);
 			StreamientDateFormat.refresh(template.content);
 			let first;
 			for (const group of [...template.content.children]) {
@@ -84,6 +110,7 @@
 				get('error-message').textContent = cursor ? 'Could not load older activity.' : 'Could not load activity for this project.';
 				error.hidden = false;
 			} finally {
+				pendingChanges.length = 0;
 				if (current()) {
 					loading = false;
 					more.removeAttribute('aria-disabled');

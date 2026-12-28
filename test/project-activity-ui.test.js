@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { load } from 'cheerio';
 import pug from 'pug';
 import { createDateFormatters } from '../modules/date_format.js';
@@ -59,6 +61,47 @@ test('renders a project-scoped comparison with accessible inline disclosures', (
 	assert.equal(older('[data-pa-source]').attr('data-pa-source-type'), 'memory');
 	assert.match(older('.st-pa-old').text(), /Release date.*Tags: None/);
 	assert.match(older('.st-pa-new').text(), /Release deadline.*Tags: urgent/);
+});
+
+test('a single comma tag stays distinct from two separate tags', () => {
+	const $ = renderFeed([{ ...decision, previous: { ...previous, tags: ['QA, release'] }, current: { ...current, content: previous.content, tags: ['QA', 'release'] } }]);
+	assert.match($('.st-pa-old').text(), /Tags: "QA, release"/);
+	assert.match($('.st-pa-new').text(), /Tags: QA, release/);
+});
+
+test('Activity invalidates only matching evidence, including during a page load', async () => {
+	const window = Object.assign(new EventTarget(), { __sections: {}, currentProjectId: 'project' });
+	const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+	const source = (type, id) => {
+		const row = { contains: () => false, remove() { this.removed = true; } };
+		return { dataset: { paSourceType: type, paSource: id, sourceAt: at }, closest: () => row, row };
+	};
+	const note = source('notes', '1');
+	const memory = source('memory', '1');
+	const older = source('notes', '1');
+	const other = source('notes', '2');
+	const feed = { querySelectorAll: () => [note, memory, other], replaceChildren() {} };
+	const root = { isConnected: true, querySelector: selector => selector === '[data-pa-feed]' ? feed : { setAttribute() {}, removeAttribute() {} }, addEventListener() {} };
+	const document = { querySelector: selector => selector === '[data-project-activity]' ? root : null, createElement: () => ({ content: { querySelectorAll: () => [older], children: [] } }) };
+	const page = Promise.withResolvers();
+	vm.runInNewContext(readFileSync(new URL('../public/js/activity.js', import.meta.url), 'utf8'), {
+		window, document, AbortController, URLSearchParams, CSS: { escape: String }, fetch: () => page.promise,
+		demoFetchOptions() {}, handleDemoExpiredResponse() {}, isLoginRedirect() {}, StreamientDateFormat: { refresh() {} },
+	});
+	window.__sections.activity.mount();
+	emit('note:updated', { _id: '1', updatedAt: at });
+	emit('note:deleted', { _id: '1', updatedAt: '2020-01-01' });
+	assert.ok(!note.row.removed);
+	emit('item-modal-saved', { type: 'notes', id: '1' });
+	assert.ok(note.row.removed && !memory.row.removed && !other.row.removed);
+	page.resolve({ ok: true, json: async () => ({ project_id: 'project', html: '' }) });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.ok(older.row.removed);
+	emit('memory:deleted', { _id: '1' });
+	assert.ok(memory.row.removed);
+	window.__sections.activity.unmount();
+	emit('item-modal-deleted', { type: 'notes', id: '2' });
+	assert.ok(!other.row.removed);
 });
 
 test('groups checkpoint snapshots and historical decisions by account-local day', () => {

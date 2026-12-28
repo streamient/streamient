@@ -52,6 +52,7 @@ function setup(respond, globals = {}) {
 		},
 	};
 	const context = vm.createContext({
+		URLSearchParams,
 		document: {
 			getElementById: element,
 			createElement(tag) {
@@ -110,6 +111,24 @@ test('opening evidence checks the current project, trash and reviewed version be
 			assert.equal(modal.element('rm-note-title').value, '');
 			assert.equal(modal.element('rm-save-btn').disabled, true);
 		}
+	}
+});
+
+test('a synced source that changes before Markdown loads cannot open as reviewed evidence', async () => {
+	for (const type of ['notes', 'memory']) {
+		const record = note('record', { project: 'selected-project', obsidian_source: { file_id: 'vault-file' } });
+		let download;
+		const modal = setup(({ path }) => {
+			if (path.endsWith('/record') && !path.startsWith('/connections/')) return { [type === 'notes' ? 'note' : 'memory']: record };
+		}, { fetch: async path => {
+			download = new URL(path, 'https://example.org');
+			return { ok: false, status: 409 };
+		} });
+		await modal.open(type, 'record', { evidence: { projectId: record.project, at: version } });
+		assert.deepEqual(Object.fromEntries(download.searchParams), { record_id: 'record', project_id: record.project, expected_updated_at: version });
+		assert.match(modal.element('result-modal-loading').textContent, /source changed or moved/);
+		assert.equal(modal.element('rm-save-btn').disabled, true);
+		assert.equal(modal.element('rm-delete-btn').disabled, true);
 	}
 });
 

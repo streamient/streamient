@@ -63,8 +63,8 @@ each [key, rows] of days
 					const initials = event.actor?.trim().split(/\s+/u).filter(Boolean).map(word => [...word][0]) || []
 					const record = event.supporting_record
 					const changedTitle = event.previous && event.current && event.previous.title !== event.current.title
-					const tags = item => Array.isArray(item.tags) ? item.tags.join(', ') : item.tags || ''
-					const changedTags = event.previous && event.current && tags(event.previous) !== tags(event.current)
+					const tags = item => (item.tags || []).map(tag => /[,"\r\n]/.test(tag) ? JSON.stringify(tag) : tag).join(', ')
+					const changedTags = event.previous && event.current && JSON.stringify(event.previous.tags || []) !== JSON.stringify(event.current.tags || [])
 					const transition = event.state === 'revoked' ? 'revoked' : 'replaced'
 					const preview = previewText(event.current && event.current.content)
 					const task = event.next_task

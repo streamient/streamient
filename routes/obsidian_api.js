@@ -6,6 +6,8 @@ import config from '../config.js';
 import { requireOAuthScopes } from '../middleware/auth.js';
 import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
+import { Note } from '../model/note.js';
+import { Memory } from '../model/memory.js';
 import { User } from '../model/user.js';
 import { ObsidianConnection } from '../model/obsidian_connection.js';
 import { ObsidianFile } from '../model/obsidian_file.js';
@@ -274,6 +276,14 @@ router.get('/files/:id', requireOAuthScopes('vault:read'), async (req, res) => {
 router.get('/files/:id/content', requireOAuthScopes('vault:read'), async (req, res) => {
 	try {
 		const file = await syncService.getFile(req.host_id, req.params.id);
+		if (req.query.expected_updated_at !== undefined) {
+			// Pin the blob first, then verify the reviewed record still owns this file.
+			const id = file.note || file.memory;
+			const Model = file.note ? Note : Memory;
+			const linked = file.kind === 'markdown' && !file.in_trash && !file.projection_detached && id && String(id) === req.query.record_id && String(file.project) === req.query.project_id;
+			const source = linked && await Model.findOne({ _id: id, host_id: req.host_id, project: file.project, in_trash: { $ne: true }, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }).select('updatedAt').lean();
+			if (!source || source.updatedAt?.toISOString() !== req.query.expected_updated_at) return res.status(409).json({ error: 'The source changed or moved.', code: 'stale_record' });
+		}
 		if (!file.blob) return res.status(404).json({ error: 'File content not found', code: 'content_not_found' });
 		const blob = await ObsidianBlob.findOne({ _id: file.blob, host_id: req.host_id }).lean();
 		if (!blob) return res.status(404).json({ error: 'File content not found', code: 'content_not_found' });

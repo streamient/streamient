@@ -15,12 +15,45 @@ import { ObsidianRevision } from '../model/obsidian_revision.js';
 import { AuditLog } from '../model/audit_log.js';
 import { Tenant } from '../modules/tenancy.js';
 import { Project } from '../model/project.js';
+import { Note } from '../model/note.js';
+import { Memory } from '../model/memory.js';
 import mongoose from '../model/mongoose.js';
-import { requireObsidianAccess, requireProjectManager } from '../routes/obsidian_api.js';
+import obsidianApi, { requireObsidianAccess, requireProjectManager } from '../routes/obsidian_api.js';
 import { __test as oauthRouteTest } from '../routes/oauth.js';
 import { readBlob, storeBuffer } from '../services/obsidian_blob_service.js';
 import { createConnection, updateConnection, relocateConnectionFolder, normalizeVaultPath, isExcludedVaultPath, vaultFileKind, __test as syncTest } from '../services/obsidian_sync_service.js';
 import { validateAuthorizationRequest } from '../services/oauth_service.js';
+
+test('evidence downloads check the linked record after selecting the file and before reading the blob', async t => {
+	const handler = obsidianApi.stack.find(layer => layer.route?.path === '/files/:id/content').route.stack.at(-1).handle;
+	let file = { _id: 'file', project: 'project', kind: 'markdown', blob: 'blob' };
+	const query = { expected_updated_at: new Date().toISOString(), project_id: file.project, record_id: 'record' };
+	const req = { host_id: 'workspace', params: { id: file._id }, query };
+	const res = { status(code) { return { json: () => code }; } };
+	t.mock.method(ObsidianFile, 'findOne', () => ({ lean: async () => file }));
+	const blob = t.mock.method(ObsidianBlob, 'findOne', () => ({ lean: async () => null }));
+	for (const [field, Model] of [['note', Note], ['memory', Memory]]) {
+		file[field] = query.record_id;
+		let updatedAt = new Date(Date.parse(query.expected_updated_at) + 1);
+		t.mock.method(Model, 'findOne', filter => {
+			assert.deepEqual(filter, { _id: 'record', project: 'project', host_id: 'workspace', in_trash: { $ne: true }, 'obsidian_source.file_id': 'file', 'obsidian_source.export_pending': { $exists: false } });
+			return { select: () => ({ lean: async () => ({ updatedAt }) }) };
+		});
+		const before = blob.mock.callCount();
+		assert.equal(await handler(req, res), 409);
+		updatedAt = new Date(query.expected_updated_at);
+		for (const change of [{ in_trash: true }, { projection_detached: true }, { project: 'other' }, { [field]: 'different' }]) {
+			const original = file;
+			file = { ...file, ...change };
+			assert.equal(await handler(req, res), 409);
+			file = original;
+		}
+		assert.equal(blob.mock.callCount(), before);
+		assert.equal(await handler(req, res), 404);
+		assert.equal(blob.mock.callCount(), before + 1);
+		delete file[field];
+	}
+});
 
 test('validates Obsidian vault paths and content kinds', () => {
 	assert.equal(normalizeVaultPath('Notes\\Today.md'), 'Notes/Today.md');
