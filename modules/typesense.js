@@ -10,6 +10,7 @@ import { plainTextFromHtml } from './html_text.js';
 import { sanitizeDeep, sanitizeText } from './text_sanitize.js';
 import { cleanSearchText, compactMetadata, MCP_CURSOR_MAX_CHARS, MCP_SEARCH_FIELD_CHARS, searchPreview } from '../apps/mcp/tools/search-results.js';
 import { isDecisionRef, isIndexedDecision, mergeDecisionHits, searchDecisions } from './decision_search.js';
+import { applyHealth } from './health_search.js';
 import { SearchFilters } from './search_filters.js';
 import { readSourcePassage } from './source_passage.js';
 import { buildEmailExcerpt } from './email_display.js';
@@ -427,6 +428,10 @@ function combineFilters(...filters) {
 	return filters.filter(Boolean).join(' && ');
 }
 
+function healthFilter(type) {
+	return type === 'memory' || type === 'notes' ? 'health_merged:!=true' : '';
+}
+
 function applyActiveTrashFilter(type, filterBy = '') {
 	if (!_trash_filtered_types.has(type) || hasTrashFilter(filterBy)) return filterBy || '';
 	return combineFilters(filterBy, 'in_trash:=false');
@@ -557,6 +562,8 @@ const schemas = {
 		name: buildCollectionName('notes', host_id),
 		enable_nested_fields: true,
 		fields: [
+			{ name: 'health_merged', type: 'bool', optional: true },
+			{ name: 'health_text', type: 'string', optional: true, store: false },
 			{ name: 'title', type: 'string' },
 			{ name: 'text_content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -587,6 +594,8 @@ const schemas = {
 		name: buildCollectionName('memory', host_id),
 		enable_nested_fields: true,
 		fields: [
+			{ name: 'health_merged', type: 'bool', optional: true },
+			{ name: 'health_text', type: 'string', optional: true, store: false },
 			{ name: 'title', type: 'string' },
 			{ name: 'content', type: 'string' },
 			{ name: 'total_chars', type: 'int32', optional: true, index: false },
@@ -1152,7 +1161,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 					index_cleanup_claims: { $setUnion: [{ $ifNull: ['$index_cleanup_claims', []] }, [{ $ifNull: ['$index_claim', null] }]] },
 				} }],
 				{ timestamps: false, returnDocument: 'before', updatePipeline: true },
-			).select('index_claim index_cleanup_claims').lean();
+			).select('index_claim index_cleanup_claims +health').lean();
 		} catch (err) {
 			if (err?.name !== 'CastError') throw err;
 			prev = null;
@@ -1168,6 +1177,15 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 		if (type === 'urls' && doc.page_project_pending && !doc.in_trash) await syncCrawledPageProject(doc);
 		if (capturedPages.length) await removeDocumentsByIds(host_id, 'pages', capturedPages);
 		const chunks = toTypesenseDocs(type, doc, token);
+		if (type === 'notes' || type === 'memory') {
+			// Approval and undo do not change the source timestamp. Fence both changes.
+			version['health.issue'] = prev.health?.issue ?? null;
+			version['health.role'] = prev.health?.role ?? null;
+			if (!doc.in_trash && prev.health && +prev.health.version === +doc.updatedAt) {
+				if (prev.health.role === 'merged') for (const chunk of chunks) chunk.health_merged = true;
+				if (prev.health.role === 'primary') chunks[0].health_text = sanitizeText(prev.health.content || '');
+			}
+		}
 		chunkCounts.set(sourceId, chunks.length);
 		for (const chunk of chunks) sourceEntries.push({ sourceId, doc: chunk });
 		claimedDocs.push({ doc, sourceId, token, version });
@@ -1403,14 +1421,15 @@ export async function searchCollection(host_id, type, query, options = {}) {
 	} else {
 		params.exclude_fields = resolveExcludeFields(options.exclude_fields, type);
 	}
-	const filterBy = applyActiveTrashFilter(type, options.filter_by);
+	if (healthFilter(type)) await ensureCollections(host_id, { types: [type], maxAge: SEARCH_COLLECTION_TTL_MS });
+	const filterBy = combineFilters(applyActiveTrashFilter(type, options.filter_by), healthFilter(type));
 	if (filterBy) params.filter_by = filterBy;
 	return withTypesenseResilience(
 		`search ${collectionName}`,
 		async () => {
 			const result = await ts.collections(collectionName).documents().search(params);
 			const normalized = options.paginate ? (options.strict ? validateSearchPage(result, params.per_page ?? requested, params.page, options.offset) : normalizeGroupedSearchResult(result)) : isChunked ? dedupeHitsBySourceId(result, requested) : result;
-			return type === 'memory' ? indexedMemoryOnly(normalized) : normalized;
+			return applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(normalized) : normalized);
 		},
 		options.strict ? {} : { fallback: { hits: [], found: 0, out_of: 0, page: params.page || 1 } },
 	);
@@ -1803,7 +1822,7 @@ export async function searchAll(host_id, query, options = {}) {
 		const includeFields = resolveIncludeFields(options.include_fields, type);
 		const search = { group_by: 'source_id', group_limit: 1, group_missing_values: false, collection: buildCollectionName(type, host_id), query_by: query ? 'embedding' : QUICK_SEARCH_FIELDS[type].query_by };
 		if (query) search.vector_query = 'embedding:([], k:1000)';
-		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters));
+		const filterBy = combineFilters(applyActiveTrashFilter(type), SearchFilters.typesense(filters), healthFilter(type));
 		if (filterBy) search.filter_by = filterBy;
 		if (includeFields) {
 			search.include_fields = _chunk_fields[type] ? includeSourceIdField(includeFields) : includeFields;
@@ -1823,23 +1842,23 @@ export async function searchAll(host_id, query, options = {}) {
 		},
 		options.strict ? {} : { fallback: { results: types.map(() => ({ hits: [], found: 0, out_of: 0, page: 1 })) } },
 	);
-	const merged = {};
-	types.forEach((type, i) => {
+	const merged = Object.fromEntries(types.map((type) => [type, null]));
+	await Promise.all(types.map(async (type, i) => {
 		const { grouped_hits, ...result } = normalizeGroupedSearchResult(results.results[i]);
-		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
-	});
+		merged[type] = await applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(result) : result);
+	}));
 	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { ...filters, query }, 0, requested), merged.memory, requested);
 	return merged;
 }
 
 const QUICK_SEARCH_FIELDS = {
 	notes: {
-		query_by: 'title,text_content,tags',
+		query_by: 'title,text_content,tags,health_text',
 		include_fields: 'id,source_id,title,text_content,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,text_content,tags',
 	},
 	memory: {
-		query_by: 'title,content,source,tags',
+		query_by: 'title,content,source,tags,health_text',
 		include_fields: 'id,source_id,title,content,source,tags,project_id,created_at,updated_at',
 		highlight_fields: 'title,content,source,tags',
 	},
@@ -2027,7 +2046,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 	const matchIndex = (value) => query.length <= value.length ? value.search(pattern ??= new RegExp(RegExp.escape(query), 'iu')) : -1;
 	const searches = types.map((key) => {
 		const fields = QUICK_SEARCH_FIELDS[key];
-		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters));
+		const filterBy = combineFilters(applyActiveTrashFilter(key), SearchFilters.typesense(filters), healthFilter(key));
 		return {
 			collection: buildCollectionName(key, hostId),
 			q: filters.query || '*',
@@ -2089,22 +2108,25 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 					results[index].hits.push(...slices[i].hits);
 				});
 			}
-			const output = {};
-			types.forEach((key, index) => {
+			const output = Object.fromEntries(types.map((key) => [key, null]));
+			await Promise.all(types.map(async (key, index) => {
 				const { found, out_of, hits } = results[index];
 				const { offset, limit } = windows[index];
 				if (hits.length < Math.min(limit, found - offset)) throw changedMcpSearch();
-				const selected = hits.slice(0, limit).map((hit) => compactSearchHit(hit, query ? matchIndex : null));
-				output[key] = { found, out_of, page, hits: selected, has_more: offset + selected.length < found };
-			});
+				const pageHits = hits.slice(0, limit);
+				const resolved = await applyHealth(hostId, key, { hits: pageHits, found });
+				const selected = resolved.hits.map((hit) => compactSearchHit(hit, query ? matchIndex : null));
+				results[index].resolved = resolved.hits;
+				output[key] = { found: resolved.found, out_of, page, hits: selected, has_more: offset + pageHits.length < found };
+			}));
 			if (input.include_passages === true) {
 				const passageReads = [];
 				for (let i = 0; i < 3 && passageReads.length < 3; i++) {
 					for (const key of ['notes', 'memory']) {
 						const hit = output[key]?.hits[i];
 						if (!hit || passageReads.length === 3) continue;
-						const indexed = results[types.indexOf(key)].hits[i].document;
-						if (isDecisionRef(indexed.source_id || indexed.id)) continue;
+						const indexed = results[types.indexOf(key)].resolved[i].document;
+						if (indexed.health_role === 'primary' || isDecisionRef(indexed.source_id || indexed.id)) continue;
 						signal?.throwIfAborted();
 						passageReads.push(readSourcePassage(INDEXED_TYPE_MODELS[key], _chunk_fields[key][0], hostId, filters, indexed, hit.document.match_offset, query ? matchIndex : null)
 							.catch(() => null).then(passage => { hit.document.source_passage = passage; }));
@@ -2114,7 +2136,7 @@ export async function searchMcp(hostId, input, { type, filters = SearchFilters.p
 				signal?.throwIfAborted();
 			}
 			if (output.memory) {
-				const raw = results[types.indexOf('memory')].hits;
+				const raw = results[types.indexOf('memory')].resolved;
 				output.memory.hits = output.memory.hits.filter((_, i) => !raw[i].invalidDecisionHit);
 			}
 			// A publication may complete while the continuation or refill is in flight.
@@ -2161,7 +2183,7 @@ export async function quickSearch(host_id, query, options = {}) {
 		const fields = QUICK_SEARCH_FIELDS[type];
 		const filters = [];
 		if (options.projectId) filters.push(`project_id:=${exactFilterValue(options.projectId)}`);
-		const filterBy = applyActiveTrashFilter(type, filters.join(' && '));
+		const filterBy = combineFilters(applyActiveTrashFilter(type, filters.join(' && ')), healthFilter(type));
 		return {
 			collection: buildCollectionName(type, host_id),
 			q,
@@ -2201,11 +2223,11 @@ export async function quickSearch(host_id, query, options = {}) {
 		},
 	);
 
-	const merged = {};
-	types.forEach((type, i) => {
+	const merged = Object.fromEntries(types.map((type) => [type, null]));
+	await Promise.all(types.map(async (type, i) => {
 		const result = dedupeHitsBySourceId(results[i], perPage);
-		merged[type] = type === 'memory' ? indexedMemoryOnly(result) : result;
-	});
+		merged[type] = await applyHealth(host_id, type, type === 'memory' ? indexedMemoryOnly(result) : result);
+	}));
 	if (merged.memory && options.includeDecisions !== false) merged.memory = mergeDecisionHits(await searchDecisions(host_id, { project_id: options.projectId, query: q }, 0, perPage), merged.memory, perPage);
 	return merged;
 }
@@ -2924,7 +2946,7 @@ export async function conversationSearch(hostId, userId, query, options = {}) {
 		query_by: 'embedding',
 		prefix: false,
 		per_page: perPage,
-		exclude_fields: _ts_exlude_default,
+		exclude_fields: _ts_exlude_default + ',health_text',
 		conversation: true,
 		conversation_model_id: convoModelId,
 	};

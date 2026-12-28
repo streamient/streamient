@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
@@ -47,6 +48,7 @@ for (const transport of [processChat, processChatStream]) {
 		let staleIndexed = false;
 		let legacyCited = false;
 		const memory = buildCollectionName('memory', hostId);
+		noHealth(t);
 		t.mock.method(accountWork, 'acquire', async () => async () => {});
 		t.mock.method(getCache(), 'get', async () => undefined);
 		t.mock.method(getCache(), 'set', async () => {});
