@@ -56,6 +56,7 @@
 		let loadingView = false;
 		let refreshedByIssue = 0;
 		let refreshTimer;
+		let latestScan;
 		let selection;
 		let retry;
 
@@ -67,6 +68,8 @@
 		}
 
 		function setScanTime(value) {
+			if (latestScan && (!value || value <= latestScan)) return;
+			latestScan = value;
 			const lastScan = get('last-scan');
 			lastScan.textContent = value ? 'Last scan ' + StreamientDateFormat.formatDateTime(value) : 'No project scans yet';
 			lastScan.hidden = false;
@@ -460,6 +463,7 @@
 		return {
 			projectId,
 			refreshIssue,
+			setScanTime,
 			unmount() { lifecycle.abort(); clearTimeout(refreshTimer); },
 		};
 	}
@@ -477,9 +481,11 @@
 		unmount() { active?.unmount(); active = undefined; },
 	};
 
-	window.addEventListener('memory-health:changed', ({ detail: { project_id: projectId, id, revision } }) => {
+	window.addEventListener('memory-health:changed', ({ detail: { project_id: projectId, id, revision, lastScan } }) => {
 		const badge = projectId && sidebarCount(projectId);
-		if (!badge || !id) return;
+		if (!badge) return;
+		if (lastScan && active?.projectId === projectId) active.setScanTime(lastScan);
+		if (!id) return;
 		if (active?.projectId === projectId) return void active.refreshIssue(id, revision);
 		clearTimeout(sidebarTimers.get(badge));
 		sidebarTimers.set(badge, setTimeout(async () => {

@@ -2635,6 +2635,16 @@ export async function runStreamientIndexer(models) {
 		}
 	}
 
+	// Paid projects may have finished indexing long before their first health scan.
+	if (models.Note?.db?.readyState === 1 && models.Memory?.db?.readyState === 1) {
+		try {
+			const { runInitialScans } = await import('../services/memory_health_service.js');
+			await runInitialScans();
+		} catch (err) {
+			log.warn({ err }, 'Initial Memory Health checks deferred to the next index run');
+		}
+	}
+
 	if (totalIndexed > 0) {
 		log.info({ totalIndexed }, 'Streamient indexer: indexed documents total');
 	}

@@ -10,9 +10,10 @@ import { Decision } from '../model/decision.js';
 import { MemoryIssue } from '../model/memory_issue.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { Tenant } from '../modules/tenancy.js';
-import { getTypesenseClient, buildCollectionName, searchCollection, indexDocument } from '../modules/typesense.js';
+import { planTransitionUpdate } from '../modules/tenant_limits.js';
+import { runStreamientIndexer, ensureCollections, getTypesenseClient, buildCollectionName, searchCollection, indexDocument } from '../modules/typesense.js';
 import { searchDecisions } from '../modules/decision_search.js';
-import { getIssue, healthCounts, listIssues, recordFinding, reconcileHealth, resolveIssue, runScan } from '../services/memory_health_service.js';
+import { getIssue, healthCounts, listIssues, recordFinding, reconcileHealth, resolveIssue, runScan, runInitialScans } from '../services/memory_health_service.js';
 
 const oid = () => new mongoose.Types.ObjectId();
 const member = { authMethod: 'session', host_id: 'example', userId: oid(), memberRole: 'member' };
@@ -39,7 +40,9 @@ test('a mixed project or workspace pair is discarded before storage', async () =
 	}
 });
 
-test('isolated project review preserves versions, access, evidence and approved search results', { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 90000 }, async (t) => {
+const integration = { skip: process.env.STREAMIENT_AUDIT_INTEGRATION !== '1', timeout: 90000 };
+
+async function isolatedWorkspace(t) {
 	assert.ok(process.env.MONGO_URI);
 	const host_id = String(oid());
 	const dbName = 'streamient_health_test_' + randomUUID().replaceAll('-', '');
@@ -62,6 +65,11 @@ test('isolated project review preserves versions, access, evidence and approved 
 	const owner = oid();
 	const tenant = await Tenant.create({ name: 'Health test', host_id, owner, plan: 'pro' });
 	const membership = await TenantMember.create({ tenant: tenant._id, host_id, user: owner, role: 'owner' });
+	return { host_id, owner, tenant, membership };
+}
+
+test('isolated project review preserves versions, access, evidence and approved search results', integration, async (t) => {
+	const { host_id, owner, membership } = await isolatedWorkspace(t);
 	const project = (await Project.create({ host_id, owner, name: 'Health' }))._id;
 	const base = { host_id, project, owner };
 	const project_id = String(project);
@@ -189,4 +197,81 @@ test('isolated project review preserves versions, access, evidence and approved 
 	assert.deepEqual(await healthCounts(req), {});
 	await Tenant.updateOne({ host_id }, { plan: 'free' });
 	await assert.rejects(getIssue(at(copy)), { code: 'pro_required' });
+});
+
+test('initial checks cover paid projects once per paid period even when the index is idle', integration, async (t) => {
+	const { host_id, owner } = await isolatedWorkspace(t);
+	const transition = (plan) => Tenant.updateOne({ host_id }, planTransitionUpdate(plan), { updatePipeline: true });
+	const state = () => Tenant.findOne({ host_id }).select('+health_initial_done +health_paid_since').lean();
+	const lastScan = async (project) => (await Project.findById(project).select('+health_last_scan').lean()).health_last_scan;
+	const make = (name, fields = {}) => Project.create({ host_id, owner, name, ...fields });
+	const first = await make('Existing project');
+	const second = await make('Interrupted', { health_scan_started: new Date() });
+	const inactive = await make('Inactive', { is_active: false });
+	const deleting = await make('Deleting', { deletion: { requested_at: new Date() } });
+	const project = first._id;
+	const req = { ...member, userId: owner, host_id, memberRole: 'owner', body: { project_id: String(project) } };
+	await ensureCollections(host_id);
+	await Memory.create(['First', 'Second'].map((title) => ({ host_id, owner, project, title, content: 'Run the smoke tests before every release.', is_indexed: true })));
+	const multi = getTypesenseClient().multiSearch;
+	const perform = multi.perform.bind(multi);
+	const competing = t.mock.method(multi, 'perform', async (...args) => {
+		await assert.rejects(runScan(req), { code: 'scan_rate_limit' });
+		return perform(...args);
+	}, { times: 1 });
+	assert.equal(await runStreamientIndexer({ Note, Memory }), 0);
+	assert.equal(competing.mock.callCount(), 1);
+	const initial = await lastScan(project);
+	assert.ok(initial);
+	const issue = await MemoryIssue.findOne({ host_id, project }).lean();
+	assert.equal(issue.type, 'duplicate');
+	await resolveIssue({ ...req, params: { id: String(issue._id) }, body: { ...req.body, revision: issue.revision, action: 'dismiss', reason: 'Keep both sources.' } });
+	assert.equal(await runInitialScans(), 0);
+	assert.equal(await lastScan(second._id), undefined);
+	assert.equal((await state()).health_initial_done, undefined);
+	await Project.updateOne({ _id: second._id }, { health_scan_started: new Date(Date.now() - 360000) });
+	const races = await Promise.all([runInitialScans(), runInitialScans()]);
+	assert.equal(races[0] + races[1], 1);
+	assert.ok(await lastScan(second._id));
+	assert.equal(await lastScan(inactive._id), undefined);
+	assert.equal(await lastScan(deleting._id), undefined);
+	assert.equal((await state()).health_initial_done, true);
+	await transition('team');
+	await transition('team');
+	assert.equal(await runInitialScans(), 0);
+	assert.equal(+await lastScan(project), +initial);
+	await transition('free');
+	await Memory.create({ host_id, owner, project, title: 'Third', content: 'Run the smoke tests before every release.', is_indexed: true });
+	assert.equal(await runInitialScans(), 0);
+	assert.equal(await MemoryIssue.countDocuments({ host_id }), 1);
+	await transition('pro');
+	const since = (await state()).health_paid_since;
+	assert.ok(since > initial);
+	// The manual scan wins this project. The background worker must still pick up the other one.
+	const manual = await runScan(req);
+	assert.ok(manual.lastScan >= since);
+	assert.equal(await runInitialScans(), 1);
+	assert.equal(+await lastScan(project), +manual.lastScan);
+	assert.ok(await lastScan(second._id) >= since);
+	assert.equal((await state()).health_initial_done, true);
+	assert.equal(await runInitialScans(), 0);
+	const dismissed = await MemoryIssue.findById(issue._id).lean();
+	assert.equal(dismissed.status, 'resolved');
+	assert.equal(dismissed.history.length, 1);
+	assert.ok(await MemoryIssue.exists({ host_id, project, status: 'open' }));
+});
+
+test('initial batches rotate across paid workspaces and skip ineligible accounts', integration, async (t) => {
+	const { owner, host_id } = await isolatedWorkspace(t);
+	const plans = [
+		{ plan: 'team' }, { plan: 'pro' }, { plan: 'team' }, { plan: 'free' },
+		{ plan: 'pro', is_active: false }, { plan: 'team', deletion: { requested_at: new Date() } },
+	];
+	const tenants = await Tenant.create(plans.map((data, i) => ({ owner, name: 'Queue ' + i, host_id: String(oid()), ...data })));
+	const hosts = [host_id, ...tenants.map((row) => row.host_id)];
+	await Project.create(hosts.map((id) => ({ owner, host_id: id, name: 'Existing' })));
+	assert.equal(await runInitialScans(), 3);
+	assert.equal(await runInitialScans(), 1);
+	assert.equal(await runInitialScans(), 0);
+	assert.deepEqual((await Project.distinct('host_id', { health_last_scan: { $ne: null } })).sort(), hosts.slice(0, 4).sort());
 });

@@ -7,7 +7,7 @@ import { Project } from '../model/project.js';
 import { Decision } from '../model/decision.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
-import { Tenant } from '../modules/tenancy.js';
+import { Tenant, withTenantWork } from '../modules/tenancy.js';
 import { emitToTenant } from '../modules/socket.js';
 import { sanitizeText } from '../modules/text_sanitize.js';
 import { invalidateMcpCursors, indexDocument } from '../modules/typesense.js';
@@ -203,18 +203,76 @@ export async function getIssue(req) {
 	return { issue, canResolve, counts: await counts(context) };
 }
 
+const activeScanTarget = { is_active: true, 'deletion.requested_at': null };
+const pendingWorkspace = { ...activeScanTarget, plan: { $in: ['pro', 'team'] }, health_initial_done: null };
+const minute = 60_000;
+
+// Manual and initial scans claim the same project. A crashed scan can be reclaimed after five minutes.
+async function scanOne(filter, req, workspace) {
+	const { host_id } = filter;
+	const started = new Date();
+	const available = { $or: [
+		{ health_scan_started: null },
+		{ health_scan_started: { $lte: new Date(+started - 5 * minute) } },
+		{ health_scan_started: { $lte: new Date(+started - minute) }, $expr: { $gte: ['$health_last_scan', '$health_scan_started'] } },
+	] };
+	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: [available] }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id').lean();
+	if (!claimed) return null;
+	const claim = { ...activeScanTarget, host_id, _id: claimed._id, health_scan_started: started };
+	const verify = async () => {
+		const allowed = req
+			? await TenantMember.exists({ host_id, user: req.userId, role: { $in: ['owner', 'admin'] } }) && await healthEnabled(host_id)
+			: await Tenant.exists(workspace);
+		if (!allowed) throw error(403, 'Review access is no longer available.', 'health_forbidden');
+	};
+	const result = await scanProject({ host_id, project: String(claimed._id) }, req, async () => {
+		await verify();
+		if (!await Project.exists(claim)) throw missing();
+	});
+	await verify();
+	// Count only scans started in the current paid period. Automatic runs consume no manual cooldown.
+	const update = { $set: { health_last_scan: started } };
+	if (!req) update.$unset = { health_scan_started: 1 };
+	const saved = await Project.updateOne(claim, update, { timestamps: false });
+	if (!saved.matchedCount) throw missing();
+	emitToTenant(host_id, 'memory-health:changed', { project_id: String(claimed._id), lastScan: started.toISOString() });
+	return { ...result, lastScan: started };
+}
+
+// Rotate through pending workspaces so one failed or unusually large project cannot block the rest.
+let afterWorkspace;
+export async function runInitialScans() {
+	const filter = afterWorkspace ? { ...pendingWorkspace, _id: { $gt: afterWorkspace } } : pendingWorkspace;
+	const workspaces = await Tenant.find(filter).select('host_id +health_paid_since').sort({ _id: 1 }).limit(10).lean();
+	afterWorkspace = undefined;
+	let scanned = 0;
+	let failures = 0;
+	for (const { _id, host_id, health_paid_since } of workspaces) {
+		const workspace = { ...pendingWorkspace, _id, host_id, health_paid_since: health_paid_since ?? null };
+		const due = health_paid_since ? { $or: [{ health_last_scan: null }, { health_last_scan: { $lt: health_paid_since } }] } : { health_last_scan: null };
+		const pending = { host_id, ...activeScanTarget, ...due };
+		try {
+			await withTenantWork(host_id, async () => {
+				if (!await Tenant.exists(workspace)) return;
+				if (await scanOne(pending, null, workspace)) scanned++;
+				if (!await Project.exists(pending)) await Tenant.updateOne(workspace, { $set: { health_initial_done: true } }, { timestamps: false });
+			});
+		} catch (err) {
+			failures++;
+			log.warn({ host_id, code: err.code }, 'Initial Memory Health scan will retry');
+		}
+		if (scanned + failures >= 3 || workspaces.length === 10) afterWorkspace = _id;
+		if (scanned + failures >= 3) break;
+	}
+	return scanned;
+}
+
 export async function runScan(req) {
 	const context = await access(req, true);
 	const { host_id, project } = context;
-	const now = new Date();
-	const filter = { _id: project, host_id, is_active: true, 'deletion.requested_at': null };
-	const lock = await Project.updateOne({ ...filter, $or: [{ health_scan_started: null }, { health_scan_started: { $lte: new Date(+now - 60000) } }] }, { $set: { health_scan_started: now } }, { timestamps: false });
-	if (!lock.matchedCount) throw error(429, 'Wait a minute between project scans.', 'scan_rate_limit');
-	const { checked, lastScan, ids } = await scanProject(req);
-	const allowed = await TenantMember.exists({ host_id, user: req.userId, role: { $in: ['owner', 'admin'] } });
-	if (!allowed || !await healthEnabled(host_id)) throw error(403, 'Review access is no longer available.', 'health_forbidden');
-	const saved = await Project.updateOne({ ...filter, health_scan_started: now }, { $set: { health_last_scan: lastScan } }, { timestamps: false });
-	if (!saved.matchedCount) throw missing();
+	const scan = await scanOne({ _id: project, host_id }, req);
+	if (!scan) throw error(429, 'A scan is running or ran recently. Try again in a minute.', 'scan_rate_limit');
+	const { checked, lastScan, ids } = scan;
 	const [result] = await MemoryIssue.aggregate([...visible({ host_id, project }), { $facet: {
 		counts: [countStage],
 		created: [{ $match: { _id: { $in: ids.map(objectId) }, status: 'open' } }, { $count: 'n' }],
