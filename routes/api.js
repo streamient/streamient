@@ -22,6 +22,7 @@ import { changeDecision, readDecision, readDecisionHistory, readDecisionMemory }
 import { findTaskCheckpoint, setTaskCheckpoint } from '../services/task_checkpoint_service.js';
 import { isDecisionRef } from '../modules/decision_search.js';
 import * as memoryService from '../services/memory_service.js';
+import { listIssues, getIssue, runScan, resolveIssue } from '../services/memory_health_service.js';
 import * as urlService from '../services/url_service.js';
 import * as emailIngestService from '../services/email_ingest_service.js';
 import { parseStreamChunks } from '../modules/llm_client.js';
@@ -437,6 +438,17 @@ router.post('/notes/search', async (req, res) => {
 	if (filters.project_id) options.filter_by = SearchFilters.typesense(filters);
 	const results = await noteService.searchNotes(req.host_id, req.body.query, options);
 	res.json({ results });
+});
+
+// ---- Memory Health ----
+
+router.get('/memory-health', async (req, res) => res.json(await listIssues(req)));
+router.get('/memory-health/:id', async (req, res) => res.json(await getIssue(req)));
+router.post('/memory-health/scan', async (req, res) => res.json(await runScan(req)));
+router.post('/memory-health/:id', async (req, res, next) => {
+	const result = await resolveIssue(req);
+	if (req.get('X-Memory-Health-Fragment') !== '1') return res.json(result);
+	res.render('ajax/memory_health_issue', result, (err, html) => err ? next(err) : res.json({ ...result, html }));
 });
 
 // ---- Decisions ----

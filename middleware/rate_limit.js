@@ -25,6 +25,7 @@ const SEARCH_READ_API_PATHS = new Set([
 ]);
 
 const EXPENSIVE_API_METHOD_PATHS = new Set([
+	'POST /memory-health/scan',
 	'POST /chat',
 	'POST /chat/stream',
 	'POST /reindex',

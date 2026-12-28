@@ -119,6 +119,11 @@ export async function trashSyncedItem(host_id, type, id, ctx) {
 	});
 	if (!item) return null;
 
+	if (mongoose.connection.readyState === 1 && (tsType === 'notes' || tsType === 'memory')) {
+		const { reconcileHealth } = await import('./memory_health_service.js');
+		await reconcileHealth(host_id, tsType, [item]).catch((err) => log.warn({ err, host_id, id }, 'Could not clear review after trash'));
+	}
+
 	// Publish the Trash anchor before clients refresh the index-backed badge.
 	const warnings = [];
 	const indexed = await indexDocument(host_id, tsType, item).catch(err => log.error({ err, host_id, id }, 'Typesense trash index error'));
