@@ -11,7 +11,7 @@ import { TenantMember } from '../model/tenant_member.js';
 import { Tenant, createTenant, migrateFreeUserLimit, migrateUnlimitedPlan, resolveActiveTenantContext } from '../modules/tenancy.js';
 import { planTransitionUpdate, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 import { requireResourceQuota, startHostedTrial, workspaceAiDailyLimit } from '../services/subscription_access_service.js';
-import { updateAdminAccount } from '../services/admin_account_service.js';
+import { getAdminAccount, updateAdminAccount } from '../services/admin_account_service.js';
 import { applyCheckoutSubscriptionPlan, applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
 import { runTrialLifecycle } from '../modules/scheduler.js';
 import { createTeamMember, removeTeamMember } from '../services/team_service.js';
@@ -100,6 +100,23 @@ test('hosted trial grants, limits, expiry, and paid conversion share the real Mo
 	assert.equal(await start(expires, 'pro'), 'unavailable');
 	await removeTeamMember(expires.host_id, member._id, { role: 'owner', userId: expires.owner }, { channel: 'api' });
 	assert.equal(await TenantMember.countDocuments({ host_id: expires.host_id, user: member.user._id }), 0);
+
+	const renamed = await workspace('legacy-free-rename');
+	await Tenant.updateOne({ _id: renamed._id }, { $set: { limit_users: 0 }, $unset: { user_limit_override: '' } });
+	const account = await getAdminAccount(renamed._id, true);
+	assert.deepEqual([account.limit_projects, account.limit_users, account.memberCount], [1, 1, 1]);
+	const saved = await updateAdminAccount(renamed._id, {
+		name: 'Renamed Free workspace', owner_name: account.owner.name, owner_email: account.owner.email,
+		is_active: account.is_active, plan: account.plan, limit_projects: account.limit_projects, limit_users: account.limit_users,
+	}, { isHosted: true });
+	assert.deepEqual([saved.name, saved.limit_users], ['Renamed Free workspace', 1]);
+	await assert.rejects(runTransaction(session => requireResourceQuota(renamed.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT', limit: 'users' });
+	assert.equal(await start(renamed, 'pro'), 'started');
+	await runTransaction(session => requireResourceQuota(renamed.host_id, 'users', session));
+	const proSubscription = { id: 'sub_renamed_free_pro', status: 'active', items: subscriptionItems(catalogPrice('pro')) };
+	assert.ok(await runTransaction(session => applyCheckoutSubscriptionPlan(renamed.owner, proSubscription, undefined, { session })));
+	const paidWorkspace = await Tenant.findById(renamed._id).lean();
+	assert.deepEqual([paidWorkspace.plan, paidWorkspace.limit_projects, paidWorkspace.limit_users, paidWorkspace.user_limit_override], ['pro', 10, 3, false]);
 });
 
 test('subscription User/Tenant publication is atomic and cancellation wins ties', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {

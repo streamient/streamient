@@ -200,6 +200,31 @@ describe('admin tenant accounts', () => {
 		assert.equal(tenant.user_limit_override, true);
 	});
 
+	it('preserves member limit provenance across repeated account form saves', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		let tenant;
+		Tenant.findById = () => queryResult({ ...tenant });
+		t.mock.method(Tenant, 'findOneAndUpdate', async (_, update) => Object.assign(tenant, update));
+		for (const [isHosted, stored, flag, displayed, savedFlag] of [
+			[true, 0, undefined, 1, false],
+			[true, 1, undefined, 1, undefined],
+			[true, 0, true, 0, true],
+			[true, 5, undefined, 5, undefined],
+			[true, 1, false, 1, false],
+			[false, 0, undefined, 0, undefined],
+		]) {
+			tenant = { plan: 'free', limit_projects: 1, limit_users: stored, limit_ai_workflows_per_day: 25, user_limit_override: flag };
+			for (const name of ['Renamed', 'Renamed again']) {
+				const { plan, limit_projects, limit_users } = formatAdminAccount(tenant, {}, isHosted);
+				assert.equal(limit_users, displayed);
+				const saved = await updateAdminAccount(tenantId, { name, plan, limit_projects, limit_users, is_active: true }, { isHosted, getAccount: async (_, hosted) => formatAdminAccount(tenant, {}, hosted) });
+				assert.equal(saved.limit_users, displayed);
+				assert.equal(tenant.limit_users, displayed);
+				assert.equal(tenant.user_limit_override, savedFlag);
+			}
+		}
+	});
+
 	it('clears saved limits on reset without dropping unchanged overrides', async (t) => {
 		const tenantId = new mongoose.Types.ObjectId();
 		const tenant = { plan: 'pro', limit_projects: 10, limit_users: 8, limit_ai_workflows_per_day: 50, billing_free_limits: { limit_projects: 10, limit_users: 8, limit_ai_workflows_per_day: 50 } };

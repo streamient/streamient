@@ -209,7 +209,12 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 			update[flag] = false;
 			continue;
 		}
-		if (update[field] === undefined || (unchanged && field !== 'limit_ai_workflows_per_day')) continue;
+		if (update[field] === undefined) continue;
+		if (unchanged && field !== 'limit_ai_workflows_per_day') {
+			// The displayed hosted Free default can differ from the stored legacy zero.
+			if (field === 'limit_users' && update[field] !== tenant[field]) update[flag] = false;
+			continue;
+		}
 		if (field === 'limit_ai_workflows_per_day') Object.assign(update, await aiLimitFields(plan, update[field]));
 		else update[flag] = update[field] !== defaults[field];
 		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
