@@ -11,7 +11,7 @@ const terminalStatuses = ['canceled', 'incomplete_expired'];
 const entitledStatuses = ['active', 'trialing', 'past_due'];
 const subscriptionStatuses = [...entitledStatuses, ...terminalStatuses, 'unpaid', 'paused', 'incomplete'];
 
-async function listBillingObjects(resource, params) {
+export async function listBillingObjects(resource, params) {
 	const items = [];
 	let startingAfter;
 	for (let page = 0; page < 1000; page++) {
@@ -105,6 +105,26 @@ export function matchesOwner(metadata, user) {
 function ownsCheckout(session, user) {
 	return session.mode === 'subscription' && user.stripe_customer_id && stripeId(session.customer) === user.stripe_customer_id &&
 		(session.metadata?.streamient_user_id || session.metadata?.kumbukum_user_id) === String(user._id) && matchesOwner(session.metadata, user);
+}
+
+// A lost create response leaves only the original request to identify the expired session.
+export async function retireExpiredCheckout(user, stripe, { attempt = user.stripe_checkout_attempt, history, eventId, userModel = User } = {}) {
+	const params = attempt?.params;
+	if (!attempt?.key || attempt.session_id || !Number.isSafeInteger(params?.expires_at) || params.expires_at > Date.now() / 1000) return false;
+	if (!ownsCheckout(params, user) || params.metadata.host_id !== user.host_id || params.line_items?.length !== 1 || !params.line_items[0]?.price || params.line_items[0].quantity !== 1) return false;
+	history ??= await listBillingObjects(stripe.checkout.sessions, { customer: user.stripe_customer_id });
+	if (history.some(item => !item.id || stripeId(item.customer) !== user.stripe_customer_id || (item.mode === 'subscription' && item.status === 'open'))) return false;
+	const matches = history.filter(item => item.mode === 'subscription' && item.expires_at === params.expires_at);
+	if (matches.length !== 1 || (eventId && matches[0].id !== eventId)) return false;
+	const expired = item => ownsCheckout(item, user) && item.metadata.host_id === user.host_id && item.expires_at === params.expires_at && item.status === 'expired' && item.payment_status === 'unpaid' && !item.subscription && !item.payment_intent;
+	if (!expired(matches[0])) return false;
+	const checkout = await stripe.checkout.sessions.retrieve(matches[0].id, { expand: ['line_items'] });
+	if (checkout?.id !== matches[0].id || !expired(checkout)) return false;
+	const items = checkout.line_items;
+	if (items?.has_more !== false || items.data?.length !== 1 || items.data[0]?.quantity !== 1 || stripeId(items.data[0].price) !== params.line_items[0].price) return false;
+	const filter = { _id: user._id, host_id: user.host_id, stripe_customer_id: user.stripe_customer_id, 'stripe_checkout_attempt.key': attempt.key, 'stripe_checkout_attempt.session_id': null };
+	const result = await userModel.updateOne(filter, { $unset: { stripe_checkout_attempt: '' } });
+	return Boolean(result.matchedCount);
 }
 
 export function hasManagedSubscription(user) {
@@ -300,7 +320,7 @@ export async function cancelFreeSubscriptionForUser(userId, options = {}) {
 function buildCheckoutApplyFilter(userId, subscription, stripeCustomerId) {
 	const subscriptionId = subscription.id;
 	return {
-		_id: userId,
+		_id: userId, lifetime_order: null,
 		...(stripeCustomerId ? { stripe_customer_id: stripeCustomerId } : {}),
 		$or: [
 			{ stripe_subscription_id: subscriptionId, subscription_status: subscription.status },
@@ -425,7 +445,7 @@ function buildSubscriptionEventFilter(subscriptionId, eventCreated, terminal, cu
 		? { stripe_subscription_event_at: { $lte: eventCreated } }
 		: { stripe_subscription_event_at: { $lt: eventCreated } };
 	return {
-		stripe_subscription_id: subscriptionId,
+		stripe_subscription_id: subscriptionId, lifetime_order: null,
 		...(customerId && { stripe_customer_id: customerId }),
 		$or: [
 			ordered,
@@ -548,6 +568,7 @@ function checkBillingHistory(subscriptions, user, product, paid) {
 }
 
 export async function createCheckoutSession(user, options = {}) {
+	if (user.lifetime_order) throw billingConflict('Lifetime billing is already in progress or active.');
 	if (user.stripe_subscription_id && !terminalStatuses.includes(user.subscription_status)) throw billingConflict('Manage your existing subscription in the billing portal.');
 	const userModel = options.userModel || User;
 	const release = userModel === User ? await acquireTenantWork(options.tenant?.host_id || user.host_id) : null;
@@ -559,13 +580,14 @@ export async function createCheckoutSession(user, options = {}) {
 			const subscriptions = await listBillingObjects(stripe.subscriptions, { customer: customerId, status: 'all' });
 			checkBillingHistory(subscriptions, user, stripeId(price.product));
 			const sessions = await listBillingObjects(stripe.checkout.sessions, { customer: customerId, status: 'open' });
+			if (sessions.some(item => item.mode === 'payment' && item.metadata?.lifetime_order)) throw billingConflict('Lifetime checkout is pending.');
 			const open = sessions.filter((session) => ownsCheckout(session, user));
 			if (open.length > 1) throw billingConflict('Multiple open checkout sessions require billing support.');
 			const now = Math.floor(Date.now() / 1000);
 			const candidate = { key: randomUUID(), session_id: open[0]?.id, params: { ...buildCheckoutSessionParams(user, customerId, price.id), expires_at: now + 3600 } };
 			// Concurrent requests must use the same reservation and exact Stripe parameters.
 			const fields = { stripe_checkout_attempt: { $ifNull: ['$stripe_checkout_attempt', { $literal: candidate }] } };
-			const reserved = await userModel.findOneAndUpdate({ _id: user._id, stripe_customer_id: customerId, $or: [{ stripe_subscription_id: null }, { subscription_status: { $in: terminalStatuses } }] }, [{ $set: fields }], { new: true, updatePipeline: true }).select('+stripe_checkout_attempt').lean();
+			const reserved = await userModel.findOneAndUpdate({ _id: user._id, stripe_customer_id: customerId, lifetime_order: null, $or: [{ stripe_subscription_id: null }, { subscription_status: { $in: terminalStatuses } }] }, [{ $set: fields }], { new: true, updatePipeline: true }).select('+stripe_checkout_attempt').lean();
 			if (!reserved) throw billingConflict('Billing changed. Refresh your subscription settings.');
 			const attempt = reserved.stripe_checkout_attempt;
 			const filter = { _id: user._id, 'stripe_checkout_attempt.key': attempt.key };
@@ -590,8 +612,11 @@ export async function createCheckoutSession(user, options = {}) {
 					const subscription = session.subscription && await stripe.subscriptions.retrieve(stripeId(session.subscription));
 					if (session.status !== 'complete' || !terminalStatuses.includes(subscription?.status)) throw billingConflict('Checkout is already complete. Refresh your subscription settings.');
 				}
+			} else {
+				if (!await retireExpiredCheckout(user, stripe, { attempt, userModel })) throw billingConflict('Awaiting checkout verification.');
+				continue;
 			}
-			// Stripe cannot create a session with less than 30 minutes remaining. Retire only this attempt.
+			// Retire only this attempt.
 			await userModel.updateOne(filter, { $unset: { stripe_checkout_attempt: '' } });
 		}
 		throw billingConflict('Checkout expired. Please try again.');
@@ -626,6 +651,10 @@ export async function handleWebhook(rawBody, sig) {
 	const stripe = getStripe();
 	const event = stripe.webhooks.constructEvent(rawBody, sig, config.stripe.webhookSecret);
 	const object = event.data.object;
+	if ((event.type.startsWith('checkout.session.') && object.mode === 'payment') || /^(charge|refund)\./.test(event.type)) {
+		const { reconcileLifetime } = await import('./lifetime_service.js');
+		return reconcileLifetime(event, stripe);
+	}
 	const customerId = stripeId(object.customer);
 	const checkout = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'].includes(event.type);
 	const subscriptionId = stripeId(object.object === 'subscription' ? object.id : (object.parent?.subscription_details?.subscription || object.subscription));
@@ -634,13 +663,15 @@ export async function handleWebhook(rawBody, sig) {
 		await User.updateOne({ stripe_customer_id: customerId, stripe_free_subscription_id: subscriptionId }, { $unset: { stripe_free_subscription_id: '' } });
 		return;
 	}
-	const user = await User.findOne({ stripe_customer_id: customerId, ...(!checkout && { stripe_subscription_id: subscriptionId }) }).select('host_id +stripe_customer_id').lean();
+	const user = await User.findOne({ stripe_customer_id: customerId, ...(!checkout && { stripe_subscription_id: subscriptionId }) }).select('host_id +stripe_customer_id +stripe_checkout_attempt').lean();
 	if (!user?.host_id || !matchesOwner(object.metadata, user)) return;
 	let release;
 	try { release = await acquireTenantWork(user.host_id); } catch (error) { if (error.code === 'account_unavailable') return; throw error; }
 	try {
 		if (event.type === 'checkout.session.expired') {
-			if (ownsCheckout(object, user) && object.id && object.status === 'expired') await User.updateOne({ _id: user._id, stripe_customer_id: customerId, 'stripe_checkout_attempt.session_id': object.id }, { $unset: { stripe_checkout_attempt: '' } });
+			if (!ownsCheckout(object, user) || !object.id || object.status !== 'expired') return;
+			if (user.stripe_checkout_attempt && !user.stripe_checkout_attempt.session_id) return await retireExpiredCheckout(user, stripe, { eventId: object.id });
+			await User.updateOne({ _id: user._id, stripe_customer_id: customerId, 'stripe_checkout_attempt.session_id': object.id }, { $unset: { stripe_checkout_attempt: '' } });
 			return;
 		}
 		if (checkout) return await fulfillCheckoutSession(user, object, stripe);

@@ -1,6 +1,7 @@
 import config from '../config.js';
 import { getSetting } from './system_settings_service.js';
 import { Project } from '../model/project.js';
+import { LifetimePilot } from '../model/lifetime_pilot.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import mongoose from '../model/mongoose.js';
@@ -9,7 +10,7 @@ import { TENANT_LIMIT_OVERRIDES, TENANT_PLANS, hasLegacyMemberLimitOverride, isT
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const TRIAL_ACCESS_FIELDS = 'subscription_status trial_source trial_ends_at hosted_trial';
-const BILLING_USER_FIELDS = `+stripe_customer_id +stripe_subscription_id ${TRIAL_ACCESS_FIELDS} trial_locked_at host_id tenant email name is_verified is_active verification_expires_at`;
+const BILLING_USER_FIELDS = `+lifetime_order +stripe_customer_id +stripe_subscription_id ${TRIAL_ACCESS_FIELDS} trial_locked_at host_id tenant email name is_verified is_active verification_expires_at`;
 
 export function pickBillingUser(currentUser, tenantOwnerUser) {
 	return tenantOwnerUser || currentUser || null;
@@ -19,7 +20,7 @@ export async function getBillingUserForHost(host_id, currentUserId = null) {
 	const tenant = await Tenant.findOne({ host_id }).select('owner').lean();
 	const [currentUser, tenantOwnerUser] = await Promise.all([
 		currentUserId ? User.findById(currentUserId).select(BILLING_USER_FIELDS) : null,
-		tenant?.owner ? User.findById(tenant.owner).select(BILLING_USER_FIELDS) : null,
+		tenant?.owner ? User.findById(tenant.owner).select(currentUserId ? BILLING_USER_FIELDS : BILLING_USER_FIELDS + ' +stripe_checkout_attempt') : null,
 	]);
 
 	return pickBillingUser(currentUser, tenantOwnerUser);
@@ -89,7 +90,7 @@ const unusedTrial = {
 };
 
 export function canStartHostedTrial(user) {
-	return user?.is_active && user.is_verified && !user.verification_expires_at
+	return !user?.lifetime_order && user?.is_active && user.is_verified && !user.verification_expires_at
 		&& (!user.subscription_status || user.subscription_status === 'incomplete')
 		&& !user.stripe_subscription_id && !user.trial_ends_at && !user.trial_locked_at
 		&& user.trial_source !== 'no_card' && !user.hosted_trial;
@@ -101,8 +102,8 @@ export async function startHostedTrial({ host_id, owner, selection, isHosted }, 
 	if (!session) return mongoose.connection.transaction(tx => startHostedTrial({ host_id, owner, selection: choice, isHosted }, tx));
 
 	// Project and member creation write the same tenant before checking quotas.
-	const tenant = await Tenant.findOneAndUpdate({ host_id, owner, plan: 'free', is_active: true, 'deletion.requested_at': null }, { $inc: { __v: 1 } }, { session, returnDocument: 'after' }).select('owner').lean();
-	if (!tenant) return 'unavailable';
+	const tenant = await Tenant.findOneAndUpdate({ host_id, owner, plan: 'free', is_active: true, 'deletion.requested_at': null }, { $inc: { __v: 1 } }, { session, returnDocument: 'after' }).select('owner +lifetime_order').lean();
+	if (!tenant || tenant.lifetime_order) return 'unavailable';
 	if (choice.plan === 'pro' && !await canChoosePro({ host_id, owner }, session)) return 'oversized';
 
 	const trial = buildHostedTrialFields();
@@ -191,10 +192,17 @@ export const isAtLimit = isTenantLimitReached;
 /** Call inside the same transaction as creation; the tenant write serializes quota decisions. */
 export async function requireResourceQuota(host_id, resource, session) {
 	if (!session || !['projects', 'users'].includes(resource)) throw new Error('A transaction and valid resource are required for quota checks');
-	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true, projection: 'owner plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits' }).lean();
+	const tenant = await Tenant.findOneAndUpdate({ host_id, is_active: true }, { $inc: { __v: 1 } }, { session, new: true, projection: 'owner plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits lifetime_state +lifetime_order' }).lean();
 	if (!tenant) throw new Error('Tenant not found');
 	const billingUser = (tenant.plan || 'free') === 'free' && tenant.owner ? await User.findById(tenant.owner).select(TRIAL_ACCESS_FIELDS).session(session).read('primary').lean() : null;
-	const limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
+	let limit = effectiveResourceLimits(tenant, true, billingUser)[resource];
+	if (tenant.lifetime_state === 'pending') {
+		const match = { id: tenant.lifetime_order, host_id, owner: String(tenant.owner), state: 'pending' };
+		const ledger = await LifetimePilot.findOne({ orders: { $elemMatch: match } }, { 'orders.$': 1 }).session(session).read('primary').lean();
+		const reserved = ledger?.orders[0]?.limits?.['limit_' + resource];
+		if (!Number.isSafeInteger(reserved) || reserved <= 0) throw new Error('Cannot verify pending lifetime limits');
+		limit = limit ? Math.min(limit, reserved) : reserved;
+	}
 	if (!limit) return;
 	const count = resource === 'projects'
 		? await Project.countDocuments({ host_id, is_active: true }).session(session).read('primary')

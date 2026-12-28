@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import config from '../config.js';
+import { configureLifetime, lifetimeAdmin, lifetimeCsv, releaseExpiredLifetime, setLifetimePartner } from '../services/lifetime_service.js';
 import { hostedPlanLimits, paidAiLimits } from '../services/subscription_access_service.js';
 import { workspaceAiUsage } from '../services/ai_usage_service.js';
 import { ensureCollections } from '../modules/typesense.js';
@@ -60,6 +61,11 @@ router.post('/logout', (req, res) => {
 
 router.use(requireAdmin);
 
+router.get('/lifetime', (req, res) => {
+	if (!req.isHosted || !config.isHosted) return res.sendStatus(404);
+	res.render('admin/lifetime', { title: 'Lifetime pilot', activeNav: 'lifetime' });
+});
+
 router.get('/', async (req, res) => {
 	try {
 		const result = await listAdminAccounts({ status: req.query.status, page: req.query.page, isHosted: req.isHosted });
@@ -119,6 +125,20 @@ router.put('/api/settings/ai-limits', async (req, res) => {
 });
 
 // ---- Admin API ----
+
+router.use('/api/lifetime', (req, res, next) => req.isHosted && config.isHosted ? next() : res.sendStatus(404));
+router.get('/api/lifetime', async (req, res) => res.json(await lifetimeAdmin()));
+router.put('/api/lifetime/offer', async (req, res) => res.json({ offer: await configureLifetime(req.body) }));
+router.put('/api/lifetime/partner', async (req, res) => res.json({ partner: await setLifetimePartner(req.body) }));
+router.post('/api/lifetime/release', async (req, res) => {
+	await releaseExpiredLifetime(req.body?.id);
+	res.json({ released: true });
+});
+router.get('/api/lifetime/sales.csv', async (req, res) => res.attachment('streamient-lifetime.csv').send(await lifetimeCsv()));
+router.use('/api/lifetime', (err, req, res, next) => {
+	if (err.code === 'lifetime_unavailable') return res.status(err.status).json({ error: err.message, code: err.code });
+	return next(err);
+});
 
 router.get('/api/accounts', async (req, res) => {
 	try {

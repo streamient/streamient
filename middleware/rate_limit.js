@@ -292,14 +292,16 @@ export function createAiDailyLimiter() {
 	return async (request, response, next) => {
 		const { host_id, billingUser } = request;
 		if (!request.isHosted || !host_id) return runAiWorkflow(host_id, null, null, next);
-		const tenant = await Tenant.findOne({ host_id }).select('plan limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
+		const tenant = await Tenant.findOne({ host_id }).select('plan lifetime_state limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
 		if (!tenant) return response?.status(404).json({ error: 'Workspace not found' });
 		const byok = tenantHasByoKey(tenant);
-		const limit = byok ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
+		const lifetime = tenant.lifetime_state === 'active';
+		if (lifetime && !byok) return response?.status(400).json({ code: 'NO_AI_API_KEY', error: 'Add an OpenAI or Gemini key in Settings to use lifetime AI.' });
+		const limit = byok && !lifetime ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
 		const now = new Date();
 		let used;
 		try {
-			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok);
+			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok, lifetime);
 		} catch (error) {
 			log.warn({ host_id, code: error.code }, 'Could not reserve AI workflow');
 			if (limit) return response?.status(503).json({ error: 'Could not check daily AI limit. Try again later.' });

@@ -2,17 +2,18 @@
 - const plans = Object.keys(planNames)
 - const amount = new Intl.NumberFormat('en', { style: 'currency', currency: billing_currency, maximumFractionDigits: 0 })
 - const showLimit = value => value ? value.toLocaleString('en') : 'Unlimited'
-- const canSelectPlan = can_manage_billing && can_upgrade && !has_managed_subscription && !(user && user.verification_expires_at)
+- const canSelectPlan = can_manage_billing && can_upgrade && !lifetime_state && !has_managed_subscription && !(user && user.verification_expires_at)
+- const showLifetime = lifetime_browser && can_manage_billing && !(user && user.verification_expires_at) && (canSelectPlan || lifetime_state)
 - const preference = billing_user && (is_trialing || ['trialing', 'trial_expired'].includes(billing_user.subscription_status)) && billing_user.hosted_trial
 h2.h4.mb-5 Subscription
 
-.card.mb-5
+.card.mb-5(data-current-subscription hidden=Boolean(showLifetime && lifetime_state))
 	.card-body
 		- const status = billing_user && billing_user.subscription_status
-		h3.h5.card-title= is_trialing ? planNames[trial_plan || 'team'] + ' trial' : planNames[plan] || 'Free'
-		if has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
+		h3.h5.card-title= lifetime_state === 'active' ? planNames[plan] + ' lifetime' : is_trialing && !lifetime_state ? planNames[trial_plan || 'team'] + ' trial' : planNames[plan] || 'Free'
+		if !lifetime_state && has_managed_subscription && ['past_due', 'unpaid', 'incomplete', 'paused'].includes(status)
 			.alert.alert-warning.mb-3 Check your payment details to keep your paid features.
-		else if is_trialing
+		else if is_trialing && !lifetime_state
 			.alert.alert-info.mb-3= trial_ends_text + '. Your workspace returns to Free unless you upgrade.'
 
 		dl.row.mb-3
@@ -20,7 +21,7 @@ h2.h4.mb-5 Subscription
 			dd.col-4= showLimit(account_limits.limit_projects)
 			dt.col-8 Members (including the owner)
 			dd.col-4= showLimit(account_limits.limit_users)
-			dt.col-8 Built-in AI workflows per day
+				dt.col-8= lifetime_state === 'active' ? 'AI workflows per day (own key required)' : 'Built-in AI workflows per day'
 			dd.col-4= showLimit(account_limits.limit_ai_workflows_per_day)
 
 		if user && user.verification_expires_at
@@ -28,13 +29,17 @@ h2.h4.mb-5 Subscription
 			button.btn.btn-sm.btn-outline-primary.retry-subscription(type="button" hidden) Retry loading subscription
 		else if !can_manage_billing
 			p.mb-0 Only the workspace owner can manage billing.
-		else if has_managed_subscription
-			a.btn.btn-outline-primary.btn-sm(href="/billing/portal") Manage subscription
-		else if canSelectPlan
-			if trial_available
-				p.mb-0 Try Pro or Team for 7 days without a card. Each workspace gets one trial.
-		else
-			p.mb-0 Contact support to change your plan.
+		else if !lifetime_state
+			if has_managed_subscription
+				a.btn.btn-outline-primary.btn-sm(href="/billing/portal") Manage subscription
+			else if canSelectPlan
+				if trial_available
+					p.mb-0(data-recurring-action) Try Pro or Team for 7 days without a card. Each workspace gets one trial.
+			else
+				p.mb-0 Contact support to change your plan.
+
+if showLifetime
+	include _lifetime
 
 .card.mb-5
 	.card-body
@@ -87,25 +92,27 @@ h2.h4.mb-5 Subscription
 						td No
 						td No
 						td Yes
-		p.small.text-muted.mt-3.mb-0#subscription-ai-limits Your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
+		p.small.text-muted.mt-3.mb-0#subscription-ai-limits For the plans in this table, your workspace shares the daily allowance for built-in AI. Use your own API key for unlimited workflows on every plan, including Free. Your provider’s charges and limits apply. Streamient still enforces short-term rate limits.
 		if canSelectPlan
-			hr.my-4
-			if trial_oversized
-				p.alert.alert-warning Your Pro trial did not start because your workspace exceeds a Pro limit. You can choose Team below.
-			.row.g-4
-				each key in ['pro', 'team']
-					.col-md-6
-						h4.h6.fw-semibold= planNames[key]
-						if key === 'pro' && !can_choose_pro
-							p.text-muted.small.mb-0 To choose Pro, your workspace must have at most 3 members (including the owner) and 10 projects.
-						else
-							if trial_available
-								form.mb-3(action="/billing/trial" method="post")
-									input(type="hidden" name="_csrf" value=csrf_token)
-									button.btn.btn-primary.btn-sm(type="submit" name="plan" value=key)= `Start 7-day ${planNames[key]} trial`
-							.d-grid.d-sm-flex.flex-wrap.gap-2
-								each interval in preference && preference.plan === key && preference.interval === 'year' ? ['year', 'month'] : ['month', 'year']
-									- const preferred = preference && preference.plan === key && preference.interval === interval
-									a.btn.btn-sm(class=preferred ? 'btn-primary' : 'btn-outline-primary' href=`/billing/checkout?plan=${key}&interval=${interval}`)= `Subscribe to ${planNames[key]} ${interval === 'year' ? 'annually' : 'monthly'}`
+			//- Hide these actions when a newer status response reports a lifetime order.
+			div(data-recurring-action)
+				hr.my-4
+				if trial_oversized
+					p.alert.alert-warning Your Pro trial did not start because your workspace exceeds a Pro limit. You can choose Team below.
+				.row.g-4
+					each key in ['pro', 'team']
+						.col-md-6
+							h4.h6.fw-semibold= planNames[key]
+							if key === 'pro' && !can_choose_pro
+								p.text-muted.small.mb-0 To choose Pro, your workspace must have at most 3 members (including the owner) and 10 projects.
+							else
+								if trial_available
+									form.mb-3(action="/billing/trial" method="post")
+										input(type="hidden" name="_csrf" value=csrf_token)
+										button.btn.btn-primary.btn-sm(type="submit" name="plan" value=key)= `Start 7-day ${planNames[key]} trial`
+								.d-grid.d-sm-flex.flex-wrap.gap-2
+									each interval in preference && preference.plan === key && preference.interval === 'year' ? ['year', 'month'] : ['month', 'year']
+										- const preferred = preference && preference.plan === key && preference.interval === interval
+										a.btn.btn-sm(class=preferred ? 'btn-primary' : 'btn-outline-primary' href=`/billing/checkout?plan=${key}&interval=${interval}`)= `Subscribe to ${planNames[key]} ${interval === 'year' ? 'annually' : 'monthly'}`
 
 include _account_deletion

@@ -155,7 +155,7 @@ async function loadViewData(req, res, next) {
 	const [user, projects, tenant, billingUser, customFooterCode] = await Promise.all([
 		User.findById(req.userId),
 		listProjects(req.host_id),
-		Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override limit_ai_workflows_per_day ai_limit_override settings.byo_ai settings.white_label +billing_free_limits').lean(),
+		Tenant.findOne({ host_id: req.host_id }).select('plan lifetime_state limit_projects limit_users project_limit_override user_limit_override limit_ai_workflows_per_day ai_limit_override settings.byo_ai settings.white_label +billing_free_limits').lean(),
 		getBillingUserForHost(req.host_id, req.userId),
 		rendersAppLayout ? getCustomCode().catch((err) => {
 			log.error({ err }, 'Custom footer code load error');
@@ -171,6 +171,7 @@ async function loadViewData(req, res, next) {
 	res.locals.billing_user = billingUser;
 	res.locals.projects = projects;
 	res.locals.plan = plan;
+	res.locals.lifetime_state = tenant?.lifetime_state || null;
 	res.locals.member_role = req.memberRole;
 	res.locals.can_manage_team = req.memberRole === 'owner' || req.memberRole === 'admin';
 	res.locals.can_manage_restricted_settings = req.memberRole === 'owner' || req.memberRole === 'admin';
@@ -204,7 +205,7 @@ async function loadViewData(req, res, next) {
 	res.locals.trial_ends_text = res.locals.is_trialing ? formatTrialEndsIn(billingUser) : '';
 	res.locals.can_manage_billing = is_hosted && req.memberRole === 'owner' && !res.locals.impersonating && !user?.verification_expires_at && String(billingUser?._id) === String(req.userId);
 	res.locals.has_managed_subscription = hasManagedSubscription(billingUser);
-	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !res.locals.has_managed_subscription;
+	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !tenant?.lifetime_state && !res.locals.has_managed_subscription;
 	res.locals.trial_available = res.locals.can_upgrade && canStartHostedTrial(billingUser);
 	res.locals.billing_action_label = res.locals.is_trialing ? (res.locals.trial_ends_text || 'Trial') : res.locals.trial_available ? 'Try Pro or Team' : res.locals.can_upgrade ? 'View plans' : '';
 	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/') || req.path === '/memory-health';
@@ -264,7 +265,8 @@ async function renderSubscription(req, res, view) {
 	]);
 	const plan_limits = hostedPlanLimits(defaults);
 	account_limits.limit_ai_workflows_per_day = await workspaceAiDailyLimit(res.locals.ai_limit_settings || { plan }, billing_user, defaults);
-	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, trial_oversized: can_upgrade && !can_choose_pro && req.query.trial === 'oversized', plan_prices: config.plans, billing_currency: config.stripe.currency });
+	const lifetime_browser = req.authMethod === 'session' && billing_user?.is_verified && billing_user.is_active && !res.locals.streamient_demo_mode;
+	res.render(view, { title: 'Subscription', plan_limits, can_choose_pro, trial_oversized: can_upgrade && !can_choose_pro && req.query.trial === 'oversized', plan_prices: config.plans, billing_currency: config.stripe.currency, lifetime_browser });
 }
 
 router.get('/settings/subscription', (req, res) => {

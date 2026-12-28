@@ -158,6 +158,17 @@ describe('stored daily AI limit', () => {
 		}
 	});
 
+	it('requires lifetime keys before accounting and enforces the daily ceiling with BYOK', async t => {
+		tenant.plan = 'team';
+		tenant.lifetime_state = 'active';
+		tenant.ai_limit_override = true;
+		const server = createServer(req => hostedAccount(req));
+		t.after(() => closeServer(server));
+		assert.equal((await (await post(server)).json()).code, 'NO_AI_API_KEY');
+		tenant.settings.byo_ai.global.gemini_api_key = 'fixture';
+		await assertCapped();
+	});
+
 	it('is unlimited for self-hosted requests', async () => {
 		const server = createServer((req) => {
 			req.isHosted = false;

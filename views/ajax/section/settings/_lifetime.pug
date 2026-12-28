@@ -1,0 +1,42 @@
+section.card.mb-5(data-lifetime data-can-upgrade=String(canSelectPlan) data-locked=String(Boolean(lifetime_state)) aria-label="Founding lifetime plans" hidden=!lifetime_state)
+	.card-body
+		h3.h5.card-title Founding lifetime plans
+		p One-time purchase per workspace. AI workflows require your own OpenAI or Gemini API key. Your provider bills you directly. The project, member and daily AI workflow limits below apply.
+		p.mb-3(data-lifetime-status role="status") Checking lifetime billing…
+		.alert.alert-warning(data-lifetime-error role="alert" hidden)
+		.d-flex.flex-wrap.gap-2.mb-3
+			button.btn.btn-sm.btn-outline-primary(type="button" data-lifetime-refresh) Refresh lifetime status
+			button.btn.btn-sm.btn-primary(type="button" data-lifetime-resume hidden) Resume checkout
+		dl.row.mb-0(data-lifetime-order hidden)
+			dt.col-8 Projects
+			dd.col-4(data-limit="limit_projects")
+			dt.col-8 Members (including the owner)
+			dd.col-4(data-limit="limit_users")
+			dt.col-8 AI workflows per day
+			dd.col-4(data-limit="limit_ai_workflows_per_day")
+		form.mb-3(data-lifetime-code hidden)
+			label.form-label
+				span Partner code (optional)
+				input.form-control.form-control-sm(name="code" maxlength="48" pattern=/[A-Za-z0-9_\-]+/.source autocomplete="off" aria-label="Partner code (optional)")
+			p.form-text Apply one code at a time. Clear it and apply again to see list prices.
+			.d-flex.justify-content-end
+				button.btn.btn-sm.btn-outline-primary(type="submit") Apply partner code
+		.row.g-3(data-lifetime-quotes hidden)
+			each key in ['pro', 'team']
+				.col-md-6(data-quote=key hidden)
+					.border.rounded.p-3.h-100.d-flex.flex-column
+						h4.h6= planNames[key] + ' lifetime'
+						p.fw-semibold.mb-2(data-price)
+						p.small.mb-3(data-discount hidden)
+						dl.row.mb-3
+							dt.col-8 Projects
+							dd.col-4(data-limit="limit_projects")
+							dt.col-8 Members (including the owner)
+							dd.col-4(data-limit="limit_users")
+							dt.col-8 AI workflows per day
+							dd.col-4(data-limit="limit_ai_workflows_per_day")
+						if key === 'pro' && !can_choose_pro
+							p.small.text-muted.mb-0 Your workspace exceeds the Pro project or member limit.
+						else
+							button.btn.btn-sm.btn-primary.mt-auto.align-self-start(type="button" data-buy=key)= 'Continue to ' + planNames[key] + ' lifetime checkout'
+	script(src=`/static/v-${v}/js/lifetime.js`)

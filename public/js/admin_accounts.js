@@ -80,6 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
 		const projectInput = document.getElementById('limit-projects');
 		const memberInput = document.getElementById('limit-users');
 		const aiInput = document.getElementById('limit-ai-workflows');
+		const lifetimeLock = document.getElementById('account-lifetime-lock');
 		let savedLimit = aiInput.valueAsNumber;
 		editForm.addEventListener('submit', async (event) => {
 			event.preventDefault();
@@ -97,10 +98,12 @@ document.addEventListener('DOMContentLoaded', () => {
 						owner_name: document.getElementById('owner-name').value.trim(),
 						owner_email: document.getElementById('owner-email').value.trim(),
 						is_active: document.getElementById('is-active').checked,
-						plan,
-						limit_projects: projectInput.valueAsNumber,
-						limit_users: memberInput.valueAsNumber,
-						limit_ai_workflows_per_day: limit === savedLimit ? undefined : limit,
+						...(!planInput.disabled && {
+							plan,
+							limit_projects: projectInput.valueAsNumber,
+							limit_users: memberInput.valueAsNumber,
+							limit_ai_workflows_per_day: limit === savedLimit ? undefined : limit,
+						}),
 					}),
 				});
 				const { account } = await parseResponse(response);
@@ -109,6 +112,12 @@ document.addEventListener('DOMContentLoaded', () => {
 				memberInput.value = account.limit_users;
 				aiInput.value = account.limit_ai_workflows_per_day;
 				savedLimit = aiInput.valueAsNumber;
+				const locked = Boolean(account.lifetime_state);
+				for (const input of [planInput, projectInput, memberInput, aiInput]) input.disabled = locked;
+				lifetimeLock.hidden = !locked;
+				lifetimeLock.textContent = locked ? 'Lifetime billing (' + account.lifetime_state + ') controls this plan and its limits.' : '';
+				document.getElementById('account-plan-help').hidden = locked;
+				document.getElementById('account-limit-help').hidden = locked;
 				await showToast('Account updated');
 			} catch (err) {
 				console.error('Update account error:', err);

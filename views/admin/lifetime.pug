@@ -1,0 +1,104 @@
+extends layout
+
+block content
+	.row.justify-content-center
+		.col-xl-10
+			h1.mb-5 Founding lifetime pilot
+			.alert.alert-warning.mb-5
+				h2.h5 Launch checks
+				p Both hosted regions must use the same transaction-capable MongoDB ledger. Separate ledgers would each allocate 100 places.
+				p.mb-0 Keep sales off until Stripe test mode verifies both regional prices, tax, signed webhooks, delayed payments, refunds and disputes. The 100-place cap is shared across plans and currencies. There is no automatic second batch.
+			p#lifetime-admin-status(role="status") Loading pilot configuration…
+			button.btn.btn-sm.btn-outline-primary.mb-3#lifetime-load(type="button" hidden) Retry loading pilot
+			div#lifetime-admin-controls(hidden)
+				section.card.mb-5
+					.card-body
+						h2.h4.mb-3 Offer
+						p#lifetime-sales-status(role="status")
+						p#lifetime-counts(role="status")
+						p Pro includes 10 projects and 3 members. Team includes 10 members. Member counts include the owner. Changes apply to new reservations.
+						form#lifetime-offer
+							.row
+								each label, name in { team_projects: 'Team projects', pro_ai_daily: 'Pro daily AI workflows', team_ai_daily: 'Team daily AI workflows' }
+									.col-md-4.mb-3
+										label.form-label(for=name)= label
+										input.form-control.form-control-sm(id=name name=name type="number" min="1" step="1" required)
+							.d-flex.flex-wrap.justify-content-between.gap-2
+								button.btn.btn-sm.btn-outline-danger#lifetime-stop(type="button" hidden) Stop new sales
+								button.btn.btn-sm.btn-primary.ms-auto(type="submit") Save limits and enable sales
+
+				section.card.mb-5
+					.card-body
+						.d-flex.flex-wrap.justify-content-between.align-items-center.gap-2.mb-3
+							h2.h4.mb-0 Partner codes
+							button.btn.btn-sm.btn-primary#lifetime-new-partner(type="button") Create partner code
+						p Each reservation uses at most one code. Attribution stays linked to the original partner. Pending and paid orders count toward the cap, including reversed sales.
+						p#lifetime-no-partners No partner codes.
+						.table-responsive(role="region" aria-label="Partner codes" tabindex="0")
+							table.table.table-sm.table-vcenter.mb-0
+								thead
+									tr
+										each heading in ['Code', 'Partner', 'Expires (UTC)', 'Used / cap', 'Discount (bp)', 'Commission (bp)', 'Status', 'Actions']
+											th(scope="col")= heading
+								tbody#lifetime-partners
+						template#lifetime-partner-row
+							tr
+								th(scope="row" data-partner-field="code")
+								each key in ['partner', 'expires_at', 'usage', 'discount_bps', 'commission_bps', 'status']
+									td(data-partner-field=key)
+								td
+									button.btn.btn-sm.btn-outline-primary(type="button") Edit
+
+				section.card.mb-5
+					.card-body
+						h2.h4.mb-3 Sales and refunds
+						p Reconcile each order by ID and currency. Exclude pending orders, pending refunds, disputes on hold and rows flagged for review. Settle commissions manually.
+						a.btn.btn-sm.btn-outline-primary(href="/admin/api/lifetime/sales.csv") Download sales and refunds CSV
+						h3.h5.mt-5.mb-3 Release an expired hold
+						p#lifetime-release-help Use the original checkout region and the order ID from the CSV. After the one-hour deadline, Stripe must verify that checkout expired unpaid or that an unbound attempt has no matching session. Uncertain payments stay held.
+						form#lifetime-release(aria-describedby="lifetime-release-help")
+							.mb-3
+								label.form-label(for="lifetime-order-id") Order ID
+								input.form-control.form-control-sm#lifetime-order-id(name="order_id" type="text" required maxlength="36" pattern=/[0-9a-fA-F]{8}(?:\x2D[0-9a-fA-F]{4}){3}\x2D[0-9a-fA-F]{12}/.source autocomplete="off")
+							.d-flex.justify-content-end
+								button.btn.btn-sm.btn-outline-danger(type="submit") Verify and release hold
+
+	.modal.fade#lifetime-partner-modal(tabindex="-1" aria-labelledby="lifetime-partner-title" aria-hidden="true")
+		.modal-dialog
+			form.modal-content#lifetime-partner-form
+				.modal-header
+					h2.modal-title.h4#lifetime-partner-title Partner code
+					button.btn-close(type="button" data-bs-dismiss="modal" aria-label="Close")
+				.modal-body
+					.mb-3
+						label.form-label(for="partner-code") Code
+						input.form-control.form-control-sm#partner-code(type="text" name="code" maxlength="48" pattern=/[A-Za-z0-9_\-]+/.source required autocomplete="off")
+						.form-text Use letters, numbers, underscores or hyphens.
+					.mb-3
+						label.form-label(for="partner-name") Partner attribution
+						input.form-control.form-control-sm#partner-name(type="text" name="partner" maxlength="120" required)
+					.row
+						.col-sm-8.mb-3
+							label.form-label(for="partner-expiry") Expires (UTC)
+							input.form-control.form-control-sm#partner-expiry(type="datetime-local" name="expires_at" step="0.001" required)
+						.col-sm-4.mb-3
+							label.form-label(for="partner-cap") Use cap
+							input.form-control.form-control-sm#partner-cap(type="number" name="cap" min="1" max="100" step="1" required)
+					.row
+						.col-sm-6.mb-3
+							label.form-label(for="partner-discount") Discount (basis points)
+							input.form-control.form-control-sm#partner-discount(type="number" name="discount_bps" min="0" max="9999" step="1" value="1000" required)
+						.col-sm-6.mb-3
+							label.form-label(for="partner-commission") Commission (basis points)
+							input.form-control.form-control-sm#partner-commission(type="number" name="commission_bps" min="0" max="10000" step="1" value="2000" required)
+					p.form-text 100 basis points equal 1%. Defaults are 10% discount and 20% commission.
+					.form-check.form-switch
+						input.form-check-input.h-20px.w-30px#partner-enabled(type="checkbox" name="enabled" checked)
+						label.form-check-label(for="partner-enabled") Enabled for new reservations
+					.alert.alert-warning.mt-3.mb-0#lifetime-partner-error(role="alert" hidden)
+				.modal-footer.justify-content-between
+					button.btn.btn-sm.btn-outline-secondary(type="button" data-bs-dismiss="modal") Cancel
+					button.btn.btn-sm.btn-primary(type="submit") Save partner code
+
+block scripts
+	script(src=`/static/v-${v}/js/admin_lifetime.js`)

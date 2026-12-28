@@ -69,6 +69,7 @@ export function formatAdminAccount(tenant, counts = {}, isHosted) {
 		deletion: tenant.deletion?.requested_at ? { requested_at: tenant.deletion.requested_at, stage: tenant.deletion.stage, error: tenant.deletion.error || '', job_id: tenant.deletion.job_id } : null,
 		is_active: tenant.is_active !== false,
 		plan: tenant.plan || 'free',
+		...(tenant.lifetime_state && { lifetime_state: tenant.lifetime_state }),
 		...resolveStoredTenantLimits(tenant, isHosted),
 		owner: formatUser(tenant.owner),
 		memberCount: counts.memberCount ?? 0,
@@ -95,7 +96,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 	const filter = normalizedStatus === 'inactive' ? { is_active: false } : { is_active: { $ne: false } };
 	const [tenants, total] = await Promise.all([
 		Tenant.find(filter)
-			.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
+			.select('deletion host_id name owner is_active plan lifetime_state limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 			.populate('owner', 'name email is_active last_login createdAt')
 			.sort({ createdAt: -1 })
 			.skip((normalizedPage - 1) * limit)
@@ -128,7 +129,7 @@ export async function listAdminAccounts({ status = 'active', page = 1, limit = 5
 export async function getAdminAccount(tenantId, isHosted) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
 	const tenant = await Tenant.findById(tenantId)
-		.select('deletion host_id name owner is_active plan limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
+		.select('deletion host_id name owner is_active plan lifetime_state limit_projects limit_users limit_ai_workflows_per_day user_limit_override ai_limit_override createdAt updatedAt +billing_free_limits')
 		.populate('owner', 'name email is_active last_login createdAt')
 		.lean();
 	if (!tenant) return null;
@@ -163,7 +164,7 @@ export async function getAdminAccount(tenantId, isHosted) {
 export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const isHosted = options.isHosted ?? config.isHosted;
 	if (!mongoose.isValidObjectId(tenantId)) return null;
-	const tenant = await Tenant.findById(tenantId).select('owner deletion plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits').lean();
+	const tenant = await Tenant.findById(tenantId).select('owner deletion lifetime_state plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits').lean();
 	if (!tenant) return null;
 	if (tenant.deletion?.requested_at) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 
@@ -225,6 +226,12 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		else update[flag] = update[field] !== defaults[field];
 		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
 	}
+	const billingEdit = input.plan !== undefined || TENANT_LIMIT_FIELDS.some(field => input[field] !== undefined);
+	if (billingEdit && !tenant.lifetime_state && (isHosted || config.isHosted)) filter.lifetime_state = null;
+	if (tenant.lifetime_state && billingEdit) {
+		if (planChanged || TENANT_LIMIT_FIELDS.some(field => input[field] !== undefined && tenantUpdate[field] !== stored[field])) throw new AdminAccountError('Lifetime billing controls this plan and its limits.', 409, 'lifetime_locked');
+		for (const field of ['plan', ...TENANT_LIMIT_FIELDS, ...Object.values(TENANT_LIMIT_OVERRIDES), '$unset']) delete update[field];
+	}
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {
 		throw new AdminAccountError('Account owner not found', 409, 'ACCOUNT_OWNER_MISSING');
@@ -237,9 +244,9 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const transaction = options.transaction || ((callback) => mongoose.connection.transaction(callback));
 	try {
 		await transaction(async (session) => {
-			if (Object.keys(tenantUpdate).length) {
+			if (Object.keys(update).length) {
 				const updated = await Tenant.findOneAndUpdate(filter, update, { session, runValidators: true });
-				if (!updated && tenantUpdate.plan) throw new AdminAccountError('Account changed while it was being updated. Reload and retry.', 409, 'ACCOUNT_CHANGED');
+				if (!updated && billingEdit) throw new AdminAccountError('Account changed while it was being updated. Reload and retry.', 409, 'ACCOUNT_CHANGED');
 				if (!updated) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 			}
 			if (Object.keys(ownerUpdate).length) {

@@ -5,16 +5,17 @@ import { createLogger } from '../modules/logger.js';
 const log = createLogger('ai-usage');
 
 // One workspace row per UTC day. The atomic pre-image distinguishes the last allowed request from a rejected one.
-export async function reserveAiWorkflow(host_id, day, limit, byok) {
+export async function reserveAiWorkflow(host_id, day, limit, byok, lifetime = false) {
+	const exempt = byok && !lifetime;
 	const counted = { $ifNull: ['$counted_workflows', 0] };
-	const allowed = !byok && limit ? { $lt: [counted, limit] } : true;
+	const allowed = !exempt && limit ? { $lt: [counted, limit] } : true;
 	const increment = { $cond: [allowed, 1, 0] };
 	const previous = await AiUsage.findOneAndUpdate(
 		{ host_id, day, key_source: 'workspace', provider: '', model: '' },
 		[{ $set: {
 			workflows: { $add: [{ $ifNull: ['$workflows', 0] }, increment] },
-			byok_workflows: { $add: [{ $ifNull: ['$byok_workflows', 0] }, byok ? 1 : 0] },
-			counted_workflows: { $add: [counted, byok ? 0 : increment] },
+			byok_workflows: { $add: [{ $ifNull: ['$byok_workflows', 0] }, byok ? increment : 0] },
+			counted_workflows: { $add: [counted, exempt ? 0 : increment] },
 		} }],
 		{ upsert: true, returnDocument: 'before', updatePipeline: true },
 	).lean();

@@ -23,6 +23,8 @@ export function toSafeUser(user) {
 	delete obj.totp_secret;
 	delete obj.verification_token;
 	delete obj.signup_checkout;
+	delete obj.lifetime_order;
+	delete obj.lifetime_active;
 	delete obj.hosted_trial;
 	delete obj.password_reset_token;
 	delete obj.password_reset_expires;
@@ -58,7 +60,7 @@ const userSchema = new mongoose.Schema(
 		verification_expires_at: { type: Date, index: true, sparse: true },
 		verification_sent_at: { type: Date, select: false },
 		verification_deactivated: Boolean,
-		signup_checkout: { type: new mongoose.Schema({ plan: String, interval: String }, { _id: false }), select: false },
+		signup_checkout: { type: new mongoose.Schema({ plan: String, interval: String, code: String }, { _id: false }), select: false },
 		// Password reset
 		password_reset_token: { type: String, select: false },
 		password_reset_expires: { type: Date, select: false },
@@ -67,6 +69,8 @@ const userSchema = new mongoose.Schema(
 		totp_enabled: { type: Boolean, default: false },
 		// Billing (hosted edition only)
 		stripe_customer_id: { type: String, select: false },
+		lifetime_order: { type: String, select: false },
+		lifetime_active: { type: Boolean, select: false },
 		stripe_intro_ends_at: { type: Number, select: false },
 		stripe_checkout_attempt: { type: mongoose.Schema.Types.Mixed, select: false },
 		stripe_subscription_id: { type: String, select: false },

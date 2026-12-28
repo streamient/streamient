@@ -158,6 +158,8 @@ describe('reusable Managani module', () => {
 		function billing(plan, status, isHosted = true, fields = {}) {
 			return streamientPrivate.mapStreamientUser(user, { req: { host_id: 'active-host', isHosted }, res: { locals: { plan } }, billingUser: { subscription_status: status, ...fields } }).metadata.billing_context;
 		}
+		const lifetime = streamientPrivate.mapStreamientUser(user, { req: { host_id: 'active-host', isHosted: true }, res: { locals: { plan: 'pro', lifetime_state: 'active' } }, billingUser: { subscription_status: 'trialing' } }).metadata.billing_context;
+		assert.deepEqual([lifetime.plan, lifetime.is_paid, lifetime.is_trial], ['pro', true, false]);
 		assert.equal(billing('free', 'active').is_paid, false);
 		assert.equal(billing('pro', 'past_due').is_paid, true);
 		assert.equal(billing('pro', 'active').billing_account_id, 'active-host');

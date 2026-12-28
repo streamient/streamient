@@ -4,13 +4,21 @@ block head
 	title Sign Up — Streamient
 
 block body
-	if process.env.ENABLE_SIGNUP === "true"
-		form#signup-form(data-plan=(checkout ? checkout.plan : 'free') data-interval=(checkout && checkout.interval))
+	if error
+		h1.h2.mb-2 Lifetime signup unavailable
+		p.alert.alert-warning(role="alert")= error
+		if process.env.ENABLE_SIGNUP === "true"
+			a.btn.btn-primary.btn-sm(href="/signup") Start on Free
+	else if process.env.ENABLE_SIGNUP === "true"
+		form#signup-form(data-plan=(checkout ? checkout.plan : 'free') data-interval=(checkout && checkout.interval) data-code=(checkout && checkout.code))
 			h1.h2.mb-2 Create your account
 			if checkout
 				- const plan = checkout.plan === 'pro' ? 'Pro' : 'Team'
-				- const interval = checkout.interval === 'year' ? 'annual' : 'monthly'
-				p.text-muted.mb-5 Confirm your email within 24 hours to start your 7-day #{plan} trial. No card is needed. If you subscribe later, your #{interval} billing choice will be ready in Settings.
+				if checkout.interval === 'lifetime'
+					p.text-muted.mb-5 Start on Free. Confirm your email within 24 hours, then review the one-time #{plan} lifetime offer and its limits in Settings. AI workflows require your own provider key. Your provider bills you directly.
+				else
+					- const interval = checkout.interval === 'year' ? 'annual' : 'monthly'
+					p.text-muted.mb-5 Confirm your email within 24 hours to start your 7-day #{plan} trial. No card is needed. If you subscribe later, your #{interval} billing choice will be ready in Settings.
 			else
 				p.text-muted.mb-5 Start now. Confirm your email within 24 hours to keep access.
 			.mb-3
@@ -20,6 +28,9 @@ block body
 				label.form-label(for="email") Email
 				input.form-control.form-control-sm#email(type="email" name="email" autocomplete="email" maxlength="254" required)
 			button.btn.btn-primary.btn-sm.w-100(type="submit") Sign Up
+			if checkout && checkout.interval === 'lifetime'
+				.mt-3.text-center
+					a(href="/signup") Start on Free without selecting an offer
 			.mt-5.text-center
 				a(href="/login") Already have an account?
 	else

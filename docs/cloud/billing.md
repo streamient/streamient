@@ -5,7 +5,7 @@ description: "Compare Streamient Free, Pro, and Team plans. Check workspace limi
 
 # Streamient Cloud Pricing and Billing
 
-Open **Settings > Subscription** to check your workspace's plan, limits, and prices.
+Open **Settings > Subscription** to check your workspace's plan, limits, and prices. The table covers Free and recurring subscriptions.
 
 | Plan detail | Free | Pro | Team |
 |---|---|---|---|
@@ -25,6 +25,25 @@ Free includes one project and one member, the owner. These limits apply to new a
 
 A trial or plan change applies the new plan’s defaults to standard limits. Workspace-specific limits carry over, including limits set to zero for unlimited usage.
 
+## Founding pilot workspaces
+
+The hosted pilot is closed by default. Pro and Team share 100 places across both currencies. A pending checkout reserves a place. There is no automatic second batch.
+
+| One-time purchase | Price before applicable tax | Active projects | Members including owner |
+|---|---|---|---|
+| Pro | $199 or €199 | 10 | 3 |
+| Team | $599 or €599 | As specified in your offer | 10 |
+
+A pilot signup starts on Free. Confirm your email, then open **Settings > Subscription** as the workspace owner. If sales are open and your workspace is eligible, **Founding lifetime plans** shows your region’s current USD or EUR price before tax and the limits for each offer. A current subscription or pending subscription checkout blocks the purchase.
+
+Enter an optional partner code and select **Apply partner code** to see the discount and updated price. You can apply one code per purchase. Clear the field and apply again to return to list prices. Select **Continue to checkout** for your chosen lifetime plan when you are ready to pay the one-time price.
+
+Returning from Checkout can show a pending payment. Use **Refresh lifetime status** to check for confirmed access, or **Resume checkout** to reopen an unfinished payment for the same offer. Closing Checkout leaves the reservation in place until expiry and payment status are verified.
+
+After payment verification, the workspace gets the selected plan’s features. The project and daily AI limits in the offer apply. AI workflows require your own OpenAI or Gemini key. Your provider bills you directly. Removing your key stops those workflows. Streamient does not supply a backup key.
+
+A full refund or lost dispute ends pilot access. Access pauses during a dispute. A partial refund alone leaves access in place. Your data stays in the workspace. These terms apply only to the pilot.
+
 ## Choose a plan at signup
 
 [Start on Free](https://app.streamient.com/signup) or choose a seven-day Pro or Team trial and your preferred billing interval below.
@@ -40,7 +59,7 @@ Confirm your email within 24 hours to start the trial. Streamient saves your bil
 
 Everyone in your workspace shares the daily allowance for Streamient’s built-in AI. The allowance resets at midnight UTC. Pro and Team trials use the allowance for the selected plan. The API returns `AI_DAILY_LIMIT` when you reach the cap.
 
-**Use your own API key for unlimited workflows on every plan, including Free.** Add an OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys). You can use it even after you reach the daily limit. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
+**On Free, recurring plans and standard trials, your own key bypasses the daily AI allowance.** Add an OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys). You can use it even after you reach the daily limit. Your provider bills you directly. Provider limits and Streamient’s short-term rate limits still apply.
 
 ### Administration
 

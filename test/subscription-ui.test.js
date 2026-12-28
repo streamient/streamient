@@ -102,3 +102,26 @@ test('shows checkout cadence and the trial only to eligible owners', () => {
 		assert.equal(expired('a[href^="/billing/checkout"].btn-primary').attr('href'), '/billing/checkout?plan=team&interval=year');
 	}
 });
+
+test('offers lifetime only in eligible owner sessions and withholds recurring checkout for locked orders', () => {
+	const owner = { ...locals, lifetime_browser: true };
+	assert.equal(load(render(owner))('[data-lifetime][hidden]').length, 1);
+	for (const gate of [{ lifetime_browser: false }, { can_manage_billing: false }, { can_upgrade: false }, { user: { verification_expires_at: new Date() } }]) {
+		assert.equal(load(render({ ...owner, ...gate }))('[data-lifetime]').length, 0);
+	}
+	for (const state of ['pending', 'active', 'disputed']) {
+		const $ = load(render({ ...owner, lifetime_state: state, is_trialing: true, has_managed_subscription: true }));
+		assert.equal($('[data-lifetime]:not([hidden])').attr('data-can-upgrade'), 'false');
+		assert.equal($('a[href^="/billing/"], form[action="/billing/trial"]').length, 0);
+		assert.doesNotMatch($('h3.card-title').first().text(), /trial/);
+	}
+});
+
+test('admin account edits show disabled billing controls when lifetime owns the plan', () => {
+	const renderAccount = pug.compileFile('views/admin/account_edit.pug');
+	const account = { _id: 'account', name: 'Example workspace', plan: 'free', lifetime_state: 'pending' };
+	const $ = load(renderAccount({ account, icon: () => '', v: 'test' }));
+	assert.equal($('#plan:disabled, #limit-projects:disabled, #limit-users:disabled, #limit-ai-workflows:disabled').length, 4);
+	assert.equal($('#name:disabled, button[type="submit"]:disabled').length, 0);
+	assert.match($('#account-lifetime-lock').text(), /Lifetime billing \(pending\)/);
+});

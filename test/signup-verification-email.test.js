@@ -15,6 +15,8 @@ import { SystemSetting } from '../model/system_setting.js';
 import { User } from '../model/user.js';
 import { MagicLink } from '../model/magic_link.js';
 import { verifyMagicLink } from '../services/magic_link_service.js';
+import { LifetimePilot } from '../model/lifetime_pilot.js';
+import { lifetimeCode, validateLifetimeSignup } from '../services/lifetime_service.js';
 import { checkoutSelection } from '../services/subscription_access_service.js';
 import { deactivateExpiredSignups } from '../modules/scheduler.js';
 import { listAccessibleTenantsForUser, Tenant } from '../modules/tenancy.js';
@@ -33,7 +35,7 @@ function routes(send = sendVerificationEmail, legacySignup) {
 	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
 	const dependencies = {
 		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, ...fns) => { handlers['GET ' + path] = fns.at(-1); } },
-		signupLimiter: null, requireAuth: null, checkoutSelection, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
+		signupLimiter: null, requireAuth: null, checkoutSelection, config, lifetimeCode, validateLifetimeSignup, URLSearchParams, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
 		provisionSignupAccount: async (input, options) => {
 			assert.deepEqual(Object.keys(input), ['name', 'email']);
 			if (user.verification_token) throw Object.assign(new Error('Email already registered'), { code: 'ACCOUNT_EMAIL_EXISTS' });
@@ -186,6 +188,44 @@ it('remembers the trial signup choice across browsers and resends, then consumes
 		assert.equal(replay.location, undefined);
 		assert.equal(calls.filter(call => call === 'billing').length, 1);
 	}
+});
+
+it('carries lifetime and partner intent across confirmation without calling the trial service', async t => {
+	const before = config.isHosted;
+	config.isHosted = true;
+	t.after(() => { config.isHosted = before; });
+	let token;
+	const { handlers, user, calls } = routes(async (_, value) => { token = value; return { accepted: [email] }; });
+	const req = { body: { name, email, plan: 'pro', interval: 'lifetime' }, isHosted: true, session: {} };
+	const get = authRoutes.stack.find(layer => layer.route?.path === '/signup' && layer.route.methods.get).route.stack[0].handle;
+	t.mock.method(LifetimePilot, 'findById', () => query({ offer: { enabled: true, pro_ai_daily: 1, team_ai_daily: 2, team_projects: 3 }, codes: [{ code: 'EXAMPLE', enabled: true, expires_at: '2099-01-01', cap: 1 }], orders: [] }));
+	const signupPage = response();
+	await get({ isHosted: true, query: { ...req.body, code: 'example' }, session: req.session }, signupPage);
+	const html = pug.renderFile('views/auth/register.pug', { ...signupPage.body, process: { env: { ENABLE_SIGNUP: 'true' } }, openpanel: {} });
+	const form = load(html)('#signup-form');
+	assert.equal(form.attr('data-code'), 'EXAMPLE');
+	assert.match(form.text(), /one-time Pro lifetime offer/);
+	assert.doesNotMatch(form.text(), /trial|renew/);
+	await handlers['/signup'](req, response());
+	assert.equal(user.signup_checkout.code, 'EXAMPLE');
+	t.mock.method(User, 'findOne', () => query(user));
+	t.mock.method(User, 'findOneAndUpdate', () => query({ ...user }));
+	const res = response();
+	await handlers['/verify']({ body: { token, plan: 'team', interval: 'month' }, session: {}, isHosted: true }, res);
+	assert.equal(res.location, '/settings/subscription?plan=pro&interval=lifetime&code=EXAMPLE');
+	assert.deepEqual(calls.filter(Array.isArray), []);
+});
+
+it('returns the lifetime conflict code when the offer closes before signup', async t => {
+	const before = config.isHosted;
+	config.isHosted = true;
+	t.after(() => { config.isHosted = before; });
+	const { handlers } = routes();
+	const res = response();
+	t.mock.method(LifetimePilot, 'findById', () => query(null));
+	await handlers['/signup']({ body: { name, email, plan: 'team', interval: 'lifetime' }, isHosted: true, session: {} }, res);
+	assert.equal(res.statusCode, 409);
+	assert.equal(res.body.code, 'lifetime_unavailable');
 });
 
 it('uses the current owner’s plan and interval when an older signup email confirms the account', async t => {

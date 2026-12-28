@@ -35,10 +35,11 @@ function mapStreamientUser(user, context = {}) {
 	const isHosted = req?.isHosted ?? res?.locals?.is_hosted;
 	const plan = res?.locals?.plan;
 	const status = billingUser?.subscription_status;
-	const isTrial = status === 'trialing' && hasProductAccess(billingUser);
+	const lifetime = res?.locals?.lifetime_state === 'active';
+	const isTrial = !lifetime && status === 'trialing' && hasProductAccess(billingUser);
 	const billing = isHosted && status && plan && hostId ? {
 		plan: effectiveHostedPlan(billingUser, plan),
-		is_paid: isPaidPlan(plan) && ['active', 'past_due'].includes(status),
+		is_paid: isPaidPlan(plan) && (lifetime || ['active', 'past_due'].includes(status)),
 		is_trial: isTrial,
 		billing_account_id: hostId,
 		billing_verified_at: new Date().toISOString(),

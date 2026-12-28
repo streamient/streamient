@@ -1,3 +1,5 @@
+import config from '../config.js';
+import { createLifetimeCheckout, lifetimeStatus } from '../services/lifetime_service.js';
 import { getStripe } from '../modules/stripe.js';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
@@ -96,6 +98,21 @@ router.get('/billing/checkout', async (req, res) => {
         });
     }
 });
+
+async function lifetimeBilling(req, res) {
+	if (!req.isHosted || !config.isHosted || !req.billingUser.is_verified || !req.billingUser.is_active) return res.sendStatus(404);
+	try {
+		if (req.method === 'POST') return res.json({ url: await createLifetimeCheckout(req.billingUser, req.body) });
+		return res.json(await lifetimeStatus(req.billingUser, req.query.code));
+	} catch (err) {
+		if (err.code === 'lifetime_unavailable' || err.code === 'lifetime_quote_changed') return res.status(err.status).json({ error: err.message, code: err.code });
+		log.error({ code: err.code, user_id: req.userId }, 'Lifetime checkout failed');
+		return res.status(503).json({ error: 'Could not verify lifetime billing. Retry the same selection.' });
+	}
+}
+
+router.get('/billing/lifetime', lifetimeBilling);
+router.post('/billing/lifetime/checkout', lifetimeBilling);
 
 router.post('/billing/trial', async (req, res) => {
 	try {

@@ -44,7 +44,12 @@ function checkoutFixture() {
  const keys = [];
  const userModel = {
   findOneAndUpdate(filter, pipeline) { attempt ||= pipeline[0].$set.stripe_checkout_attempt.$ifNull[1].$literal; return { select() { return this; }, lean: async () => ({ stripe_checkout_attempt: attempt }) }; },
-  async updateOne(filter, update) { if (attempt?.key !== filter['stripe_checkout_attempt.key']) return; if (update.$unset) attempt = null; else attempt.session_id = update.$set['stripe_checkout_attempt.session_id']; },
+  async updateOne(filter, update) {
+   if (attempt?.key !== filter['stripe_checkout_attempt.key'] || (filter['stripe_checkout_attempt.session_id'] === null && attempt.session_id)) return { matchedCount: 0 };
+   if (update.$unset) attempt = null;
+   else attempt.session_id = update.$set['stripe_checkout_attempt.session_id'];
+   return { matchedCount: 1 };
+  },
  };
  const prices = new Map();
  const stripe = { prices: { list: async ({ lookup_keys: [key] }) => {
@@ -97,6 +102,30 @@ test('lost Stripe response retains the reservation and recovers the same session
   fixture.remote.set('competing', { ...checkout, status: 'open', url: 'other' });
   await assert.rejects(createCheckoutSession(user, fixture), /Multiple open/);
  } finally { config.stripe.proPriceId = old; }
+});
+test('recurring retry keeps an unbound attempt until history confirms the exact expired checkout', async () => {
+ const fixture = checkoutFixture();
+ const user = { _id: 'owner', host_id: 'host', stripe_customer_id: 'cus_one' };
+ const sessions = fixture.stripe.checkout.sessions;
+ const create = sessions.create;
+ sessions.create = async (...args) => { await create(...args); throw new Error('connection lost'); };
+ await assert.rejects(createCheckoutSession(user, fixture), /connection lost/);
+ sessions.create = create;
+ const { key, params } = fixture.attempt;
+ params.expires_at = 1;
+ const expired = fixture.remote.get(key);
+ Object.assign(expired, { status: 'expired', payment_status: 'unpaid', metadata: params.metadata, expires_at: 1 });
+ await assert.rejects(createCheckoutSession(user, fixture), /verification/);
+ sessions.list = async ({ status }) => ({ data: status ? [] : [expired], has_more: false });
+ for (const mismatch of [{ subscription: 'sub_paid' }, { payment_status: 'paid' }, { metadata: { ...params.metadata, host_id: 'other' } }, { line_items: items(catalogPrice('team')) }]) {
+  sessions.retrieve = async () => ({ ...expired, ...mismatch });
+  await assert.rejects(createCheckoutSession(user, fixture), /verification/);
+  assert.equal(fixture.attempt.key, key);
+  assert.equal(fixture.remote.size, 1);
+ }
+ sessions.retrieve = async id => [...fixture.remote.values()].find(item => item.id === id);
+ assert.equal(await createCheckoutSession(user, fixture), 'https://checkout.test/one');
+ assert.equal(fixture.attempt.session_id, 'cs_2');
 });
 for (const confirmed of [true, false]) test(`reminder retry with confirmed nondelivery=${confirmed}`, async () => {
  const now = new Date();

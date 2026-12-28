@@ -14,6 +14,7 @@ import { ensureCollections } from '../modules/typesense.js';
 import { generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
+import { lifetimeCode, validateLifetimeSignup } from '../services/lifetime_service.js';
 import { checkoutSelection, startHostedTrial } from '../services/subscription_access_service.js';
 import { sendMagicLink, isMagicLinkValid, verifyMagicLink } from '../services/magic_link_service.js';
 import * as passkeyService from '../services/passkey_service.js';
@@ -161,6 +162,13 @@ function prepareSignupSearch(tenant) {
 	ensureCollections(tenant.host_id).catch((err) => log.warn({ err, host_id: tenant.host_id }, 'Typesense collection setup deferred'));
 }
 
+function signupSelection(input, isHosted) {
+	if (!isHosted) return;
+	if (input.interval !== 'lifetime') return checkoutSelection(input);
+	if (!config.isHosted || !['pro', 'team'].includes(input.plan)) return;
+	return { plan: input.plan, interval: 'lifetime', code: lifetimeCode(input.code) };
+}
+
 router.post('/signup', signupLimiter, async (req, res) => {
 	try {
 		if (process.env.ENABLE_SIGNUP !== 'true' || req.whiteLabelHostId) return res.status(403).json({ error: 'Sign up is disabled.' });
@@ -170,7 +178,9 @@ router.post('/signup', signupLimiter, async (req, res) => {
 			return res.status(400).json({ error: 'Enter your name and a valid email address.' });
 		}
 
-		const signupCheckout = req.isHosted ? checkoutSelection(req.body) : undefined;
+		const signupCheckout = signupSelection(req.body, req.isHosted);
+		if (signupCheckout?.interval === 'lifetime' && req.body.code === undefined && req.session?.lifetimeSignup?.plan === signupCheckout.plan) signupCheckout.code = req.session.lifetimeSignup.code;
+		if (signupCheckout?.interval === 'lifetime') await validateLifetimeSignup(signupCheckout);
 		const session = req.session;
 		if (req.isHosted && (signupCheckout || req.body.plan === 'free') && session?.signupExpiresAt && session.userId && session.host_id && session.memberRole === 'owner' && !session.impersonating) {
 			const result = await User.updateOne({
@@ -188,6 +198,7 @@ router.post('/signup', signupLimiter, async (req, res) => {
 		req.session.signupDeliveryFailed = !await deliverConfirmation(user);
 		return res.json({ redirect_to: '/dashboard' });
 	} catch (err) {
+		if (err.code === 'lifetime_unavailable') return res.status(err.status).json({ error: err.message, code: err.code });
 		if (err.code === 'ACCOUNT_EMAIL_EXISTS') return res.status(409).json({ error: 'This email is registered. Sign in with a magic link.' });
 		log.error({ err }, 'Registration error');
 		res.status(500).json({ error: 'Registration failed' });
@@ -242,7 +253,7 @@ router.post('/verify', async (req, res) => {
 			if (pending.verification_token) filter.verification_token = pending.verification_token;
 			const confirmed = await confirmSignup(filter, req.isHosted);
 			if (!confirmed) return res.render('auth/verify', { error: 'This link has expired or was already used.' });
-			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial));
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial, confirmed.lifetime));
 		}
 		const account = await provisionSignupAccount(pending, { isHosted: req.isHosted });
 		prepareSignupSearch(account.tenant);
@@ -260,16 +271,17 @@ async function confirmSignup(filter, isHosted) {
 		// Only the verification write can consume the latest selection.
 		const user = await User.findOneAndUpdate({ ...filter, is_verified: false }, { $set: verified, $unset: unset }, { returnDocument: 'before', session }).select('+signup_checkout').lean();
 		if (!user) return null;
-		const trial = user.signup_checkout && await startHostedTrial({ host_id: user.host_id, owner: user._id, selection: user.signup_checkout, isHosted }, session);
+		const lifetime = isHosted && user.signup_checkout?.interval === 'lifetime' ? user.signup_checkout : null;
+		const trial = !lifetime && user.signup_checkout && await startHostedTrial({ host_id: user.host_id, owner: user._id, selection: user.signup_checkout, isHosted }, session);
 		for (const key of Object.keys(unset)) delete user[key];
-		return { user: Object.assign(user, verified), trial };
+		return { user: Object.assign(user, verified), trial, lifetime };
 	};
 	const confirmed = isHosted ? await mongoose.connection.transaction(confirm) : await confirm();
 	if (confirmed) await disconnectMemberSockets(confirmed.user.host_id, confirmed.user._id).catch((err) => log.warn({ err }, 'Signup socket disconnect failed'));
 	return confirmed;
 }
 
-async function completeSignup(req, user, trial) {
+async function completeSignup(req, user, trial, lifetime) {
 	const tenant = { _id: user.tenant, host_id: user.host_id };
 	await regenerateSession(req);
 	await hydrateSessionForUser(req, user, tenant._id.toString(), tenant.host_id);
@@ -289,6 +301,7 @@ async function completeSignup(req, user, trial) {
 		}
 	}
 	sendWelcomeEmail(user.email, user.name).catch((err) => log.warn({ err }, 'Welcome email failed'));
+	if (lifetime && req.session.host_id === tenant.host_id) return '/settings/subscription?' + new URLSearchParams({ plan: lifetime.plan, interval: 'lifetime', ...(lifetime.code && { code: lifetime.code }) });
 	if (trial && req.session.host_id === tenant.host_id) {
 		if (trial === 'started') return '/dashboard?trial=started';
 		if (trial === 'oversized') return '/settings/subscription?trial=oversized';
@@ -596,7 +609,7 @@ router.post('/magic', async (req, res) => {
 		if (user.verification_expires_at) {
 			const confirmed = await confirmSignup({ _id: user._id, email: user.email, verification_expires_at: user.verification_expires_at, $or: [{ is_active: true }, { verification_deactivated: true }] }, req.isHosted);
 			if (!confirmed) return res.render('auth/magic', { error: 'This account changed. Request another magic link.' });
-			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial));
+			return res.redirect(await completeSignup(req, confirmed.user, confirmed.trial, confirmed.lifetime));
 		}
 
 		const tenantContext = await hydrateSessionForUser(req, user);
@@ -730,9 +743,19 @@ router.post('/logout', async (req, res) => {
 // ---- Render auth pages ----
 
 router.get('/login', (req, res) => res.render('auth/login', { confirmationRequired: req.query.confirmation === 'required', oauth_continue: !!req.session?.oauthLoginReturnTo, redirect_to: peekPostAuthRedirect(req) }));
-router.get('/signup', (req, res) => {
+router.get('/signup', async (req, res) => {
 	if (req.whiteLabelHostId) return res.redirect(new URL('/signup', config.appUrl).href);
-	res.render('auth/register', { checkout: req.isHosted ? checkoutSelection(req.query) : undefined });
+	let checkout;
+	try { checkout = signupSelection(req.query, req.isHosted); } catch { return res.status(400).send('Invalid signup selection.'); }
+	if (checkout?.interval === 'lifetime') {
+		try { await validateLifetimeSignup(checkout); }
+		catch (err) {
+			if (err.code === 'lifetime_unavailable') return res.status(err.status).render('auth/register', { error: err.message });
+			throw err;
+		}
+		req.session.lifetimeSignup = checkout;
+	} else if (req.session) delete req.session.lifetimeSignup;
+	res.render('auth/register', { checkout });
 });
 router.get('/forgot-password', (req, res) => res.render('auth/forgot_password'));
 

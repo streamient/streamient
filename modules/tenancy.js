@@ -30,6 +30,8 @@ const tenantSchema = new mongoose.Schema(
 		index_revision: { type: String, select: false },
 		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
+		lifetime_order: { type: String, select: false },
+		lifetime_state: String,
 		health_paid_since: { type: Date, select: false },
 		health_initial_done: { type: Boolean, select: false },
 		billing_free_limits: { type: mongoose.Schema.Types.Mixed, select: false },

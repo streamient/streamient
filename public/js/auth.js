@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
 			e.preventDefault();
 			const name = signupForm.querySelector('#name').value.trim();
 			const email = signupForm.querySelector('#email').value.trim();
-			const { plan, interval } = signupForm.dataset;
+			const { plan, interval, code } = signupForm.dataset;
 			if (!name || !email) return;
 			const submit = signupForm.querySelector('button[type=submit]');
 			submit.disabled = true;
@@ -23,10 +23,15 @@ document.addEventListener('DOMContentLoaded', () => {
 			try {
 				const res = await fetch('/signup', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ name, email, plan, interval }),
+					headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+					body: JSON.stringify({ name, email, plan, interval, code }),
 				});
 				const data = await res.json();
+
+				if (data.code === 'lifetime_unavailable') {
+					Swal.fire({ icon: 'warning', title: 'Lifetime signup unavailable', text: data.error });
+					return;
+				}
 
 				if (res.status === 409) {
 					Swal.fire({

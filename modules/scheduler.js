@@ -44,7 +44,7 @@ async function sendTrialEmail(user, sendEmail, onRejection) {
 }
 
 async function sendTrialReminder(userModel, user, fieldName, now, sendEmail) {
-	const trial = { _id: user._id, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at };
+	const trial = { _id: user._id, lifetime_active: { $ne: true }, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: user.trial_ends_at };
 	const claim = await userModel.updateOne({ ...trial, [fieldName]: null }, { $set: { [fieldName]: now } });
 	if (!claim.matchedCount) return false;
 	await sendTrialEmail(user, sendEmail, () => userModel.updateOne({ ...trial, [fieldName]: now }, { $unset: { [fieldName]: '' } }));
@@ -63,7 +63,7 @@ export async function runTrialLifecycle({
 	const tomorrow = new Date(now.getTime() + DAY_MS);
 
 	const threeDayUsers = await userModel.find({
-		trial_source: 'no_card',
+		lifetime_active: { $ne: true }, trial_source: 'no_card',
 		subscription_status: 'trialing',
 		trial_ends_at: { $gt: twoDaysFromNow, $lte: threeDaysFromNow },
 		trial_reminder_3d_sent_at: null,
@@ -79,7 +79,7 @@ export async function runTrialLifecycle({
 	}
 
 	const twentyFourHourUsers = await userModel.find({
-		trial_source: 'no_card',
+		lifetime_active: { $ne: true }, trial_source: 'no_card',
 		subscription_status: 'trialing',
 		trial_ends_at: { $gt: now, $lte: tomorrow },
 		trial_reminder_24h_sent_at: null,
@@ -98,13 +98,13 @@ export async function runTrialLifecycle({
 	const due = { subscription_status: 'trialing', trial_locked_at: null };
 	const retry = { subscription_status: 'trial_expired', trial_locked_at: { $gt: new Date(now.getTime() - DAY_MS) }, trial_expiry_retry_at: { $lte: now } };
 	const retryAt = new Date(now.getTime() + 30 * 60 * 1000); // Back off until the next hourly scan.
-	const expiredUsers = await userModel.find({ trial_source: 'no_card', trial_ends_at: { $lte: now }, $or: [due, retry] });
+	const expiredUsers = await userModel.find({ lifetime_active: { $ne: true }, trial_source: 'no_card', trial_ends_at: { $lte: now }, $or: [due, retry] });
 
 	let expired = 0;
 	for (const user of expiredUsers) {
 		const retrying = user.subscription_status === 'trial_expired';
 		const lockedAt = retrying ? user.trial_locked_at : now;
-		const trial = { _id: user._id, trial_source: 'no_card', trial_ends_at: user.trial_ends_at };
+		const trial = { _id: user._id, lifetime_active: { $ne: true }, trial_source: 'no_card', trial_ends_at: user.trial_ends_at };
 		const locked = { ...trial, subscription_status: 'trial_expired', trial_locked_at: lockedAt };
 		try {
 			// Downgrade once. A retry only consumes its marker and cannot downgrade a paid account.

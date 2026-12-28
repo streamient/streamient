@@ -447,15 +447,15 @@ describe('account deletion requires a durable request', () => {
 
 it('trial expiry rechecks eligibility and skips a paid upgrade, extended trial, or existing lock', async () => {
 	const now = new Date('2026-01-01T09:00:00Z');
-	for (const change of [{ subscription_status: 'active' }, { trial_source: 'stripe' }, { trial_ends_at: new Date('2026-02-01') }, { trial_locked_at: now }, {}]) {
+	for (const change of [{ lifetime_active: true }, { subscription_status: 'active' }, { trial_source: 'stripe' }, { trial_ends_at: new Date('2026-02-01') }, { trial_locked_at: now }, {}]) {
 		const current = { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null, ...change };
 		let reads = 0;
 		let emails = 0;
 		const summary = await runTrialLifecycle({ now, userModel: {
 			find: async () => ++reads === 3 ? [{ _id: 'trial', trial_ends_at: new Date('2025-12-31') }] : [],
 			updateOne: async (filter, update) => {
-				assert.deepEqual(filter, { _id: 'trial', trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null });
-				const matched = current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && +current.trial_ends_at === +filter.trial_ends_at && current.trial_locked_at === null;
+				assert.deepEqual(filter, { _id: 'trial', lifetime_active: { $ne: true }, trial_source: 'no_card', subscription_status: 'trialing', trial_ends_at: new Date('2025-12-31'), trial_locked_at: null });
+				const matched = current.lifetime_active !== filter.lifetime_active.$ne && current.trial_source === filter.trial_source && current.subscription_status === filter.subscription_status && +current.trial_ends_at === +filter.trial_ends_at && current.trial_locked_at === null;
 				if (matched) Object.assign(current, update.$set);
 				return { matchedCount: Number(matched) };
 			},
