@@ -149,6 +149,7 @@ function useFixedRateWindow(t) {
 	const now = Date.now();
 	t.mock.method(Date, 'now', () => now);
 	t.mock.method(getCache(), 'increment', async () => null);
+	t.mock.method(getCache(), 'decrement', async () => null);
 }
 
 describe('API rate-limit helpers', () => {
@@ -327,7 +328,8 @@ describe('MCP rate-limit helpers', () => {
 		assert.equal(McpRateLimit.getClientIp({ socket: { remoteAddress: '10.0.0.2' }, headers: { 'x-forwarded-for': '8.8.8.8' } }), '8.8.8.8');
 	});
 
-	it('keeps rejected MCP API tokens isolated by forwarded transport IP', async () => {
+	it('keeps rejected MCP API tokens isolated by forwarded transport IP', async (t) => {
+		useFixedRateWindow(t);
 		setEnv({ ...API_RATE_LIMIT_ENV, API_RATE_LIMIT_GENERAL_PER_MINUTE: '2' });
 		const app = express();
 		app.use(ApiRateLimit.createApiAuthFailureLimiter());
@@ -344,7 +346,8 @@ describe('MCP rate-limit helpers', () => {
 		}
 	});
 
-	it('counts rotating invalid tokens per IP without charging successful requests', async () => {
+	it('counts rotating invalid tokens per IP without charging successful requests', async (t) => {
+		useFixedRateWindow(t);
 		setEnv({ ...MCP_RATE_LIMIT_ENV, MCP_UNAUTH_PER_MINUTE: '2' });
 		const app = express();
 		app.use(McpRateLimit.createUnauthLimiter(`rotation-${Date.now()}`));
