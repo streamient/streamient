@@ -29,25 +29,42 @@ async function decisionScopes(host_id, rows) {
 	return labels;
 }
 
+// A question about a change can name a superseded value. Keep all words of the subject.
+function topicPatterns(query) {
+	if (/\b(?:no|not|never|without)\b|n['’]t\b/i.test(query)) return [];
+	const topic = query.replace(/^(?:why|how|what|when|where|which)\s+(?:did|do|does|is|are|was|were|has|have|will)\s+(?:the\s+)?/i, '');
+	const question = topic !== query;
+	const subject = question ? topic.replace(/\?$/, '').split(/\s+(?:move[ds]?|change[ds]?|shift(?:s|ed)?)(?=\s+(?:and|to|from|on|by)\b|$)/i, 1)[0] : topic;
+	const terms = subject.split(/\s+/).slice(0, 16);
+	if (!question && (terms.length < 2 || !terms.some(term => /^date$/i.test(term)))) return [];
+	if (!/[\p{L}\p{N}]{3}/u.test(subject) || /^(?:this|that|they|you)$/i.test(subject)) return [];
+	return terms.map(term => /^date$/i.test(term) ? '\\b(?:date|day)\\b' : RegExp.escape(term));
+}
+
 export async function searchDecisions(host_id, { query, project_id, tags = [], excludeProjectId, decisionIds } = {}, offset, limit) {
 	if ([project_id, excludeProjectId].some((id) => id && !mongoose.isObjectIdOrHexString(id))) return { found: 0, hits: [] };
 	const project = project_id ? new mongoose.Types.ObjectId(project_id) : excludeProjectId ? { $ne: new mongoose.Types.ObjectId(excludeProjectId) } : undefined;
 	const match = { host_id, current: { $ne: null }, ...(project ? { project } : {}), ...(tags.length ? { 'current.tags': { $all: tags } } : {}), ...(decisionIds ? { _id: { $in: decisionIds.map((id) => new mongoose.Types.ObjectId(id)) } } : {}) };
-	if (query && query !== '*') {
-		// Match literal terms in the current choice only. Cap user input before building predicates.
-		const terms = query.slice(0, 512).trim().split(/\s+/).filter(Boolean).slice(0, 16);
-		match.$and = terms.map((term) => {
-			const pattern = { $regex: RegExp.escape(term), $options: 'i' };
+	const text = query && query !== '*' ? query.slice(0, 512).trim() : '';
+	const lookup = patterns => {
+		const $and = patterns.map($regex => {
+			const pattern = { $regex, $options: 'i' };
 			return { $or: [{ key: pattern }, { 'current.title': pattern }, { 'current.content': pattern }, { 'current.tags': pattern }] };
 		});
-		if (!terms.length) delete match.$and;
+		return Decision.aggregate([
+			{ $match: $and.length ? { ...match, $and } : match },
+			{ $project: { project: 1, key: 1, current: 1, version: 1, updatedAt: 1 } },
+			{ $sort: { updatedAt: -1, _id: -1 } },
+			{ $facet: { count: [{ $count: 'total' }], rows: limit ? [{ $skip: offset }, { $limit: limit }] : [{ $match: { _id: null } }] } },
+		]);
+	};
+	const terms = text ? text.split(/\s+/).slice(0, 16) : [];
+	// A substring such as "update" would suppress the date/day fallback.
+	let [result] = await lookup(terms.map(term => project_id && terms.length > 1 && /^date$/i.test(term) ? '\\bdate\\b' : RegExp.escape(term)));
+	if (project_id && text && !result?.count[0]?.total) {
+		const patterns = topicPatterns(text);
+		if (patterns.length) [result] = await lookup(patterns);
 	}
-	const [result] = await Decision.aggregate([
-		{ $match: match },
-		{ $project: { project: 1, key: 1, current: 1, version: 1, updatedAt: 1 } },
-		{ $sort: { updatedAt: -1, _id: -1 } },
-		{ $facet: { count: [{ $count: 'total' }], rows: limit ? [{ $skip: offset }, { $limit: limit }] : [{ $match: { _id: null } }] } },
-	]);
 	const found = result?.count[0]?.total ?? 0;
 	const rows = result?.rows || [];
 	const scopes = await decisionScopes(host_id, rows);
