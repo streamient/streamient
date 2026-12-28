@@ -22,6 +22,7 @@ const offer = { enabled: true, confirm_enable: true, team_projects: 32, pro_ai_d
 const partner = { code: 'founder', partner: '=partner', cap: 1, expires_at: '2099-01-01T00:00:00Z' };
 const buyer = host_id => ({ host_id, _id: host_id, stripe_customer_id: host_id, is_active: true, is_verified: true, subscription_status: 'incomplete' });
 const selection = { plan: 'pro', code: 'founder' };
+const pilotIds = { usd: 'founding-v1', eur: 'founding-v1-eu' };
 
 function hosted(t) {
 	const previous = { ...config.stripe };
@@ -86,10 +87,12 @@ function stripeFixture(t) {
 }
 
 // Model a serialized, rollback-capable document write. The opt-in test below exercises the actual database.
-async function fixture(t) {
+async function fixture(t, currency = 'usd') {
 	hosted(t);
+	config.stripe.currency = currency;
 	const data = stripeFixture(t);
-	const db = { ledger: { codes: [], orders: [] }, users: {}, tenants: {} };
+	const db = { ledgers: {}, users: {}, tenants: {} };
+	Object.defineProperty(db, 'ledger', { get: () => db.ledgers[pilotIds[config.stripe.currency]] });
 	let queue = Promise.resolve();
 	t.mock.method(mongoose.connection, 'transaction', callback => {
 		const result = queue.then(async () => {
@@ -102,16 +105,18 @@ async function fixture(t) {
 	});
 	const query = value => ({ select() { return this; }, lean: async () => structuredClone(value) });
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
-	t.mock.method(LifetimePilot, 'findById', () => query(db.ledger));
-	t.mock.method(LifetimePilot, 'findOneAndUpdate', (filter, update, options) => {
-		assert.deepEqual(filter, { _id: 'founding-v1' });
+	t.mock.method(LifetimePilot, 'findById', id => query(db.ledgers[id] ?? null));
+	t.mock.method(LifetimePilot, 'findOneAndUpdate', ({ _id }, update, options) => {
+		assert.equal(_id, pilotIds[config.stripe.currency]);
 		assert.equal(options.session, 'fixture');
 		assert.equal(update.$inc.__v, 1);
-		return query(db.ledger);
+		if (options.upsert) db.ledgers[_id] ||= { codes: [], orders: [] };
+		return query(db.ledgers[_id] ?? null);
 	});
-	t.mock.method(LifetimePilot, 'updateOne', async (filter, update, options) => {
+	t.mock.method(LifetimePilot, 'updateOne', async ({ _id }, update, options) => {
+		assert.equal(_id, pilotIds[config.stripe.currency]);
 		assert.equal(options.session, 'fixture');
-		db.ledger = structuredClone(update.$set);
+		db.ledgers[_id] = structuredClone(update.$set);
 	});
 	function apply(row, update) {
 		Object.assign(row, update.$set);
@@ -178,8 +183,7 @@ test('admin defaults are suggestions only and stale setup cannot replace stored 
 });
 
 for (const currency of ['usd', 'eur']) for (const plan of ['pro', 'team']) test(`founding ${plan} ${currency} checkout, tax verification and refund`, async t => {
-	const { db, buy, data } = await fixture(t);
-	config.stripe.currency = currency;
+	const { db, buy, data } = await fixture(t, currency);
 	await configureLifetime(defaults);
 	await validateLifetimeSignup({ plan });
 	const list = plan === 'pro' ? 19900 : 59900;
@@ -307,8 +311,8 @@ test('hosted opt-in, finite limits, server amounts, nonstacking and integer roun
 	assert.throws(() => lifetimeQuote(ledger, 'pro'));
 });
 
-for (const lastSpot of [false, true]) test('simultaneous buyers cannot oversell the last ' + (lastSpot ? 'shared spot' : 'partner use'), async t => {
-	const { buy, db, data } = await fixture(t);
+for (const [currency, lastSpot] of [['usd', false], ['usd', true], ['eur', true]]) test(`simultaneous ${currency} buyers cannot oversell the last ${lastSpot ? 'regional spot' : 'partner use'}`, async t => {
+	const { buy, db, data } = await fixture(t, currency);
 	if (lastSpot) db.ledger.orders = Array.from({ length: 99 }, () => ({ paid_at: 'past' }));
 	const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => buy('buyer' + i, { plan: i % 2 ? 'pro' : 'team', code: lastSpot ? '' : 'founder' })));
 	assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
@@ -324,6 +328,85 @@ for (const lastSpot of [false, true]) test('simultaneous buyers cannot oversell 
 	assert.equal(db.users[checkout.customer].lifetime_order, undefined);
 	await buy('new');
 	assert.equal(data.sessions.length, 2);
+});
+
+test('US sellout leaves EU launch and sales independent', async t => {
+	const { buy, db, data } = await fixture(t);
+	db.ledger.orders = Array.from({ length: 100 }, () => ({ paid_at: 'past' }));
+	const us = structuredClone(db.ledger);
+	await assert.rejects(validateLifetimeSignup({ plan: 'team' }), /spots/);
+	config.stripe.currency = 'eur';
+	assert.deepEqual((await lifetimeAdmin()).offer, { enabled: false });
+	assert.equal((await lifetimeAdmin()).sold, 0);
+	assert.deepEqual((await lifetimeAdmin()).codes, []);
+	assert.equal((await lifetimeStatus(buyer('one'))).enabled, false);
+	await configureLifetime(offer);
+	await buy('one', { plan: 'team' });
+	assert.equal(data.sessions[0].currency, 'eur');
+	assert.equal((await lifetimeAdmin()).reserved, 1);
+	assert.equal((await lifetimeAdmin()).sold, 0);
+	data.pay();
+	await data.send('checkout.session.completed');
+	assert.equal((await lifetimeAdmin()).sold, 1);
+	config.stripe.currency = 'usd';
+	assert.deepEqual(db.ledger, us);
+	assert.equal((await lifetimeAdmin()).sold, 100);
+	assert.equal((await lifetimeAdmin()).reserved, 0);
+	assert.equal((await lifetimeStatus(buyer('one'))).order, null);
+});
+
+test('stopped sales only resume an open session with the original owner and terms', async t => {
+	const { buy, data, db } = await fixture(t);
+	const [quote] = (await lifetimeStatus(buyer('one'), selection.code)).quotes;
+	const url = await buy();
+	await configureLifetime({ enabled: false });
+	const user = db.users.one;
+	const [checkout] = data.sessions;
+	const sessions = getStripe().checkout.sessions;
+	await assert.rejects(buy('two'), { status: 409 });
+	await assert.rejects(createLifetimeCheckout({ ...user, _id: 'other' }, selection), { status: 409 });
+	await assert.rejects(createLifetimeCheckout(user, { ...selection, plan: 'team' }), { status: 409 });
+	await assert.rejects(createLifetimeCheckout(user, { ...selection, code: 'other' }), { status: 409 });
+	await assert.rejects(createLifetimeCheckout(user, { ...selection, quote: { ...quote, subtotal: 1 } }), { code: 'lifetime_quote_changed' });
+	sessions.retrieve.mock.mockImplementationOnce(async () => undefined);
+	await assert.rejects(buy());
+	for (const [object, key, invalid] of [
+		[checkout, 'status', 'expired'],
+		[checkout, 'currency', 'eur'],
+		[checkout, 'amount_subtotal', 1],
+		[checkout, 'expires_at', checkout.expires_at + 60],
+		[checkout.metadata, 'streamient_user_id', 'other'],
+		[checkout.line_items.data[0], 'quantity', 2],
+	]) {
+		const original = object[key];
+		object[key] = invalid;
+		await assert.rejects(buy());
+		object[key] = original;
+	}
+	assert.equal(await createLifetimeCheckout(user, { ...selection, quote }), url);
+	assert.equal(await buy(), url);
+	assert.equal(sessions.create.mock.callCount(), 1);
+	assert.equal((await lifetimeAdmin()).reserved, 1);
+});
+
+test('stopped sales cannot create a session for an unbound reservation', async t => {
+	const { buy, data, db } = await fixture(t);
+	const { checkout: { sessions }, customers } = getStripe();
+	const { create } = sessions;
+	create.mock.mockImplementationOnce(async () => { throw new Error('create failed'); });
+	await assert.rejects(buy(), /create failed/);
+	await configureLifetime({ enabled: false });
+	assert.equal(db.ledger.orders[0].session_id, undefined);
+	await assert.rejects(buy(), { status: 409 });
+	await configureLifetime(offer);
+	customers.retrieve.mock.mockImplementationOnce(async id => {
+		await configureLifetime({ enabled: false });
+		return { id };
+	});
+	await assert.rejects(buy(), { status: 409 });
+	assert.equal(create.mock.callCount(), 1);
+	assert.equal(data.sessions.length, 0);
+	assert.equal((await lifetimeAdmin()).reserved, 1);
 });
 
 test('signed paid facts bind the original workspace and price, snapshots survive code edits and closing sales', async t => {
@@ -371,9 +454,13 @@ test('lost responses reuse the session and an elapsed deadline alone cannot free
 	sessions.create = async (...args) => { await create(...args); throw new Error('lost response'); };
 	t.after(() => { sessions.create = create; });
 	await assert.rejects(buy(), /lost response/);
-	await buy();
+	await configureLifetime({ enabled: false });
+	assert.equal(db.ledger.orders[0].session_id, undefined);
+	assert.equal(await buy(), data.sessions[0].url);
+	assert.equal(create.mock.callCount(), 1);
 	assert.equal(data.sessions.length, 1);
 	const order = db.ledger.orders[0];
+	assert.equal(order.session_id, data.sessions[0].id);
 	await assert.rejects(releaseExpiredLifetime(order.id));
 	order.expires_at = 1;
 	await assert.rejects(releaseExpiredLifetime(order.id), /not expired/);
@@ -407,8 +494,7 @@ test('pending and failed async payments stay locked until verified failure', asy
 });
 
 test('Team grants finite stored ceilings and blocks an admin limit reset without removing prior trial history', async t => {
-	const { buy, data, db } = await fixture(t);
-	config.stripe.currency = 'eur';
+	const { buy, data, db } = await fixture(t, 'eur');
 	db.users.one = { ...buyer('one'), subscription_status: 'trialing', trial_source: 'no_card', hosted_trial: { plan: 'pro' } };
 	await buy('one', { plan: 'team' });
 	assert.equal(data.sessions[0].currency, 'eur');
@@ -569,18 +655,22 @@ async function mongoFixture(t, setup = true) {
 	return data;
 }
 
-test('fresh pilot saves closed, then USD and EUR workspaces share one cap and enforce the purchased limits', mongo, async t => {
+test('regional pilots save closed, allocate independent caps and enforce purchased limits', mongo, async t => {
 	const data = await mongoFixture(t, false);
-	const admin = await lifetimeAdmin();
 	assert.equal(await LifetimePilot.countDocuments(), 0);
-	assert.deepEqual(admin.defaults, defaults);
-	const saved = await configureLifetime({ ...admin.defaults, expected_offer: admin.offer });
-	assert.deepEqual(saved, { ...defaults, enabled: false });
-	assert.equal((await lifetimeStatus(buyer('one'))).enabled, false);
-	await configureLifetime({ ...defaults, expected_offer: saved, enabled: true, confirm_enable: true });
-	await LifetimePilot.updateOne({ _id: 'founding-v1' }, { $set: { orders: Array.from({ length: 98 }, () => ({ paid_at: 'past' })) } });
 	for (const [plan, currency, projects, members] of [['pro', 'usd', 10, 3], ['team', 'eur', 20, 10]]) {
 		config.stripe.currency = currency;
+		const admin = await lifetimeAdmin();
+		assert.deepEqual(admin.offer, { enabled: false });
+		assert.deepEqual(admin.defaults, defaults);
+		assert.equal(admin.sold, 0);
+		assert.equal(admin.reserved, 0);
+		const saved = await configureLifetime({ ...admin.defaults, expected_offer: admin.offer });
+		assert.deepEqual(saved, { ...defaults, enabled: false });
+		assert.equal((await lifetimeStatus(buyer('one'))).enabled, false);
+		await configureLifetime({ ...defaults, expected_offer: saved, enabled: true, confirm_enable: true });
+		const seeded = await LifetimePilot.updateOne({ _id: pilotIds[currency] }, { $set: { orders: Array.from({ length: 99 }, () => ({ paid_at: 'past' })) } });
+		assert.equal(seeded.matchedCount, 1);
 		const host_id = plan;
 		const owner = new mongoose.Types.ObjectId();
 		const tenant = await Tenant.create({ host_id, owner, name: plan });
@@ -599,13 +689,11 @@ test('fresh pilot saves closed, then USD and EUR workspaces share one cap and en
 		await Project.create({ host_id, owner, name: 'Last' });
 		await TenantMember.create(member());
 		for (const limit of ['projects', 'users']) await assert.rejects(quota(limit), { code: 'ACCOUNT_LIMIT', limit });
-	}
-	assert.equal((await lifetimeAdmin()).sold, 100);
-	for (const currency of ['usd', 'eur']) {
-		config.stripe.currency = currency;
-		await assert.rejects(validateLifetimeSignup({ plan: 'pro' }), /spots/);
+		assert.equal((await lifetimeAdmin()).sold, 100);
+		for (const plan of ['pro', 'team']) await assert.rejects(validateLifetimeSignup({ plan }), /spots/);
 		assert.equal((await lifetimeStatus(buyer('more'))).enabled, false);
 	}
+	assert.equal(await LifetimePilot.countDocuments(), 2);
 });
 
 test('pending Pro caps Team trial creation until verified release and pending Team cannot lift Free limits', mongo, async t => {
@@ -661,20 +749,28 @@ test('lost recurring create response clears only on verified expiry, with or wit
 	assert.equal(data.sessions.filter(item => item.status === 'open').length, 1);
 });
 
-test('Mongo transaction enforces the final shared place and partner cap', mongo, async t => {
-	const data = await mongoFixture(t);
-	await LifetimePilot.updateOne({}, { $set: { orders: Array.from({ length: 99 }, () => ({ paid_at: 'past' })) } });
-	const users = await Promise.all(['left', 'right'].map(async host_id => {
-		const user = await User.create({ ...buyer(host_id), _id: new mongoose.Types.ObjectId(), name: host_id, password: 'fixture', email: host_id + '@example.invalid' });
-		await Tenant.create({ host_id, owner: user._id, name: host_id });
-		return user;
-	}));
-	const [quote] = (await lifetimeStatus(users[0], selection.code)).quotes;
-	const attempts = await Promise.allSettled(users.map(user => createLifetimeCheckout(user, { ...selection, quote })));
-	assert.equal(attempts.filter(item => item.status === 'fulfilled').length, 1);
-	assert.equal(data.sessions.length, 1);
-	data.pay();
-	await data.send('checkout.session.completed');
-	assert.equal(await Tenant.countDocuments({ plan: 'pro' }), 1);
-	assert.equal((await lifetimeAdmin()).sold, 100);
+test('Mongo transactions enforce the last regional place across simultaneous Pro and Team buyers', mongo, async t => {
+	const data = await mongoFixture(t, false);
+	for (const [index, currency] of ['usd', 'eur'].entries()) {
+		config.stripe.currency = currency;
+		await configureLifetime(offer);
+		await LifetimePilot.updateOne({ _id: pilotIds[currency] }, { $set: { orders: Array.from({ length: 99 }, () => ({ paid_at: 'past' })) } });
+		const users = await Promise.all(['pro', 'team'].map(async plan => {
+			const host_id = plan + currency;
+			const user = await User.create({ ...buyer(host_id), _id: new mongoose.Types.ObjectId(), name: host_id, password: 'fixture', email: host_id + '@example.invalid' });
+			await Tenant.create({ host_id, owner: user._id, name: host_id });
+			return user;
+		}));
+		const { quotes } = await lifetimeStatus(users[0]);
+		const attempts = await Promise.allSettled(users.map((user, i) => createLifetimeCheckout(user, { plan: quotes[i].plan, quote: quotes[i] })));
+		assert.equal(attempts.filter(item => item.status === 'fulfilled').length, 1);
+		assert.equal(attempts.find(item => item.status === 'rejected').reason.code, 'lifetime_unavailable');
+		assert.equal(data.sessions.length, index + 1);
+		const checkout = data.sessions.at(-1);
+		assert.equal(checkout.currency, currency);
+		data.pay(checkout);
+		await data.send('checkout.session.completed', checkout);
+		assert.equal(await Tenant.countDocuments({ host_id: checkout.customer, plan: checkout.metadata.plan }), 1);
+		assert.equal((await lifetimeAdmin()).sold, 100);
+	}
 });

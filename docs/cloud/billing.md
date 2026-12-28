@@ -1,6 +1,6 @@
 ---
 title: Streamient Cloud Pricing and Billing
-description: "Compare Streamient Free, Pro, and Team plans. Check workspace limits, start a seven-day Pro or Team trial, and manage payments and invoices in Stripe."
+description: "Compare Streamient Free, Pro, and Team plans. Check workspace limits, founding lifetime plans, seven-day trials, and payments and invoices in Stripe."
 ---
 
 # Streamient Cloud Pricing and Billing
@@ -28,7 +28,7 @@ A trial or plan change applies the new plan’s defaults to standard limits. Wor
 
 ## Founding pilot workspaces
 
-The hosted pilot is closed by default. Pro and Team share 100 places across both regions and currencies. A pending checkout reserves a place. There is no automatic second batch.
+Pro and Team share 100 places per hosting region. The pilot starts with US-hosted workspaces in USD. EU-hosted workspaces will have their own 100 places in EUR when EU hosting opens. A pending checkout reserves a place. Paid places stay counted after a refund or lost dispute.
 
 | Founding offer | One-time price before tax | Active projects | Members including owner | AI workflows per workspace per UTC day |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@ A pilot signup starts on Free. Confirm your email, then open **Settings > Subscr
 
 Enter an optional partner code and select **Apply partner code** to see the discount and updated price. You can apply one code per purchase. Clear the field and apply again to return to list prices. Select **Continue to checkout** for your chosen lifetime plan when you are ready to pay the one-time price.
 
-Returning from Checkout can show a pending payment. Use **Refresh lifetime status** to check for confirmed access, or **Resume checkout** to reopen an unfinished payment for the same offer. Closing Checkout leaves the reservation in place until expiry and payment status are verified.
+Returning from Checkout can show a pending payment. Use **Refresh lifetime status** to check for confirmed access, or **Resume checkout** to reopen an unfinished payment for the same offer. If sales have stopped, you can resume an existing open Stripe Checkout session for your reservation. Closing Checkout leaves the reservation in place until expiry and payment status are verified.
 
 After payment verification, the workspace gets the selected plan’s features. Add your own OpenAI or Gemini key in [Settings > AI](/guide/settings#ai-provider-keys) to run AI workflows. Your provider bills you directly. Removing the last key stops those workflows. Streamient does not supply a backup key.
 
