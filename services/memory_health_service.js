@@ -218,7 +218,7 @@ async function scanOne(filter, req, workspace) {
 	] };
 	const conditions = [available];
 	if (!req) conditions.push({ $or: [{ health_scan_failed_at: null }, { health_scan_failed_at: { $lte: new Date(+started - 5 * minute) } }] });
-	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: conditions }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id').lean();
+	const claimed = await Project.findOneAndUpdate({ ...activeScanTarget, ...filter, $and: conditions }, { $set: { health_scan_started: started } }, { sort: { _id: 1 }, timestamps: false, returnDocument: 'after' }).select('_id +health_last_scan').lean();
 	if (!claimed) return null;
 	const claim = { ...activeScanTarget, host_id, _id: claimed._id, health_scan_started: started };
 	const verify = async () => {
@@ -238,13 +238,14 @@ async function scanOne(filter, req, workspace) {
 		await Project.updateOne(claim, { $set: { health_scan_failed_at: started } }, { timestamps: false });
 		throw err;
 	}
-	// Keep deterministic results on a partial lookup, but leave initial coverage due for retry.
-	const update = { $set: { health_last_scan: started }, $unset: {} };
-	if (result.incomplete) update.$set.health_scan_failed_at = started;
-	else update.$unset.health_scan_failed_at = 1;
+	// A partial lookup retains deterministic findings without changing the last complete scan.
+	const update = result.incomplete
+		? { $set: { health_scan_failed_at: started }, $unset: {} }
+		: { $set: { health_last_scan: started }, $unset: { health_scan_failed_at: 1 } };
 	if (!req) update.$unset.health_scan_started = 1;
 	const saved = await Project.updateOne(claim, update, { timestamps: false });
 	if (!saved.matchedCount) throw missing();
+	if (result.incomplete) return { ...result, lastScan: claimed.health_last_scan || null };
 	emitToTenant(host_id, 'memory-health:changed', { project_id: String(claimed._id), lastScan: started.toISOString() });
 	return { ...result, lastScan: started };
 }
@@ -260,7 +261,7 @@ export async function runInitialScans() {
 	for (const { _id, host_id, health_paid_since } of workspaces) {
 		const workspace = { ...pendingWorkspace, _id, host_id, health_paid_since: health_paid_since ?? null };
 		// A deletion request may still be rejected. Skip the claim but keep active projects pending.
-		const due = [{ health_last_scan: null }, { health_scan_failed_at: { $ne: null } }];
+		const due = [{ health_last_scan: null }];
 		if (health_paid_since) due.push({ health_last_scan: { $lt: health_paid_since } });
 		const pending = { host_id, is_active: true, $or: due };
 		try {
@@ -284,12 +285,12 @@ export async function runScan(req) {
 	const { host_id, project } = context;
 	const scan = await scanOne({ _id: project, host_id }, req);
 	if (!scan) throw error(429, 'A scan is running or ran recently. Try again in a minute.', 'scan_rate_limit');
-	const { checked, lastScan, ids } = scan;
+	const { checked, lastScan, ids, incomplete } = scan;
 	const [result] = await MemoryIssue.aggregate([...visible({ host_id, project }), { $facet: {
 		counts: [countStage],
 		created: [{ $match: { _id: { $in: ids.map(objectId) }, status: 'open' } }, { $count: 'n' }],
 	} }]);
-	return { checked, lastScan, created: result.created[0]?.n || 0, counts: countsOf(result.counts) };
+	return { checked, lastScan, incomplete, created: result.created[0]?.n || 0, counts: countsOf(result.counts) };
 }
 
 function text(value, maxLength) {

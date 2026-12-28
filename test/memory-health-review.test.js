@@ -284,6 +284,7 @@ test('initial batches rotate across paid workspaces and skip ineligible accounts
 test('incomplete automatic and manual scans leave work due without blocking manual retries', integration, async (t) => {
 	const { host_id, owner } = await isolatedWorkspace(t);
 	const { _id: project } = await Project.create({ host_id, owner, name: 'Partial results' });
+	const other = await Project.create({ host_id, owner, name: 'Still pending', health_scan_started: new Date() });
 	const req = { ...member, userId: owner, host_id, memberRole: 'owner', body: { project_id: String(project) } };
 	const pending = () => Tenant.exists({ host_id, health_initial_done: null });
 	await Memory.create(['Release', 'Release copy'].map((title) => ({ host_id, owner, project, title, content: 'Always rerun the release suite.' })));
@@ -297,6 +298,8 @@ test('incomplete automatic and manual scans leave work due without blocking manu
 	assert.equal(search.mock.callCount(), 1);
 	const manual = await runScan(req);
 	assert.equal(manual.counts.open, 1);
+	assert.equal(manual.incomplete, true);
+	assert.equal(manual.lastScan, null);
 	assert.equal(await runInitialScans(), 0);
 	assert.ok(await pending());
 	assert.equal(search.mock.callCount(), 2);
@@ -304,6 +307,17 @@ test('incomplete automatic and manual scans leave work due without blocking manu
 	const expired = new Date(Date.now() - 360000);
 	await Project.updateOne({ _id: project }, { health_scan_failed_at: expired, health_scan_started: expired });
 	assert.equal(await runInitialScans(), 1);
+	const completed = await Project.findById(project).select('+health_last_scan').lean();
+	assert.ok(completed.health_last_scan);
+	assert.ok(await pending());
+	// A later incomplete manual rescan must not re-enroll a completed project.
+	partial = true;
+	const retry = await runScan(req);
+	assert.equal(+retry.lastScan, +completed.health_last_scan);
+	await Project.updateOne({ _id: project }, { health_scan_failed_at: expired, health_scan_started: expired });
+	await Project.updateOne({ _id: other._id }, { health_scan_started: expired });
+	assert.equal(await runInitialScans(), 1);
+	assert.equal(search.mock.callCount(), 4);
 	assert.equal(await pending(), null);
 	assert.equal(await MemoryIssue.countDocuments({ host_id }), 1);
 	assert.equal(await runInitialScans(), 0);
