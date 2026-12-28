@@ -282,7 +282,9 @@ router.get('/files/:id/content', requireOAuthScopes('vault:read'), async (req, r
 			const Model = file.note ? Note : Memory;
 			const linked = file.kind === 'markdown' && !file.in_trash && !file.projection_detached && id && String(id) === req.query.record_id && String(file.project) === req.query.project_id;
 			const source = linked && await Model.findOne({ _id: id, host_id: req.host_id, project: file.project, in_trash: { $ne: true }, 'obsidian_source.file_id': file._id, 'obsidian_source.export_pending': { $exists: false } }).select('updatedAt').lean();
-			if (!source || source.updatedAt?.toISOString() !== req.query.expected_updated_at) return res.status(409).json({ error: 'The source changed or moved.', code: 'stale_record' });
+			// An export can replace the blob and clear export_pending without changing the record timestamp.
+			const reviewed = source && source.updatedAt?.toISOString() === req.query.expected_updated_at;
+			if (!reviewed || !await ObsidianFile.exists({ _id: file._id, host_id: req.host_id, revision: file.revision, blob: file.blob })) return res.status(409).json({ error: 'The source changed or moved.', code: 'stale_record' });
 		}
 		if (!file.blob) return res.status(404).json({ error: 'File content not found', code: 'content_not_found' });
 		const blob = await ObsidianBlob.findOne({ _id: file.blob, host_id: req.host_id }).lean();

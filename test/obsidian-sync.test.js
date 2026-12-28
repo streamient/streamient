@@ -26,18 +26,23 @@ import { validateAuthorizationRequest } from '../services/oauth_service.js';
 
 test('evidence downloads check the linked record after selecting the file and before reading the blob', async t => {
 	const handler = obsidianApi.stack.find(layer => layer.route?.path === '/files/:id/content').route.stack.at(-1).handle;
-	let file = { _id: 'file', project: 'project', kind: 'markdown', blob: 'blob' };
+	let file = { _id: 'file', project: 'project', kind: 'markdown', blob: 'blob', revision: 1 };
 	const query = { expected_updated_at: new Date().toISOString(), project_id: file.project, record_id: 'record' };
 	const req = { host_id: 'workspace', params: { id: file._id }, query };
 	const res = { status(code) { return { json: () => code }; } };
-	t.mock.method(ObsidianFile, 'findOne', () => ({ lean: async () => file }));
+	t.mock.method(ObsidianFile, 'findOne', () => ({ lean: async () => ({ ...file }) }));
+	t.mock.method(ObsidianFile, 'exists', async filter => filter.revision === file.revision && filter.blob === file.blob);
 	const blob = t.mock.method(ObsidianBlob, 'findOne', () => ({ lean: async () => null }));
 	for (const [field, Model] of [['note', Note], ['memory', Memory]]) {
 		file[field] = query.record_id;
 		let updatedAt = new Date(Date.parse(query.expected_updated_at) + 1);
+		let finishExport = false;
 		t.mock.method(Model, 'findOne', filter => {
 			assert.deepEqual(filter, { _id: 'record', project: 'project', host_id: 'workspace', in_trash: { $ne: true }, 'obsidian_source.file_id': 'file', 'obsidian_source.export_pending': { $exists: false } });
-			return { select: () => ({ lean: async () => ({ updatedAt }) }) };
+			return { select: () => ({ lean: async () => {
+				if (finishExport) file = { ...file, revision: file.revision + 1, blob: 'export-' + field };
+				return { updatedAt };
+			} }) };
 		});
 		const before = blob.mock.callCount();
 		assert.equal(await handler(req, res), 409);
@@ -48,6 +53,9 @@ test('evidence downloads check the linked record after selecting the file and be
 			assert.equal(await handler(req, res), 409);
 			file = original;
 		}
+		finishExport = true;
+		assert.equal(await handler(req, res), 409);
+		finishExport = false;
 		assert.equal(blob.mock.callCount(), before);
 		assert.equal(await handler(req, res), 404);
 		assert.equal(blob.mock.callCount(), before + 1);
