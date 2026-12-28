@@ -10,7 +10,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { RichTextEditor } from "./components/RichTextEditor";
 import { Sheet } from "./components/Sheet";
 import { ApiError, StreamientApi } from "./lib/api";
-import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
+import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadLastServer, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
 import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
 import { removeSharedFile, syncForwardingProjects } from "./lib/nativeFile";
@@ -362,12 +362,16 @@ export function App() {
 			try {
 				const [storedServer, storedTokens, pendingServer] = await Promise.all([loadSelectedServer(), loadTokens(), loadPendingServer()]);
 				const selectedServer = storedServer || HOSTED_SERVER;
-				setServer(selectedServer);
 				if (window.location.pathname === "/oauth/callback" && !authHandled.current) {
+					const callbackServer = pendingServer || selectedServer;
 					authHandled.current = true;
+					setServer(callbackServer);
 					setLoginLoading(true);
-					await finishCallback(window.location.href, pendingServer || selectedServer);
-				} else setTokens(storedTokens);
+					await finishCallback(window.location.href, callbackServer);
+				} else {
+					setServer(storedTokens ? selectedServer : await loadLastServer() || selectedServer);
+					setTokens(storedTokens);
+				}
 				removeCallback = listenForOAuthCallbacks((url) => void loadPendingServer().then((callbackServer) => finishCallback(url, callbackServer || selectedServer)).catch((error) => setError(String(error))));
 			} catch (restoreError) {
 				console.error("Streamient Mobile authentication restore failed:", restoreError);

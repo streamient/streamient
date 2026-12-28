@@ -145,11 +145,19 @@ describe('Streamient Mobile client regressions', () => {
 		await auth.exports.beginOAuth(serverB);
 		assert.equal((await auth.exports.loadSelectedServer()).baseUrl, serverA.baseUrl);
 		assert.equal((await auth.exports.loadPendingServer()).baseUrl, serverB.baseUrl);
+		assert.equal((await auth.exports.loadLastServer()).baseUrl, serverB.baseUrl);
 		const restoredServer = await auth.exports.loadSelectedServer();
 		const restoredTokens = await auth.exports.loadTokens();
 		const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), { refreshTokens: auth.exports.refreshTokens, getCachedJson: async () => null, setCachedJson: async () => {}, fetch: async (url, init) => { requests.push({ url, init }); return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }); } });
 		await new StreamientApi(restoredServer, restoredTokens, noop).bootstrap().catch(noop);
 		assert.equal(requests.some((req) => req.url === serverB.baseUrl + '/oauth/token'), false);
+		await auth.exports.clearAuth();
+		assert.equal(await auth.exports.loadTokens(), null);
+		assert.equal(await auth.exports.loadPendingServer(), null);
+		assert.equal(store.saved.has('oauth_state'), false);
+		assert.equal(store.saved.has('pkce_verifier'), false);
+		assert.equal((await auth.exports.loadSelectedServer()).baseUrl, serverA.baseUrl);
+		assert.equal((await auth.exports.loadLastServer()).baseUrl, serverB.baseUrl);
 	});
 
 	it('finding 6: successful exchange binds the persisted credential store to the new server', async () => {

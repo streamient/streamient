@@ -9,6 +9,7 @@ const TOKEN_KEY = "tokens";
 const VERIFIER_KEY = "pkce_verifier";
 const STATE_KEY = "oauth_state";
 const SERVER_KEY = "server";
+const LAST_SERVER_KEY = "last_server";
 const PENDING_SERVER_KEY = "oauth_pending_server";
 
 function base64Url(bytes: ArrayBuffer) {
@@ -26,6 +27,10 @@ async function sha256(value: string) {
 
 export async function loadSelectedServer() {
 	return getStoredJson<ServerOption>(SERVER_KEY);
+}
+
+export async function loadLastServer() {
+	return getStoredJson<ServerOption>(LAST_SERVER_KEY);
 }
 
 export async function saveSelectedServer(server: ServerOption) {
@@ -63,14 +68,15 @@ export async function saveTokens(tokens: TokenSet) {
 }
 
 export async function clearAuth() {
-	await serializeAuthWrite(() => Promise.all([removeStoredValue(TOKEN_KEY), removeStoredValue(VERIFIER_KEY), removeStoredValue(STATE_KEY), removeStoredValue(SERVER_KEY), removeStoredValue(PENDING_SERVER_KEY)]));
+	// Keep the saved server so sign-out preserves the choice even for older installs.
+	await serializeAuthWrite(() => Promise.all([removeStoredValue(TOKEN_KEY), removeStoredValue(VERIFIER_KEY), removeStoredValue(STATE_KEY), removeStoredValue(PENDING_SERVER_KEY)]));
 }
 
 export async function beginOAuth(server: ServerOption) {
 	const verifier = randomString(86);
 	const state = randomString(40);
 	const params = new URLSearchParams({ client_id: MOBILE_CLIENT_ID, code_challenge: await sha256(verifier), code_challenge_method: "S256", redirect_uri: oauthRedirectUri(), resource: server.resourceUrl, response_type: "code", scope: MOBILE_SCOPES, state });
-	await Promise.all([setStoredJson(VERIFIER_KEY, verifier), setStoredJson(STATE_KEY, state), savePendingServer(server)]);
+	await Promise.all([setStoredJson(VERIFIER_KEY, verifier), setStoredJson(STATE_KEY, state), savePendingServer(server), setStoredJson(LAST_SERVER_KEY, server)]);
 	const url = `${server.baseUrl}/oauth/authorize?${params}`;
 	if (Capacitor.isNativePlatform()) await Browser.open({ url, presentationStyle: "fullscreen" });
 	else window.location.assign(url);

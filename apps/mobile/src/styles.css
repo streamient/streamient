@@ -287,26 +287,27 @@ button.record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, va
 .login-cloud-button:hover:not(:disabled) { transform: translateY(-.08rem); box-shadow: 0 .9rem 2rem rgba(117, 103, 232, .34); }
 .login-cloud-button:active:not(:disabled) { transform: translateY(0); }
 .login-cloud-button:disabled { opacity: .6; cursor: not-allowed; }
-.login-cloud-button > span:nth-child(2) { min-width: 0; display: flex; flex-direction: column; gap: .15rem; }
 .login-cloud-button strong { font-size: .82rem; font-weight: 780; line-height: 1.2; }
-.login-cloud-button small { color: rgba(255, 255, 255, .74); font-size: .66rem; font-weight: 550; }
 .login-cloud-icon { width: 2.5rem; height: 2.5rem; display: grid; place-items: center; border-radius: .75rem; background: rgba(255, 255, 255, .14); }
-.login-cloud-icon .material-symbols-outlined { font-size: 1.35rem; }
 .login-cloud-button > .material-symbols-outlined { justify-self: end; font-size: 1.2rem; }
-.login-cloud-icon .material-symbols-outlined { font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24; }
+.login-cloud-icon .material-symbols-outlined { font-size: 1.35rem; font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24; }
 .login-spinner-icon { animation: spin .75s linear infinite; }
-.login-advanced-toggle { align-self: center; margin-top: .45rem; padding: .65rem .8rem; display: inline-flex; align-items: center; justify-content: center; gap: .25rem; border: 0; background: transparent; color: var(--muted); font-size: .72rem; font-weight: 720; cursor: pointer; }
+.login-regions { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin: 0; padding: 0; border: 0; }
+.login-regions legend { margin-bottom: .5rem; padding: 0; font-size: .8125rem; font-weight: 650; }
+.login-region { position: relative; cursor: pointer; }
+.login-region input { position: absolute; opacity: 0; }
+.login-region span { min-height: 2.75rem; padding: .75rem .4rem; display: grid; place-items: center; border: .1rem solid var(--border); border-radius: .72rem; font-size: .8125rem; text-align: center; }
+.login-region input:checked + span { border-color: var(--accent); background: var(--surface-raised); font-weight: 750; }
+.login-region input:focus-visible + span { outline: .15rem solid var(--accent); outline-offset: .12rem; }
+.login-region input:disabled + span { opacity: .6; cursor: not-allowed; }
+.login-advanced-toggle { margin-block: .25rem; padding: .65rem 0; display: inline-flex; align-items: center; gap: .25rem; border: 0; background: transparent; color: var(--muted); font-size: .8125rem; font-weight: 720; cursor: pointer; }
 .login-advanced-toggle:hover:not(:disabled) { color: var(--accent); }
 .login-advanced-toggle:disabled { opacity: .55; cursor: not-allowed; }
 .login-advanced-toggle .material-symbols-outlined { font-size: 1rem; }
-.login-custom-server { margin-top: .1rem; padding-top: 1rem; display: grid; gap: .65rem; border-top: .0625rem solid var(--border); }
+.login-custom-server:not([hidden]) { margin-bottom: .85rem; display: grid; gap: .65rem; }
 .login-custom-server label { color: var(--text); font-size: .76rem; font-weight: 720; }
 .login-custom-server input { width: 100%; min-height: 2.65rem; padding: .6rem .75rem; border: .0625rem solid var(--border); border-radius: .7rem; outline: 0; background: var(--surface-raised); color: var(--text); font-size: .82rem; }
 .login-custom-server input:focus { border-color: var(--accent); box-shadow: 0 0 0 .1875rem color-mix(in srgb, var(--accent) 14%, transparent); }
-.login-custom-server > button { min-height: 2.65rem; padding: .6rem .75rem; display: flex; align-items: center; justify-content: space-between; border: .0625rem solid var(--border); border-radius: .7rem; background: var(--surface-raised); color: var(--text); font-size: .79rem; font-weight: 720; cursor: pointer; }
-.login-custom-server > button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.login-custom-server > button:disabled { opacity: .55; cursor: not-allowed; }
-.login-custom-server > button .material-symbols-outlined { font-size: 1rem; }
 .login-custom-server small { color: var(--muted); font-size: .66rem; line-height: 1.45; }
 .login-security { margin: .85rem 0 0; display: flex; align-items: center; justify-content: center; gap: .3rem; color: var(--muted); font-size: .66rem; font-weight: 600; }
 .login-security .material-symbols-outlined { font-size: .85rem; }
