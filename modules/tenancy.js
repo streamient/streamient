@@ -3,7 +3,7 @@ import { getSetting, setSetting } from '../services/system_settings_service.js';
 import mongoose from '../model/mongoose.js';
 import { User } from '../model/user.js';
 import { TenantMember } from '../model/tenant_member.js';
-import { TENANT_PLANS, normalizeTenantLimits, resolvePlanTenantLimits } from './tenant_limits.js';
+import { TENANT_PLANS, normalizeTenantLimits, planTransitionUpdate, resolvePlanTenantLimits } from './tenant_limits.js';
 
 const whiteLabelAssetSchema = new mongoose.Schema(
 	{
@@ -46,6 +46,8 @@ const tenantSchema = new mongoose.Schema(
 			min: 0,
 			validate: Number.isSafeInteger,
 		},
+		project_limit_override: Boolean,
+		user_limit_override: Boolean,
 		ai_limit_override: Boolean,
 		limit_ai_workflows_per_day: {
 			type: Number,
@@ -180,7 +182,7 @@ export async function migrateFreeUserLimit() {
 	const oldDefaults = { limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 };
 	await Tenant.updateMany({ plan: 'free', ...oldDefaults }, { $set: { limit_users: 0 } }, { timestamps: false });
 	// Older upgrades changed only the plan, so the full Free tuple could survive payment.
-	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: resolvePlanTenantLimits('team') }, { timestamps: false });
+	await Tenant.updateMany({ plan: 'pro', ...oldDefaults, billing_free_limits: null }, { $set: { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 } }, { timestamps: false });
 	await setSetting(key, true, 'backfill', 'Replaced the old five-user Free default');
 }
 
@@ -188,10 +190,9 @@ export async function migrateFreeUserLimit() {
 export async function migrateUnlimitedPlan() {
 	const key = 'billing.unlimited_to_team_v1';
 	if (await getSetting(key)) return;
-	await Tenant.updateMany({ plan: 'pro' }, [{ $set: {
-		plan: 'team',
-		limit_ai_workflows_per_day: { $cond: [{ $eq: ['$limit_ai_workflows_per_day', 0] }, resolvePlanTenantLimits('team').limit_ai_workflows_per_day, '$limit_ai_workflows_per_day'] },
-	} }], { timestamps: false, updatePipeline: true });
+	await Tenant.updateMany({ plan: 'pro' }, planTransitionUpdate('team', { fromUnlimited: true }), { timestamps: false, updatePipeline: true });
+	const free = resolvePlanTenantLimits('free');
+	await Tenant.updateMany({ plan: 'free', limit_ai_workflows_per_day: { $exists: true, $ne: free.limit_ai_workflows_per_day } }, { $set: { ai_limit_override: true } }, { timestamps: false });
 	await setSetting(key, true, 'backfill', 'Moved legacy Unlimited workspaces to Team');
 }
 

@@ -160,7 +160,7 @@ async function requireByoAiAccess(req, res, next) {
 // ---- Stored tenant resource limits (hosted only; 0 = unlimited) ----
 
 async function requireProjectQuota(req, res, next) {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override').lean();
 	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
 	if (limits.projects) {
 		const count = await projectService.countActiveProjects(req.host_id);
@@ -176,7 +176,7 @@ async function requireProjectQuota(req, res, next) {
 }
 
 async function requireUserQuota(req, res, next) {
-	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users').lean();
+	const tenant = await Tenant.findOne({ host_id: req.host_id }).select('plan limit_projects limit_users project_limit_override user_limit_override').lean();
 	const limits = effectiveResourceLimits(tenant, req.isHosted, req.billingUser);
 	if (limits.users) {
 		const count = await teamService.countMembers(req.host_id);

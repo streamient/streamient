@@ -4,7 +4,7 @@ import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { User } from '../model/user.js';
 import { Tenant } from '../modules/tenancy.js';
-import { TENANT_PLANS, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_LIMIT_OVERRIDES, TENANT_PLANS, isTenantLimitReached, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BILLING_USER_FIELDS = '+stripe_customer_id +stripe_subscription_id subscription_status trial_source trial_ends_at host_id tenant email name is_verified verification_expires_at';
@@ -73,7 +73,7 @@ export function accountLimits(tenant, billingUser) {
 	if (tenant?.plan === 'free' && billingUser?.subscription_status === 'trialing' && hasProductAccess(billingUser)) {
 		const team = resolvePlanTenantLimits('team');
 		for (const [field, value] of Object.entries(resolvePlanTenantLimits('free'))) {
-			if (field === 'limit_ai_workflows_per_day' && tenant.ai_limit_override) continue;
+			if (tenant[TENANT_LIMIT_OVERRIDES[field]]) continue;
 			if (limits[field] === value) limits[field] = team[field];
 		}
 	}

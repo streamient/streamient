@@ -7,7 +7,7 @@ import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
 import { Url } from '../model/url.js';
 import { Tenant } from '../modules/tenancy.js';
-import { TENANT_PLANS, normalizeTenantLimit, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { TENANT_LIMIT_FIELDS, TENANT_LIMIT_OVERRIDES, TENANT_PLANS, normalizeTenantLimit, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
 
 export class AdminAccountError extends Error {
 	constructor(message, status = 400, code = 'ADMIN_ACCOUNT_INVALID') {
@@ -161,7 +161,7 @@ export async function getAdminAccount(tenantId) {
 
 export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	if (!mongoose.isValidObjectId(tenantId)) return null;
-	const tenant = await Tenant.findById(tenantId).select('owner deletion plan').lean();
+	const tenant = await Tenant.findById(tenantId).select('owner deletion plan limit_projects limit_users limit_ai_workflows_per_day project_limit_override user_limit_override ai_limit_override +billing_free_limits').lean();
 	if (!tenant) return null;
 	if (tenant.deletion?.requested_at) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 
@@ -178,7 +178,7 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 		if (!TENANT_PLANS.includes(input.plan)) throw new AdminAccountError('Invalid plan');
 		tenantUpdate.plan = input.plan;
 	}
-	for (const field of ['limit_projects', 'limit_users', 'limit_ai_workflows_per_day']) {
+	for (const field of TENANT_LIMIT_FIELDS) {
 		if (input[field] === undefined) continue;
 		try {
 			tenantUpdate[field] = normalizeTenantLimit(input[field], field);
@@ -188,7 +188,21 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	}
 
 	const plan = tenantUpdate.plan || tenant.plan || 'free';
-	if (tenantUpdate.limit_ai_workflows_per_day !== undefined) Object.assign(tenantUpdate, await aiLimitFields(plan, tenantUpdate.limit_ai_workflows_per_day));
+	const update = { ...tenantUpdate };
+	const defaults = resolvePlanTenantLimits(plan);
+	const previous = resolvePlanTenantLimits(tenant.plan);
+	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
+		// The edit form resubmits unchanged limits, including overrides matching the new plan.
+		const unchanged = update[field] === undefined || update[field] === tenant[field];
+		if (plan !== tenant.plan && unchanged && tenant[field] !== undefined && (tenant[flag] || tenant[field] !== previous[field])) {
+			update[flag] = true;
+			continue;
+		}
+		if (update[field] === undefined || (unchanged && field !== 'limit_ai_workflows_per_day')) continue;
+		if (field === 'limit_ai_workflows_per_day') Object.assign(update, await aiLimitFields(plan, update[field]));
+		else update[flag] = update[field] !== defaults[field];
+		if (tenant.billing_free_limits?.[field] !== undefined) (update.$unset ??= {})['billing_free_limits.' + field] = '';
+	}
 	const ownerId = tenant.owner?.toString();
 	if (Object.keys(ownerUpdate).length && !ownerId) {
 		throw new AdminAccountError('Account owner not found', 409, 'ACCOUNT_OWNER_MISSING');
@@ -202,7 +216,7 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	try {
 		await transaction(async (session) => {
 			if (Object.keys(tenantUpdate).length) {
-				const updated = await Tenant.findOneAndUpdate({ _id: tenantId, 'deletion.requested_at': null }, tenantUpdate, { session, runValidators: true });
+				const updated = await Tenant.findOneAndUpdate({ _id: tenantId, 'deletion.requested_at': null }, update, { session, runValidators: true });
 				if (!updated) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 			}
 			if (Object.keys(ownerUpdate).length) {
@@ -219,8 +233,5 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	const loadAccount = options.getAccount || getAdminAccount;
 	const account = await loadAccount(tenantId);
 	if (!account) return null;
-	const result = { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner };
-	if (tenantUpdate.limit_ai_workflows_per_day !== undefined) result.limit_ai_workflows_per_day = await workspaceAiDailyLimit({ ...tenantUpdate, plan });
-	delete result.ai_limit_override;
-	return result;
+	return { ...account, ...tenantUpdate, owner: account.owner ? { ...account.owner, ...ownerUpdate } : account.owner };
 }

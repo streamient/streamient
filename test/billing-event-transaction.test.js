@@ -6,7 +6,10 @@ import { test } from 'node:test';
 import mongoose from '../model/mongoose.js';
 import config from '../config.js';
 import { User } from '../model/user.js';
-import { Tenant } from '../modules/tenancy.js';
+import { Tenant, migrateFreeUserLimit, migrateUnlimitedPlan } from '../modules/tenancy.js';
+import { planTransitionUpdate, resolvePlanTenantLimits, resolveStoredTenantLimits } from '../modules/tenant_limits.js';
+import { workspaceAiDailyLimit } from '../services/subscription_access_service.js';
+import { updateAdminAccount } from '../services/admin_account_service.js';
 import { applySubscriptionPlanEvent, applySubscriptionToUser, ensureFreeSubscriptionForAccountHolder } from '../services/billing_service.js';
 
 async function runTransaction(callback) {
@@ -146,7 +149,7 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
 	assert.deepEqual(await limits(), ['free', 0, 9, 25]);
-	await Tenant.updateOne({ _id: tenant._id }, { $set: { limit_projects: 1, limit_users: 0 } });
+	await updateAdminAccount(tenant._id, { limit_projects: 1, limit_users: 0 }, { getAccount: async () => ({}) });
 	const pro = subscriptionItems(catalogPrice('pro', 'month'));
 	await applySubscriptionToUser(user._id, { items: pro, id: 'sub_3', status: 'active' });
 	assert.deepEqual(await limits(), ['pro', 10, 3, 100]);
@@ -160,6 +163,53 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 	assert.deepEqual(await limits(), ['team', 0, 0, 100]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_3', status: 'canceled' }, 506, { session, terminal: true }));
 	assert.deepEqual(await limits(), ['free', 1, 0, 100]);
+});
+
+test('custom limits survive migration, plan changes and renewals until reset', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+	assert.ok(process.env.MONGO_URI);
+	const dbName = 'streamient_billing_test_' + crypto.randomUUID().replaceAll('-', '');
+	await mongoose.connect(process.env.MONGO_URI, { ...config.mongoOptions, dbName });
+	assert.equal(mongoose.connection.db.databaseName, dbName);
+	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+	const create = (host_id, fields) => Tenant.create({ owner: new mongoose.Types.ObjectId(), name: host_id, host_id, ...fields });
+	const change = (host_id, plan) => Tenant.findOneAndUpdate({ host_id }, planTransitionUpdate(plan), { updatePipeline: true, new: true }).select('+billing_free_limits').lean();
+	const defaults = { pro: 130, team: 400 };
+	await create('unlimited', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });
+	await create('legacy-zero', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0, billing_free_limits: { limit_projects: 0, limit_ai_workflows_per_day: 0 } });
+	await create('custom', { plan: 'pro', limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 300 });
+	await create('old-free', { plan: 'pro', limit_projects: 1, limit_users: 5, limit_ai_workflows_per_day: 25 });
+	await create('free', { plan: 'free', limit_ai_workflows_per_day: 100 });
+	await migrateFreeUserLimit();
+	await migrateUnlimitedPlan();
+	for (const host_id of ['unlimited', 'old-free', 'custom']) {
+		const migrated = await Tenant.findOne({ host_id }).lean();
+		assert.equal(migrated.plan, 'team');
+		assert.equal(await workspaceAiDailyLimit(migrated, null, defaults), host_id === 'custom' ? 300 : 400);
+	}
+	assert.deepEqual(resolveStoredTenantLimits(await change('legacy-zero', 'free')), { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });
+	assert.equal((await Tenant.findOne({ host_id: 'free' }).lean()).ai_limit_override, true);
+	assert.equal(await workspaceAiDailyLimit(await change('free', 'pro'), null, defaults), 100);
+	await migrateUnlimitedPlan();
+	assert.equal((await Tenant.findOne({ host_id: 'free' }).lean()).plan, 'pro');
+
+	await create('no-snapshot', { plan: 'team', limit_projects: 10, limit_users: 3 });
+	await create('snapshot', { plan: 'team', limit_projects: 10, limit_users: 3, billing_free_limits: resolvePlanTenantLimits('free') });
+	for (const host of ['custom', 'no-snapshot', 'snapshot']) {
+		const intermediate = await change(host, 'pro');
+		assert.equal(intermediate.project_limit_override, true);
+		assert.equal(intermediate.user_limit_override, true);
+		await change(host, 'pro');
+		assert.deepEqual(resolveStoredTenantLimits(await change(host, 'team')), { limit_projects: 10, limit_users: 3, limit_ai_workflows_per_day: 300 });
+	}
+
+	const reset = await create('reset', { plan: 'free', limit_ai_workflows_per_day: 50 });
+	assert.equal((await change('reset', 'pro')).limit_ai_workflows_per_day, 50);
+	await Tenant.updateOne({ _id: reset._id }, { $set: { 'billing_free_limits.limit_ai_workflows_per_day': 50 } });
+	await updateAdminAccount(reset._id, { limit_ai_workflows_per_day: 100 }, { getAccount: async () => ({}) });
+	const renewal = await change('reset', 'pro');
+	assert.equal(renewal.billing_free_limits, undefined);
+	assert.equal(await workspaceAiDailyLimit(renewal, null, defaults), 130);
+	assert.deepEqual(resolveStoredTenantLimits(await change('reset', 'free')), resolvePlanTenantLimits('free'));
 });
 
 test('concurrent project creates cannot exceed the stored limit', { skip: process.env.STREAMIENT_BILLING_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
