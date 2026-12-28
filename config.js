@@ -79,7 +79,8 @@ export function isHostedHostname(hostname) {
 		|| normalized === 'app.s.lan'
 		|| normalized === 's.n.lan'
 		|| normalized === 'app.s.mac.lan'
-		|| normalized.endsWith('streamient.com');
+		|| normalized === 'streamient.com' || normalized.endsWith('.streamient.com')
+		|| normalized === 'streamient.eu' || normalized.endsWith('.streamient.eu');
 }
 
 export function isHostedAppUrl(appUrl) {
