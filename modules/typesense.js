@@ -2550,6 +2550,7 @@ export async function runStreamientIndexer(models) {
 				log.warn({ err, host_id }, 'Streamient indexer: host lock unavailable, continuing unsynchronized');
 			}
 			if (coordinatorAvailable && !hostLock) continue;
+			let changed;
 			try {
 				const docs = await model
 					.find({ host_id, ...typeQuery, is_indexed: { $ne: true } })
@@ -2565,6 +2566,7 @@ export async function runStreamientIndexer(models) {
 				// protocol guarantees a stale worker can never erase a newer
 				// publisher's chunks or mark a concurrent edit indexed.
 				const results = await publishClaimedDocuments(host_id, type, model, docs);
+				if (model.db?.readyState === 1 && (type === 'notes' || type === 'memory')) changed = docs.filter((_, index) => results[index]?.success);
 				let progress = hostProgress.get(host_id);
 				if (!progress) {
 					progress = {
@@ -2594,6 +2596,10 @@ export async function runStreamientIndexer(models) {
 				log.error({ err, type, host_id }, 'Streamient indexer: host batch failed, will retry');
 			} finally {
 				if (hostLock) await getMongoCoordinator().releaseLock(hostLock).catch(() => {});
+			}
+			if (changed?.length) {
+				const { scanChanged } = await import('../services/memory_health_scan.js');
+				await scanChanged(host_id, type, changed);
 			}
 		}
 	}

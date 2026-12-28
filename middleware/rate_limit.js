@@ -287,12 +287,13 @@ export function createAuthAttemptLimiter(name, { view = null, account = (request
 }
 
 // Web, mobile and MCP share a workspace counter. Short-term abuse limits run separately.
+// Optional AI features pass no response and retain their deterministic result when denied.
 export function createAiDailyLimiter() {
 	return async (request, response, next) => {
 		const { host_id, billingUser } = request;
 		if (!request.isHosted || !host_id) return runAiWorkflow(host_id, null, null, next);
 		const tenant = await Tenant.findOne({ host_id }).select('plan limit_ai_workflows_per_day ai_limit_override settings.byo_ai').lean();
-		if (!tenant) return response.status(404).json({ error: 'Workspace not found' });
+		if (!tenant) return response?.status(404).json({ error: 'Workspace not found' });
 		const byok = tenantHasByoKey(tenant);
 		const limit = byok ? 0 : await workspaceAiDailyLimit(tenant, billingUser);
 		const now = new Date();
@@ -301,15 +302,15 @@ export function createAiDailyLimiter() {
 			used = await reserveAiWorkflow(host_id, now.toISOString().slice(0, 10), limit, byok);
 		} catch (error) {
 			log.warn({ host_id, code: error.code }, 'Could not reserve AI workflow');
-			if (limit) return response.status(503).json({ error: 'Could not check daily AI limit. Try again later.' });
+			if (limit) return response?.status(503).json({ error: 'Could not check daily AI limit. Try again later.' });
 		}
 		if (limit) {
 			const reset = Math.ceil((86_400_000 - now.getTime() % 86_400_000) / 1000);
-			response.set('RateLimit-Policy', limit + ';w=86400');
-			response.set('RateLimit', `limit=${limit}, remaining=${Math.max(0, limit - used - 1)}, reset=${reset}`);
+			response?.set('RateLimit-Policy', limit + ';w=86400');
+			response?.set('RateLimit', `limit=${limit}, remaining=${Math.max(0, limit - used - 1)}, reset=${reset}`);
 			if (used >= limit) {
 				log.warn({ host_id, path: getRequestPath(request) }, 'Daily AI limit reached');
-				return response.set('Retry-After', String(reset)).status(429).json({
+				return response?.set('Retry-After', String(reset)).status(429).json({
 					error: `Daily AI limit reached. This account allows ${limit} AI workflow${limit === 1 ? '' : 's'} per day.`,
 					code: 'AI_DAILY_LIMIT',
 					limit,
