@@ -95,6 +95,8 @@ export function isHostedAppUrl(appUrl) {
 // host (app.s.lan). Falls back to the X-Forwarded-Host header when proxied.
 export function resolveRequestHosted(req) {
 	if (!req) return false;
+	// MCP calls the hosted API through an internal service hostname.
+	if (config.isHosted && /^\/api\/v1(?:\/|$)/i.test(req.path)) return true;
 	const forwarded = String(req.headers?.['x-forwarded-host'] || '').split(',')[0].trim();
 	const host = forwarded || req.headers?.host || req.hostname || '';
 	const hostname = String(host).split(':')[0];

@@ -28,14 +28,14 @@ A trial or plan change applies the new plan’s defaults to standard limits. Wor
 
 ## Founding pilot workspaces
 
-Pro and Team share 100 places per hosting region. The pilot starts with US-hosted workspaces in USD. EU-hosted workspaces will have their own 100 places in EUR when EU hosting opens. A pending checkout reserves a place. Paid places stay counted after a refund or lost dispute.
+Pro and Team share 100 places per hosting region. The pilot starts with US-hosted workspaces in USD. EU-hosted workspaces will have their own 100 places in EUR when EU hosting opens. A pending checkout reserves a place. Paid places stay counted after a refund or lost dispute. There is no automatic second batch.
 
 | Founding offer | One-time price before tax | Active projects | Members including owner | AI workflows per workspace per UTC day |
 |---|---|---|---|---|
 | Pro | $199 or €199 | 10 | 3 | 1,000 |
 | Team | $599 or €599 | 20 | 10 | 5,000 |
 
-These are the starting limits for new offers. Check the terms in **Settings > Subscription** before checkout. Your reservation keeps the limits you accepted. Everyone in the workspace shares the AI allowance, which resets at midnight UTC.
+These are the starting limits for new offers. Check the terms in **Settings > Subscription** before checkout. Your reservation keeps the limits you accepted. AI workflows in the app, through the API and through MCP count toward the same workspace allowance. It resets at midnight UTC.
 
 A pilot signup starts on Free. Confirm your email, then open **Settings > Subscription** as the workspace owner. If sales are open and your workspace is eligible, **Founding lifetime plans** shows your region’s current USD or EUR price before tax and the limits for each offer. A current subscription or pending subscription checkout blocks the purchase.
 

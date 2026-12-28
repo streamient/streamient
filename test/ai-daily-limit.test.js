@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 
+import config, { resolveRequestHosted } from '../config.js';
+import { ApiClient } from '../apps/mcp/lib/api-client.js';
 import { AiUsage } from '../model/ai_usage.js';
 import { SystemSetting } from '../model/system_setting.js';
 import { Tenant } from '../modules/tenancy.js';
@@ -15,7 +17,7 @@ function createServer(decorate) {
 		decorate(req);
 		next();
 	});
-	app.post('/chat', createAiDailyLimiter(), (_req, res) => res.json({ ok: true }));
+	app.post(['/chat', '/api/v1/chat'], createAiDailyLimiter(), (_req, res) => res.json({ ok: true }));
 	return app.listen(0, '127.0.0.1');
 }
 
@@ -159,6 +161,26 @@ describe('stored daily AI limit', () => {
 		} finally {
 			await closeServer(server);
 		}
+	});
+
+	it('enforces Lifetime BYOK and the workspace limit on the internal MCP API host', async t => {
+		const hosted = config.isHosted;
+		config.isHosted = true;
+		t.after(() => { config.isHosted = hosted; });
+		Object.assign(tenant, { plan: 'pro', lifetime_state: 'active', ai_limit_override: true, limit_ai_workflows_per_day: 1 });
+		const server = createServer(req => {
+			req.isHosted = resolveRequestHosted(req);
+			req.host_id = tenant.host_id;
+		});
+		t.after(() => closeServer(server));
+		await once(server, 'listening');
+		const api = new ApiClient('http://127.0.0.1:' + server.address().port, 'fixture');
+		await assert.rejects(api.post('/chat', {}), { status: 400 });
+		tenant.settings.byo_ai.global.openai_api_key = 'fixture';
+		assert.deepEqual(await api.post('/chat', {}), { ok: true });
+		await assert.rejects(api.post('/chat', {}), { status: 429 });
+		config.isHosted = false;
+		assert.deepEqual(await api.post('/chat', {}), { ok: true });
 	});
 
 	it('requires lifetime keys before accounting and enforces the daily ceiling with BYOK', async t => {
