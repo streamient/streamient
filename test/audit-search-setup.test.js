@@ -350,7 +350,7 @@ test('scheduler batches legacy probes and conditional marks for 150 new records'
 		updateMany: async (filter, update) => {
 			counts.marks++;
 			assert.equal(filter.host_id, host_id);
-			assert.deepEqual(filter.$or, docs.map((doc) => ({ _id: doc._id, updatedAt: doc.updatedAt, index_claim: claims.get(doc._id) })));
+			assert.deepEqual(filter.$or, docs.map((doc) => ({ _id: doc._id, updatedAt: doc.updatedAt, 'health.issue': null, 'health.role': null, index_claim: claims.get(doc._id) })));
 			assert.deepEqual(update, { $set: { is_indexed: true }, $unset: { index_cleanup_claims: 1 } });
 			return { matchedCount: filter.$or.length };
 		},

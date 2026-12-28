@@ -1,3 +1,4 @@
+import { retrievalHealth } from './retrieval_health.js';
 import mongoose from './mongoose.js';
 import { textSanitizerPlugin } from '../modules/text_sanitize.js';
 
@@ -46,6 +47,7 @@ noteSchema.index({ host_id: 1, is_indexed: 1, updatedAt: -1 });
 noteSchema.index({ 'git_source.repo_id': 1, 'git_source.file_path': 1 }, { sparse: true });
 noteSchema.index({ 'obsidian_source.connection_id': 1, 'obsidian_source.file_id': 1 }, { sparse: true });
 
+noteSchema.plugin(retrievalHealth);
 noteSchema.plugin(textSanitizerPlugin);
 
 export const Note = mongoose.model('Note', noteSchema);

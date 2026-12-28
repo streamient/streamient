@@ -27,7 +27,7 @@ test('listMemories sorts commit memories by committed date', async () => {
 	assert.deepEqual(pipeline[2], { $sort: { list_date: -1, updatedAt: -1, _id: -1 } });
 	assert.deepEqual(pipeline[3], { $skip: 25 });
 	assert.deepEqual(pipeline[4], { $limit: 25 });
-	assert.deepEqual(pipeline[5], { $project: { list_date: 0 } });
+	assert.deepEqual(pipeline[5], { $project: { list_date: 0, health: 0 } });
 });
 
 test('suggestMemoryTags builds bounded project-scoped prefix aggregation', async () => {

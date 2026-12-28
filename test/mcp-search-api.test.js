@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import { EventEmitter } from 'node:events';
 import { Decision } from '../model/decision.js';
 import assert from 'node:assert/strict';
@@ -25,6 +26,7 @@ function fixture(t, host, counts = [2, 3, 4, 5, 6, 7]) {
 	});
 	const calls = [];
 	const names = types.map((key) => buildCollectionName(key, host));
+	noHealth(t);
 	t.mock.method(accountWork, 'acquire', async () => async ({ indexChanged } = {}) => {
 		if (indexChanged) revision = 'published';
 	});

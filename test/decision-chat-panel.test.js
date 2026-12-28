@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -19,6 +20,7 @@ function mockChat(t) {
 	config.isHosted = false;
 	config.llm = { ...llm, openaiApiKey: 'fixture', nlSearchProvider: 'openai', chatProvider: 'openai', tsConversationProvider: 'openai', tsConversationModel: 'fixture' };
 	t.after(() => { config.isHosted = isHosted; config.llm = llm; });
+	noHealth(t);
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	t.mock.method(getCache(), 'get', async () => undefined);
 	t.mock.method(getCache(), 'set', async () => {});

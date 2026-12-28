@@ -1,3 +1,4 @@
+import { noHealth } from './helpers/no-health.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +16,7 @@ function fixture(t) {
 	config.isHosted = false;
 	config.llm = { ...llm, openaiApiKey: 'fixture', nlSearchProvider: 'openai', chatProvider: 'openai', tsConversationProvider: 'openai', tsConversationModel: 'fixture' };
 	t.after(() => { config.isHosted = isHosted; config.llm = llm; });
+	noHealth(t);
 	t.mock.method(accountWork, 'acquire', async () => async () => {});
 	t.mock.method(getCache(), 'get', async () => null);
 	t.mock.method(getCache(), 'set', async () => {});
