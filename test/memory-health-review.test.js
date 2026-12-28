@@ -124,8 +124,15 @@ test('isolated project review preserves versions, access, evidence and approved 
 	assert.match((await search()).hits[0].document.content, /both reports/);
 	assert.equal(merged.issue.history.at(-1).primaryTitle, 'Checklist');
 	const incidental = await Promise.all(docs.map((doc) => Memory.findByIdAndUpdate(doc._id, { content: source + ' ', is_indexed: false }, { returnDocument: 'after' }).lean()));
-	for (const doc of incidental) await indexDocument(host_id, 'memory', doc);
-	await reconcileHealth(host_id, 'memory', incidental);
+	await indexDocument(host_id, 'memory', incidental[1]);
+	// Let the rescan commit between the primary's index claim and its publication.
+	const documents = getTypesenseClient().collections(buildCollectionName('memory', host_id)).documents();
+	const publish = documents.import.bind(documents);
+	t.mock.method(documents, 'import', async (...args) => {
+		await reconcileHealth(host_id, 'memory', incidental);
+		return publish(...args);
+	}, { times: 1 });
+	assert.equal((await indexDocument(host_id, 'memory', incidental[0])).success, false);
 	for (const doc of incidental) {
 		const current = await Memory.findById(doc._id).select('+health').lean();
 		assert.equal(current.is_indexed, false);
@@ -154,6 +161,13 @@ test('isolated project review preserves versions, access, evidence and approved 
 	assert.equal((await search()).hits.length, 2);
 	await act(id, 5, 'scope', { scopes: ['Production', 'Sandbox'] });
 	const decisionTitle = async () => (await searchDecisions(host_id, { project_id, query: 'price' }, 0, 1)).hits[0].document.title;
+	assert.equal(await decisionTitle(), '[Scope · Production] Monthly price');
+	const extra = await Memory.create({ ...base, title: 'Monthly price', content: 'Unlimited is $35 per month.' });
+	const other = await recordFinding(host_id, project, [{ ...saved, type: 'decision' }, { ...extra.toObject(), type: 'memory' }], conflict);
+	await act(other, 1, 'scope', { scopes: ['Canada', 'USA'] });
+	assert.equal(await decisionTitle(), '[Scope · Canada, Production] Monthly price');
+	await act(other, 2, 'undo');
+	await act(other, 3, 'dismiss');
 	assert.equal(await decisionTitle(), '[Scope · Production] Monthly price');
 	await act(id, 6, 'undo');
 	assert.equal(await decisionTitle(), 'Monthly price');

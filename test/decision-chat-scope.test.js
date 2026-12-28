@@ -150,10 +150,10 @@ for (const transport of [processChat, processChatStream]) {
 			assert.deepEqual($match.in_trash, { $ne: true });
 			assert.equal($match['health.role'], 'scoped');
 			assert.deepEqual($match.$expr, { $eq: ['$updatedAt', '$health.version'] });
-			assert.deepEqual($group, { _id: '$health.decision', scope: { $first: '$health.decisionScope' } });
+			assert.deepEqual($group, { _id: '$health.decision', scopes: { $addToSet: '$health.decisionScope' } });
 			const match = $match.$or[0];
 			assert.deepEqual(match, { project: release.project, 'health.decision': release._id, 'health.peer': release._id, 'health.decisionVersion': release.version, 'health.peerVersion': release.updatedAt });
-			return match['health.decisionVersion'] === 1 ? [{ _id: release._id, scope: 'Published plan' }] : [];
+			return match['health.decisionVersion'] === 1 ? [{ _id: release._id, scopes: ['Published plan'] }] : [];
 		});
 		const first = await send('When do we release?', 'release day', { projectId: projectA });
 		assert.equal(first.results.length, 1);

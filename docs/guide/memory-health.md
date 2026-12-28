@@ -1,41 +1,52 @@
 ---
 title: Streamient Memory Health Guide
-description: "Find and review possible duplicate or conflicting project knowledge with Streamient Memory Health."
+description: "Find duplicate notes and conflicting memories in a Streamient project, compare sources, and review or reverse a change."
 ---
 
 # Memory Health
 
-Memory Health helps teams review possible duplicates and conflicts in a project's notes, memories, and approved decisions. Findings are suggestions: a person decides what to do. A scan does not change the source records.
+Two notes give different release dates. A new proposal lists a lower price than the approved decision. Memory Health puts the records side by side so you can check what changed and decide which answer to use.
 
-Memory Health is available on Pro and Team. Free workspaces, including Free trials, see a locked upgrade view. Paid team members can view issues; workspace owners and admins can scan, confirm reviews, and reverse resolutions. See [billing](/cloud/billing) for plan details.
+Memory Health is available on [Pro and Team](/cloud/billing). Members can view issues. Owners and admins can scan a project, confirm a change, or reverse a review. Workspaces on Free see an upgrade prompt, including during a trial.
 
 ## Scan a project
 
-1. Open **Memory Health** at the bottom of the project's sidebar, below Emails.
-2. Select **Scan project**. Wait at least one minute before scanning the same project again.
-3. Select **Open** or **Resolved**, then filter by **All types**, **Conflicts**, or **Duplicates**. Counts show open and resolved issues for the project.
-4. Open an issue to compare its evidence, source details, and suggested effect. Check the source records before acting.
+1. Open **Memory Health** at the bottom of the project in the sidebar, below **Emails**.
+2. Select **Scan project**. You can scan the same project once a minute.
+3. Choose **Open** or **Resolved**. Filter by **Conflicts** or **Duplicates** to narrow the list.
+4. Open an issue. Check the excerpts, dates, and sources. An approved decision also shows its version.
 
-Scans are bounded, not a complete audit. A manual scan starts with up to 10 recent notes, 10 recent memories, and 30 current decisions, then selects candidates within a 250-source budget. It skips unsuitable evidence, including records over 16,000 characters. Indexing changed notes and memories and changing decisions also trigger incremental checks. Run a scan to review the project; a clear result does not prove all knowledge is consistent.
+Each scan starts with up to 10 recent notes, 10 recent memories, and 30 current decisions. Streamient looks for related records and checks up to 250 sources in all. It skips records longer than 16,000 characters. Streamient also checks changed notes and memories during indexing and checks decisions when they change. An empty list means these checks found no open issues.
 
-For some ambiguous, closely matched pairs in a manual scan, Streamient may use AI classification when an AI provider is available and the workspace has quota. AI classification is optional and skipped if unavailable or unsuccessful. It does not approve changes. See [daily AI limits](/cloud/billing#daily-ai-limits).
+A manual scan may use AI to compare up to four ambiguous pairs when workspace settings and [daily limits](/cloud/billing#daily-ai-limits) allow it. Scans leave the original records and approved decisions unchanged.
 
-## Review an issue
+## Resolve an issue
 
-Owners and admins choose an action, enter a reason, and select **Confirm**. If the evidence changed during review, open the latest version first.
+Choose an action and review its effect on future answers. Enter a reason and select **Confirm**. If the evidence changed, review the latest version first.
 
-- **Review merge** selects a primary record and merged text for future search. Both originals remain available and the review is recorded. **Keep separate** leaves both searchable as written.
-- For conflicts, **Keep current decision** or **Keep first record** keeps the first item current; **Mark as proposal** identifies the other as a proposal. **Set separate scopes** distinguishes where each applies. **Replace approved decision** creates a new decision version with the supplied text; the previous version stays in decision history.
-- **Dismiss** closes an issue without changing its records or search results.
+### Duplicates
 
-The issue's **Review history** records the action and reason. To undo a resolution, open it under **Resolved**, select **Reverse resolution**, enter a reason, and confirm. The issue reopens and the review remains in history. Reversing a decision replacement restores the previous decision as a new version; it does not erase decision history.
+**Review merge** lets you choose a primary record and edit the text that search will return. For example, before a merge, searching for “deploy” might return two notes that say “Deploy on Tuesday.” After you confirm, search returns the merged text under the primary record. You can still open both originals and check their sources.
 
-### Example: duplicate retrieval
+Choose **Keep separate** to leave both records searchable as written.
 
-Suppose two notes both say “Deploy on Tuesday.” Before review, a search can return both notes. An admin reviews the duplicate, chooses the first as primary, confirms the merged text, and gives a reason. Future search uses that text under the primary record instead of returning the merged peer as a separate result. The original notes remain available. Reversing the resolution restores their previous search behavior.
+### Conflicts
+
+If a decision sets a price of $49 and a newer note proposes $45, the approved price stays at $49. Choose the action that fits the evidence.
+
+- **Keep current decision** keeps the approved answer. For two ordinary records, **Keep first record** identifies which one to use.
+- **Mark as proposal** labels the second record as a proposal.
+- **Set separate scopes** gives each answer a context, such as staging or production.
+- **Replace approved decision** lets you review and approve new wording. This creates a new decision version. Earlier versions stay in the history.
+
+For either type of issue, **Dismiss** closes the issue without changing search results. The same pair stays dismissed until its evidence changes materially.
+
+## Reverse a review
+
+Open **Resolved** and expand **Review history** to see who acted, when, why, and which versions they reviewed. Select **Reverse resolution**, enter a reason, and confirm. The issue reopens and the review stays in the history. Reversing a decision replacement restores the earlier wording as a new version.
 
 ## Setup and rollback
 
-The feature is additive; existing records need no backfill. Start with a project scan after enabling a paid plan. Preserve the original records and review history when moving or restoring data. If you need to roll back a review, use **Reverse resolution**, including for decision replacements; disabling or removing the feature alone does not undo a replacement. Clearing health metadata for merged records requires reindexing those records so the merge search filter is removed. Preserve the history during rollback.
+Existing records need no backfill. Start with a project scan. The web app uses the existing search index and adds no MCP tools.
 
-Memory Health uses existing search and review workflows; it adds no MCP tools.
+Before rolling back the software, reverse any changes you want to undo. Keep the original records, decision versions, and review history. Reindex affected notes and memories if you remove merge metadata. Rolling back the software alone leaves approved decision versions in place.

@@ -1188,6 +1188,7 @@ export async function publishClaimedDocuments(host_id, type, model, docs, option
 			// Approval and undo do not change the source timestamp. Fence both changes.
 			version['health.issue'] = prev.health?.issue ?? null;
 			version['health.role'] = prev.health?.role ?? null;
+			version['health.version'] = prev.health?.version ?? null;
 			if (!doc.in_trash && prev.health && +prev.health.version === +doc.updatedAt) {
 				if (prev.health.role === 'merged') for (const chunk of chunks) chunk.health_merged = true;
 				if (prev.health.role === 'primary') chunks[0].health_answer = sanitizeText(prev.health.content || '');

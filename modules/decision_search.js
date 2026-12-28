@@ -17,9 +17,16 @@ async function decisionScopes(host_id, rows) {
 	};
 	const matches = await Promise.all([Memory, Note].map((model) => model.aggregate([
 		{ $match: match },
-		{ $group: { _id: '$health.decision', scope: { $first: '$health.decisionScope' } } },
+		{ $group: { _id: '$health.decision', scopes: { $addToSet: '$health.decisionScope' } } },
 	])));
-	return new Map(matches.flat().map(({ _id, scope }) => [String(_id), sanitizeText(scope)]));
+	const labels = new Map();
+	for (const { _id, scopes } of matches.flat()) {
+		const id = String(_id);
+		const values = labels.get(id) || new Set();
+		for (const scope of scopes) if (scope) values.add(sanitizeText(scope));
+		labels.set(id, values);
+	}
+	return labels;
 }
 
 export async function searchDecisions(host_id, { query, project_id, tags = [], excludeProjectId, decisionIds } = {}, offset, limit) {
@@ -47,7 +54,7 @@ export async function searchDecisions(host_id, { query, project_id, tags = [], e
 	const hits = rows.map((row) => {
 		const id = 'decision-' + row._id;
 		const { content, tags } = row.current;
-		const scope = scopes.get(String(row._id));
+		const scope = Array.from(scopes.get(String(row._id)) || []).sort().join(', ');
 		const title = scope ? '[Scope · ' + scope + '] ' + row.current.title : row.current.title;
 		return { document: { id, source_id: id, project_id: String(row.project), title, content, tags, updated_at: Math.floor(row.updatedAt.getTime() / 1000), decision_key: row.key, decision_version: row.version, decision_status: 'active' } };
 	});

@@ -395,7 +395,7 @@
 				setCounts(data.counts, request);
 				setScanTime(data.lastScan);
 				refreshedByIssue = Math.max(refreshedByIssue, request);
-				announce(data.created ? `Scan complete. New issues: ${data.created}.` : 'Scan complete. No new issues found.');
+				announce(data.created ? `Scan complete. Found ${data.created} new ${data.created === 1 ? 'issue' : 'issues'}.` : 'Scan complete. No new issues found.');
 				await loadPage({ quiet: true });
 			} catch (error) {
 				if (signal.aborted) return;
