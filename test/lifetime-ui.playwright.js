@@ -166,6 +166,7 @@ async function fixture(width, currency) {
 		await page.waitForURL(checkoutUrl);
 		assert.deepEqual(payload().quote, { ...quote, subtotal: 18905, discount_bps: 500 });
 
+		enabled = false;
 		await open('/settings/subscription?lifetime=return');
 		await visible('Payment confirmation is delayed');
 		assert.equal(await page.getByRole('link', { name: /Subscribe to/ }).count(), 0);
@@ -185,7 +186,6 @@ async function fixture(width, currency) {
 		await visible('previous lifetime order is no longer shown');
 		await open('/settings/subscription?member');
 		assert.equal(await page.locator('[data-lifetime]').count(), 0);
-		enabled = false;
 		await open('/settings/subscription');
 		await page.locator('[data-lifetime-refresh]:enabled').waitFor({ state: 'attached' });
 		assert.equal(await page.locator('[data-lifetime]').isVisible(), false);
@@ -195,6 +195,7 @@ async function fixture(width, currency) {
 
 		await open('/admin/lifetime');
 		await visible('New sales are off.');
+		await visible('100 places in this region');
 		await visible('Unsaved fields');
 		await page.locator('#team_projects').press('Enter');
 		await visible('Offer saved. Sales are off.');

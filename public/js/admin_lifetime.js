@@ -42,7 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	}
 
 	function updateCounts(data) {
-		document.getElementById('lifetime-counts').textContent = data.reserved + ' reserved · ' + data.sold + ' sold · ' + data.cap + ' shared places';
+		document.getElementById('lifetime-counts').textContent = data.reserved + ' reserved · ' + data.sold + ' sold · ' + data.cap + ' places in this region';
 	}
 
 	function updatePartner(item) {

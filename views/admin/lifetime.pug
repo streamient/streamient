@@ -6,8 +6,8 @@ block content
 			h1.mb-5 Founding lifetime pilot
 			.alert.alert-warning.mb-5
 				h2.h5 Launch checks
-				p Both hosted regions must use the same transaction-capable MongoDB ledger. Separate ledgers would each allocate 100 places.
-				p.mb-0 Keep sales off until Stripe test mode verifies both regional prices, tax, signed webhooks, delayed payments, refunds and disputes. The 100-place cap is shared across plans and currencies. There is no automatic second batch.
+				p Pro and Team share 100 places in this hosting region. Paid places stay counted after a refund or lost dispute. There is no automatic second batch.
+				p.mb-0 Before enabling sales, use Stripe test mode to verify both plans, tax, signed webhooks, delayed payments, refunds and disputes in this region.
 			p#lifetime-admin-status(role="status") Loading pilot configuration…
 			button.btn.btn-sm.btn-outline-primary.mb-3#lifetime-load(type="button" hidden) Retry loading pilot
 			div#lifetime-admin-controls(hidden)
