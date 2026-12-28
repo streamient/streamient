@@ -197,7 +197,7 @@ test('undo only trashes untouched notes for the importing user and guards versio
 	newer.updatedAt = new Date(+newer.createdAt + 1);
 	state.changeOnTrash = (row) => { if (row === raced) row.__v++; };
 	await importConversationExcerpts(host, record([{ ...excerpt, start: 30 }], { import_id: randomUUID() }), context);
-	assert.deepEqual(await removeConversationImport(host, { project, import_id: draft.import_id }, context), { removed: [untouched._id], preserved: 6 });
+	assert.deepEqual(await removeConversationImport(host, { project, import_id: draft.import_id }, context), { removed: [{ _id: untouched._id, updatedAt: untouched.updatedAt }], preserved: 6 });
 	assert.equal(state.batchReads, 1);
 	assert.equal(state.trashAttempts, 2);
 	assert.deepEqual(rows.filter((row) => row.in_trash), [untouched]);

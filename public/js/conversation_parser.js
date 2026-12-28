@@ -49,14 +49,18 @@ function messageText(parts) {
 	return text;
 }
 
+function hidden(message) {
+	const meta = message.metadata;
+	return message.hidden || message.is_hidden || meta?.hidden || meta?.is_hidden || meta?.is_visually_hidden_from_conversation ||
+		meta?.is_user_system_message || (message.recipient != null && message.recipient !== 'all');
+}
+
 function chatgptMessage(node, id, parent) {
 	const message = node.message;
 	const speaker = message?.author?.role;
-	const metadata = message?.metadata;
 	const content = message?.content;
 	if (speaker !== 'user' && speaker !== 'assistant') return null;
-	if (metadata?.is_visually_hidden_from_conversation || metadata?.is_hidden || metadata?.hidden || metadata?.is_user_system_message) return null;
-	if (message.recipient != null && message.recipient !== 'all') return null;
+	if (hidden(message)) return null;
 	if (message.channel != null && message.channel !== 'final') return null;
 	if (!['text', 'multimodal_text'].includes(content?.content_type) || !Array.isArray(content.parts)) return null;
 	const text = messageText(content.parts.filter(part => typeof part === 'string'));
@@ -137,10 +141,15 @@ const INVALID_CODEX = 'This is not a supported Codex session JSONL file.';
 const CODEX_INJECTION = /<\/?(?:environment_context|user_instructions|system(?:_message)?|developer(?:_message)?|instructions|permissions(?:_instructions)?|internal_reasoning|reasoning|analysis|tool_(?:call|result|output)|user_shell_command)\b|\bAGENTS\.md instructions\b|^\s*#{1,6}\s*AGENTS\.md\b|^\s*Another language model started to solve this problem and produced a summary/im;
 const PRIVATE_PATH = /\bfile:\/|(?:^|[^\w:/])\/\/[^\s/]+\/|(?:^|[^\w/])(?:\/(?!\/)[\w.%~\p{L}]|~[\w-]*[/\\]|\.{1,2}[/\\]|[a-z]:[/\\]|\\\\|\.[\w.-]+[/\\])/iu;
 
+const RELATIVE_FILE = /(?:^|[^\w.-])[\w.-]+[/\\][\w.-]+(?:[/\\]|\.[\w-]+)/u;
+
 function codexVisibleText(text) {
 	if (CODEX_INJECTION.test(text)) return '';
 	// Redact the entire line because local paths can contain spaces.
-	return text.split('\n').map(line => PRIVATE_PATH.test(line.replace(/%2f/ig, '/').replace(/%5c/ig, '\\').replace(/%3a/ig, ':')) ? '[private path removed]' : line).join('\n');
+	return text.split('\n').map(line => {
+		const local = line.replace(/https?:\/\/[^\s<>)]+/gi, '').replace(/%2f/ig, '/').replace(/%5c/ig, '\\').replace(/%3a/ig, ':');
+		return PRIVATE_PATH.test(local) || RELATIVE_FILE.test(local) ? '[private path removed]' : line;
+	}).join('\n');
 }
 
 function parseCodex(source) {
@@ -171,9 +180,9 @@ function parseCodex(source) {
 		if (payload.type !== 'message' || !['user', 'assistant'].includes(payload.role) || !Array.isArray(payload.content)) continue;
 		if (payload.phase != null && !['commentary', 'final_answer'].includes(payload.phase)) continue;
 		if (payload.channel != null && !['commentary', 'final'].includes(payload.channel)) continue;
-		if (payload.hidden || payload.is_hidden || payload.metadata?.is_visually_hidden_from_conversation) continue;
+		if (hidden(record) || hidden(payload)) continue;
 		const partType = payload.role === 'user' ? 'input_text' : 'output_text';
-		const text = codexVisibleText(messageText(payload.content.filter(part => part?.type === partType && typeof part.text === 'string').map(part => part.text)));
+		const text = codexVisibleText(messageText(payload.content.filter(part => part?.type === partType && !hidden(part) && typeof part.text === 'string').map(part => part.text)));
 		if (!text.trim()) continue;
 		const id = validId(payload.id) && !payload.id.startsWith('codex:line:') ? payload.id : `codex:line:${line}`;
 		if (ids.has(id)) continue;

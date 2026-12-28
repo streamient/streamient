@@ -130,3 +130,15 @@ describe('Codex session exports', () => {
 		]);
 	});
 });
+
+it('excludes tool recipients and hidden Codex text, and masks relative file paths', async () => {
+	const lines = [{ type: 'session_meta', payload: { id: 'private-paths' } }];
+	for (const fields of [{ metadata: { is_hidden: true } }, { metadata: { hidden: true } }, { recipient: 'functions.exec' }, {}]) {
+		lines.push({ type: 'response_item', payload: { type: 'message', role: 'assistant', ...fields, content: [
+			{ type: 'output_text', hidden: true, text: 'hidden field' },
+			{ type: 'output_text', text: 'Reading config/private/secrets.yaml now.\nSee src/example.js\nSee https://example.test/docs/project.html' },
+		] } });
+	}
+	const [chat] = await parseConversations([makeFile('session.jsonl', lines.map(line => JSON.stringify(line)).join('\n'))]);
+	assert.deepEqual(chat.messages.map(m => m.text), ['[private path removed]\n[private path removed]\nSee https://example.test/docs/project.html']);
+});

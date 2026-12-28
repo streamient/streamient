@@ -15,7 +15,7 @@ const objectId = /^[a-f\d]{24}$/i;
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
 const ref = /^[\w.:-]{1,200}$/;
 const iso = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const labelTitle = { decision: 'Decision candidate', task: 'Task candidate', reference: 'Reference' };
+const labelTitle = { decision: 'Decision candidate', task: 'Open task', reference: 'Reference' };
 const maxExcerpts = 20;
 
 function invalid(message = 'Invalid conversation import fields.') {
@@ -195,7 +195,7 @@ export async function removeConversationImport(host, body, ctx) {
 		const { title, content, text_content, tags } = note;
 		const guard = { ...scope, project, __v: 0, health: null, title, content, text_content, tags, 'git_source.repo_id': null };
 		const result = await trashSyncedItem(host_id, 'notes', note._id, { ...ctx, expected_updated_at: note.createdAt, conversationUndo: { assertAccess: (session) => assertAccess(host, session), guard } });
-		if (result) removed.push(String(note._id));
+		if (result) removed.push({ _id: String(result._id), updatedAt: result.updatedAt });
 		else preserved++;
 	}
 	return { removed, preserved };

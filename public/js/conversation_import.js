@@ -143,7 +143,9 @@ export async function openImport(updater, trigger) {
 	function receipt() {
 		show('receipt');
 		const count = state => drafts.filter(d => d.result.status === state).length;
-		get('counts').textContent = ['saved', 'skipped', 'conflicted', 'failed'].map(state => count(state) + ' ' + state).join(' · ');
+		const states = ['saved', 'skipped', 'conflicted', 'failed'];
+		if (count('removed')) states.push('removed');
+		get('counts').textContent = states.map(state => count(state) + ' ' + state).join(' · ');
 		get('remove').hidden = !drafts.some(d => d.result.status === 'saved');
 		get('results').replaceChildren();
 		for (const { result, text, label, turn } of drafts) {
@@ -193,9 +195,12 @@ export async function openImport(updater, trigger) {
 		busy = get('remove').disabled = true;
 		try {
 			const { removed, preserved } = await api('POST', endpoint + '/remove', { project: project.value, import_id });
-			for (const id of removed) updater.remove({ detail: { _id: id } });
+			for (const item of removed) {
+				updater.remove({ detail: item });
+				for (const draft of drafts) if (draft.result.id === item._id) draft.result = { status: 'removed' };
+			}
+			receipt();
 			get('remove').hidden = true;
-			for (const link of get('results').querySelectorAll('a')) if (removed.includes(new URL(link.href).searchParams.get('open'))) link.hidden = true;
 			status.textContent = removed.length + ' removed · ' + preserved + ' preserved';
 		} catch {
 			showError('Could not remove the import. Please try again.');
