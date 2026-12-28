@@ -13,7 +13,7 @@ export async function openImport(updater, trigger) {
 	const get = id => dialog.querySelector('#ci-' + id);
 	const clone = id => get(id).content.firstElementChild.cloneNode(true);
 	const project = get('project'), files = get('files'), next = get('next'), back = get('back'), status = get('status');
-	const import_id = crypto.randomUUID();
+	let import_id, lastAttempt;
 	let chats = [], chat, drafts = [], step, busy = false;
 	project.value = currentProjectId || '';
 	files.disabled = !project.value;
@@ -44,17 +44,23 @@ export async function openImport(updater, trigger) {
 	function list() {
 		const query = get('search').value.trim().toLowerCase();
 		const matches = chats.filter(c => !query || c.title?.toLowerCase().includes(query) || c.messages.some(m => m.text.toLowerCase().includes(query)));
-		get('chats').replaceChildren();
-		for (const item of matches.slice(0, 100)) {
-			const row = clone('chat');
-			row.firstElementChild.textContent = item.title || 'Untitled conversation';
-			row.disabled = !item.messages.length;
-			const count = item.ambiguous ? 'Unclear branch · skipped' : item.messages.length + ' visible messages';
-			row.lastElementChild.textContent = [item.provider, date(item.time), count].join(' · ');
-			row.onclick = () => select(item);
-			get('chats').append(row);
+		const rows = get('chats');
+		rows.replaceChildren();
+		function more() {
+			for (const item of matches.slice(rows.childElementCount, rows.childElementCount + 100)) {
+				const row = clone('chat');
+				row.firstElementChild.textContent = item.title || 'Untitled conversation';
+				row.disabled = !item.messages.length;
+				const count = item.ambiguous ? 'Unclear branch · skipped' : item.messages.length + ' visible messages';
+				row.lastElementChild.textContent = [item.provider, date(item.time), count].join(' · ');
+				row.onclick = () => select(item);
+				rows.append(row);
+			}
+			get('more-chats').hidden = rows.childElementCount >= matches.length;
+			status.textContent = rows.childElementCount + ' of ' + matches.length + ' conversations';
 		}
-		status.textContent = matches.length > 100 ? 'Showing the first 100 matches. Narrow your search.' : matches.length + ' conversations';
+		get('more-chats').onclick = more;
+		more();
 	}
 
 	get('search').oninput = list;
@@ -80,6 +86,7 @@ export async function openImport(updater, trigger) {
 
 	function select(item) {
 		chat = item;
+		lastAttempt = null;
 		show('select');
 		get('title').textContent = chat.title || 'Untitled conversation';
 		get('branch').textContent = [chat.provider, date(chat.time), chat.messages.length + ' visible messages', chat.omitted ? chat.omitted + ' omitted from the selected path' : ''].filter(Boolean).join(' · ');
@@ -171,6 +178,12 @@ export async function openImport(updater, trigger) {
 			message_id: turn.id, start, speaker: turn.speaker, name: sensitive(turn.name) ? undefined : turn.name, time: turn.time, text, label, acknowledge: result?.token,
 		}));
 		if (excerpts.reduce((n, item) => n + item.text.length, 0) > 50000) return showError('Select at most 50,000 characters in total.');
+		// Keep the same batch only for a retry of the exact selection or its receipt.
+		if (step === 'review') {
+			const selection = JSON.stringify(excerpts);
+			if (lastAttempt !== selection) import_id = crypto.randomUUID();
+			lastAttempt = selection;
+		}
 		busy = true;
 		button.disabled = true;
 		dialog.querySelector('.modal-body').inert = true;
@@ -181,9 +194,10 @@ export async function openImport(updater, trigger) {
 				draft.result = results[i];
 				if (draft.result.id && draft.result.status === 'saved') updater.update({ detail: { _id: draft.result.id } });
 			});
+			lastAttempt = null;
 			receipt();
 		} catch {
-			status.textContent = 'Could not confirm the save. Check your access and try again. Retrying will not duplicate notes.';
+			status.textContent = 'Could not confirm the save. Some notes may have been saved. Retry without changes to check.';
 		} finally {
 			busy = button.disabled = dialog.querySelector('.modal-body').inert = false;
 			update();
@@ -216,8 +230,10 @@ export async function openImport(updater, trigger) {
 		if (busy) return;
 		if (step === 'review') show('select');
 		else if (step === 'select') {
-			if (drafts.length && !await confirmAction('Discard selected excerpts?', 'Nothing has been saved.', 'Discard')) return;
+			const warning = lastAttempt ? 'Some notes may have been saved. Discarding this selection will leave those notes in place.' : 'Nothing has been saved.';
+			if ((drafts.length || lastAttempt) && !await confirmAction('Discard selected excerpts?', warning, 'Discard')) return;
 			drafts = [];
+			lastAttempt = null;
 			show('choose');
 			list();
 		} else modal.hide();

@@ -14,7 +14,7 @@ You can also import emails by forwarding JSON email payloads to Streamient. This
 Use **Notes → Import → AI conversation** in a browser. Check the workspace and select the destination project. Workspace members can read the notes you save. Your export stays on your device.
 
 1. For ChatGPT, unzip the export on your device. Choose `conversations.json` or all numbered parts together, such as `conversations-000.json` and `conversations-001.json`. For Codex, choose one session `.jsonl` file.
-2. Search by title or message text. Open one conversation. ChatGPT follows the current answer back through its parents. The preview skips ambiguous branches. Codex uses visible user and assistant messages and masks lines that contain recognized private paths.
+2. Search by title or message text. Use **Show more conversations** to see the next 100 matches. Open one conversation. ChatGPT follows the current answer back through its parents. The preview skips ambiguous branches. Codex uses visible user and assistant messages and masks lines that contain recognized private paths.
 3. Highlight text in a message and choose **Add excerpt**. With no text highlighted, this selects the whole message. You can select different passages from the same message.
 4. Choose **Review excerpts**. Compare the original selection with **Text to save**. Remove sensitive details. The checks can miss secrets and personal information. Check the speaker, project and text yourself.
 5. Label each passage **Decision candidate**, **Open task** or **Reference**. Choose **Save source notes**, or cancel to discard the preview.
@@ -25,9 +25,9 @@ An excerpt cannot change a decision, update a task or authorize an action. If a 
 
 To find a proposal and its follow-up work, select the project and ask a question such as “Why did the release date move and what remains open?” Check the cited notes against the current project decision before acting.
 
-The receipt lists saved, skipped, conflicting and failed excerpts. A repeat import skips matching excerpts in the same project. If the text at the same source position changes, compare it with the saved note. Streamient leaves that note intact. Use **Retry failed** for interrupted items.
+The receipt lists saved, skipped, conflicting and failed excerpts. A repeat import skips matching excerpts in the same project. If the text at the same source position changes, compare it with the saved note. Streamient leaves that note intact. Use **Retry failed** for interrupted items. If the receipt never appears, retry the same selection without changes. Some notes may already be saved. Discarding the selection leaves them in place.
 
-Before closing the receipt, **Remove this import** moves unchanged notes from this import to Trash. It preserves edited and reviewed notes. Removed excerpts leave active search even while the search index catches up. If undo requests overlap, each request counts only the notes it moved to Trash.
+Before closing the receipt, **Remove this import** moves unchanged notes from this import to Trash. It preserves edited and reviewed notes. Removed excerpts stay out of active search while the index catches up, even if you empty Trash. If undo requests overlap, each request counts only the notes it moved to Trash.
 
 ### Conversation file limits
 

@@ -129,4 +129,9 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.equal(await TrashCleanup.exists(receipt), null);
 	assert.equal((await raw()).found, 8);
 	assert.equal(await checklist(), 0);
+
+	if (process.env.PLAYWRIGHT_MODULE) {
+		const { checkImportDialog } = await import('./conversation-import.playwright.js');
+		await t.test('desktop and mobile keep lost responses, retries and pagination scoped to the selected conversation', browserTest => checkImportDialog(browserTest, host, project, ctx, documents));
+	}
 });
