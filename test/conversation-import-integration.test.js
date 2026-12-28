@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import config from '../config.js';
 import mongoose from '../model/mongoose.js';
 import { Note } from '../model/note.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { Project } from '../model/project.js';
 import { TenantMember } from '../model/tenant_member.js';
 import { Tenant } from '../modules/tenancy.js';
@@ -12,6 +13,8 @@ import { buildCollectionName, getTypesenseClient, listDocuments, quickSearch, ru
 import { parseConversations } from '../public/js/conversation_parser.js';
 import { importConversationExcerpts, removeConversationImport } from '../services/conversation_import_service.js';
 import { changeDecision } from '../services/decision_service.js';
+import { emptyTrash } from '../services/trash_service.js';
+import { runTrashRetentionCleanup } from '../services/trash_retention_service.js';
 import { getNote } from '../services/note_service.js';
 
 const oid = () => String(new mongoose.Types.ObjectId());
@@ -57,8 +60,9 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	const ids = receipts[0].results.map(row => row.id);
 	const [session] = await parseConversations([await file('codex-session.jsonl')]);
 	const ask = session.messages[0];
+	const codexBatch = { project, import_id: randomUUID() };
 	const codex = await importConversationExcerpts(host, {
-		project, import_id: randomUUID(), provider: session.provider, conversation_id: session.id,
+		...codexBatch, provider: session.provider, conversation_id: session.id,
 		excerpts: [{ message_id: ask.id, speaker: ask.speaker, time: ask.time, start: 0, text: ask.text, label: 'reference' }],
 	}, ctx);
 	const distractors = ['Publish the school newsletter next month.', 'Release marketing graphics are archived.', 'Schedule a meeting for the support rota.', 'Book a rehearsal space for the choir.', 'The next catalog review is Tuesday.', 'Database backups are complete.', 'Update the test suite for login.', 'A witness moved the calendar date on a form.'];
@@ -105,4 +109,24 @@ test('concurrent excerpt imports, scoped ranking and undo with stale Typesense c
 	assert.equal(await runStreamientIndexer({ Note }), 2);
 	assert.equal((await raw()).found, 9);
 	assert.equal((await search('rollback', 'keyword')).notes.found, 0);
+
+	// A purge transfers responsibility for hiding old chunks to the cleanup receipt.
+	const offline = t.mock.method(documents, 'delete', async () => { throw new Error('Synthetic index outage'); });
+	await removeConversationImport(host, codexBatch, ctx);
+	offline.mock.restore();
+	const codexId = codex.results[0].id;
+	const receipt = { host_id, type: 'notes', source_id: codexId };
+	const checklist = async () => (await search('checklist', 'keyword')).notes.found;
+	assert.equal(await checklist(), 0);
+	await assert.rejects(emptyTrash(host_id, { bulkRemoveDocuments: async () => { throw new Error('Pending purge'); } }), /Pending purge/);
+	assert.equal(await Note.exists({ host_id, _id: codexId }), null);
+	assert.ok(await TrashCleanup.exists(receipt));
+	assert.equal((await raw()).found, 9);
+	assert.equal(await checklist(), 0);
+	assert.equal((await quickSearch(host_id, 'checklist', { types: ['notes'], projectId: project })).notes.found, 0);
+	assert.equal((await listDocuments(host_id, 'notes', { strict: true })).found, 8);
+	assert.deepEqual((await runTrashRetentionCleanup()).errors, []);
+	assert.equal(await TrashCleanup.exists(receipt), null);
+	assert.equal((await raw()).found, 8);
+	assert.equal(await checklist(), 0);
 });

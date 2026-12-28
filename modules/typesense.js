@@ -15,6 +15,7 @@ import { SearchFilters } from './search_filters.js';
 import { readSourcePassage } from './source_passage.js';
 import { buildEmailExcerpt } from './email_display.js';
 import { createLogger } from './logger.js';
+import { TrashCleanup } from '../model/trash_cleanup.js';
 import { IndexCleanup } from '../model/index_cleanup.js';
 import { Note } from '../model/note.js';
 import { Memory } from '../model/memory.js';
@@ -442,8 +443,13 @@ function excludeIndexedAnswer(type, search) {
 // An undo can commit while Typesense is offline. Exclude pending sources before
 // ranking or generating answers, even when the old chunks are still searchable.
 async function activeTrashFilter(hostId, types) {
-	const pending = types.includes('notes') ? await Note.distinct('_id', { host_id: hostId, in_trash: true, is_indexed: false }) : [];
-	const exclude = pending.length ? `source_id:!=[${pending.map(exactFilterValue).join(',')}]` : '';
+	let exclude = '';
+	if (types.includes('notes')) {
+		// Read receipts second so a concurrent purge cannot slip between the two checks.
+		const pending = await Note.distinct('_id', { host_id: hostId, in_trash: true, is_indexed: false });
+		const purged = await TrashCleanup.distinct('source_id', { host_id: hostId, type: 'notes' });
+		if (pending.length || purged.length) exclude = `source_id:!=[${pending.concat(purged).map(exactFilterValue).join(',')}]`;
+	}
 	return (type, filterBy = '') => {
 		if (!_trash_filtered_types.has(type)) return filterBy;
 		return combineFilters(filterBy, hasTrashFilter(filterBy) ? '' : 'in_trash:=false', type === 'notes' && exclude);
