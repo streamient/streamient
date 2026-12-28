@@ -149,7 +149,7 @@ describe('admin tenant accounts', () => {
 		Tenant.findOneAndUpdate = async (id, update, options) => { updates.push({ id, update, options }); return {}; };
 		User.findByIdAndUpdate = async () => {};
 
-		await updateAdminAccount(tenantId.toString(), {
+		const account = await updateAdminAccount(tenantId.toString(), {
 			plan: 'pro',
 			limit_projects: 1,
 		}, {
@@ -157,10 +157,29 @@ describe('admin tenant accounts', () => {
 			transaction: async (callback) => callback('session-1'),
 			getAccount: async () => ({ _id: tenantId.toString() }),
 		});
-		assert.deepEqual(updates[0].update, { plan: 'pro', limit_projects: 1, project_limit_override: true });
+		assert.deepEqual(updates[0].id, { _id: tenantId.toString(), 'deletion.requested_at': null, plan: null });
+		assert.deepEqual(updates[0].update, {
+			plan: 'pro', limit_projects: 1, project_limit_override: true,
+			$currentDate: { health_paid_since: true }, $unset: { health_initial_done: '' },
+		});
+		assert.deepEqual(account, { _id: tenantId.toString(), plan: 'pro', limit_projects: 1, owner: undefined });
 		assert.equal(updates[0].options.session, 'session-1');
 		assert.equal(Object.hasOwn(updates[0].update, 'limit_users'), false);
 		assert.equal(Object.hasOwn(updates[0].update, 'limit_ai_workflows_per_day'), false);
+	});
+
+	it('rejects a stale admin plan write before changing the owner', async (t) => {
+		const tenantId = new mongoose.Types.ObjectId();
+		Tenant.findById = () => queryResult({ owner: new mongoose.Types.ObjectId(), plan: 'free' });
+		const storedPlan = 'pro';
+		Tenant.findOneAndUpdate = async (filter) => filter.plan === undefined || filter.plan === storedPlan ? {} : null;
+		const ownerWrite = t.mock.method(User, 'findByIdAndUpdate', async () => {});
+		await assert.rejects(updateAdminAccount(tenantId, { plan: 'team', owner_name: 'Renamed' }, {
+			isHosted: false,
+			transaction: async callback => callback('session-1'),
+			getAccount: async () => ({}),
+		}), { code: 'ACCOUNT_CHANGED', status: 409 });
+		assert.equal(ownerWrite.mock.callCount(), 0);
 	});
 
 	it('preserves custom Team limits through a move to Pro and subsequent admin updates', async (t) => {

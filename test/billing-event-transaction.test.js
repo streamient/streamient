@@ -126,7 +126,8 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
 	await Promise.all([User.init(), Tenant.init()]);
 
-	const tenant = await Tenant.create({ owner: new mongoose.Types.ObjectId(), host_id: 'billing-host', name: 'Billing', plan: 'pro' });
+	const previousPaidSince = new Date('2026-01-01T00:00:00Z');
+	const tenant = await Tenant.create({ owner: new mongoose.Types.ObjectId(), host_id: 'billing-host', name: 'Billing', plan: 'free', health_paid_since: previousPaidSince, health_initial_done: true });
 	const user = await User.create({
 		_id: tenant.owner,
 		email: 'billing@example.invalid',
@@ -142,6 +143,11 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	const publish = (terminal, created) => runTransaction((session) => applySubscriptionPlanEvent(sub(terminal ? 'canceled' : 'active'), created, { terminal, session }));
 
 	await runTransaction(session => applySubscriptionPlanEvent({ ...sub('active'), items: subscriptionItems(catalogPrice('team')) }, 80, { session }));
+	const enrollment = () => Tenant.findById(tenant._id).select('+health_paid_since +health_initial_done').lean();
+	const renewed = await enrollment();
+	assert.ok(renewed.health_paid_since > previousPaidSince);
+	assert.equal(renewed.health_initial_done, undefined);
+	await Tenant.updateOne({ _id: tenant._id }, { $set: { health_initial_done: true } });
 	const fail = tenantModel => runTransaction(session => applySubscriptionPlanEvent(sub('past_due'), 90, { session, tenantModel, paymentFailed: true }));
 	await assert.rejects(fail({ updateOne: async () => ({ matchedCount: 0 }) }), /Billing owner is unavailable/);
 	assert.equal((await User.findById(user._id).lean()).subscription_status, 'active');
@@ -149,7 +155,10 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	await fail(Tenant);
 	assert.equal(await publish(false, 89), null);
 	assert.equal((await User.findById(user._id).lean()).subscription_status, 'past_due');
-	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'pro');
+	const pro = await enrollment();
+	assert.equal(pro.plan, 'pro');
+	assert.deepEqual(pro.health_paid_since, renewed.health_paid_since);
+	assert.equal(pro.health_initial_done, true);
 
 	// Active update then a same-second cancellation: cancellation must win the tie.
 	await publish(false, 100);
@@ -253,6 +262,9 @@ test('checkout apply cannot reactivate a canceled same subscription but applies 
 		return [doc.plan, doc.limit_projects, doc.limit_users, doc.limit_ai_workflows_per_day];
 	};
 	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
+	const enrolled = await Tenant.findById(tenant._id).select('+health_paid_since').lean();
+	assert.ok(enrolled.health_paid_since instanceof Date);
+	assert.equal((await Tenant.findById(tenant._id).lean()).health_paid_since, undefined);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'active', items }, 501, { session }));
 	assert.deepEqual(await limits(), ['team', 0, 9, config.plans.team.aiDaily]);
 	await runTransaction(session => applySubscriptionPlanEvent({ id: 'sub_2', status: 'canceled' }, 502, { session, terminal: true }));
@@ -294,7 +306,10 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 	await assert.rejects(runTransaction(session => requireResourceQuota(adminFree.host_id, 'users', session)), { code: 'ACCOUNT_LIMIT' });
 	const editPlan = plan => updateAdminAccount(newFree._id, { plan }, { getAccount: async () => ({}) });
 	await editPlan('pro');
-	assert.equal((await Tenant.findById(newFree._id).lean()).limit_users, 3);
+	const initial = await Tenant.findById(newFree._id).select('+health_paid_since +health_initial_done').lean();
+	assert.equal(initial.limit_users, 3);
+	assert.ok(initial.health_paid_since instanceof Date);
+	assert.equal(initial.health_initial_done, undefined);
 	await editPlan('free');
 	assert.equal((await Tenant.findById(newFree._id).lean()).limit_users, 1);
 	await create('unlimited', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });

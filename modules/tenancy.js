@@ -30,6 +30,8 @@ const tenantSchema = new mongoose.Schema(
 		index_revision: { type: String, select: false },
 		email_list_revision: { type: Number, select: false },
 		plan: { type: String, enum: TENANT_PLANS, default: 'free' },
+		health_paid_since: { type: Date, select: false },
+		health_initial_done: { type: Boolean, select: false },
 		billing_free_limits: { type: mongoose.Schema.Types.Mixed, select: false },
 		limit_projects: {
 			type: Number,
@@ -101,6 +103,8 @@ tenantSchema.index(
 		},
 	},
 );
+
+tenantSchema.index({ plan: 1, is_active: 1, health_initial_done: 1, _id: 1 });
 
 export const Tenant = mongoose.model('Tenant', tenantSchema);
 

@@ -69,6 +69,10 @@ export function planTransitionUpdate(plan, { fromUnlimited = false } = {}) {
 	const next = { free, pro, team }[plan];
 	const changes = { plan, billing_free_limits: '$$REMOVE' };
 	const wasFree = { $eq: [{ $ifNull: ['$plan', 'free'] }, 'free'] };
+	if (plan !== 'free') {
+		changes.health_paid_since = { $cond: [wasFree, '$$NOW', '$health_paid_since'] };
+		changes.health_initial_done = { $cond: [wasFree, '$$REMOVE', '$health_initial_done'] };
+	}
 	for (const [field, flag] of Object.entries(TENANT_LIMIT_OVERRIDES)) {
 		const priorDefault = fromUnlimited ? 0 : { $cond: [wasFree, free[field], { $cond: [{ $eq: ['$plan', 'team'] }, team[field], pro[field]] }] };
 		const current = { $ifNull: ['$' + field, priorDefault] };

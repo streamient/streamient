@@ -191,6 +191,12 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 
 	const plan = tenantUpdate.plan || tenant.plan || 'free';
 	const update = { ...tenantUpdate };
+	const filter = { _id: tenantId, 'deletion.requested_at': null };
+	if (tenantUpdate.plan) filter.plan = tenant.plan ?? null;
+	if (isPaidPlan(tenantUpdate.plan) && (tenant.plan ?? 'free') === 'free') {
+		update.$currentDate = { health_paid_since: true };
+		update.$unset = { health_initial_done: '' };
+	}
 	const defaults = resolvePlanTenantLimits(plan, isHosted);
 	const previous = resolvePlanTenantLimits(tenant.plan, isHosted);
 	const stored = resolveStoredTenantLimits(tenant, isHosted);
@@ -232,7 +238,8 @@ export async function updateAdminAccount(tenantId, input = {}, options = {}) {
 	try {
 		await transaction(async (session) => {
 			if (Object.keys(tenantUpdate).length) {
-				const updated = await Tenant.findOneAndUpdate({ _id: tenantId, 'deletion.requested_at': null }, update, { session, runValidators: true });
+				const updated = await Tenant.findOneAndUpdate(filter, update, { session, runValidators: true });
+				if (!updated && tenantUpdate.plan) throw new AdminAccountError('Account changed while it was being updated. Reload and retry.', 409, 'ACCOUNT_CHANGED');
 				if (!updated) throw new AdminAccountError('Account deletion is in progress', 409, 'account_deletion_locked');
 			}
 			if (Object.keys(ownerUpdate).length) {
