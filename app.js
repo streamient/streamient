@@ -31,7 +31,7 @@ import { createLogger, getPinoMiddleware } from './modules/logger.js';
 import authRoutes from './routes/auth.js';
 import oauthRoutes from './routes/oauth.js';
 import apiRoutes from './routes/api.js';
-import webRoutes from './routes/web.js';
+import webRoutes, { signupSession } from './routes/web.js';
 import adminRoutes from './routes/admin.js';
 import billingRoutes, { billingWebhook } from './routes/billing.js';
 import healthRoutes from './routes/health.js';
@@ -277,6 +277,7 @@ app.get('/api/v1/screenshots/:filename', (req, res) => {
 });
 
 app.use('/', authRoutes);
+app.get('/api/v1/signup/session', signupSession);
 app.use('/', billingRoutes);
 app.use('/admin', adminRoutes);
 // Usage limiters run after auth so each verified user or token owner gets its own bucket.

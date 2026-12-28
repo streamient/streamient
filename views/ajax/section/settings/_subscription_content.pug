@@ -3,6 +3,7 @@
 - const amount = new Intl.NumberFormat('en', { style: 'currency', currency: billing_currency, maximumFractionDigits: 0 })
 - const showLimit = value => value ? value.toLocaleString('en') : 'Unlimited'
 - const canSelectPlan = can_manage_billing && can_upgrade && !has_managed_subscription && !(user && user.verification_expires_at)
+- const preference = billing_user && (is_trialing || ['trialing', 'trial_expired'].includes(billing_user.subscription_status)) && billing_user.hosted_trial
 h2.h4.mb-5 Subscription
 
 .card.mb-5
@@ -104,7 +105,6 @@ h2.h4.mb-5 Subscription
 									input(type="hidden" name="_csrf" value=csrf_token)
 									button.btn.btn-primary.btn-sm(type="submit" name="plan" value=key)= `Start 7-day ${planNames[key]} trial`
 							.d-grid.d-sm-flex.flex-wrap.gap-2
-								- const preference = billing_user && (is_trialing || billing_user.subscription_status === 'trial_expired') && billing_user.hosted_trial
 								each interval in preference && preference.plan === key && preference.interval === 'year' ? ['year', 'month'] : ['month', 'year']
 									- const preferred = preference && preference.plan === key && preference.interval === interval
 									a.btn.btn-sm(class=preferred ? 'btn-primary' : 'btn-outline-primary' href=`/billing/checkout?plan=${key}&interval=${interval}`)= `Subscribe to ${planNames[key]} ${interval === 'year' ? 'annually' : 'monthly'}`

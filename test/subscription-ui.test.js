@@ -80,4 +80,12 @@ test('shows checkout cadence and the trial only to eligible owners', () => {
 	assert.equal(pro('h3.card-title').first().text(), 'Pro trial');
 	assert.equal(pro('a[href^="/billing/checkout"].btn-primary').attr('href'), '/billing/checkout?plan=pro&interval=year');
 	assert.equal(pro('form[action="/billing/trial"]').length, 0);
+
+	for (const status of ['trialing', 'trial_expired']) {
+		const expired = load(render({ ...locals, is_trialing: false, trial_available: false, billing_user: { subscription_status: status, hosted_trial: { plan: 'team', interval: 'year' } } }));
+		assert.equal(expired('h3.card-title').first().text(), 'Free');
+		assert.equal(expired('form[action="/billing/trial"]').length, 0);
+		assert.deepEqual(checkoutLinks(expired).slice(2), ['/billing/checkout?plan=team&interval=year', '/billing/checkout?plan=team&interval=month']);
+		assert.equal(expired('a[href^="/billing/checkout"].btn-primary').attr('href'), '/billing/checkout?plan=team&interval=year');
+	}
 });

@@ -8,6 +8,7 @@ import nodemailer from 'nodemailer';
 import pug from 'pug';
 import { load } from 'cheerio';
 import authRoutes from '../routes/auth.js';
+import { signupSession } from '../routes/web.js';
 import config from '../config.js';
 import { sendVerificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { SystemSetting } from '../model/system_setting.js';
@@ -16,7 +17,9 @@ import { MagicLink } from '../model/magic_link.js';
 import { verifyMagicLink } from '../services/magic_link_service.js';
 import { checkoutSelection } from '../services/subscription_access_service.js';
 import { deactivateExpiredSignups } from '../modules/scheduler.js';
-import { listAccessibleTenantsForUser } from '../modules/tenancy.js';
+import { listAccessibleTenantsForUser, Tenant } from '../modules/tenancy.js';
+import { Project } from '../model/project.js';
+import { publicSessionId } from '../services/user_session_service.js';
 
 const source = readFileSync(new URL('../routes/auth.js', import.meta.url), 'utf8');
 const email = 'owner@example.invalid';
@@ -30,14 +33,15 @@ function routes(send = sendVerificationEmail, legacySignup) {
 	const user = { _id: '123456789abcdef123456789', email, name, tenant: 'tenant', host_id: 'host', is_verified: false, verification_expires_at: new Date(Date.now() + 86400000) };
 	const dependencies = {
 		router: { post: (path, ...fns) => { handlers[path] = fns.at(-1); }, get: (path, ...fns) => { handlers['GET ' + path] = fns.at(-1); } },
-		signupLimiter: null, requireAuth: null, checkoutSelection, generateSocketToken: (...args) => args, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
+		signupLimiter: null, requireAuth: null, checkoutSelection, crypto, Buffer, process: { env: { ENABLE_SIGNUP: 'true' } }, asString: String, log: { warn() {}, error() {} },
 		provisionSignupAccount: async (input, options) => {
 			assert.deepEqual(Object.keys(input), ['name', 'email']);
+			if (user.verification_token) throw Object.assign(new Error('Email already registered'), { code: 'ACCOUNT_EMAIL_EXISTS' });
 			user.verification_token = options.verificationToken;
 			user.signup_checkout = options.signupCheckout;
 			return { user, tenant: { _id: user.tenant, host_id: user.host_id } };
 		},
-		ensureCollections: async () => {}, applyTenantContextToSession: (session, tenant) => Object.assign(session, tenant),
+		ensureCollections: async () => {}, applyTenantContextToSession: (session, tenant) => Object.assign(session, { host_id: tenant.host_id, tenantId: tenant.tenantId, memberRole: tenant.role }),
 		regenerateSession: async (req) => { req.session = {}; }, recordSuccessfulLogin: async () => {}, hydrateSessionForUser: async (req, owner) => { req.session.userId = owner._id; req.session.host_id = owner.host_id; },
 		initializeSignupBilling: async () => calls.push('billing'), enqueueHelpmonksSignupSequence: async () => calls.push('sequence'),
 		sendSignupNotificationEmail: async () => calls.push('notification'), sendWelcomeEmail: async () => calls.push('welcome'),
@@ -130,27 +134,32 @@ it('submits the selected plan from a hosted signup link with the registration fo
 	});
 	await submit({ preventDefault() {} });
 	assert.deepEqual(posted, ['/signup', 'POST', { name, email, plan: 'team', interval: 'year' }]);
+	signupForm.dataset = form({}).data();
+	await submit({ preventDefault() {} });
+	assert.deepEqual(posted, ['/signup', 'POST', { name, email, plan: 'free' }]);
 	assert.equal(form({ plan: 'pro' }).attr('data-interval'), 'month');
 	for (const query of [{}, { plan: 'free' }, { plan: ['pro', 'team'] }, { plan: 'team', interval: 'week' }]) {
-		assert.equal(form(query).attr('data-plan'), undefined);
+		assert.equal(form(query).attr('data-plan'), 'free');
 	}
-	assert.equal(form({ plan: 'team' }, false).attr('data-plan'), undefined);
+	assert.equal(form({ plan: 'team' }, false).attr('data-plan'), 'free');
 });
 
 it('remembers the trial signup choice across browsers and resends, then consumes it once on confirmation', async t => {
 	let user;
 	t.mock.method(User.collection, 'findOne', async (_, { projection }) => {
 		assert.notEqual(projection?.signup_checkout, 1);
-		return user;
+		const { signup_checkout, ...visible } = user;
+		return visible;
 	});
-	t.mock.method(User, 'findOneAndUpdate', (_, update) => {
+	t.mock.method(User.collection, 'findOneAndUpdate', async (_, update, { projection }) => {
 		const prior = { ...user };
+		if (projection?.signup_checkout === 0) delete prior.signup_checkout;
 		if (update.$unset) {
 			assert.equal(update.$unset.signup_checkout, 1);
 			user = { ...user, ...update.$set };
 			for (const field of Object.keys(update.$unset)) delete user[field];
 		}
-		return query(prior);
+		return prior;
 	});
 	for (const plan of ['pro', 'team']) for (const interval of ['month', 'year']) {
 		const tokens = [];
@@ -208,20 +217,25 @@ it('uses the current owner’s plan and interval when an older signup email conf
 	}
 });
 
-it('allows the pending owner to replace a valid selection without changing the confirmation link or deadline', async t => {
+for (const plan of ['pro', 'free']) it(`allows the pending owner to switch to ${plan} without changing the confirmation link or deadline`, async t => {
 	const tokens = [];
 	const { handlers, user, calls } = routes(async (_, token) => { tokens.push(token); return { accepted: [email] }; });
-	const req = { body: { name, email, plan: 'team', interval: 'month' }, isHosted: true, session: {} };
+	const req = { body: { name, email, plan: 'team', interval: 'year' }, isHosted: true, session: {} };
 	await handlers['/signup'](req, response());
 	const prior = { ...user };
 	let current = { ...user };
-	t.mock.method(User, 'updateOne', async (filter, update) => {
+	const replace = t.mock.method(User, 'updateOne', async (filter, update) => {
 		assert.equal(filter.is_active, true);
 		assert.equal(filter.is_verified, false);
 		assert.ok(filter.verification_expires_at.$gt < prior.verification_expires_at);
-		if (filter.email !== email || filter._id !== user._id) return { matchedCount: 0 };
-		assert.deepEqual(Object.keys(update.$set), ['signup_checkout']);
-		Object.assign(current, update.$set);
+		if (filter.email !== email || filter._id !== user._id || filter.host_id !== user.host_id || current.is_verified) return { matchedCount: 0 };
+		if (plan === 'free') {
+			assert.deepEqual({ ...update.$unset }, { signup_checkout: 1 });
+			delete current.signup_checkout;
+		} else {
+			assert.deepEqual(Object.keys(update.$set), ['signup_checkout']);
+			Object.assign(current, update.$set);
+		}
 		return { matchedCount: 1 };
 	});
 	t.mock.method(User, 'findOne', () => query(prior));
@@ -235,17 +249,39 @@ it('allows the pending owner to replace a valid selection without changing the c
 		delete current.signup_checkout;
 		return query(previous);
 	});
+	if (plan === 'free') {
+		for (const [body, session] of [
+			[{ name, email, plan: 'free' }, {}],
+			[{ name, email }, req.session],
+			[{ name, email, plan: 'team', interval: 'week' }, req.session],
+			[{ name, email, plan: 'free' }, { ...req.session, impersonating: true }],
+			[{ name, email, plan: 'free' }, { ...req.session, memberRole: 'member' }],
+			[{ name, email: 'other@example.invalid', plan: 'free' }, req.session],
+			[{ name, email, plan: 'free' }, { ...req.session, host_id: 'other' }],
+		]) {
+			const rejected = response();
+			await handlers['/signup']({ ...req, body, session }, rejected);
+			assert.equal(rejected.statusCode, 409);
+			assert.deepEqual(current.signup_checkout, { plan: 'team', interval: 'year' });
+		}
+		assert.equal(replace.mock.callCount(), 2);
+	}
 	const changed = response();
-	await handlers['/signup']({ ...req, body: { name, email, plan: 'pro', interval: 'year' } }, changed);
+	await handlers['/signup']({ ...req, body: plan === 'free' ? { name, email, plan } : { name, email, plan, interval: 'month' } }, changed);
 	assert.equal(changed.body.redirect_to, '/dashboard');
 	assert.equal(tokens.length, 1);
 	assert.equal(req.session.signupExpiresAt, +prior.verification_expires_at);
 	const confirm = response();
 	const verify = { body: { token: tokens[0] }, isHosted: true, session: {} };
 	await handlers['/verify'](verify, confirm);
-	assert.equal(confirm.location, '/dashboard?trial=started');
+	assert.equal(confirm.location, plan === 'free' ? '/dashboard' : '/dashboard?trial=started');
 	await handlers['/verify'](verify, response());
-	assert.deepEqual(calls.filter(Array.isArray), [['trial', { plan: 'pro', interval: 'year' }]]);
+	assert.deepEqual(calls.filter(Array.isArray), plan === 'free' ? [] : [['trial', { plan: 'pro', interval: 'month' }]]);
+	if (plan === 'free') {
+		const tooLate = response();
+		await handlers['/signup']({ ...req, body: { name, email, plan: 'free' } }, tooLate);
+		assert.equal(tooLate.statusCode, 409);
+	}
 });
 
 it('defaults to Free for invalid or non-hosted signup choices and to monthly for a paid plan alone', async () => {
@@ -340,18 +376,40 @@ it('denies sensitive routes before direct session handlers, while leaving worksp
 	}
 });
 
-it('refreshes only a confirmed browser session and binds its socket to the replacement session', () => {
-	const handler = routes().handlers['GET /api/v1/signup/session'];
-	const req = { session: { signupExpiresAt: Date.now() + 1000 }, userId: 'user', tenantId: 'workspace', host_id: 'host', sessionID: 'replacement' };
+it('refreshes only a confirmed browser session with current plan controls and a replacement socket', async t => {
+	const [, guard, loadViewData, handler] = signupSession;
+	const req = { path: '/api/v1/signup/session', session: { signupExpiresAt: Date.now() + 1000 }, userId: 'user', tenantId: 'workspace', host_id: 'host', sessionID: 'replacement', memberRole: 'owner', isHosted: true };
 	const res = { ...response(), locals: { csrf_token: 'new' }, sendStatus(code) { this.statusCode = code; } };
-	handler({ ...req, authMethod: 'token' }, res);
+	const proceed = () => loadViewData(req, res, () => handler(req, res));
+	guard({ ...req, authMethod: 'token' }, res, () => assert.fail('Non-browser session accepted'));
 	assert.equal(res.statusCode, 403);
 	req.authMethod = 'session';
-	handler(req, res);
+	guard(req, res, () => assert.fail('Loaded controls before confirmation'));
 	assert.deepEqual({ ...res.body }, { pending: true });
 	delete req.session.signupExpiresAt;
-	handler(req, res);
-	assert.deepEqual({ ...res.body }, { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: ['user', 'host', 'workspace', 'replacement'] });
+	const owner = { _id: req.userId, is_verified: true, is_active: true };
+	const tenant = { owner: req.userId, plan: 'free' };
+	t.mock.method(Tenant, 'findOne', () => query(tenant));
+	t.mock.method(User, 'findById', () => ({ select: () => owner, then: resolve => resolve(owner) }));
+	t.mock.method(Project, 'find', () => ({ sort: () => [{}] }));
+	await guard(req, res, proceed);
+	assert.equal(res.body.user_id, req.userId);
+	assert.equal(res.body.host_id, req.host_id);
+	assert.equal(res.body.csrf_token, 'new');
+	const claims = JSON.parse(Buffer.from(res.body.socket_token.split('.')[1], 'base64url'));
+	assert.equal(claims.sid, publicSessionId(req.sessionID));
+	assert.equal(claims.tenantId, req.tenantId);
+	assert.equal(res.body.can_create_project, false);
+	assert.equal(res.body.billing_action_label, 'Try Pro or Team');
+	assert.equal(res.body.billing_action_highlighted, true);
+	Object.assign(owner, { subscription_status: 'trialing', trial_source: 'no_card', trial_ends_at: new Date(Date.now() + 86400000), hosted_trial: { plan: 'pro' } });
+	await guard(req, res, proceed);
+	assert.equal(res.body.can_create_project, true);
+	assert.match(res.body.billing_action_label, /^Trial ends in 1 day$/);
+	assert.equal(res.body.billing_action_highlighted, true);
+	Object.assign(tenant, { limit_projects: 1, project_limit_override: true });
+	await guard(req, res, proceed);
+	assert.equal(res.body.can_create_project, false);
 });
 
 it('refreshes a pending Subscription response restored by Back after confirmation in another tab', async () => {
@@ -401,9 +459,15 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	const token = { content: 'old' };
 	const field = { value: 'old' };
 	const listeners = {};
+	const classes = (...initial) => {
+		const values = new Set(initial);
+		return { contains: name => values.has(name), toggle: (name, show) => show ? values.add(name) : values.delete(name) };
+	};
 	const nodes = {
-		'signup-verification': { remove() { for (const key in nodes) delete nodes[key]; } },
+		'signup-verification': { remove() { for (const id of ['signup-verification', 'signup-confirm-pending', 'signup-confirm-expired', 'resend-verification']) delete nodes[id]; } },
 		'signup-confirm-pending': {}, 'signup-confirm-expired': { hidden: true }, 'resend-verification': { addEventListener() {} },
+		'new-project-btn': { classList: classes('d-none') }, 'project-limit-link': { classList: classes('d-block') },
+		'billing-action': { classList: classes('d-none', 'btn-outline-warning') }, 'billing-action-label': { textContent: '' },
 	};
 	const events = { addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener: name => { delete listeners[name]; } };
 	const panels = [];
@@ -432,11 +496,13 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	assert.equal(nodes['signup-confirm-expired'].hidden, false);
 	await assert.rejects(context.api('GET', '/counts'), { code: 'signup_reauth' });
 	assert.equal(location.href, 'https://example.test/notes');
-	const confirmed = { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: 'socket' };
+	const confirmed = { user_id: 'user', host_id: 'host', csrf_token: 'new', socket_token: 'socket', can_create_project: true, billing_action_label: 'Trial ends in 7 days', billing_action_highlighted: true };
 	session = Response.json({ ...confirmed, host_id: 'another' });
 	listeners.visibilitychange();
 	await assert.rejects(token.signupRefresh, { code: 'signup_reauth' });
 	assert.equal(token.content, 'old');
+	assert.equal(nodes['new-project-btn'].classList.contains('d-none'), true);
+	assert.equal(nodes['billing-action-label'].textContent, '');
 	await assert.rejects(context.fetch('/api/v1/notes', { method: 'POST' }), { code: 'signup_reauth' });
 	assert.deepEqual(writes, []);
 	for (const state of ['page', 'opening', 'closed']) {
@@ -464,6 +530,12 @@ it('keeps the original editor open on confirmation elsewhere and waits for the m
 	assert.equal(socket.connected, true);
 	assert.equal(socket.auth.token, 'socket');
 	assert.equal(nodes['signup-verification'], undefined);
+	assert.equal(nodes['new-project-btn'].classList.contains('d-none'), false);
+	assert.equal(nodes['project-limit-link'].classList.contains('d-none'), true);
+	assert.equal(nodes['project-limit-link'].classList.contains('d-block'), false);
+	assert.equal(nodes['billing-action'].classList.contains('btn-warning'), true);
+	assert.equal(nodes['billing-action'].classList.contains('d-none'), false);
+	assert.equal(nodes['billing-action-label'].textContent, 'Trial ends in 7 days');
 	assert.equal(listeners.focus, undefined);
 	assert.equal(billingRequests, 1);
 	billing.resolve(new Response('', { status: 503 }));

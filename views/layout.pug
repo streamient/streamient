@@ -60,13 +60,12 @@ html(lang="en")
 							block sidebar
 								.d-flex.justify-content-between.align-items-center.mb-3
 									h6.mb-0 My Projects
-									if can_create_project
-										button.btn.btn-sm.btn-outline-primary#new-project-btn(title="New project" data-managani-label="New project")
-											!= icon('add')
+									button.btn.btn-sm.btn-outline-primary#new-project-btn(type="button" title="New project" data-managani-label="New project" class={'d-none': !can_create_project})
+										!= icon('add')
 								#project-list
 
-								if !can_create_project && is_hosted
-									a.d-block.text-center.small.my-3.text-primary(href="/settings/subscription") Project limit reached
+								if is_hosted
+									a.text-center.small.my-3.text-primary#project-limit-link(href="/settings/subscription" class=can_create_project ? 'd-none' : 'd-block') Project limit reached
 
 								a.st-sidebar-trash.d-flex.align-items-center.text-decoration-none.text-muted.small(href="/trash")
 									!= icon('delete')
@@ -114,18 +113,10 @@ html(lang="en")
 									button.me-2.btn.btn-sm.btn-link.feedback-click.st-support-button(type=`button` data-managani-widget-open="default" data-managani-feature="support" data-managani-label="Support")
 										!= icon('question', 'me-1')
 										span.fw-semibold Support
-								if is_trialing
-									a.btn.btn-warning.btn-sm.me-3(href="/settings/subscription")
+								if is_hosted
+									a.btn.btn-sm.me-3#billing-action(href="/settings/subscription" class={'d-none': !billing_action_label, 'btn-warning': is_trialing || trial_available, 'btn-outline-warning': !(is_trialing || trial_available)})
 										!= icon('creditCard', 'me-1')
-										span= trial_ends_text || 'Trial'
-								else if trial_available
-									a.btn.btn-warning.btn-sm.me-3(href="/settings/subscription")
-										!= icon('creditCard', 'me-1')
-										span Try Pro or Team
-								else if can_upgrade
-									a.btn.btn-outline-warning.btn-sm.me-3(href="/settings/subscription")
-										!= icon('creditCard', 'me-1')
-										span View plans
+										span#billing-action-label= billing_action_label
 								if accessible_tenants && accessible_tenants.length > 1
 									.dropdown.me-2
 										button.btn.btn-outline-secondary.btn-sm.dropdown-toggle.d-flex.align-items-center.gap-1(type="button" data-bs-toggle="dropdown")

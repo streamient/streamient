@@ -11,7 +11,7 @@ import mongoose, { queryForSave } from '../model/mongoose.js';
 import { User, compareUserPassword, toSafeUser } from '../model/user.js';
 import { applyTenantContextToSession, initializeSessionTenant } from '../modules/tenancy.js';
 import { ensureCollections } from '../modules/typesense.js';
-import { generateSocketToken, generateToken, requireAuth } from '../middleware/auth.js';
+import { generateToken, requireAuth } from '../middleware/auth.js';
 import { createAuthAttemptLimiter, getClientIp } from '../middleware/rate_limit.js';
 import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendSignupNotificationEmail, wasEmailAccepted } from '../services/email_service.js';
 import { checkoutSelection, startHostedTrial } from '../services/subscription_access_service.js';
@@ -171,10 +171,11 @@ router.post('/signup', signupLimiter, async (req, res) => {
 		}
 
 		const signupCheckout = req.isHosted ? checkoutSelection(req.body) : undefined;
-		if (signupCheckout && req.session?.signupExpiresAt && req.session.userId && !req.session.impersonating) {
+		const session = req.session;
+		if (req.isHosted && (signupCheckout || req.body.plan === 'free') && session?.signupExpiresAt && session.userId && session.host_id && session.memberRole === 'owner' && !session.impersonating) {
 			const result = await User.updateOne({
-				_id: req.session.userId, email, is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() },
-			}, { $set: { signup_checkout: signupCheckout } });
+				_id: session.userId, host_id: session.host_id, email, is_active: true, is_verified: false, verification_expires_at: { $gt: new Date() },
+			}, signupCheckout ? { $set: { signup_checkout: signupCheckout } } : { $unset: { signup_checkout: 1 } });
 			if (result.matchedCount) return res.json({ redirect_to: '/dashboard' });
 		}
 		const { user, tenant } = await provisionSignupAccount({ name, email }, { verificationToken: crypto.randomBytes(32).toString('hex'), signupCheckout });
@@ -191,12 +192,6 @@ router.post('/signup', signupLimiter, async (req, res) => {
 		log.error({ err }, 'Registration error');
 		res.status(500).json({ error: 'Registration failed' });
 	}
-});
-
-router.get('/api/v1/signup/session', requireAuth, (req, res) => {
-	if (req.authMethod !== 'session' || req.session.impersonating) return res.sendStatus(403);
-	if (req.session.signupExpiresAt) return res.json({ pending: true });
-	res.json({ user_id: req.userId, host_id: req.host_id, csrf_token: res.locals.csrf_token, socket_token: generateSocketToken(req.userId, req.host_id, req.tenantId, req.sessionID) });
 });
 
 router.post('/api/v1/signup/resend', requireAuth, async (req, res) => {

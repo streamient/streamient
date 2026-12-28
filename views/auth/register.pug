@@ -5,7 +5,7 @@ block head
 
 block body
 	if process.env.ENABLE_SIGNUP === "true"
-		form#signup-form(data-plan=(checkout && checkout.plan) data-interval=(checkout && checkout.interval))
+		form#signup-form(data-plan=(checkout ? checkout.plan : 'free') data-interval=(checkout && checkout.interval))
 			h1.h2.mb-2 Create your account
 			if checkout
 				- const plan = checkout.plan === 'pro' ? 'Pro' : 'Team'

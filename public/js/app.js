@@ -1114,6 +1114,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 			delete token.signupError;
 			token.content = session.csrf_token;
 			document.querySelectorAll('input[name="_csrf"]').forEach(input => { input.value = token.content; });
+			document.getElementById('new-project-btn')?.classList.toggle('d-none', !session.can_create_project);
+			const projectLimit = document.getElementById('project-limit-link');
+			projectLimit?.classList.toggle('d-none', session.can_create_project);
+			projectLimit?.classList.toggle('d-block', !session.can_create_project);
+			const billingAction = document.getElementById('billing-action');
+			if (billingAction) {
+				document.getElementById('billing-action-label').textContent = session.billing_action_label;
+				billingAction.classList.toggle('d-none', !session.billing_action_label);
+				billingAction.classList.toggle('btn-warning', session.billing_action_highlighted);
+				billingAction.classList.toggle('btn-outline-warning', !session.billing_action_highlighted);
+			}
 			if (window.__kkSocket) {
 				window.__kkSocket.auth.token = session.socket_token;
 				window.__kkSocket.connect();

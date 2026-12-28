@@ -106,8 +106,8 @@ async function renderUsageSettings(req, res, view) {
 }
 
 // Inject user + sidebar data into all views
-router.use(async (req, res, next) => {
-	const rendersAppLayout = !req.path.startsWith('/ajax/');
+async function loadViewData(req, res, next) {
+	const rendersAppLayout = !req.path.startsWith('/ajax/') && !req.path.startsWith('/api/');
 	if (req.streamientDemoContext) {
 		const fixtures = buildStreamientDemoFixtures(req.streamientDemoContext);
 		const scene = getStreamientDemoScene(req.streamientDemoContext, fixtures);
@@ -204,6 +204,7 @@ router.use(async (req, res, next) => {
 	res.locals.has_managed_subscription = hasManagedSubscription(billingUser);
 	res.locals.can_upgrade = res.locals.can_manage_billing && plan === 'free' && !res.locals.has_managed_subscription;
 	res.locals.trial_available = res.locals.can_upgrade && canStartHostedTrial(billingUser);
+	res.locals.billing_action_label = res.locals.is_trialing ? (res.locals.trial_ends_text || 'Trial') : res.locals.trial_available ? 'Try Pro or Team' : res.locals.can_upgrade ? 'View plans' : '';
 	res.locals.hide_chat_sidebar = req.path === '/settings' || req.path.startsWith('/settings/');
 	res.locals.custom_footer_code = customFooterCode;
 	res.locals.managani_pages = managaniPages;
@@ -214,7 +215,18 @@ router.use(async (req, res, next) => {
 	res.locals.streamient_demo_scene_json = 'null';
 	Object.assign(res.locals, dateFormatters);
 	next();
-});
+}
+router.use(loadViewData);
+
+export const signupSession = [requireAuth, (req, res, next) => {
+	if (req.authMethod !== 'session' || req.session.impersonating) return res.sendStatus(403);
+	res.set('Cache-Control', 'no-store');
+	if (req.session.signupExpiresAt) return res.json({ pending: true });
+	return next();
+}, loadViewData, (req, res) => {
+	const { csrf_token, socket_token, can_create_project, billing_action_label, is_trialing, trial_available } = res.locals;
+	res.json({ user_id: req.userId, host_id: req.host_id, csrf_token, socket_token, can_create_project, billing_action_label, billing_action_highlighted: is_trialing || trial_available });
+}];
 
 router.use(productUpdatesRouter);
 
