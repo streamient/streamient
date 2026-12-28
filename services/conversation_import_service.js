@@ -88,14 +88,29 @@ const filler = new Set('about after agreed and approved are before because been 
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
 const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
 const shiftChange = new RegExp(String.raw`\b(?:moved|shifted|switched|rescheduled|transferred|from\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift)\s+to\s+(?:the\s+)?(${shiftTime.source})`);
-// Separate the next activity without splitting a list of people who confirmed it.
-const timestampBoundary = /\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?(?:\s+[a-z]{2,5})?\s*[,–—-](?!\s*(?:with|by|and)\b)/g;
 const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:(?!\d)|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
+
+function noticeActivity(notice) {
+	// Keep a named schedule change inside the attribution, not approvers or delivery details.
+	const parts = notice.split(/[,–—]|\s-\s/);
+	if (parts.length === 1) return '';
+	const detail = parts.at(-1);
+	const change = detail.search(/\b(?:moved|rescheduled|postponed|shifted|changed|delayed|cancelled|canceled)\b/);
+	return change < 0 ? '' : detail.slice(0, change);
+}
+
+function shiftClause(sentence) {
+	const parts = sentence.split(/\b(?:but|cover(?:s|ed|ing)?)\b/);
+	if (parts.length === 1) return sentence;
+	// Keep the date with its shift. A direct reassignment supersedes the original date.
+	const dated = parts.filter(part => shiftTime.test(part) && part.search(days) >= 0);
+	return dated.find(part => shiftChange.exec(part.trim())?.index === 0) ?? dated[0] ?? sentence;
+}
 
 function shiftName(clause, titleShift) {
 	const destination = shiftChange.exec(clause)?.[1];
 	// Moving to a shift to cover absences changes the schedule. Staff who will cover it do not.
-	const movedToCover = destination && /\bto\s+cover\b/.test(clause);
+	const movedToCover = destination && /\bshift\s+to\s+cover\b/.test(clause);
 	if (titleShift && !movedToCover && /\bcover(?:s|ed|ing)?\b/.test(clause)) return titleShift;
 	const time = destination ?? shiftTime.exec(clause)?.[0] ?? titleShift;
 	if (time === 'noon' || time === 'midday') return '12pm';
@@ -112,7 +127,7 @@ function schedule(text, subject) {
 	const sentences = text.trim().toLowerCase().replace(/\b(?:shipping|ship|releases|releasing)\b/g, 'release').split(/[.!?;\r\n]+/).map(sentence => sentence.split(/\b(?:so|because|since|in order to)\b/, 1)[0]);
 	const clauses = sentences.map(sentence => sentence.replace(rejectedDays, ''));
 	const index = clauses.findIndex((part) => part.search(days) >= 0);
-	const clause = clauses[Math.max(0, index)];
+	const clause = shiftClause(clauses[Math.max(0, index)]);
 	const value = clause.replace(/\bfrom\s+(?:\w+|\d{4}-\d{2}-\d{2})\s+to\s+/, 'to ');
 	const dates = new Set(value.match(days) || []);
 	const terms = scheduleTerms(clause);
@@ -121,7 +136,7 @@ function schedule(text, subject) {
 		const mentioned = sentences[index].match(days) || [];
 		const rescheduled = /^(?:[-+*•−]\s+)?(?:it\s+)?(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
 		// Only a named activity left after removing the notice can take the new date.
-		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(timestampBoundary, ':').replace(scheduleNotice, '')) : terms;
+		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(scheduleNotice, noticeActivity)) : terms;
 		if (activity.size && subject.terms.isDisjointFrom(activity) && !mentioned.some(day => subject.dates.has(day))) return subject;
 	}
 	return { dates, terms, shift: shiftName(clause, subject?.shift) };
