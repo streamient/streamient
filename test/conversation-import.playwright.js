@@ -20,7 +20,7 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 				'/conversation_parser.js': 'public/js/conversation_parser.js',
 				'/tabler.js': 'node_modules/@tabler/core/dist/js/tabler.esm.min.js',
 			};
-			const errors = [], requests = [], prompts = [];
+			const errors = [], requests = [], prompts = [], saved = [];
 			page.on('pageerror', error => errors.push(error.message));
 			const marker = 'standup' + width;
 			await page.route('**/*', async route => {
@@ -38,6 +38,7 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 				assert.equal(path, '/notes/conversation-import');
 				requests.push(body);
 				const receipt = await importConversationExcerpts(host, body, ctx);
+				saved.push(receipt.results[0].id);
 				if (requests.length <= 2) throw new Error('Response lost after commit');
 				return receipt;
 			});
@@ -52,8 +53,8 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 			const chats = Array.from({ length: 101 }, (_, i) => ({
 				id: 'chat-' + width + '-' + i, title: 'Standup', create_time: 1700000000 + i * 86400,
 				mapping: {
-					turn: { parent: null, message: { author: { role: 'user' }, content: { content_type: 'text', parts: ['Release Wednesday instead of Tuesday.'] } } },
-					proposal: { parent: 'turn', message: { author: { role: 'user' }, content: { content_type: 'text', parts: [(width === 390 ? 'Release Tuesday, not Wednesday. ' : 'Release Tuesday instead of Wednesday. ') + marker] } } },
+					turn: { parent: null, message: { author: { role: 'user' }, content: { content_type: 'text', parts: ['Release Wednesday instead of Tuesday. ' + marker] } } },
+					proposal: { parent: 'turn', message: { author: { role: 'user' }, content: { content_type: 'text', parts: [width === 390 ? 'Tuesday, not Wednesday.' : 'Release Tuesday instead of Wednesday.'] } } },
 				},
 			}));
 			const rows = page.locator('#ci-chats button');
@@ -77,8 +78,8 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 				await rows.nth(index).click();
 				const add = page.getByRole('button', { name: 'Add excerpt' });
 				await add.first().click();
-				if (index) await add.last().click();
-				await click(index ? 'Review excerpts (2)' : 'Review excerpts (1)');
+				await add.last().click();
+				await click('Review excerpts (2)');
 				await click('Save source notes');
 				await page.getByText(/Some notes may have been saved/).waitFor();
 			};
@@ -98,14 +99,17 @@ export async function checkImportDialog(t, host, project, ctx, documents) {
 			await page.locator('#ci-counts').getByText(/2 saved/).waitFor();
 			assert.equal(requests[3].import_id, requests[2].import_id);
 			await runStreamientIndexer({ Note });
-			const matches = () => page.evaluate(async () => (await (await fetch('/search')).json()).notes.found);
-			assert.equal(await matches(), 1);
+			const matches = () => page.evaluate(async () => {
+				const result = await fetch('/search').then(response => response.json());
+				return result.notes.hits.map(hit => hit.document.id).sort();
+			});
+			assert.deepEqual(await matches(), [saved[0], saved[1]].sort());
 			const outage = t.mock.method(documents, 'delete', async () => { throw new Error('Deferred index deletion'); });
 			await click('Remove this import');
 			await page.getByText('2 removed · 0 preserved').waitFor();
 			outage.mock.restore();
 			await assert.rejects(emptyTrash(host.host_id, { bulkRemoveDocuments: async () => { throw new Error('Pending purge'); } }), /Pending purge/);
-			assert.equal(await matches(), 0);
+			assert.deepEqual(await matches(), [saved[0]]);
 			assert.deepEqual((await runTrashRetentionCleanup()).errors, []);
 			const active = await Note.distinct('conversation_source.conversation_id', { host_id: host.host_id, project, in_trash: false, 'conversation_source.import_id': { $in: requests.map(r => r.import_id) } });
 			assert.deepEqual(active, [chats[0].id]);

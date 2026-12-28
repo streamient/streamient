@@ -82,7 +82,8 @@ function noteData({ project, provider }, { text, label, name, speaker, time }) {
 }
 
 const days = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b/g;
-const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?${days.source}`, 'g');
+const rejectedDays = new RegExp(String.raw`\b(?:not|instead\s+of)\s+(?:on\s+)?(${days.source})`, 'g');
+const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedDays.source}[.!?\s]*$`, 'i');
 const filler = new Set('about after before because choice date day from have instead next only over plan should that then this time today tomorrow until when will with would'.split(' '));
 
 // shortcut: compare explicit schedule choices, expand only when other conflict types have defined rules.
@@ -98,6 +99,7 @@ function schedule(text) {
 
 export function decisionConflict(text, decisions) {
 	const proposed = schedule(text);
+	const rejected = dateCorrection.exec(text)?.[1].toLowerCase();
 	let conflict;
 	let score = 0;
 	for (const decision of decisions) {
@@ -107,6 +109,13 @@ export function decisionConflict(text, decisions) {
 		const choice = schedule(content);
 		const dates = choice.dates.size ? choice.dates : subject.dates;
 		if (!dates.size || !proposed.dates.size || [...dates].some((date) => proposed.dates.has(date))) continue;
+		// A selection without a subject can only identify one decision by its rejected date.
+		if (rejected) {
+			if (!dates.has(rejected)) continue;
+			if (conflict) return;
+			conflict = decision;
+			continue;
+		}
 		const overlap = [...subject.terms.union(choice.terms)].filter((term) => proposed.terms.has(term)).length;
 		if (overlap > score || (overlap && overlap === score && decision.key < conflict.key)) {
 			conflict = decision;

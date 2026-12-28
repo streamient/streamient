@@ -122,6 +122,16 @@ test('compares the selected date and ignores explicitly rejected alternatives', 
 	assert.equal(decisionConflict('Move the release from 2026-12-30 to 2026-12-29', [dated]), dated);
 });
 
+test('a date-only correction must identify one approved decision unambiguously', () => {
+	const other = { ...approved, key: 'meeting', current: { title: 'Meeting', content: 'Meet Wednesday' } };
+	assert.equal(decisionConflict('Tuesday, not Wednesday', [approved]), approved);
+	assert.equal(decisionConflict('Tuesday instead of Wednesday', [approved]), approved);
+	assert.equal(decisionConflict('Wednesday, not Tuesday', [approved]), undefined);
+	assert.equal(decisionConflict('Tuesday, not Wednesday', [approved, other]), undefined);
+	assert.equal(decisionConflict('Meeting Tuesday, not Wednesday', [approved]), undefined);
+	assert.equal(decisionConflict('Tuesday, not Friday', [approved]), undefined);
+});
+
 test('validates the whole request and rechecks membership before publication', async (t) => {
 	const { rows, state } = fixture(t);
 	for (const invalid of [
