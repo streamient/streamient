@@ -143,7 +143,9 @@ const formattedChanges = [
 	'Confirmed by the team: it was postponed. It moved to Friday.',
 	'Confirmed with Support that it has been postponed. It moved to Friday.',
 	'Confirmed by the team at 10:30 UTC. Moved to Friday.',
+	'Confirmed by the team at 10:30 UTC, with Alice and Bob. Moved to Friday.',
 	'Confirmed by Alice, Bob and Carol. Moved to Friday.',
+	'Confirmed by Alice, Bob and Carol at 10:30 UTC, it was postponed. It moved to Friday.',
 	'Confirmed unanimously. Moved to Friday.',
 	'Schedule update:\n- Moved to Friday.',
 	'Final decision. It moved to Friday.',
@@ -177,6 +179,8 @@ test('a named activity keeps its own date even in a list', () => {
 		'Support rehearsal confirmed by the team. It moved to Friday.',
 		'Confirmed the Support rehearsal. It moved to Friday.',
 		'Confirmed by the team at 10:30 UTC: the Support rehearsal was postponed. It moved to Friday.',
+		'Confirmed by the team at 10:30 UTC, the Support rehearsal was postponed. It moved to Friday.',
+		'Confirmed by the team at 10:30 UTC — the Support rehearsal was postponed. It moved to Friday.',
 		'Confirmed by the team: the Support rehearsal has been rescheduled. It moved to Friday.',
 		'Confirmed with Support that the rehearsal was postponed. It moved to Friday.',
 	]) {
@@ -240,13 +244,24 @@ test('noon and midnight shifts match their clock equivalents in either direction
 });
 
 test('staff covering a shift do not change which shift the decision schedules', () => {
-	const night = { ...approved, current: { title: 'Night shift Friday', content: 'Staff from the morning shift will cover Friday.' } };
-	assert.equal(decisionConflict('Night shift Thursday', [night]), night);
-	assert.equal(decisionConflict('Night shift Friday', [night]), undefined);
-	assert.equal(decisionConflict('Morning shift Thursday', [night]), undefined);
-	for (const content of ['Moved to the morning shift on Monday.', 'Shifted to the morning shift on Monday.', 'Morning shift Monday instead of the night shift.', 'Switched from the night shift to the morning shift on Monday.']) {
+	const night = { ...approved, current: { title: 'Night shift Friday' } };
+	for (const content of ['Staff from the morning shift will cover Friday.', 'Staff assigned to the morning shift will cover Friday.', 'Staff moved to the morning shift will cover Friday.']) {
+		night.current.content = content;
+		assert.equal(decisionConflict('Night shift Thursday', [night]), night, content);
+		assert.equal(decisionConflict('Night shift Friday', [night]), undefined, content);
+		assert.equal(decisionConflict('Morning shift Thursday', [night]), undefined, content);
+	}
+	for (const content of [
+		'Moved to the morning shift on Monday.',
+		'Moved to the morning shift on Monday to cover absences.',
+		'Shifted to the morning shift on Monday.',
+		'Morning shift Monday instead of the night shift.',
+		'Switched from the night shift to the morning shift on Monday.',
+		'Switched from the night shift to the morning shift on Monday to cover absences.',
+	]) {
 		night.current.content = content;
 		assert.equal(decisionConflict('Morning shift Thursday', [night]), night, content);
+		assert.equal(decisionConflict('Morning shift Monday', [night]), undefined, content);
 		assert.equal(decisionConflict('Night shift Thursday', [night]), undefined, content);
 	}
 });

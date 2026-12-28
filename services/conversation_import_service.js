@@ -87,13 +87,17 @@ const dateCorrection = new RegExp(String.raw`^\s*${days.source}[,\s]+${rejectedD
 const filler = new Set('about after agreed and approved are before because been being but choice confirmed date day for from had has have instead into moved new next only over plan postponed rescheduled shifted should that the then this time today tomorrow until via was were when will with would'.split(' '));
 const timeOfDay = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/g;
 const shiftTime = new RegExp(String.raw`${timeOfDay.source}(?=[\s-]+shifts?\b)`);
-const shiftChange = new RegExp(String.raw`\bfrom\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift\s+to\s+(?:the\s+)?(${shiftTime.source})`);
+const shiftChange = new RegExp(String.raw`\b(?:moved|shifted|switched|rescheduled|transferred|from\s+(?:the\s+)?${timeOfDay.source}[\s-]+shift)\s+to\s+(?:the\s+)?(${shiftTime.source})`);
+// Separate the next activity without splitting a list of people who confirmed it.
+const timestampBoundary = /\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?(?:\s+[a-z]{2,5})?\s*[,–—-](?!\s*(?:with|by|and)\b)/g;
 const scheduleNotice = /\b(?:agreed|approved|confirmed)\b(?:\s+\w+ly\b)?(?:\s+(?:by|with)\b.*?(?=:(?!\d)|\bthat\b|$))?|\b(?:decision|final|schedule|status|update)\b/g;
 
 function shiftName(clause, titleShift) {
-	// The shift providing cover does not replace the one being scheduled.
-	if (titleShift && /\bcover(?:s|ed|ing)?\b/.test(clause)) return titleShift;
-	const time = shiftChange.exec(clause)?.[1] ?? shiftTime.exec(clause)?.[0] ?? titleShift;
+	const destination = shiftChange.exec(clause)?.[1];
+	// Moving to a shift to cover absences changes the schedule. Staff who will cover it do not.
+	const movedToCover = destination && /\bto\s+cover\b/.test(clause);
+	if (titleShift && !movedToCover && /\bcover(?:s|ed|ing)?\b/.test(clause)) return titleShift;
+	const time = destination ?? shiftTime.exec(clause)?.[0] ?? titleShift;
 	if (time === 'noon' || time === 'midday') return '12pm';
 	if (time === 'midnight') return '12am';
 	return time?.replace(/^0(?=\d)|:00|\s+/g, '');
@@ -117,7 +121,7 @@ function schedule(text, subject) {
 		const mentioned = sentences[index].match(days) || [];
 		const rescheduled = /^(?:[-+*•−]\s+)?(?:it\s+)?(?:moved|rescheduled|postponed|shifted)\s+to\b/.test(clause.trim());
 		// Only a named activity left after removing the notice can take the new date.
-		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(scheduleNotice, '')) : terms;
+		const activity = rescheduled ? scheduleTerms(clauses[index - 1].replace(timestampBoundary, ':').replace(scheduleNotice, '')) : terms;
 		if (activity.size && subject.terms.isDisjointFrom(activity) && !mentioned.some(day => subject.dates.has(day))) return subject;
 	}
 	return { dates, terms, shift: shiftName(clause, subject?.shift) };
