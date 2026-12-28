@@ -43,6 +43,16 @@ test('subscription User/Tenant publication is atomic and cancellation wins ties'
 	const sub = (status) => ({ id: 'sub_1', status, trial_end: null, items: subscriptionItems() });
 	const publish = (terminal, created) => runTransaction((session) => applySubscriptionPlanEvent(sub(terminal ? 'canceled' : 'active'), created, { terminal, session }));
 
+	await runTransaction(session => applySubscriptionPlanEvent({ ...sub('active'), items: subscriptionItems(catalogPrice('team')) }, 80, { session }));
+	const fail = tenantModel => runTransaction(session => applySubscriptionPlanEvent(sub('past_due'), 90, { session, tenantModel, paymentFailed: true }));
+	await assert.rejects(fail({ updateOne: async () => ({ matchedCount: 0 }) }), /Billing owner is unavailable/);
+	assert.equal((await User.findById(user._id).lean()).subscription_status, 'active');
+	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'team');
+	await fail(Tenant);
+	assert.equal(await publish(false, 89), null);
+	assert.equal((await User.findById(user._id).lean()).subscription_status, 'past_due');
+	assert.equal((await Tenant.findById(tenant._id).lean()).plan, 'pro');
+
 	// Active update then a same-second cancellation: cancellation must win the tie.
 	await publish(false, 100);
 	await publish(true, 100);
@@ -172,7 +182,7 @@ test('custom limits survive migration, plan changes and renewals until reset', {
 	assert.equal(mongoose.connection.db.databaseName, dbName);
 	t.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
 	const create = (host_id, fields) => Tenant.create({ owner: new mongoose.Types.ObjectId(), name: host_id, host_id, ...fields });
-	const change = (host_id, plan) => Tenant.findOneAndUpdate({ host_id }, planTransitionUpdate(plan), { updatePipeline: true, new: true }).select('+billing_free_limits').lean();
+	const change = (host_id, plan) => Tenant.findOneAndUpdate({ host_id }, planTransitionUpdate(plan), { updatePipeline: true, returnDocument: 'after' }).select('+billing_free_limits').lean();
 	const defaults = { pro: 130, team: 400 };
 	await create('unlimited', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 });
 	await create('legacy-zero', { plan: 'pro', limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0, billing_free_limits: { limit_projects: 0, limit_ai_workflows_per_day: 0 } });
