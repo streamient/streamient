@@ -32,8 +32,8 @@ const active = (type) => type === 'decision' ? { current: { $ne: null } } : { in
 const version = (record) => record.version ? String(record.version) : record.stamp.toISOString();
 const bodyOf = (doc) => doc.current?.content ?? doc.text_content ?? doc.content ?? '';
 
-export async function healthEnabled(host_id, session) {
-	const tenant = await Tenant.findOne({ host_id, is_active: true, 'deletion.requested_at': null }).select('plan').session(session).lean();
+export async function healthEnabled(host_id) {
+	const tenant = await Tenant.findOne({ host_id, is_active: true, 'deletion.requested_at': null }).select('plan').lean();
 	return isPaidPlan(tenant?.plan);
 }
 
@@ -123,8 +123,8 @@ export async function healthCounts(req) {
 const countStage = { $group: { _id: '$status', n: { $sum: 1 } } };
 const countsOf = (rows) => ({ open: 0, resolved: 0, ...Object.fromEntries(rows.map((r) => [r._id, r.n])) });
 
-async function counts({ host_id, project }, session) {
-	return countsOf(await MemoryIssue.aggregate([...visible({ host_id, project }), countStage]).session(session));
+async function counts({ host_id, project }) {
+	return countsOf(await MemoryIssue.aggregate([...visible({ host_id, project }), countStage]));
 }
 
 async function present(rows, { host_id, project }, supplied) {
@@ -246,11 +246,12 @@ async function commitReview(req, context, session) {
 	const { host_id, project } = context;
 	const memberFilter = { host_id, user: req.userId, role: { $in: ['owner', 'admin'] } };
 	const membership = await TenantMember.updateOne(memberFilter, { $inc: { __v: 1 } }, { session, timestamps: false });
-	if (!membership.matchedCount || !await healthEnabled(host_id, session)) throw error(403, 'Review access is no longer available.', 'health_forbidden');
+	const tenant = await Tenant.updateOne({ host_id, is_active: true, 'deletion.requested_at': null, plan: { $in: ['pro', 'team'] } }, { $inc: { __v: 1 } }, { session, timestamps: false });
+	if (!membership.matchedCount || !tenant.matchedCount) throw error(403, 'Review access is no longer available.', 'health_forbidden');
 	const filter = { host_id, project, _id: objectId(req.params.id) };
-	const row = await MemoryIssue.findOne(filter).session(session).lean();
-	if (!row) throw missing();
-	if (row.invalidated || row.revision !== req.body.revision) throw changed();
+	if (!Number.isSafeInteger(req.body.revision)) throw error(400, 'Provide the issue revision.');
+	const row = await MemoryIssue.findOneAndUpdate({ ...filter, invalidated: false, revision: req.body.revision }, { $inc: { revision: 1 } }, { session, returnDocument: 'after' }).lean();
+	if (!row) throw changed();
 	const entry = review(row, req.body, req.userId);
 	const undo = entry.action === 'undo';
 	const previous = row.history?.at(-1);
@@ -272,14 +273,15 @@ async function commitReview(req, context, session) {
 			}
 			if (reindex) update.$set = { ...update.$set, is_indexed: false };
 		}
-		let doc = await models[ref.type].findOneAndUpdate(source, update, { timestamps: false, session, returnDocument: 'after' }).select('+health').lean();
+		const query = models[ref.type].findOneAndUpdate(source, update, { timestamps: false, session, returnDocument: 'after' });
+		if (ref.type === 'decision' && undo && previous.action === 'replace') query.select({ current: 1, key: 1, version: 1, history: { $elemMatch: { version: ref.version - 1 } } });
+		let doc = await query.lean();
 		if (!doc) throw changed();
 		if (ref.type === 'decision' && (entry.action === 'replace' || (undo && previous.action === 'replace'))) {
 			entry.previousContent = doc.current.content;
 			let replacement = { ...doc.current, content: entry.content };
 			if (undo) {
-				const prior = await Decision.findOne(source).select({ history: { $elemMatch: { version: doc.version - 1 } } }).session(session).lean();
-				replacement = prior?.history?.[0];
+				replacement = doc.history?.[0];
 				if (!replacement || doc.version !== previous.decisionVersion) throw changed();
 			}
 			doc = await changeDecision(host_id, req.userId, project, doc.key, { ...replacement, expected_version: ref.version }, { session });
@@ -289,10 +291,10 @@ async function commitReview(req, context, session) {
 		docs.push({ ...doc, type: ref.type });
 	}
 	const status = undo ? 'open' : 'resolved';
-	const updated = await MemoryIssue.findOneAndUpdate({ ...filter, revision: row.revision }, { $set: { records: row.records, status }, $push: { history: entry }, $inc: { revision: 1 } }, { session, returnDocument: 'after' }).lean();
+	const updated = await MemoryIssue.findOneAndUpdate({ ...filter, revision: row.revision }, { $set: { records: row.records, status }, $push: { history: entry } }, { session, returnDocument: 'after' }).lean();
 	if (!updated) throw changed();
 	if (!entry.decisionVersion) await invalidateMcpCursors(host_id, session);
-	return { updated, docs, reindex, decisionChanged: !!entry.decisionVersion, counts: await counts(context, session) };
+	return { updated, docs, reindex, decisionChanged: !!entry.decisionVersion };
 }
 
 export async function resolveIssue(req) {
@@ -304,12 +306,12 @@ export async function resolveIssue(req) {
 	} finally {
 		await write.release();
 	}
-	const { updated, docs, reindex, decisionChanged, counts } = result;
+	const { updated, docs, reindex, decisionChanged } = result;
 	notify(updated);
 	if (reindex) await refreshIndex(req.host_id, docs);
 	if (decisionChanged) void scanChanged(req.host_id, 'decision', [docs[0]]);
 	const [issue] = await present([updated], context, docs);
-	return { issue, counts, canResolve: true };
+	return { issue, counts: await counts(context), canResolve: true };
 }
 
 // Source edits invalidate both sides of an earlier resolution, including a moved or trashed peer.
