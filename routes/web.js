@@ -127,6 +127,7 @@ async function loadViewData(req, res, next) {
 		res.locals.active_tenant = fixtures.tenant;
 		res.locals.email_feature_enabled = true;
 		res.locals.email_view_enabled = true;
+		res.locals.emailForwardDomain = '';
 		res.locals.git_sync_enabled = true;
 		res.locals.white_label = {};
 		res.locals.account_limits = { limit_projects: 0, limit_users: 0, limit_ai_workflows_per_day: 0 };
@@ -181,6 +182,7 @@ async function loadViewData(req, res, next) {
 	// email_feature_enabled remains true for storage/import UI. Triage/reply moved to Mailtwine.
 	res.locals.email_feature_enabled = true;
 	res.locals.email_view_enabled = true;
+	res.locals.emailForwardDomain = String(config.emailForwardDomain || '').trim().replace(/^@+/, '');
 	res.locals.git_sync_enabled = proOnlyFeatureEnabled;
 	res.locals.scoped_tokens_enabled = proOnlyFeatureEnabled;
 	res.locals.white_label = serializeWhiteLabelSettings(tenant || {}, { canUseTeam: hasTeamFeatureAccess(billingUser, plan, is_hosted) });
@@ -386,7 +388,6 @@ router.get('/ajax/project-overview/:id', async (req, res) => {
 				gitSyncEnabled: true,
 				emailFeatureEnabled: true,
 				emailViewEnabled: true,
-				emailForwardDomain: '',
 				canDelete: false,
 				deleteBlockers: [],
 				canManageProjectSettings: false,
@@ -403,12 +404,11 @@ router.get('/ajax/project-overview/:id', async (req, res) => {
 		const proOnlyFeatureEnabled = hasProFeatureAccess(res.locals.billing_user, plan, req.isHosted);
 		const gitSyncEnabled = proOnlyFeatureEnabled;
 		const emailFeatureEnabled = true;
-		const emailForwardDomain = String(config.emailForwardDomain || '').trim().replace(/^@+/, '');
 		const pc = counts[project._id.toString()] || { notes: 0, memory: 0, urls: 0, emails: 0 };
 		const deleteState = project.is_default ? { canDelete: false, blockers: [] } : await getProjectDeleteState(req.host_id, req.params.id).catch(() => ({ canDelete: false, blockers: [] }));
 		const canDelete = !project.is_default && deleteState.canDelete;
 		const canManageProjectSettings = req.memberRole === 'owner' || req.memberRole === 'admin';
-		res.render('ajax/project_overview', { project, counts, gitSyncEnabled, emailFeatureEnabled, emailViewEnabled: true, emailForwardDomain, canDelete, deleteBlockers: deleteState.blockers, canManageProjectSettings, is_hosted: req.isHosted });
+		res.render('ajax/project_overview', { project, counts, gitSyncEnabled, emailFeatureEnabled, emailViewEnabled: true, canDelete, deleteBlockers: deleteState.blockers, canManageProjectSettings, is_hosted: req.isHosted });
 	} catch (err) {
 		res.status(500).send('<div class="text-danger">Failed to load project</div>');
 	}
@@ -424,7 +424,6 @@ router.get('/ajax/project-settings/:id', requireRestrictedSettingsAccess, async 
 
 		const plan = tenant?.plan || 'free';
 		const proOnlyFeatureEnabled = hasProFeatureAccess(res.locals.billing_user, plan, req.isHosted);
-		const emailForwardDomain = String(config.emailForwardDomain || '').trim().replace(/^@+/, '');
 		const obsidianSyncAccessEnabled = proOnlyFeatureEnabled;
 		const obsidianSyncConfigured = config.obsidian.enabled && Boolean(config.obsidian.encryptionKey);
 		const [gitRepos, obsidianConnections] = await Promise.all([
@@ -439,7 +438,6 @@ router.get('/ajax/project-settings/:id', requireRestrictedSettingsAccess, async 
 			obsidianSyncAccessEnabled,
 			obsidianSyncConfigured,
 			emailFeatureEnabled: true,
-			emailForwardDomain,
 			is_hosted: req.isHosted,
 		});
 	} catch (err) {
