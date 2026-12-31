@@ -98,7 +98,7 @@
 		if (dismissInFlight) return;
 		const modal = document.getElementById('productUpdatesModal');
 		const updateId = modal?.dataset.throughUpdateId || '';
-		if (!modal || !updateId) return;
+		if (!modal || !updateId || modal.dataset.dismissed) return;
 		dismissInFlight = true;
 		setActionBusy(button, true);
 		modal.querySelectorAll('[data-product-updates-dismiss], [data-product-updates-read-more]').forEach(function (action) {
@@ -113,6 +113,7 @@
 			await markSeen(updateId);
 			const Modal = await modalClass();
 			Modal.getOrCreateInstance(modal).hide();
+			modal.dataset.dismissed = 'true';
 			if (popup) popup.location.href = modal.dataset.readMoreLink;
 		} catch (error) {
 			if (popup) popup.close();
@@ -130,6 +131,12 @@
 		});
 		modal.querySelector('[data-product-updates-read-more]')?.addEventListener('click', function (event) {
 			void dismissModal(event.currentTarget, true);
+		});
+		modal.querySelectorAll('[data-product-updates-link]').forEach(function (link) {
+			link.addEventListener('click', function (event) {
+				if (dismissInFlight || modal.dataset.dismissed) return event.preventDefault();
+				void dismissModal(null, false);
+			});
 		});
 		modal.addEventListener('hidden.bs.modal', function () {
 			document.getElementById('product-updates-modal-root')?.replaceChildren();

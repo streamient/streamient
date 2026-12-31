@@ -1,11 +1,39 @@
-#productUpdatesModal.modal.fade(data-managani-dialog tabindex="-1" aria-labelledby="productUpdatesModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false" data-through-update-id=product_updates.through_update_id data-read-more-link=product_updates.updates[0].link)
+- const update = product_updates.updates[0]
+- const isMulti = product_updates.modal_count > 1
+- const archiveUrl = 'https://streamient.com/blog/tag/product/'
+#productUpdatesModal.modal.fade(data-managani-dialog tabindex="-1" aria-labelledby="productUpdatesModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false" data-through-update-id=product_updates.through_update_id data-read-more-link=(!isMulti ? update.link : undefined))
 	.modal-dialog.modal-dialog-centered.modal-dialog-scrollable.modal-lg
 		.modal-content
 			.modal-header
-				h2#productUpdatesModalLabel.modal-title What's new
+				h2#productUpdatesModalLabel.modal-title.d-flex.align-items-center
+					span What's new
+					if isMulti
+						span.badge.bg-primary.text-white.ms-3(aria-label=`${product_updates.modal_count} unseen announcements`)= product_updates.modal_count
 				button.btn-close.cursor-pointer(type="button" aria-label="Close" data-product-updates-dismiss)
 			.modal-body
-				each update in product_updates.updates
+				if isMulti
+					.row.row-cols-1.row-cols-md-2.g-3
+						each featured in product_updates.updates.slice(0, 2)
+							.col
+								a.card.h-100.overflow-hidden.text-reset.text-decoration-none.cursor-pointer(href=featured.link target="_blank" rel="noopener noreferrer" data-product-updates-link)
+									.ratio.ratio-16x9.bg-body-tertiary
+										if featured.feature_image
+											img.product-update-modal-card-image(src=featured.feature_image alt="")
+									.card-body.p-3
+										h3.h5.mb-2.text-break= featured.title
+										p.product-update-modal-card-excerpt.small.text-muted.mb-2= featured.excerpt
+										time.small.text-muted(datetime=new Date(featured.published_at).toISOString())= formatDate(featured.published_at)
+					if product_updates.modal_count > 2
+						- const remaining = product_updates.updates.slice(2)
+						- const remainingCount = product_updates.modal_count - 2
+						a.d-flex.align-items-center.gap-2.rounded.border.p-3.mt-3.text-reset.text-decoration-none.cursor-pointer(href=archiveUrl target="_blank" rel="noopener noreferrer" data-product-updates-link)
+							each thumbnail in remaining.filter(item => item.feature_image).slice(0, 3)
+								img.product-update-modal-thumb.rounded(src=thumbnail.feature_image alt="")
+							.flex-grow-1.overflow-hidden
+								.fw-bold +#{remainingCount} more #{remainingCount === 1 ? 'update' : 'updates'}
+								.small.text-muted.text-truncate= remaining.map(item => item.title).join(', ')
+							span.small.fw-bold.text-primary.text-nowrap View all
+				else
 					article.product-update-modal-item.mb-5
 						if update.feature_image
 							img.rounded.w-100.mb-3.product-update-modal-image(src=update.feature_image alt=update.title)
@@ -15,6 +43,9 @@
 				button.btn.btn-sm.btn-secondary(type="button" data-product-updates-dismiss)
 					.spinner-border.spinner-border-sm.me-2.d-none(data-product-updates-spinner)
 					span Got it
-				button.btn.btn-sm.btn-primary(type="button" data-product-updates-read-more)
-					.spinner-border.spinner-border-sm.me-2.d-none(data-product-updates-spinner)
-					span Read more
+				if isMulti
+					a.btn.btn-sm.btn-primary(href=archiveUrl target="_blank" rel="noopener noreferrer" data-product-updates-link) View all updates
+				else
+					button.btn.btn-sm.btn-primary(type="button" data-product-updates-read-more)
+						.spinner-border.spinner-border-sm.me-2.d-none(data-product-updates-spinner)
+						span Read more

@@ -182,13 +182,16 @@ export async function getProductUpdateStatus(userId, { productUpdateModel = Prod
 	return { new_count: newCount, has_modal: modalCount > 0 };
 }
 
-export async function getModalProductUpdates(userId, { productUpdateModel = ProductUpdate, userModel = User, limit = MODAL_LIMIT } = {}) {
+export async function getModalProductUpdates(userId, { productUpdateModel = ProductUpdate, userModel = User } = {}) {
 	const seenAt = await getUserSeenAt(userId, userModel);
-	const [updates, throughUpdate] = await Promise.all([
-		productUpdateModel.find({ active: true, show_modal: true, published_at: { $gt: seenAt } }).sort({ published_at: -1, _id: -1 }).limit(limit).lean(),
-		productUpdateModel.findOne({ active: true, published_at: { $gt: seenAt } }).sort({ published_at: -1, _id: -1 }).lean(),
+	const unseen = { active: true, published_at: { $gt: seenAt } };
+	const unseenModal = { ...unseen, show_modal: true };
+	const [updates, modalCount, throughUpdate] = await Promise.all([
+		productUpdateModel.find(unseenModal).sort({ published_at: -1, _id: -1 }).limit(MODAL_LIMIT).select('title excerpt link feature_image published_at').lean(),
+		productUpdateModel.countDocuments(unseenModal),
+		productUpdateModel.findOne(unseen).sort({ published_at: -1, _id: -1 }).select('_id').lean(),
 	]);
-	return { updates, through_update_id: throughUpdate?._id?.toString() || '' };
+	return { updates, modal_count: modalCount, through_update_id: throughUpdate?._id?.toString() || '' };
 }
 
 export async function markProductUpdatesSeen(userId, updateId, { productUpdateModel = ProductUpdate, userModel = User } = {}) {
