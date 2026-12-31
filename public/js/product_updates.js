@@ -112,7 +112,10 @@
 		try {
 			await markSeen(updateId);
 			const Modal = await modalClass();
-			Modal.getOrCreateInstance(modal).hide();
+			const instance = Modal.getOrCreateInstance(modal);
+			// Bootstrap ignores hide() while the opening animation is running.
+			modal.addEventListener('shown.bs.modal', () => instance.hide(), { once: true });
+			instance.hide();
 			modal.dataset.dismissed = 'true';
 			if (popup) popup.location.href = modal.dataset.readMoreLink;
 		} catch (error) {

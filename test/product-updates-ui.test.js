@@ -79,13 +79,14 @@ test('article links dismiss once and a failed seen request can be retried', asyn
 	const listeners = new Map();
 	const pending = [];
 	const messages = [];
+	let opening = true;
 	let hidden = 0;
 	const link = { addEventListener: (event, handler) => listeners.set(event, handler) };
 	const modal = {
 		dataset: { throughUpdateId: 'update-1' },
 		querySelector: () => null,
 		querySelectorAll: (selector) => selector === '[data-product-updates-link]' ? [link] : [],
-		addEventListener() {},
+		addEventListener: (event, handler) => listeners.set(event, handler),
 	};
 	runInNewContext(`let dismissInFlight = false; ${source.slice(source.indexOf('function setActionBusy'), source.indexOf('async function loadModal'))} bindModal(modal);`, {
 		modal,
@@ -94,7 +95,7 @@ test('article links dismiss once and a failed seen request can be retried', asyn
 			assert.equal(updateId, 'update-1');
 			return new Promise((resolve, reject) => pending.push({ resolve, reject }));
 		},
-		modalClass: async () => ({ getOrCreateInstance: () => ({ hide: () => { hidden++; } }) }),
+		modalClass: async () => ({ getOrCreateInstance: () => ({ hide: () => { if (!opening) hidden++; } }) }),
 		showFailure: (message) => messages.push(message),
 	});
 	let prevented = 0;
@@ -111,6 +112,9 @@ test('article links dismiss once and a failed seen request can be retried', asyn
 	assert.equal(pending.length, 2);
 	pending[1].resolve();
 	await new Promise(setImmediate);
+	assert.equal(hidden, 0);
+	opening = false;
+	listeners.get('shown.bs.modal')?.();
 	click();
 	assert.equal(hidden, 1);
 	assert.equal(prevented, 2);
