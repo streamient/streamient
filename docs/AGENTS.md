@@ -89,3 +89,7 @@ docs/
 - tab size: 4
 - Indent code
 - Never compress or "minify" code
+
+## Existing functionality
+- For authorized implementation work, reuse existing components and interactions rather than building alternatives unless explicitly requested.
+- Acceptance tests and independent reviews must compare behavior with the original workflow, not just the new implementation. Exercise affected actions and report differences or untested paths.

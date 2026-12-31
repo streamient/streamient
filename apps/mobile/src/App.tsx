@@ -10,7 +10,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { RichTextEditor } from "./components/RichTextEditor";
 import { Sheet } from "./components/Sheet";
 import { ApiError, StreamientApi } from "./lib/api";
-import { beginOAuth, clearAuth, exchangeCode, listenForOAuthCallbacks, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, saveTokens } from "./lib/auth";
+import { beginOAuth, clearAuth, exchangeCode, loadLastServer, loadPendingServer, loadSelectedServer, loadTokens, parseOAuthCallback, resumeNativeOAuth, saveTokens } from "./lib/auth";
 import { clearDraft, loadDraft, saveDraft } from "./lib/cache";
 import { APP_VERSION, HOSTED_SERVER } from "./lib/config";
 import { removeSharedFile, syncForwardingProjects } from "./lib/nativeFile";
@@ -151,6 +151,7 @@ export function App() {
 	const [tokens, setTokens] = useState<TokenSet | null>(null);
 	const [authReady, setAuthReady] = useState(false);
 	const [loginLoading, setLoginLoading] = useState(false);
+	const [cancelSignIn, setCancelSignIn] = useState<(() => void) | null>(null);
 	const [error, setError] = useState("");
 	const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
 	const [bootstrapError, setBootstrapError] = useState("");
@@ -216,7 +217,7 @@ export function App() {
 	const feedKey = useRef("");
 	const feedPage = useRef<"empty" | "ready" | "unavailable">("empty");
 	const wasOnline = useRef(online);
-	const authHandled = useRef(false);
+	const authRestoreStarted = useRef(false);
 	const sessionEpoch = useRef(0);
 	const feedSeq = useRef(0);
 	const detailSeq = useRef(0);
@@ -341,17 +342,36 @@ export function App() {
 		return () => window.removeEventListener("pageshow", resumeLogin);
 	}, []);
 
+	const finishSignIn = useCallback((selectedServer: ServerOption, nextTokens: TokenSet) => {
+		sessionEpoch.current++;
+		setTokens(nextTokens);
+		setServer(selectedServer);
+		setError("");
+	}, []);
+
+	async function signIn(selected: ServerOption) {
+		setLoginLoading(true);
+		setError("");
+		try {
+			setServer(selected);
+			const nextTokens = await beginOAuth(selected, (cancel) => setCancelSignIn(() => cancel));
+			if (nextTokens) finishSignIn(selected, nextTokens);
+			if (nextTokens !== undefined) setLoginLoading(false);
+		} catch (loginError) {
+			setError(loginError instanceof Error ? loginError.message : "Could not connect");
+			setLoginLoading(false);
+		}
+	}
+
 	useEffect(() => {
-		let removeCallback = () => undefined;
+		if (authRestoreStarted.current) return;
+		authRestoreStarted.current = true;
 		const finishCallback = async (url: string, selectedServer: ServerOption) => {
 			try {
 				const parsed = parseOAuthCallback(url);
 				const nextTokens = await exchangeCode(selectedServer, parsed.code, parsed.state);
-				sessionEpoch.current++;
-				setTokens(nextTokens);
-				setServer(selectedServer);
-				setError("");
-				if (!url.startsWith("com.streamient.mobile:")) history.replaceState({}, "", "/");
+				finishSignIn(selectedServer, nextTokens);
+				history.replaceState({}, "", "/");
 			} catch (callbackError) {
 				setError(callbackError instanceof Error ? callbackError.message : "Sign-in failed");
 			} finally {
@@ -362,13 +382,24 @@ export function App() {
 			try {
 				const [storedServer, storedTokens, pendingServer] = await Promise.all([loadSelectedServer(), loadTokens(), loadPendingServer()]);
 				const selectedServer = storedServer || HOSTED_SERVER;
-				setServer(selectedServer);
-				if (window.location.pathname === "/oauth/callback" && !authHandled.current) {
-					authHandled.current = true;
+				if (window.location.pathname === "/oauth/callback") {
+					const callbackServer = pendingServer || selectedServer;
+					setServer(callbackServer);
 					setLoginLoading(true);
-					await finishCallback(window.location.href, pendingServer || selectedServer);
-				} else setTokens(storedTokens);
-				removeCallback = listenForOAuthCallbacks((url) => void loadPendingServer().then((callbackServer) => finishCallback(url, callbackServer || selectedServer)).catch((error) => setError(String(error))));
+					await finishCallback(window.location.href, callbackServer);
+				} else {
+					try {
+						const resumed = await resumeNativeOAuth();
+						if (resumed) {
+							finishSignIn(resumed.server, resumed.tokens);
+							return;
+						}
+					} catch (callbackError) {
+						setError(callbackError instanceof Error ? callbackError.message : "Sign-in failed");
+					}
+					setServer(storedTokens ? selectedServer : await loadLastServer() || selectedServer);
+					setTokens(storedTokens);
+				}
 			} catch (restoreError) {
 				console.error("Streamient Mobile authentication restore failed:", restoreError);
 				setServer(HOSTED_SERVER);
@@ -378,8 +409,7 @@ export function App() {
 				setAuthReady(true);
 			}
 		})();
-		return () => removeCallback();
-	}, []);
+	}, [finishSignIn]);
 
 	useEffect(() => {
 		let disposed = false;
@@ -1216,7 +1246,7 @@ export function App() {
 	}
 
 	if (!authReady) return <div className="app-loading"><span className="brand-mark">S</span><span className="spinner dark" /></div>;
-	if (!tokens) return <LoginScreen initialServer={server} loading={loginLoading} error={error} onLogin={async (selected) => { setLoginLoading(true); setError(""); try { setServer(selected); await beginOAuth(selected); } catch (loginError) { setError(loginError instanceof Error ? loginError.message : "Could not connect"); setLoginLoading(false); } }} />;
+	if (!tokens) return <LoginScreen initialServer={server} loading={loginLoading} error={error} onLogin={signIn} onCancel={cancelSignIn} />;
 	if (!bootstrap && bootstrapError) return <main className="app-loading startup-failure">
 		<span className="brand-mark" aria-hidden="true">S</span>
 		<h1>Couldn’t load Streamient</h1>

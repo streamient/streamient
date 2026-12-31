@@ -34,6 +34,11 @@ import java.util.UUID;
 public class StreamientFileReaderPlugin extends Plugin {
     private static final int MAX_CHUNK_BYTES = 20_000_000;
 
+    @PluginMethod
+    public void androidVersion(PluginCall call) {
+        call.resolve(new JSObject().put("sdk", Build.VERSION.SDK_INT));
+    }
+
     @Override
     protected void handleOnNewIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;

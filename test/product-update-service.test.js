@@ -160,18 +160,24 @@ test('counts unseen updates and returns modal posts newer than the user marker',
 	const seenAt = new Date('2026-08-20T00:00:00.000Z');
 	const userModel = { findById: () => queryResult({ product_updates_seen_at: seenAt }) };
 	const capturedCounts = [];
-	const modalUpdates = [{ _id: new mongoose.Types.ObjectId(), published_at: new Date('2026-08-30T00:00:00.000Z') }];
+	const modalUpdates = Array.from({ length: 10 }, (_value, index) => ({ _id: new mongoose.Types.ObjectId(), published_at: new Date(Date.UTC(2026, 7, 30 - index)) }));
+	const modalQuery = {};
 	const throughUpdate = { _id: new mongoose.Types.ObjectId(), published_at: new Date('2026-08-31T00:00:00.000Z') };
 	const productUpdateModel = {
-		countDocuments: async (query) => { capturedCounts.push(query); return query.show_modal ? 1 : 3; },
-		find: () => queryResult(modalUpdates),
+		countDocuments: async (query) => { capturedCounts.push(query); return query.show_modal ? 15 : 20; },
+		find: (query) => { modalQuery.filter = query; return queryResult(modalUpdates, modalQuery); },
 		findOne: () => queryResult(throughUpdate),
 	};
-	assert.deepEqual(await getProductUpdateStatus('user-1', { productUpdateModel, userModel }), { new_count: 3, has_modal: true });
+	assert.deepEqual(await getProductUpdateStatus('user-1', { productUpdateModel, userModel }), { new_count: 20, has_modal: true });
 	const modal = await getModalProductUpdates('user-1', { productUpdateModel, userModel });
 	assert.equal(capturedCounts[0].published_at.$gt, seenAt);
 	assert.equal(capturedCounts[1].show_modal, true);
-	assert.equal(modal.updates.length, 1);
+	assert.deepEqual(capturedCounts[2], { active: true, show_modal: true, published_at: { $gt: seenAt } });
+	assert.deepEqual(modalQuery.filter, capturedCounts[2]);
+	assert.deepEqual(modalQuery.sort, { published_at: -1, _id: -1 });
+	assert.equal(modalQuery.limit, 10);
+	assert.equal(modal.updates.length, 10);
+	assert.equal(modal.modal_count, 15);
 	assert.equal(modal.through_update_id, throughUpdate._id.toString());
 });
 

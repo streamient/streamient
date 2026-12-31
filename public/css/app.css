@@ -1858,6 +1858,24 @@ body:not(.swal2-shown) > .swal2-container {
 	object-fit: cover;
 }
 
+.product-update-modal-card-image,
+.product-update-modal-thumb {
+	object-fit: cover;
+}
+
+.product-update-modal-thumb {
+	width: 2rem;
+	height: 2rem;
+}
+
+.product-update-modal-card-excerpt {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
 .product-update-excerpt {
 	white-space: pre-line;
 }

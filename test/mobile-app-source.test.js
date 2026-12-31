@@ -80,19 +80,30 @@ describe('Streamient Mobile source contracts', () => {
 		assert.match(api, /getCachedJson<T>\(this\.cacheNamespace/);
 	});
 
-	it('shows a cloud-first login with custom servers behind Advanced and working icons', () => {
+	it('uses one sign-in form for hosted regions and custom servers', () => {
 		const app = read('apps/mobile/src/App.tsx');
 		const config = read('apps/mobile/src/lib/config.ts');
 		const login = read('apps/mobile/src/components/LoginScreen.tsx');
 		const styles = read('apps/mobile/src/styles.css');
 
-		assert.match(login, /Continue with Cloud/);
+		assert.match(config, /us: HOSTED_SERVER/);
+		assert.match(config, /HOSTED_SERVER = serverOption\("https:\/\/app\.streamient\.com", true/);
+		assert.match(config, /eu: serverOption\("https:\/\/app\.streamient\.eu", true/);
+		assert.match(login, /United States/);
+		assert.match(login, /Europe/);
+		assert.match(login, /initialServer\.baseUrl === HOSTED_SERVERS\.eu\.baseUrl \? "eu" : "us"/);
+		assert.match(login, /server\.baseUrl === initialServer\.baseUrl/);
+		assert.match(login, /setAdvancedOpen\(false\)/);
+		assert.match(login, /onLogin\(advancedOpen \? serverOption\(customUrl\) : HOSTED_SERVERS\[region\]\)/);
+		assert.equal((login.match(/type="submit"/g) || []).length, 1);
+		assert.match(login, /"Sign in"/);
 		assert.match(login, />Advanced</);
 		assert.match(login, /Custom server URL/);
 		assert.doesNotMatch(login, /Local development/);
 		assert.doesNotMatch(login, /server-options/);
 		assert.match(app, /useState<ServerOption>\(HOSTED_SERVER\)/);
 		assert.match(app, /storedServer \|\| HOSTED_SERVER/);
+		assert.match(app, /storedTokens \? selectedServer : await loadLastServer\(\) \|\| selectedServer/);
 		assert.doesNotMatch(config, /export const LOCAL_SERVER/);
 		assert.doesNotMatch(login, /LOCAL_SERVER/);
 		assert.match(styles, /font-family: "Material Symbols Outlined Variable"/);
@@ -140,16 +151,16 @@ describe('Streamient Mobile source contracts', () => {
 		assert.doesNotMatch(assets, /size \* 0\.(?:75|58)/);
 		assert.match(playAssets, /resize\(288, 288/);
 		assert.match(playAssets, /left: 112, top: 112/);
-		assert.equal(JSON.parse(read('apps/mobile/package.json')).version, '1.1.1');
-		assert.match(androidBuild, /versionCode 7\b/);
-		assert.match(androidBuild, /versionName "1\.1\.1"/);
-		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 9;/g) || []).length, 6);
-		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.1\.1;/g) || []).length, 6);
+		assert.equal(JSON.parse(read('apps/mobile/package.json')).version, '1.1.2');
+		assert.match(androidBuild, /versionCode 8\b/);
+		assert.match(androidBuild, /versionName "1\.1\.2"/);
+		assert.equal((iosProject.match(/CURRENT_PROJECT_VERSION = 10;/g) || []).length, 6);
+		assert.equal((iosProject.match(/MARKETING_VERSION = 1\.1\.2;/g) || []).length, 6);
 		assert.equal((iosProject.match(/CODE_SIGN_STYLE = Automatic;/g) || []).length, 6);
 		assert.match(iosExport, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
 		assert.match(iosUpload, /<key>signingStyle<\/key>\s*<string>automatic<\/string>/);
-		assert.match(iosRelease, /STREAMIENT_IOS_VERSION:-1\.1\.1}/);
-		assert.match(iosRelease, /STREAMIENT_IOS_BUILD_NUMBER:-9}/);
+		assert.match(iosRelease, /STREAMIENT_IOS_VERSION:-1\.1\.2}/);
+		assert.match(iosRelease, /STREAMIENT_IOS_BUILD_NUMBER:-10}/);
 		assert.match(iosRelease, /CODE_SIGNING_ALLOWED=NO/);
 		assert.match(iosRelease, /embedded\.mobileprovision/);
 		assert.match(iosRelease, /plutil -extract Entitlements/);

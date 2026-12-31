@@ -1,3 +1,5 @@
+import AuthenticationServices
+import UIKit
 import Capacitor
 import Foundation
 
@@ -6,6 +8,8 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "StreamientFileReaderPlugin"
     public let jsName = "StreamientFileReader"
     public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelAuthentication", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setForwardingProjects", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPendingShares", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "acknowledgeShare", returnType: CAPPluginReturnPromise),
@@ -13,6 +17,7 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readChunk", returnType: CAPPluginReturnPromise)
     ]
+    private var authentication: (session: ASWebAuthenticationSession, call: CAPPluginCall)?
     private let maximumChunkBytes = 20_000_000
 
     @objc func setForwardingProjects(_ call: CAPPluginCall) {
@@ -133,4 +138,27 @@ public class StreamientFileReaderPlugin: CAPPlugin, CAPBridgedPlugin {
         guard value.hasPrefix("/") else { throw NSError(domain: "StreamientFileReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported shared URI"]) }
         return URL(fileURLWithPath: value)
     }
+
+    // Shares Safari sign-in state and returns the OAuth callback without an "Open in app" prompt.
+    @objc func authenticate(_ call: CAPPluginCall) {
+        guard let url = URL(string: call.getString("url") ?? ""), url.scheme == "https", let scheme = call.getString("scheme"), scheme == "com.streamient.mobile" else { call.reject("Invalid sign-in URL"); return }
+        DispatchQueue.main.async {
+            self.endAuthentication()
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, error in
+                guard let self, self.authentication?.call === call else { return }
+                self.authentication = nil
+                if let callback { call.resolve(["url": callback.absoluteString]) } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { call.resolve([:]) } else { call.reject(error?.localizedDescription ?? "Sign-in failed") }
+            }
+            session.presentationContextProvider = self
+            self.authentication = (session, call)
+            if !session.start() { self.authentication = nil; call.reject("Could not open sign-in") }
+        }
+    }
+    @objc func cancelAuthentication(_ call: CAPPluginCall) { DispatchQueue.main.async { self.endAuthentication(); call.resolve([:]) } }
+    // Settles the pending JavaScript call because cancel() may not invoke the completion handler.
+    private func endAuthentication() { guard let current = authentication else { return }; authentication = nil; current.session.cancel(); current.call.resolve([:]) }
+}
+
+extension StreamientFileReaderPlugin: ASWebAuthenticationPresentationContextProviding {
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { bridge?.webView?.window ?? ASPresentationAnchor() }
 }

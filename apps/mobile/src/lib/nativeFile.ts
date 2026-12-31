@@ -3,6 +3,9 @@ import type { SharePayload } from "../types";
 
 type ForwardingProject = { id: string; name: string; address: string };
 type NativeFileReaderPlugin = {
+	authenticate(options: { url: string; scheme: string }): Promise<{ url?: string }>;
+	cancelAuthentication(): Promise<void>;
+	androidVersion(): Promise<{ sdk: number }>;
 	setForwardingProjects(options: { projects: ForwardingProject[]; activeProjectId: string }): Promise<void>;
 	getPendingShares(): Promise<{ shares: SharePayload[] }>;
 	acknowledgeShare(options: { id: string }): Promise<void>;

@@ -48,6 +48,149 @@ function storage() {
 	return { saved, getStoredJson: async (key) => saved.get(key) ?? null, setStoredJson: async (key, value) => { saved.set(key, value); }, removeStoredValue: async (key) => { saved.delete(key); } };
 }
 
+async function nativeSignIn(platform, sdk) {
+	const store = storage();
+	const redirect = 'com.streamient.mobile://oauth/callback';
+	const requests = [];
+	const listeners = new Map();
+	const timers = new Map();
+	let now = Date.now();
+	let open, cancel, nativeResult, launchUrl, closes = 0;
+	const listen = async (name, handle) => {
+		listeners.set(name, handle);
+		return { remove: () => { listeners.delete(name); } };
+	};
+	const { exports: auth } = await compile(read('apps/mobile/src/lib/auth.ts'), {
+		...store, App: { addListener: listen, getLaunchUrl: async () => ({ url: launchUrl }) },
+		Browser: { addListener: listen, open: async ({ url }) => { open({ url }); }, close: async () => { closes++; } },
+		Capacitor: { isNativePlatform: () => true, getPlatform: () => platform },
+		NativeFileReader: {
+			androidVersion: async () => ({ sdk }),
+			authenticate: ({ url, scheme }) => new Promise((resolve) => { nativeResult = resolve; open({ url, scheme }); }),
+			cancelAuthentication: async () => { nativeResult({}); closes++; },
+		},
+		MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', NATIVE_REDIRECT_URI: redirect, oauthRedirectUri: () => redirect,
+		Date: { now: () => now },
+		setTimeout: (fn, delay) => { timers.set(delay, fn); return delay; }, clearTimeout: (id) => timers.delete(id),
+		fetch: async (url, init) => {
+			requests.push({ url, code: init.body.get('code') });
+			return new Response(JSON.stringify({ access_token: 'TOKEN' }), { status: 200 });
+		},
+	});
+	return {
+		...store, auth, requests, listeners, timers,
+		get cancel() { return cancel; }, get closes() { return closes; }, get now() { return now; },
+		advance: (ms) => { now += ms; },
+		result: (value) => nativeResult(value), launch: (url) => { launchUrl = url; },
+		callback: (code) => `${redirect}?code=${code}&state=${store.saved.get('oauth_state')}`,
+		start(server) {
+			const opened = new Promise((resolve) => { open = resolve; });
+			const result = auth.beginOAuth(server, (fn) => { cancel = fn; });
+			return { opened, result };
+		},
+	};
+}
+
+describe('Mobile native sign-in', () => {
+	it('dismisses the iOS session without credentials and accepts the retry through the native result', async () => {
+		const native = await nativeSignIn('ios');
+		const first = native.start(serverA);
+		assert.equal((await first.opened).scheme, 'com.streamient.mobile');
+		const stale = native.callback('old');
+		native.result({});
+		assert.equal(await first.result, null);
+		assert.equal(await native.auth.loadPendingServer(), null);
+		assert.equal(native.listeners.size + native.timers.size, 0);
+		native.launch(stale);
+		assert.equal(await native.auth.resumeNativeOAuth(), null);
+
+		const second = native.start(serverB);
+		assert.equal(new URL((await second.opened).url).origin, serverB.baseUrl);
+		native.listeners.get('appUrlOpen')({ url: stale });
+		const callback = native.callback('new');
+		native.result({ url: callback });
+		native.listeners.get('appUrlOpen')({ url: callback });
+		assert.equal((await second.result).access_token, 'TOKEN');
+		assert.deepEqual(native.requests, [{ url: `${serverB.baseUrl}/oauth/token`, code: 'new' }]);
+		assert.equal(native.listeners.size + native.timers.size, 0);
+	});
+
+	it('uses manual cancellation on Android 13 and discards old callbacks during a retry', async () => {
+		const native = await nativeSignIn('android', 33);
+		const first = native.start(serverA);
+		await first.opened;
+		assert.equal(native.listeners.has('browserFinished'), false);
+		const stale = native.callback('old');
+		native.cancel();
+		native.listeners.get('appUrlOpen')({ url: stale });
+		assert.equal(await first.result, null);
+		assert.equal(native.cancel, null);
+		assert.equal(native.closes, 0);
+		assert.equal(native.saved.has('oauth_state'), false);
+		assert.equal(native.saved.has('pkce_verifier'), false);
+		native.launch(stale);
+		assert.equal(await native.auth.resumeNativeOAuth(), null);
+
+		const second = native.start(serverC);
+		await second.opened;
+		native.listeners.get('appUrlOpen')({ url: stale });
+		native.listeners.get('appUrlOpen')({ url: native.callback('current') });
+		native.cancel();
+		assert.equal((await second.result).access_token, 'TOKEN');
+		assert.equal(native.closes, 1);
+		assert.deepEqual(native.requests, [{ url: `${serverC.baseUrl}/oauth/token`, code: 'current' }]);
+	});
+
+	it('uses browserFinished on Android 14 and gives a simultaneous callback priority', async () => {
+		const native = await nativeSignIn('android', 34);
+		const first = native.start(serverA);
+		await first.opened;
+		assert.equal(native.cancel, undefined);
+		native.listeners.get('browserFinished')();
+		native.timers.get(0)();
+		assert.equal(await first.result, null);
+		assert.equal(native.timers.size + native.listeners.size, 0);
+		assert.equal(native.closes, 0);
+
+		const second = native.start(serverB);
+		await second.opened;
+		native.listeners.get('browserFinished')();
+		native.listeners.get('appUrlOpen')({ url: native.callback('current') });
+		assert.equal((await second.result).access_token, 'TOKEN');
+		assert.equal(native.timers.size + native.listeners.size, 0);
+		assert.equal(native.closes, 0);
+	});
+
+	it('expires and clears native sign-in after 15 minutes', async () => {
+		const native = await nativeSignIn('ios');
+		const first = native.start(serverA);
+		await first.opened;
+		native.advance(15 * 60 * 1000);
+		native.listeners.get('appUrlOpen')({ url: native.callback('expired') });
+		native.timers.get(15 * 60 * 1000)();
+		assert.equal(await first.result, null);
+		assert.equal(native.closes, 1);
+		assert.deepEqual(native.requests, []);
+		assert.equal(await native.auth.loadPendingServer(), null);
+		assert.equal(native.listeners.size + native.timers.size, 0);
+	});
+
+	it('uses the pending server for a cold-start callback and rejects an expired launch', async () => {
+		const native = await nativeSignIn('android', 34);
+		for (const [startedAt, expectedServer] of [[native.now - 15 * 60 * 1000, null], [native.now, serverB.baseUrl]]) {
+			native.saved.set('oauth_started_at', startedAt);
+			native.saved.set('oauth_state', 'pending');
+			native.saved.set('pkce_verifier', 'verifier');
+			native.saved.set('oauth_pending_server', serverB);
+			native.launch(native.callback('launch'));
+			const result = await native.auth.resumeNativeOAuth();
+			assert.equal(result?.server.baseUrl ?? null, expectedServer);
+			assert.equal(await native.auth.loadPendingServer(), null);
+		}
+		assert.deepEqual(native.requests, [{ url: `${serverB.baseUrl}/oauth/token`, code: 'launch' }]);
+	});
+});
+
 describe('Streamient Mobile client regressions', () => {
 	it('clears the native forwarding picker after pending project updates, including failures', async () => {
 		const writes = [];
@@ -138,25 +281,35 @@ describe('Streamient Mobile client regressions', () => {
 	it('finding 6: beginning a server-B login keeps A selected and never posts A refresh token to B', async () => {
 		const requests = [];
 		const store = storage();
-		const auth = await compile(read('apps/mobile/src/lib/auth.ts'), { App: { addListener: async () => ({ remove() {} }) }, Browser: { open: async () => {}, close: async () => {} }, Capacitor: { isNativePlatform: () => true }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'com.streamient.mobile://oauth/callback', fetch: async (url, init) => { requests.push({ url, init }); return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }); }, ...store });
+		const auth = await compile(read('apps/mobile/src/lib/auth.ts'), { Capacitor: { isNativePlatform: () => false }, window: { location: { assign: noop } }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'http://localhost/oauth/callback', fetch: async (url, init) => { requests.push({ url, init }); return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }); }, ...store });
 		const tokenA = { access_token: 'A_ACCESS', refresh_token: 'A_REFRESH', expires_in: 1, obtained_at: Date.now(), token_type: 'Bearer', scope: '' };
 		await auth.exports.saveTokens(tokenA);
 		await auth.exports.saveSelectedServer(serverA);
 		await auth.exports.beginOAuth(serverB);
 		assert.equal((await auth.exports.loadSelectedServer()).baseUrl, serverA.baseUrl);
 		assert.equal((await auth.exports.loadPendingServer()).baseUrl, serverB.baseUrl);
+		assert.equal((await auth.exports.loadLastServer()).baseUrl, serverB.baseUrl);
 		const restoredServer = await auth.exports.loadSelectedServer();
 		const restoredTokens = await auth.exports.loadTokens();
 		const { exports: { StreamientApi } } = await compile(read('apps/mobile/src/lib/api.ts'), { refreshTokens: auth.exports.refreshTokens, getCachedJson: async () => null, setCachedJson: async () => {}, fetch: async (url, init) => { requests.push({ url, init }); return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }); } });
 		await new StreamientApi(restoredServer, restoredTokens, noop).bootstrap().catch(noop);
 		assert.equal(requests.some((req) => req.url === serverB.baseUrl + '/oauth/token'), false);
+		await auth.exports.clearAuth();
+		assert.equal(await auth.exports.loadTokens(), null);
+		assert.equal(await auth.exports.loadPendingServer(), null);
+		assert.equal(store.saved.has('oauth_state'), false);
+		assert.equal(store.saved.has('pkce_verifier'), false);
+		assert.equal((await auth.exports.loadSelectedServer()).baseUrl, serverA.baseUrl);
+		assert.equal((await auth.exports.loadLastServer()).baseUrl, serverB.baseUrl);
 	});
 
 	it('finding 6: successful exchange binds the persisted credential store to the new server', async () => {
 		const store = storage();
-		const auth = await compile(read('apps/mobile/src/lib/auth.ts'), { App: { addListener: async () => ({ remove() {} }) }, Browser: { open: async () => {}, close: async () => {} }, Capacitor: { isNativePlatform: () => true }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'com.streamient.mobile://oauth/callback', fetch: async () => new Response(JSON.stringify({ access_token: 'B_ACCESS', refresh_token: 'B_REFRESH', expires_in: 3600, scope: '', token_type: 'Bearer' }), { status: 200 }), ...store });
+		let redirect;
+		const auth = await compile(read('apps/mobile/src/lib/auth.ts'), { Capacitor: { isNativePlatform: () => false }, window: { location: { assign: (url) => { redirect = url; } } }, MOBILE_CLIENT_ID: 'streamient-mobile', MOBILE_SCOPES: '', oauthRedirectUri: () => 'http://localhost/oauth/callback', fetch: async () => new Response(JSON.stringify({ access_token: 'B_ACCESS', refresh_token: 'B_REFRESH', expires_in: 3600, scope: '', token_type: 'Bearer' }), { status: 200 }), ...store });
 		await auth.exports.beginOAuth(serverB);
 		const state = store.saved.get('oauth_state');
+		assert.equal(new URL(redirect).searchParams.get('state'), state);
 		const tokens = await auth.exports.exchangeCode(serverB, 'code', state);
 		assert.equal(tokens.access_token, 'B_ACCESS');
 		assert.equal((await auth.exports.loadSelectedServer()).baseUrl, serverB.baseUrl);

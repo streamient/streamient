@@ -14,6 +14,10 @@ export function serverOption(value: string, hosted = false, name = "Custom serve
 }
 
 export const HOSTED_SERVER = serverOption("https://app.streamient.com", true, "Streamient Cloud");
+export const HOSTED_SERVERS = {
+	us: HOSTED_SERVER,
+	eu: serverOption("https://app.streamient.eu", true, "Streamient Cloud"),
+};
 
 export function normalizeServerUrl(value: string) {
 	const allowHttp = import.meta.env.DEV || import.meta.env.VITE_ENABLE_LOCAL_SERVER === "true";

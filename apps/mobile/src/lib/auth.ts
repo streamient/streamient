@@ -1,7 +1,8 @@
 import { App } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
-import { Capacitor } from "@capacitor/core";
-import { MOBILE_CLIENT_ID, MOBILE_SCOPES, NATIVE_REDIRECT_URI, WEB_REDIRECT_URI, oauthRedirectUri } from "./config";
+import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
+import { MOBILE_CLIENT_ID, MOBILE_SCOPES, NATIVE_REDIRECT_URI, oauthRedirectUri } from "./config";
+import { NativeFileReader } from "./nativeFile";
 import { getStoredJson, removeStoredValue, setStoredJson } from "./secureStorage";
 import type { ServerOption, TokenSet } from "../types";
 
@@ -9,7 +10,10 @@ const TOKEN_KEY = "tokens";
 const VERIFIER_KEY = "pkce_verifier";
 const STATE_KEY = "oauth_state";
 const SERVER_KEY = "server";
+const LAST_SERVER_KEY = "last_server";
 const PENDING_SERVER_KEY = "oauth_pending_server";
+const STARTED_KEY = "oauth_started_at";
+const NATIVE_SIGN_IN_TIMEOUT = 15 * 60 * 1000;
 
 function base64Url(bytes: ArrayBuffer) {
 	return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -26,6 +30,10 @@ async function sha256(value: string) {
 
 export async function loadSelectedServer() {
 	return getStoredJson<ServerOption>(SERVER_KEY);
+}
+
+export async function loadLastServer() {
+	return getStoredJson<ServerOption>(LAST_SERVER_KEY);
 }
 
 export async function saveSelectedServer(server: ServerOption) {
@@ -63,17 +71,99 @@ export async function saveTokens(tokens: TokenSet) {
 }
 
 export async function clearAuth() {
-	await serializeAuthWrite(() => Promise.all([removeStoredValue(TOKEN_KEY), removeStoredValue(VERIFIER_KEY), removeStoredValue(STATE_KEY), removeStoredValue(SERVER_KEY), removeStoredValue(PENDING_SERVER_KEY)]));
+	// Keep the saved server so sign-out preserves the choice even for older installs.
+	await serializeAuthWrite(() => Promise.all([removeStoredValue(TOKEN_KEY), clearPendingOAuth()]));
 }
 
-export async function beginOAuth(server: ServerOption) {
+function clearPendingOAuth() {
+	return Promise.all([removeStoredValue(VERIFIER_KEY), removeStoredValue(STATE_KEY), removeStoredValue(STARTED_KEY), clearPendingServer()]);
+}
+
+export async function beginOAuth(server: ServerOption, onCancelAvailable: (cancel: (() => void) | null) => void) {
+	const native = Capacitor.isNativePlatform();
 	const verifier = randomString(86);
 	const state = randomString(40);
 	const params = new URLSearchParams({ client_id: MOBILE_CLIENT_ID, code_challenge: await sha256(verifier), code_challenge_method: "S256", redirect_uri: oauthRedirectUri(), resource: server.resourceUrl, response_type: "code", scope: MOBILE_SCOPES, state });
-	await Promise.all([setStoredJson(VERIFIER_KEY, verifier), setStoredJson(STATE_KEY, state), savePendingServer(server)]);
 	const url = `${server.baseUrl}/oauth/authorize?${params}`;
-	if (Capacitor.isNativePlatform()) await Browser.open({ url, presentationStyle: "fullscreen" });
-	else window.location.assign(url);
+	let tokens: TokenSet | null = null;
+	try {
+		await Promise.all([setStoredJson(VERIFIER_KEY, verifier), setStoredJson(STATE_KEY, state), savePendingServer(server), setStoredJson(LAST_SERVER_KEY, server)]);
+		if (!native) {
+			window.location.assign(url);
+			return;
+		}
+		const startedAt = Date.now();
+		await setStoredJson(STARTED_KEY, startedAt);
+		const callback = await openNativeSignIn(url, state, startedAt + NATIVE_SIGN_IN_TIMEOUT, onCancelAvailable);
+		if (callback) {
+			const parsed = parseOAuthCallback(callback);
+			tokens = await exchangeCode(server, parsed.code, parsed.state);
+		}
+		return tokens;
+	} finally {
+		if (native && !tokens) await clearPendingOAuth();
+	}
+}
+
+function nativeCallbackState(url: string) {
+	if (!url.startsWith(`${NATIVE_REDIRECT_URI}?`)) return null;
+	const parsed = new URL(url);
+	return !parsed.hash && parsed.searchParams.getAll("state").length === 1 ? parsed.searchParams.get("state") : null;
+}
+
+async function openNativeSignIn(url: string, state: string, expiresAt: number, onCancelAvailable: (cancel: (() => void) | null) => void) {
+	const ios = Capacitor.getPlatform() === "ios";
+	const manualCancel = !ios && (await NativeFileReader.androidVersion()).sdk < 34;
+	let finish!: (callback?: string) => void;
+	const done = new Promise<string | undefined>((resolve) => { finish = resolve; });
+	const matchesState = (url: string) => Date.now() < expiresAt && nativeCallbackState(url) === state;
+	const callbackListener = await App.addListener("appUrlOpen", ({ url }) => {
+		if (matchesState(url)) finish(url);
+	});
+	let browserListener: PluginListenerHandle | null = null;
+	let browserFinishedTimer: ReturnType<typeof setTimeout> | undefined;
+	let callback: string | undefined;
+	const timeout = setTimeout(finish, Math.max(0, expiresAt - Date.now()));
+	try {
+		if (!ios && !manualCancel) browserListener = await Browser.addListener("browserFinished", () => {
+			// Give the corresponding appUrlOpen event a chance to claim the attempt first.
+			browserFinishedTimer = setTimeout(finish, 0);
+		});
+		const opening = ios
+			? NativeFileReader.authenticate({ url, scheme: NATIVE_REDIRECT_URI.split(":")[0] }).then(({ url }) => { finish(url && matchesState(url) ? url : undefined); })
+			: Browser.open({ url, presentationStyle: "fullscreen" });
+		if (manualCancel) onCancelAvailable(() => finish());
+		callback = await Promise.race([done, opening.then(() => done)]);
+		return callback;
+	} finally {
+		clearTimeout(timeout);
+		clearTimeout(browserFinishedTimer);
+		onCancelAvailable(null);
+		await Promise.allSettled([callbackListener.remove(), browserListener?.remove()]);
+		if (ios) await NativeFileReader.cancelAuthentication().catch(() => undefined);
+		else if (callback && browserFinishedTimer === undefined) await Browser.close().catch(() => undefined);
+	}
+}
+
+export async function resumeNativeOAuth() {
+	if (!Capacitor.isNativePlatform()) return null;
+	const launch = await App.getLaunchUrl();
+	if (!launch?.url) return null;
+	const state = nativeCallbackState(launch.url);
+	if (!state) return null;
+	const [server, expectedState, startedAt] = await Promise.all([loadPendingServer(), getStoredJson<string>(STATE_KEY), getStoredJson<number>(STARTED_KEY)]);
+	if (!server || state !== expectedState) return null;
+	if (!startedAt || Date.now() - startedAt >= NATIVE_SIGN_IN_TIMEOUT) {
+		await clearPendingOAuth();
+		return null;
+	}
+	try {
+		const parsed = parseOAuthCallback(launch.url);
+		return { server, tokens: await exchangeCode(server, parsed.code, parsed.state) };
+	} catch (error) {
+		await clearPendingOAuth();
+		throw error;
+	}
 }
 
 export function parseOAuthCallback(url: string) {
@@ -98,17 +188,10 @@ export async function exchangeCode(server: ServerOption, code: string, state: st
 	if (!expectedState || expectedState !== state) throw new Error("OAuth state mismatch");
 	if (!verifier) throw new Error("Missing PKCE verifier");
 	const tokens = await tokenRequest(server, new URLSearchParams({ client_id: MOBILE_CLIENT_ID, code, code_verifier: verifier, grant_type: "authorization_code", redirect_uri: oauthRedirectUri(), resource: server.resourceUrl }));
-	await Promise.all([removeStoredValue(VERIFIER_KEY), removeStoredValue(STATE_KEY), saveTokens(tokens), saveSelectedServer(server), clearPendingServer()]);
-	if (Capacitor.isNativePlatform()) await Browser.close().catch(() => undefined);
+	await Promise.all([saveTokens(tokens), saveSelectedServer(server), clearPendingOAuth()]);
 	return tokens;
 }
 
 export async function refreshTokens(server: ServerOption, refreshToken: string) {
 	return tokenRequest(server, new URLSearchParams({ client_id: MOBILE_CLIENT_ID, grant_type: "refresh_token", refresh_token: refreshToken, resource: server.resourceUrl }));
-}
-
-export function listenForOAuthCallbacks(callback: (url: string) => void) {
-	const handle = (url: string) => { if (url.startsWith(NATIVE_REDIRECT_URI) || url.startsWith(WEB_REDIRECT_URI)) callback(url); };
-	const subscription = App.addListener("appUrlOpen", ({ url }) => handle(url)).catch((error) => { console.error("Unable to listen for sign-in links", error); return null; });
-	return () => void subscription.then((listener) => listener?.remove()).catch((error) => console.error("Unable to remove sign-in listener", error));
 }
